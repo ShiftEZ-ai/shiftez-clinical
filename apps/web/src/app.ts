@@ -2802,9 +2802,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     const toResolve=draft&&fresh&&whole&&permits(CAPABILITY.COORDINATOR)?resolveQueue(whole).length:0;
     // The Fix list's counts (causes, the server's): the footer, Rota tools and Home say the same numbers.
     // The chosen rota's own row (`named` is looked up before a plain Schedule visit picks its default draft).
-    // QA cycle 3 (maintenance): one source. The Fix list held for the rota as it is now (the panel's, the page's, an edit's delta)
-    // is the footer's too; the rota list's summary only until one is held.
-    const fixSum=heldFixSummary(w.id,draftData)||fixSummaryOf(draftData?.health?.summary||work.find(r=>r.id===w.id)?.health?.summary);footerFrom.set(w.id,fixSum);
+    // Use the current Fix list or its counts from the completed check before falling back to compact health.
+    const fixSum=heldFixSummary(w.id,draftData)||draftData?.check_summary||
+      fixSummaryOf(draftData?.health?.summary||work.find(r=>r.id===w.id)?.health?.summary);footerFrom.set(w.id,fixSum);
     const resolveNow=(d:WorkspaceData)=>{const first=resolveQueue(d)[0];if(!first){notify('No problems to resolve one by one.','info');return;}startResolve(w.id);schedulingSettings.open=schedulingSettings.editing=false;toCalendar(first.shift);void redraw();};
     // Archived drafts can show saved runs. Only a live draft can capture a baseline or run.
     const missingBaseline=draft&&!w.baseline,hasProposal=!!draftData&&proposalShown(draftData);
