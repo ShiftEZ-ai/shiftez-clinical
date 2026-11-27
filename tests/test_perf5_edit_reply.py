@@ -226,7 +226,8 @@ def test_reply_never_evaluates_the_rota_and_worker_stores_complete_current_evide
     assert snapshot_shapes == ([([], False), (None, True)] if add else [(None, True)])
     assert len(scopes) == 2  # One before and one after, reused by the reply.
     assert result['validation']['scope'] == 'command_changes'
-    assert result['health']['score'] is None and result['fix_list']['summary']['checking']
+    assert result['health']['score'] is None and 'fix_list' not in result
+    assert result['health']['summary']['fix_list']['summary']['checking']
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, w['id'])
         assert 'score' not in row.validation and '_session_parts' not in row.validation
@@ -323,7 +324,8 @@ def test_supervised_edit_pairs_without_objective_inputs_or_diagnostic_explanatio
     row = next(row for row in result['shifts'] if row['id'] == shift['id'])
     assert next(p for p in row['participants'] if p['person_id'] == trainee)['supervisor_person_id'] == mentor
     assert result['validation']['scope'] == 'command_changes'
-    assert result['health']['score'] is None and result['fix_list']['summary']['checking']
+    assert result['health']['score'] is None and 'fix_list' not in result
+    assert result['health']['summary']['fix_list']['summary']['checking']
 
 
 def test_cancelled_check_is_stale_scoreless_and_no_longer_checking(h):

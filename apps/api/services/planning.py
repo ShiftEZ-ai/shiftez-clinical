@@ -546,28 +546,29 @@ def defer_complete_check(db, actor, workspace, previous, result, data):
     # The complete result belongs to its old fingerprint; never represent a partial check as fresh evidence.
     held = {key: value for key, value in previous.items()
             if key not in INTERNAL_CHECK_KEYS | {'score', 'checking', 'display_pending', 'stale_since', 'stale_shift_ids'}}
-    held.update(scope='command_changes', fingerprint=previous.get('fingerprint', ''))
+    held.update(scope='command_changes', fingerprint=previous.get('fingerprint', ''),
+                findings=previous.get('findings', []), coverage=previous.get('coverage', []))
     result = {**held, 'findings': findings + result['findings'], 'coverage': coverage + result['coverage']}
     if pending_reply:
         # Settle compares with the last complete evidence. Keep the admitted rows in the bounded edit reply only.
         stale_since = previous.get('stale_since') or command_time(db).isoformat()
         affected = (set(previous.get('stale_shift_ids') or ()) | scope['shifts']) & set(data['focus_ids'])
         pending = {'stale_since': stale_since, 'stale_shift_ids': sorted(affected)}
-        workspace.validation = {**held, **pending, 'display_pending': True}
+        stored = {**held, **pending, 'display_pending': True}
         result.update(pending)
         summary = (previous.get('fix_list_delta') or {}).get('summary')
         result['fix_list_delta'] = {'cleared': [], 'new': [], 'changed': [], 'causes': [],
                                     'summary': {**summary, 'checking': True, 'stale': True} if summary else None}
-        return result
-
-    result['fix_list_context'] = fix_list_context(data)
-    result['error_count'] = sum(f['severity'] == 'error' for f in result['findings'])
-    result['warning_count'] = sum(f['severity'] == 'warning' for f in result['findings'])
-    result['valid'] = not result['error_count']
-    result['evaluated_at'] = m.now().isoformat()
-    remember_fix_list(previous, result, accepted_issues=workspace.accepted_issues or [],
-                      summary_cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))
-    workspace.validation = result
+    else:
+        result['fix_list_context'] = fix_list_context(data)
+        result['error_count'] = sum(f['severity'] == 'error' for f in result['findings'])
+        result['warning_count'] = sum(f['severity'] == 'warning' for f in result['findings'])
+        result['valid'] = not result['error_count']
+        result['evaluated_at'] = m.now().isoformat()
+        remember_fix_list(previous, result, accepted_issues=workspace.accepted_issues or [],
+                          summary_cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))
+        stored = result
+    workspace.validation = stored
     return {k: v for k, v in result.items() if k not in INTERNAL_CHECK_KEYS}
 
 
@@ -804,7 +805,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
              "delta": delta}
     if pending_reply:
         prior_summary = result['fix_list_delta']['summary']
-        return {**reply, 'health': {'checked': False,
+        return {**reply, 'health': {'checked': False, 'score': None,
                 **({'summary': {'fix_list': {'summary': prior_summary}}} if prior_summary else {})}}
     from packages.domain.rota_summary import rota_summary
     summary = rota_summary(result, accepted_issues=workspace.accepted_issues or [], compact=True,

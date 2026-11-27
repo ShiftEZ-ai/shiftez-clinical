@@ -15,6 +15,7 @@ from packages.domain.validation import evaluate
 from packages.domain.validation_scope import assignment_scope, evaluate_assignments
 from packages.contracts.schemas import ParticipantInput
 from .clock_support import freeze_clock
+from .test_be_wave4_draft_actions import edit_command, post
 from .test_scoped_job_inputs import proposal, apply, h_assignments
 from .test_writer_preparation import writer_evaluations  # noqa: F401
 
@@ -84,7 +85,7 @@ def test_edit_queues_coalesced_check_and_worker_stores_exact_complete_result(h, 
         patch.setattr(rota_summary, 'rota_summary', no_display_check)
         patch.setattr(rota_summary, 'fix_list_context', no_display_check)
         patch.setattr(score, 'schedule_score', no_display_check)
-        result = edit(h, w, shift, [])
+        result = post(h, edit_command(w, shift, []))
     assert result['health']['checked'] is False and 'fix_list' not in result
     assert result['health']['summary']['fix_list']['summary']['stale'] is True
     assert not result['delta'].get('summary_counts')
@@ -162,15 +163,24 @@ def test_scoped_edit_retains_unrelated_overlap_evidence_and_clears_changed_peer_
     assert prior
     target = next(row for row in detail['shifts'] if row['participants'][0]['person_id'] == first)
     worker_up(h)
-    result = edit(h, w, target, [])
-    findings = result['validation']['findings']
-    assert all(f in findings for f in prior)
-    assert not any(f['code'] == 'TIME_OVERLAP' and f['person_id'] == first for f in findings)
+    result = post(h, edit_command(w, target, []))
+    finding_delta = result['delta']['findings']
+    assert first in finding_delta['person_ids']
+    assert not any(f['code'] == 'TIME_OVERLAP' and f['person_id'] == first for f in finding_delta['items'])
     peers = [row for row in result['shifts'] if row['start'] == target['start']]
     assert len(peers) == 2 and all(not row['double_booking_conflicts'] for row in peers)
     assert set(result['validation']['stale_shift_ids']) == {row['id'] for row in peers}
     meta = h.get('coordinator', f'/api/workspaces/{w["id"]}?view=compact')
     assert meta['workspace']['validation']['stale_shift_ids'] == result['validation']['stale_shift_ids']
+    assert not meta['health']['fresh'] and meta['health']['score'] is None
+    assert meta['health']['summary']['fix_list']['summary']['must'] == result['health']['summary']['fix_list']['summary']['must']
+    retained = h.detail(w)['workspace']['validation']['findings']
+    assert all(f in retained for f in prior)
+    assert any(f['code'] == 'TIME_OVERLAP' and f['person_id'] == first for f in retained)
+    assert process_one(h.app.state.engine)
+    settled = h.detail(w)['workspace']['validation']['findings']
+    assert all(f in settled for f in prior)
+    assert not any(f['code'] == 'TIME_OVERLAP' and f['person_id'] == first for f in settled)
 
 
 def test_manual_restriction_refusal_still_happens_before_queuing(h):
