@@ -153,7 +153,7 @@ def moved_failure_classes(before, after):
 
 
 def quarantine_change(before_raw, after_raw, known_before_raw, known_after_raw, *, retired=frozenset()):
-    """Keep or remove existing quarantine entries; add only entries MOVED from known failures or recovered FLAKES."""
+    """Validate registry changes and return the nodes added as recovered flakes."""
     def encoded(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
     before = decode(before_raw) if before_raw is not None else []
@@ -164,6 +164,7 @@ def quarantine_change(before_raw, after_raw, known_before_raw, known_after_raw, 
     known_after = known_failure_classes(known_after_raw)
     moved = moved_failure_classes(known_before_raw, known_after)
     source_expiry = known_failure_expiries(known_before_raw)
+    recovered = set()
     seen = set()
     for entry in after:
         node = entry.get("nodeid") if isinstance(entry, dict) else None
@@ -209,10 +210,12 @@ def quarantine_change(before_raw, after_raw, known_before_raw, known_after_raw, 
             if later:
                 raise ValueError(QUARANTINE + " moved entries may not expire later than their " + KNOWN
                                  + " entry: " + node)
-        if moved.get(node) == cls or flake:
-            continue
-        raise ValueError(QUARANTINE + " may only add entries moved from " + KNOWN
-                         + " with their class, or recovered flakes with run evidence: " + node)
+        if flake:
+            recovered.add(node)
+        elif moved.get(node) != cls:
+            raise ValueError(QUARANTINE + " may only add entries moved from " + KNOWN
+                             + " with their class, or recovered flakes with run evidence: " + node)
+    return recovered
 
 
 def quarantine_retired_change(before_raw, after_raw, registry_before, registry_after):

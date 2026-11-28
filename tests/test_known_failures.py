@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ci"))
 import make_known_failures as ratchet
 import quarantine_registry
-from quarantine_registry import decode_registry, utc_today
+from quarantine_registry import QUARANTINE, decode_registry, utc_today
 
 RED = "tests/test_sample.py::test_red"
 GREEN = "tests/test_sample.py::test_green"
@@ -465,7 +465,7 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             base_kind=None, candidate_kind=None, base_registry=(), candidate_registry=None, reviewed_skip=False,
             base_retired=(), candidate_retired=(), base_legacy=False, candidate_legacy=False,
             browser_shards=1, merge_group_shards=None, default="dev", replicas=None, missing_browser=False,
-            plan_base=None, event_base=None):
+            plan_base=None, event_base=None, changed_files=()):
         sources = historical_verdict_sources
         folder = tmp_path / label
         base, head = "a" * 40, "c" * 40
@@ -565,6 +565,9 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             if args[0] == "show":
                 revision, name = args[1].split(":", 1)
                 return read_file(revision, name)
+            if args[:6] == ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z"):
+                assert args[-3:] == (base, candidate, "--")
+                return b"".join(path.encode() + b"\0" for path in changed_files)
             if args[0] == "diff":
                 return b""
             return git_answers[args]
@@ -940,13 +943,43 @@ def test_real_quarantine_plugin_junit_reaches_trusted_verdict(tmp_path, trusted_
     assert f"- {RED}: quarantined-failing".encode() in summary
 
 
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])
+@pytest.mark.parametrize("extra_files", [(), ("tests/test_sample.py",)], ids=["quarantine-only", "mixed"])
+def test_new_quarantine_flake_is_honoured_only_for_a_quarantine_only_candidate(trusted_result, event, extra_files):
+    row = {**quarantine_row(kind="unstable"), "recovered_runs": ["1"]}
+    (error, verdict), (_, summary, _) = trusted_result(
+        "flake", branch="main", default="main", event=event, outcome="failed",
+        candidate_registry=[row], changed_files=(QUARANTINE, *extra_files))
+    if extra_files:
+        assert error == "Trusted known-failure comparison refused the evidence"
+        assert verdict["reason"] == "New failures outside the known-failure list: " + RED
+    else:
+        assert error is None and verdict["passed"] is True
+        assert f"- {RED}: quarantined-failing".encode() in summary
+
+
+@pytest.mark.parametrize(("updates", "problem"), [
+    ({}, "flake additions need the run ids where they recovered"),
+    ({"expires": "2026-12-20", "recovered_runs": ["1"]}, "additions need an expiry at most 30 days after added"),
+    ({"reason": "baseline: Reviewed", "recovered_runs": ["1"]}, "may only add entries moved from"),
+])
+def test_quarantine_only_candidate_refuses_invalid_flake_additions(trusted_result, updates, problem):
+    row = {**quarantine_row(kind="unstable"), **updates}
+    (error, verdict), _ = trusted_result("invalid-flake", outcome="failed", candidate_registry=[row],
+                                         changed_files=(QUARANTINE,))
+    assert error.startswith(f"{QUARANTINE} {problem}")
+    assert verdict is None
+
+
 def test_same_pr_quarantine_flake_does_not_hide_new_failure(trusted_result):
     node = "tests/test_new_feature.py::test_new_feature_works"
     row = {**quarantine_row(node, "unstable"), "reason": "unstable: recovered on retry", "recovered_runs": ["1"]}
-    result, _ = trusted_result("new", node=node, outcome="failed", retry="failed", candidate_registry=[row])
+    candidate = {"node": node, "outcome": "failed", "candidate_registry": [row],
+                 "changed_files": (QUARANTINE, "tests/test_new_feature.py")}
+    result, _ = trusted_result("new", retry="failed", **candidate)
     assert result[0] == "Trusted known-failure comparison refused the evidence"
     assert result[1]["reason"] == "New failures outside the known-failure list: " + node
-    result, evidence = trusted_result("recovered", node=node, outcome="failed", retry="passed", candidate_registry=[row])
+    result, evidence = trusted_result("recovered", retry="passed", **candidate)
     assert result[0] == "Trusted known-failure comparison refused the evidence"
     assert result[1]["reason"] == "New failures outside the known-failure list: " + node
     proposal, = json.loads(evidence[2]["outside-observations.json"])["proposed_list_entries"]

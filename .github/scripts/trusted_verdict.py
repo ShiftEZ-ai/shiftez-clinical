@@ -193,7 +193,10 @@ def main():
     # All code imports resolve under this trusted source, never the candidate or artifact directory.
     sys.path[:0] = [str(TRUSTED / "ci"), str(TRUSTED / ".github/scripts")]
     import make_known_failures as maker
-    quarantine_registry, quarantine = quarantine_policy(base, quarantine_revision(branch, default, base, candidate), old, current)
+    # Preview can read allowances from a different revision than the event target.
+    quarantine_registry, quarantine = quarantine_policy(
+        base, quarantine_revision(branch, default, base, candidate), old, current,
+        allow_new_flakes=base == census_base)
     if quarantine:
         maker.write_summary_lines([expired_issue_summary(quarantine, utc_today())])
     first_attempt = maker.first_attempt_gate(plan)

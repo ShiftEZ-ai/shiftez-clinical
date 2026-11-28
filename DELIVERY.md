@@ -101,7 +101,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   flakiness is quarantined, never a product defect. Quarantined tests are listed in `tests/quarantine.json`, which an
   ordinary pull request never edits; a pull request that fixes a quarantined test appends its node id to
   `tests/quarantine-retired.json`, which is append-only, so the quarantine only shrinks. Only baseline rows are retired
-  that way. Retire an unstable row by changing the quarantine registry. New failures block.
+  that way. Retire an unstable row by changing the quarantine registry. The verdict honours a new recovered-flake
+  row when it passes Working Policy and the candidate changes only the quarantine registry against its target
+  base. The same rule applies to the exact combined tree in the merge queue. New failures block.
 - A timing or performance test is never re-run blind: read its recent merge-group history first. If it failed in 3
   or more of the last 10 groups, or misses its budget at its best measurement, it is a real miss: route it to its
   owner and keep it listed.
