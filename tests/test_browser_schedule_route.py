@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, holding, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -27,6 +27,34 @@ def test_a_schedule_redraw_never_takes_back_an_address_already_changed(browser, 
                                  location.hash = 'rules'; }""")
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'rules')
         assert page.evaluate('location.hash') == '#rules'
+    finally:
+        context.close()
+
+
+def test_a_planner_draw_still_reading_never_takes_a_sub_page_address(browser, live_server, h):
+    """A phone's Open all in Fix list opens #schedule/issues while a planner draw may still be reading its saved views:
+    that draw, finishing later, must not write its week address over the Fix list's."""
+    w = h.shift(h.workspace('Fix list address'))['workspace']
+    planner_views = re.compile(r'/api/table-views\?table=planner$')
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 900})
+    try:
+        # Every address write that leaves a sub-page, recorded as it happens (the app's own wrapper runs underneath).
+        page.evaluate("""() => { const write = history.replaceState; window.lostSubPage = [];
+            history.replaceState = function (...args) { const before = location.hash; write.apply(this, args);
+                if (before.startsWith('#schedule/issues') && !location.hash.startsWith('#schedule/issues'))
+                    window.lostSubPage.push(location.hash); }; }""")
+        with holding(page) as held:
+            held.hold(planner_views)
+            page.evaluate("key => { location.hash = key; }", f"schedule/week/2026-10-04?edit={w['id']}")
+            wait_held(page, held[planner_views])
+            # The draw has drawn its bar (past its last page check) and now waits for its saved views.
+            expect(page.get_by_role('button', name='Switch draft · Fix list address', exact=True)).to_be_visible()
+            page.evaluate("key => { location.hash = key; }", f"schedule/issues?draft={w['id']}")
+            expect(page.locator('#main').get_by_role('group', name='Fix list', exact=True)).to_be_visible()
+            held.release(planner_views)
+        # The next planner draw awaits the same saved-views read, so the held draw has finished before this one loads.
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        assert page.evaluate('window.lostSubPage') == []
     finally:
         context.close()
 
