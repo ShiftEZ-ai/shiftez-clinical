@@ -3063,7 +3063,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   viewPanel.toggleAttribute('data-live-checked',!!liveCheck);
   target.append(viewPanel);
   if(windowDraft){plannerTargets=null;onWholeUse(viewPanel,'#schedule-view',WHOLE_USE,loadWhole);
-    const d=draftData!;if(draft)void readJobs(d).then(()=>requestAnimationFrame(()=>{
+    // The page is built off screen and shown when its render ends (a skeleton that showed stays its 400 ms): a run found
+    // before then is acted on once this page is on screen, never dropped as a page no longer shown.
+    const d=draftData!;if(draft)void readJobs(d).then(()=>latestRender).then(()=>requestAnimationFrame(()=>{
       if(mySerial!==renderSerial||!viewPanel.isConnected||lastJobs?.id!==d.workspace.id)return;
       markProposal(d);
       const jobs=(lastJobs.jobs.jobs||[]) as Row[];
