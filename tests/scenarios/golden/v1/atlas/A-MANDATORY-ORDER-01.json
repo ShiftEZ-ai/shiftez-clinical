@@ -1,6 +1,6 @@
 {
   "id": "A-MANDATORY-ORDER-01",
-  "revision": 3,
+  "revision": 4,
   "title": "Mandatory order resets by week and place",
   "intent": "Within a week and room, fill available earlier places before later places above their minimum.",
   "pressure": "The only eligible person is already reserved on a duty overlapping the earlier place, and can fill both the required and optional later duties.",
@@ -76,7 +76,7 @@
      "payload": {"name": "Weekly order required cover", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01",
       "definition": {"rule": {"kind": "minimum_cover", "minimum": 2}, "scope": {"assignment_type_id": "$minimum_type"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
     {"key": "coverage_active", "role": "approver", "kind": "policy.activate", "target": "$coverage", "revision": "$coverage.revision",
-     "payload": {"reason": "Independent synthetic approval"}}
+     "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}}
   ],
   "inputs": {
     "generation_options": {"mode": "rebalance", "shortlist_width": 0}
