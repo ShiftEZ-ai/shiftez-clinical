@@ -398,10 +398,10 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertIn('python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run', run)
 
     def test_pipeline_keeps_default_limits_until_measurement(self):
-        # The bootstrap balancing inputs stay fixed. Job limits use the separate hosted timing sample.
+        # Pin the balancing source runs. Job limits use the separate hosted timing sample.
         durations = Path(__file__).resolve().parents[1] / 'ci/hosted-durations.json'
         source_runs = json.loads(durations.read_text(encoding='utf-8'))['source_run_ids']
-        self.assertCountEqual(source_runs, [44114266718, 44131154009])
+        self.assertCountEqual(source_runs, [46088517509, 46093770371, 46099666418, 46132868418, 46186622461])
 
         config = durations.with_name('bootstrap-settings.json')
         groups = json.loads(config.read_text(encoding='utf-8'))['merge_group_shards']
