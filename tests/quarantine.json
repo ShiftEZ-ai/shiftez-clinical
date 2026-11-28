@@ -1482,20 +1482,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_qa_rules_config_b2.py::test_a_rule_save_reloads_only_the_lists_it_changed",
-    "reason": "unstable: failed its first attempt and passed on retry in runs 46099151580 and 46123510415; the product fix is in review.",
-    "owner": "maintainers",
-    "added": "2026-11-28",
-    "expires": "2026-12-05",
-    "issue": 1939,
-    "milestone": "v0.1.2",
-    "blocker": false,
-    "recovered_runs": [
-      "46099151580",
-      "46123510415"
-    ]
-  },
-  {
     "nodeid": "tests/test_browser_qa_schedule_rc13.py::test_the_open_more_button_in_the_selection_bar_stays_visible",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
