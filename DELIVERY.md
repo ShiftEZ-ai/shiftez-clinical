@@ -98,8 +98,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   re-parameterise away a failing assertion.
 - A replaced test keeps every assertion, or says for each retired one which design decision made it untrue.
 - A known-broken test sits in a visible quarantine with an owner, a fix link and an expiry. Only demonstrated
-  flakiness is quarantined, never a product defect. Quarantined tests are listed in `tests/quarantine.json`, which an
-  ordinary pull request never edits; a pull request that fixes a quarantined test appends its node id to
+  flakiness is newly quarantined. Cite at least two CI runs on the same head or merge-queue base showing a failure
+  and a pass. A verified pre-gate retry can show both in one cited run. For a product cause, use `product:`, name
+  its issue, set the release-blocker flag honestly and expire within seven days. An ordinary pull request never
+  edits `tests/quarantine.json`. A pull request that fixes a quarantined test appends its node id to
   `tests/quarantine-retired.json`, which is append-only, so the quarantine only shrinks. Only baseline rows are retired
   that way. Retire an unstable row by changing the quarantine registry. New failures block.
 - A timing or performance test is never re-run blind: read its recent merge-group history first. If it failed in 3
