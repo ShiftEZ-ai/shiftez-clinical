@@ -102,3 +102,34 @@ def test_a_held_pulse_forgets_kept_replies_when_it_is_applied(browser, live_serv
     finally:
         context.close()
         planner.context.close()
+
+
+CHECK_IN_AN_OPENING = """async ([path, id, revision]) => {const api = await window.importBundle('api.js');
+  const probe = async () => {let done = false, reply;
+    const asked = api.get(path).then(r => {done = true; reply = r;});
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    const memory = done; await asked; return {memory, workspace: JSON.stringify(reply.workspace)};};
+  await api.get(path);  // read outside an opening: kept
+  let before, after;
+  await api.keptReads(async () => {
+    before = await probe();
+    await api.command('workspace.validate', {reason: 'Automatic rota check', automatic: true}, id, revision);
+    after = await probe();
+  }, () => {});
+  return {before, after};}"""
+
+
+def test_an_automatic_check_that_answers_during_an_opening_is_not_shown_from_a_kept_reply(browser, live_server, h):
+    """Issue 2034: the Schedule's automatic check is not the person's save, yet it changes the rota. When it answered
+    while the page opening was still running, the redraw was answered from the rota reply kept before the check, so the
+    rota stayed shown as unchecked ("Needs a check") with nothing left to read it again."""
+    w = h.workspace('Kept reply check')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        path = f"/api/workspaces/{w['id']}?view=compact"
+        seen = page.evaluate(CHECK_IN_AN_OPENING, [path, w['id'], w['revision']])
+        assert seen['before']['memory'] is True  # kept: an opening answers from memory
+        assert seen['after']['memory'] is False  # the check's answer sends the next read to the server
+        assert seen['after']['workspace'] != seen['before']['workspace']  # and it shows the checked rota
+    finally:
+        context.close()
