@@ -1742,8 +1742,8 @@ function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement){
  *  by kind and name and, where the name repeats, its row (focus_key.ts sameControl), instead of dropping it to the page.
  *  A text field keeps its caret. Nothing focused there: focus is left alone. */
 const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
-/** The stable ids a repeated row carries (a session in the grid, a table row, a rule, an issue). */
-const ROW_KEYS=['data-shift','data-row','data-rule','data-issue'];
+/** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue). */
+const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue'];
 const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n instanceof HTMLInputElement?':'+n.type:''),
   name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(',')))});
