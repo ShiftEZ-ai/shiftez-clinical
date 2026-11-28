@@ -1370,7 +1370,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 return policy_versions(db, actor, [record(row) for row in rows])
             return [record(row) for row in rows]
         query = select(cls.id, cls.heading, cls.cancelled) if kind == 'events' else select(cls)
-        query = query.where(cls.organisation_id == actor.organisation_id if cls is m.Person else cls.department_id == actor.department_id)
+        from .auth import department_person
+        query = query.where(department_person(actor.organisation_id, actor.department_id) if cls is m.Person
+                            else cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
         query = query.where(catalogue_scope(db, actor, kind, cls))
         limit = s.MAX_CATALOGUE_ROTATIONS if kind == "rotations" else 2000
@@ -1639,11 +1641,13 @@ def create_app(settings: Settings | None = None, engine=None):
         """Active people, with the same field visibility as the people catalogue."""
         with transaction(engine) as db:
             actor = actor_for(request, db)
+            require_role(actor, *s.ROLE_NAMES)
+            from .auth import department_person
             from .services.independence import today
             from .services.people import active_people_on, current_people, visible_people
             day = today(db, actor.department_id)
             rows = list(db.execute(select(m.Person.id, *(getattr(m.Person, f) for f in DIRECTORY_FIELDS)).where(
-                m.Person.organisation_id == actor.organisation_id, active_people_on(day)).order_by(
+                department_person(actor.organisation_id, actor.department_id), active_people_on(day)).order_by(
                 m.Person.directory_order, m.Person.display_name, m.Person.id).limit(2001)))
             require(len(rows) <= 2000, "CATALOGUE_LIMIT", "This directory exceeds the current bounded UI; pagination upgrade required", 409)
             current = current_people(db, actor, day,
@@ -3976,9 +3980,11 @@ def create_app(settings: Settings | None = None, engine=None):
                     {"id": i.id, "display_name": i.display_name, "disabled": i.disabled} for i in identities]}
             from .services import accounts
             from .identity_store import store_for
+            provider = auth_configuration.current(db, settings)
             return {"bindings": [record(r) for r in bindings], "identities": [record(i, exclude=("password_hash",)) for i in identities],
                     "accounts": accounts.account_rows(db, [i.id for i in identities]),
                     "accounts_enabled": store_for(settings) is not None,
+                    "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
 
     @app.get("/api/operations")

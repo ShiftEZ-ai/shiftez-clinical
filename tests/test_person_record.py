@@ -8,7 +8,7 @@ from apps.api.auth import Actor
 from apps.api.db import transaction
 from apps.api.services.catalogue import write_catalogue
 from packages.contracts import schemas as s
-from tests.governance_support import identity
+from tests.governance_support import identity, second_department
 
 
 def test_partial_people_update_preserves_omissions_and_undo_restores_preimage(pg):
@@ -96,6 +96,29 @@ def test_catalogue_ownership_does_not_admit_other_department_people(h):
         h.get('admin', f'/api/people/{person}/{area}{query}', status=404)
     for area in ('swaps', 'wishes'):
         h.get('admin', f'/api/{area}?person_id={person}', status=404)
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_people_reads_and_edits_follow_department(request, database):
+    h = request.getfixturevalue(database)
+    second_department(h)
+    local = h.seed['people'][0]
+    person = h.configure('people', {'display_name': 'Synthetic separate person'}, role='separate-admin')['record']
+    remote = person['id']
+    for role, included, excluded in (('admin', local, remote), ('staff', local, remote),
+                                      ('separate-admin', remote, local), ('separate-staff', remote, local)):
+        listed = {row['id'] for row in h.get(role, '/api/directory')['people']}
+        assert included in listed and excluded not in listed
+        assert h.get(role, f'/api/people/{excluded}/card', status=404)['error']['code'] == 'NOT_FOUND'
+    for role, included, excluded in (('admin', local, remote), ('separate-admin', remote, local)):
+        listed = {row['id'] for row in h.get(role, '/api/catalogues?include=people')['people']}
+        assert included in listed and excluded not in listed
+    for value in ({'display_name': 'Synthetic revised name'}, {'display_name': person['display_name'], 'active': False}):
+        assert h.configure('people', value, remote, person['revision'], status=404)['error']['code'] == 'NOT_FOUND'
+        assert h.configure('people', value, remote, person['revision'], role='staff', status=403)['error']['code'] == 'FORBIDDEN'
+        person = h.configure('people', value, remote, person['revision'], role='separate-admin')['record']
+    assert not person['active']
+    assert h.get('separate-admin', f'/api/people/{remote}/card')['person']['id'] == remote
 
 
 def test_night_named_duty_does_not_invent_a_department_night_definition(h):

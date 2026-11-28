@@ -44,6 +44,9 @@ def test_bulk_sign_in_choices_share_access_issuers_and_protect_system_maintenanc
         allowed = m.Identity(issuer=h.settings.oidc_issuer, subject="synthetic-allowed-issuer", display_name="Allowed sign-in")
         hidden = m.Identity(issuer="urn:synthetic:another-provider", subject="synthetic-hidden-issuer", display_name="Hidden provider")
         db.add_all([allowed, hidden]); db.flush()
+        db.add_all(m.AuditEvent(department_id=h.seed["department_id"], actor_id=h.seed["identities"]["admin"],
+            action="identity.bind", target_id=identity.id, reason="Synthetic registration", detail={},
+            correlation_id="synthetic-registration") for identity in (allowed, hidden))
         maintenance = db.scalar(select(m.Identity).where(m.Identity.issuer == MAINTENANCE_ISSUER))
         allowed_id, hidden_id, maintenance_id = allowed.id, hidden.id, maintenance.id
     listed = {row["id"] for row in h.get("admin", "/api/access")["identities"]}

@@ -354,6 +354,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         fields = ('sort_order',) if kind == 'categories' else ('short_name',)
         value = value.model_copy(update={key: getattr(row, key) for key in fields if key not in payload.value})
     if kind == 'people':
+        from .contacts import LEGACY_FIELDS, legacy_values, sync_legacy
         supplied = value.model_fields_set
         if row:
             saved = {key: getattr(row, key) for key in s.PersonInput.model_fields}
@@ -375,6 +376,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         from .email_messages import check_sender
         check_sender(db, actor, value, saved=record(row) if row else None)
     previous = None
+    contact_updates = {}
+    mirror_contacts = not update
     if row:
         expected(row, command.expected_revision)
         from .catalogue_dates import guard_dates
@@ -384,6 +387,10 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             guard_calendar_edit(db, actor, row, value)
         # The values before this edit, so the person can put them back (Undo) through this same checked write.
         before = record(row)
+        if kind == 'people':
+            prior_contacts, unshared = legacy_values(db, actor, {row.id: row})
+            before.update(prior_contacts[row.id])
+            mirror_contacts = row.id in unshared
         previous = {k: before[k] for k in s.CATALOGUE_SCHEMAS[kind].model_fields if k in before}
         if kind == 'recurring_series':
             previous['definition'] = {'usual_assignees_fixed': False, **previous['definition']}
@@ -454,6 +461,10 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             changes = tags.apply_members(db, actor, row, set(), remove, payload.reason)
     old_name = row.name if row is not None and kind == "tags" else None
     values = value.model_dump()
+    if kind == 'people':
+        contact_updates = {field: values[field] for field in LEGACY_FIELDS & payload.value.keys()}
+        if not mirror_contacts:
+            values = {field: val for field, val in values.items() if field not in LEGACY_FIELDS}
     mentor_id = values.pop('mentor_id') if kind == 'rotations' else None
     notify = values.pop("notify", False)  # an action on saving, not a stored field
     for key in ("definition", "audience", "default_audience", "entries", "dial", "visibility", "format"):
@@ -475,9 +486,10 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         row = CATALOGUES[kind](**values)
         db.add(row)
     if kind == 'people':
-        from .contacts import LEGACY_FIELDS, sync_legacy
         db.flush()
-        sync_legacy(db, actor, row, LEGACY_FIELDS & payload.value.keys(), payload.reason)
+        sync_legacy(db, actor, row, contact_updates, payload.reason)
+    local_contacts = ({**{field: previous[field] for field in LEGACY_FIELDS}, **contact_updates}
+                      if kind == 'people' and previous is not None else {})
     affected = 1
     if kind == 'rotations':
         affected += sync_rotation_attachment(db, actor, row, mentor_id, payload.reason)
@@ -488,12 +500,15 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                       'shift_id': f"series:{row.id}:{conflict['occurrence_on']}"}
                      if conflict['series_id'] is None else conflict for conflict in overlap_preview['conflicts']]
         overlap_preview['conflicts'] = cancel_actions(db, actor, series_conflicts)
-    history(db, actor, kind, row, payload.reason, snapshot_extra=({
-        'overlap_conflicts': json_value(overlap_preview['conflicts']),
-        'overlap_conflict_token': overlap_preview['conflict_token'],
-        'overlap_acknowledged': bool(overlap_preview['conflicts'] and not resolved_occurrence),
-        **({'resolved_occurrence': str(resolved_occurrence)} if resolved_occurrence else {})
-    } if overlap_preview is not None else None))
+    snapshot_extra = local_contacts if local_contacts and not mirror_contacts else None
+    if overlap_preview is not None:
+        snapshot_extra = {
+            'overlap_conflicts': json_value(overlap_preview['conflicts']),
+            'overlap_conflict_token': overlap_preview['conflict_token'],
+            'overlap_acknowledged': bool(overlap_preview['conflicts'] and not resolved_occurrence),
+            **({'resolved_occurrence': str(resolved_occurrence)} if resolved_occurrence else {}),
+        }
+    history(db, actor, kind, row, payload.reason, snapshot_extra=snapshot_extra)
     if kind == 'assignment_types' and row.definition.get('lead') and (not update or not before['definition'].get('lead')):
         from .scoring_defaults import seed as seed_scoring_defaults
         seed_scoring_defaults(db, actor.department_id, types=[row], workload=False)
@@ -527,7 +542,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         undo = {'undo': {'kind': 'catalogue.update', 'target_id': row.id, 'expected_revision': row.revision,
                 'payload': {'catalogue': kind, 'value': previous or {**value.model_dump(mode='json'), 'active': False},
                             'reason': payload.reason}}}
-    return {"record": record(row), "previous_value": previous, "affected_count": affected, **undo, **(changes if kind == "tags" else {}),
+    return {"record": {**record(row), **local_contacts}, "previous_value": previous, "affected_count": affected,
+            **undo, **(changes if kind == "tags" else {}),
             **conflict_details,
             "message": "Configuration saved. Existing publications are preserved; current compliance is evaluated separately."
                        + (' Warning: ' + ' '.join(dict.fromkeys(f['message'] for f in rotation_conflicts)) if rotation_conflicts else '')}
@@ -691,6 +707,7 @@ def undo_programme_create(db, actor, item, reason):
 
 
 def bulk_commands(db, actor, payload):
+    from .contacts import LEGACY_FIELDS
     fields = s.CATALOGUE_SCHEMAS[payload.catalogue].model_fields
     in_definition = payload.catalogue == 'assignment_types'
     commands = []
@@ -700,6 +717,8 @@ def bulk_commands(db, actor, payload):
             programme_write_access(db, actor, payload.catalogue, row)
         current = record(row)
         value = {k: current[k] for k in fields if k in current}
+        if payload.catalogue == 'people':
+            value = {k: v for k, v in value.items() if k not in LEGACY_FIELDS}
         value.update(payload.set)
         if payload.catalogue == 'people' and row.active and 'inactive_from' not in payload.set:
             value.pop('inactive_from', None)

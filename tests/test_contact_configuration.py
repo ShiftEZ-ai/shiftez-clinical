@@ -15,7 +15,7 @@ from apps.api.serialization import record
 from apps.api.services import contacts
 from apps.api.services.people import visible_people
 from packages.contracts import schemas as s
-from tests.governance_support import identity
+from tests.governance_support import identity, second_department
 from tests.test_data_safety import session_limits_database
 
 pytestmark = pytest.mark.postgres
@@ -229,9 +229,12 @@ def test_pager_pause_joins_the_configured_line_with_a_comma():
 
 
 def test_directory_150_people_uses_batched_contact_queries(pg):
+    from tests.governance_support import add_department_people
+
     with transaction(pg.app.state.engine, write=True) as db:
-        db.add_all(m.Person(organisation_id=pg.seed['organisation_id'], display_name=f'Synthetic contact {i} (test)',
-                           work_phone=f'555{i:04d}', pager=str(i)) for i in range(150))
+        add_department_people(pg, db, (m.Person(organisation_id=pg.seed['organisation_id'],
+            display_name=f'Synthetic contact {i} (test)', work_phone=f'555{i:04d}', pager=str(i))
+            for i in range(150)))
     actor = Actor(pg.seed['identities']['staff'], pg.seed['department_id'], pg.seed['organisation_id'],
                   'Synthetic reader', effective_roles({'staff'}), None, m.uid())
     counts = []
@@ -348,6 +351,37 @@ def test_default_ids_are_department_scoped_and_cross_tenant_writes_refused(pg):
     with transaction(pg.app.state.engine) as db:
         with pytest.raises(Problem):
             scoped(db, m.ContactType, custom['id'], replace(actor, department_id=dept.id))
+
+
+def test_department_contact_edits_do_not_copy_values_or_use_shared_legacy_fallback(pg):
+    other = second_department(pg)
+    local = pg.seed['department_id']
+    person = pg.seed['people'][0]
+    phone = next(row for row in s.DEFAULT_CONTACT_TYPES if row['legacy_field'] == 'work_phone')
+    with transaction(pg.app.state.engine, write=True) as db:
+        db.get(m.Person, person).work_phone = '555018071'
+        db.add(m.DefinitionHistory(department_id=other, kind='people', object_id=person, object_revision=100,
+            snapshot={}, actor_id=pg.seed['identities']['separate-admin'], reason='Synthetic shared person'))
+    set_value(pg, phone, '555018071', person=person)
+
+    def number(role):
+        row = next(p for p in pg.get(role, '/api/directory')['people'] if p['id'] == person)
+        return row.get('work_phone')
+
+    assert number('staff') == '555018071'
+    assert number('separate-staff') is None
+    saved = set_value(pg, phone, '555018072', person=person, role='separate-admin')
+    assert saved['undo']['payload']['value'] == ''
+    assert number('staff') == '555018071'
+    assert number('separate-staff') == '555018072'
+    with transaction(pg.app.state.engine) as db:
+        rows = db.scalars(select(m.PersonContact).where(
+            m.PersonContact.person_id == person, m.PersonContact.contact_type_id == phone['id']))
+        assert {row.department_id: row.value for row in rows} == {local: '555018071', other: '555018072'}
+        histories = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == 'person_contacts')))
+        assert {(row.department_id, row.snapshot['value']) for row in histories} >= {
+            (local, '555018071'), (other, '555018072')}
+        assert (other, '555018071') not in {(row.department_id, row.snapshot['value']) for row in histories}
 
 
 def test_import_preview_honors_personal_contact_override(pg):

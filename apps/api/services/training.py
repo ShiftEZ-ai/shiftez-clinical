@@ -173,7 +173,7 @@ def rotation_person_scope(person_id):
 
 
 def catalogue_scope(db, actor, kind, cls):
-    """Scope trainee-specific catalogue data; keep the people directory shared for rota references."""
+    """Narrow department catalogues further for programme readers."""
     if kind == "rotations" and not actor.permits(*CATALOGUE_READ_ROLES):
         if not actor.permits("staff") or not actor.person_id:
             return false()

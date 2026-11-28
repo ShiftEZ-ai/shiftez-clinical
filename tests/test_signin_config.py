@@ -44,13 +44,14 @@ def department_admins(request):
     h = request.getfixturevalue(request.param)
     with transaction(h.app.state.engine, write=True) as db:
         department = m.Department(organisation_id=h.seed["organisation_id"], name="Other department (test)")
-        identity = m.Identity(issuer="local-development", subject="other-admin", display_name="Other admin (test)",
+        other_identity = m.Identity(issuer="local-development", subject="other-admin", display_name="Other admin (test)",
                               password_hash=db.get(m.Identity, h.seed["identities"]["admin"]).password_hash)
-        db.add_all([department, identity])
+        db.add_all([department, other_identity])
         db.flush()
-        db.add(m.RoleBinding(identity_id=identity.id, department_id=department.id, role="admin", starts_on=m.now().date()))
+        for role in ("admin", s.INSTALLATION_ADMIN_ROLE):
+            db.add(m.RoleBinding(identity_id=other_identity.id, department_id=department.id, role=role, starts_on=m.now().date()))
         department_id = department.id
-    return h, h.client("admin"), h.client("other-admin"), department_id
+    return h, h.client(s.INSTALLATION_ADMIN_ROLE), h.client("other-admin"), department_id
 
 
 @pytest.mark.parametrize("omit_issuer", [False, True])
@@ -172,14 +173,14 @@ def test_ended_role_binding_cleanup_and_exact_undo(department_admins, ended, ope
         action = "update" if operation == "remove" else operation
         assert [event.action for event in events] == ["auth.config.update", "auth.config." + action, "auth.config.undo"]
         assert all(event.action in s.AUDIT_ACTION_CATALOGUE for event in events)
-        assert all(event.actor_id == h.seed["identities"]["admin"] for event in events)
+        assert all(event.actor_id == h.seed["identities"][s.INSTALLATION_ADMIN_ROLE] for event in events)
 
 
 @pytest.mark.parametrize("database", DATABASES)
 @pytest.mark.parametrize("enabled", [False, True])
 def test_activating_existing_binding_requires_live_access(request, database, enabled):
     h = request.getfixturevalue(database)
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     target = identity(h, "departed-signin", ["staff"])
     links = [{"identity_id": target, "issuer": "https://idp.test", "subject": "departed-subject"}]
     saved = admin.put(PATH, json=provider(h, mode="password_only", institutional_enabled=enabled, institutional_bindings=links))
@@ -197,7 +198,7 @@ def test_activating_existing_binding_requires_live_access(request, database, ena
 def test_ended_role_binding_cleanup_keeps_future_system_grant_protection(request, database, operation):
     from datetime import timedelta
     h = request.getfixturevalue(database)
-    admin, operator = h.client("admin"), h.client(developer(h))
+    admin, operator = h.client(s.INSTALLATION_ADMIN_ROLE), h.client(developer(h))
     target = identity(h, "departed-signin", ["staff"])
     links = [{"identity_id": target, "issuer": "https://idp.test", "subject": "departed-subject"}]
     saved = operator.put(PATH, json=provider(h, institutional_bindings=links))
@@ -236,7 +237,7 @@ def test_protected_system_links_only_require_system_authority_when_edited(h, ope
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.AuthConfiguration(id=config.SINGLETON, data=data,
                                   previous={"data": s.AuthSettings().model_dump(mode="json"), "secret_ciphertext": None}))
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     if operation == "reset":
         response = admin.request("DELETE", PATH, json=payload(expected_revision=1))
     elif operation == "undo":
@@ -254,7 +255,7 @@ def test_protected_system_links_only_require_system_authority_when_edited(h, ope
 
 @pytest.mark.parametrize("identity_state", ["missing", "automation"])
 def test_unchanged_links_still_require_an_existing_signin_identity(h, identity_state):
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     saved = admin.put(PATH, json=provider(h))
     assert saved.status_code == 200, saved.text
     links = saved.json()["institutional_bindings"]
@@ -286,7 +287,7 @@ def test_anonymise_removes_institutional_subjects_from_configuration_and_undo(re
                           if binding_state in {"previous", "both"} else [])
     current = [other] + ([{"identity_id": owner, "issuer": "https://idp.test", "subject": "private-current-subject"}]
                          if binding_state in {"current", "both"} else [])
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     assert admin.put(PATH, json=provider(h, institutional_bindings=previous, client_secret=SECRET)).status_code == 200
     assert admin.put(PATH, json=provider(h, expected_revision=1, institutional_bindings=current)).status_code == 200
     with transaction(h.app.state.engine) as db:
@@ -327,7 +328,7 @@ def test_configuration_domain_requires_exact_admin_role(h, role):
     with transaction(h.app.state.engine) as db:
         actor = Actor(h.seed["identities"]["staff"], h.seed["department_id"], h.seed["organisation_id"],
                       "Synthetic reviewer", frozenset({role}), None, "test-session")
-        if role == "admin":
+        if role in s.PERMISSIONS["access.installation_admin"]:
             assert config.status(db, actor, h.settings)["revision"] == 0
         else:
             with pytest.raises(Problem) as error:
@@ -336,7 +337,7 @@ def test_configuration_domain_requires_exact_admin_role(h, role):
 
 
 def test_admin_api_requires_session_csrf_origin_confirmation_and_revision(h):
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     assert h.client("staff").get(PATH).status_code == 403
     assert h.client("staff").put(PATH, json=payload()).status_code == 403
     assert admin.put(PATH, json=payload(), headers={"origin": "https://evil.test"}).status_code == 403
@@ -349,9 +350,44 @@ def test_admin_api_requires_session_csrf_origin_confirmation_and_revision(h):
     assert admin.put(PATH, json=payload()).status_code == 409
 
 
+def test_installation_configuration_and_department_signin_management(h):
+    from tests.governance_support import second_department
+
+    second_department(h)
+    installation = h.client(s.INSTALLATION_ADMIN_ROLE)
+    saved = installation.put(PATH, json=provider(h))
+    assert saved.status_code == 200, saved.text
+    for role in ("admin", "separate-admin", "staff", "separate-staff"):
+        client = h.client(role)
+        assert client.get(PATH).status_code == 403
+        assert client.put(PATH, json=provider(h, expected_revision=1)).status_code == 403
+        assert client.post(PATH + "/undo", json=payload(expected_revision=1)).status_code == 403
+        assert client.request("DELETE", PATH, json=payload(expected_revision=1)).status_code == 403
+        assert client.post(PATH + "/test-connection", json={"expected_revision": 1}).status_code == 403
+    assert installation.get(PATH).json() == saved.json()
+
+    person = h.configure("people", {"display_name": "Synthetic identity owner"}, role="separate-admin")["record"]
+    registration = {"issuer": provider(h)["issuer"], "subject": "synthetic-separate-identity",
+                    "display_name": person["display_name"], "person_id": person["id"], "reason": "Synthetic registration"}
+    assert h.command("admin", "identity.bind", registration, status=404)["error"]["code"] == "NOT_FOUND"
+    registered = h.command("separate-admin", "identity.bind", registration)["record"]["id"]
+    local = h.get("admin", "/api/access")
+    assert local["institutional_provider"] == {"issuer": registration["issuer"], "enabled": True}
+    assert registered not in {row["id"] for row in local["identities"]}
+    assert registered in {row["id"] for row in h.get("separate-admin", "/api/access")["identities"]}
+    for role in ("staff", "separate-staff"):
+        assert h.get(role, "/api/access", status=403)["error"]["code"] == "FORBIDDEN"
+    grant = {"identity_id": registered, "role": "staff", "starts_on": "2020-01-01", "reason": "Synthetic role grant"}
+    assert h.command("admin", "role.grant", grant, status=404)["error"]["code"] == "NOT_FOUND"
+    assert h.command("staff", "role.grant", grant, status=403)["error"]["code"] == "FORBIDDEN"
+    assert h.command("separate-admin", "role.grant", grant)["record"]["identity_id"] == registered
+    assert registered not in {row["id"] for row in h.get("admin", "/api/access")["identities"]}
+    assert h.command("admin", "role.grant", grant, status=404)["error"]["code"] == "NOT_FOUND"
+
+
 def test_secret_is_write_only_encrypted_and_undo_restores_ciphertext(h):
     object.__setattr__(h.settings, "fmuc_data_key", "17" * 32)
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     saved = admin.put(PATH, json=provider(h, client_secret=SECRET))
     assert saved.status_code == 200, saved.text
     assert saved.json()["client_secret_set"] is True
@@ -378,7 +414,7 @@ def test_secret_is_write_only_encrypted_and_undo_restores_ciphertext(h):
 
 
 def test_secret_requires_deployment_key_and_wrong_key_never_affects_password_admin(h):
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     assert admin.put(PATH, json=provider(h, client_secret=SECRET)).status_code == 409
     object.__setattr__(h.settings, "fmuc_data_key", "18" * 32)
     assert admin.put(PATH, json=provider(h, mode="institutional_only", client_secret=SECRET)).status_code == 200
@@ -391,7 +427,7 @@ def test_secret_requires_deployment_key_and_wrong_key_never_affects_password_adm
 
 
 def test_reset_is_off_and_audited_without_deleting_configuration(h):
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     assert admin.put(PATH, json=provider(h)).status_code == 200
     response = admin.request("DELETE", PATH, json=payload(expected_revision=1))
     assert response.status_code == 200
@@ -410,11 +446,11 @@ def test_reset_is_off_and_audited_without_deleting_configuration(h):
     {"institutional_enabled": False}, {"client_id": ""},
 ])
 def test_invalid_provider_configuration_is_rejected(h, extra):
-    assert h.client("admin").put(PATH, json=provider(h, **extra)).status_code == 422
+    assert h.client(s.INSTALLATION_ADMIN_ROLE).put(PATH, json=provider(h, **extra)).status_code == 422
 
 
 def test_binding_requires_existing_department_identity_and_unique_subjects(h):
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     invalid = provider(h)
     invalid["institutional_bindings"][0]["identity_id"] = "00000000-0000-0000-0000-000000000000"
     assert admin.put(PATH, json=invalid).status_code == 422
@@ -425,7 +461,7 @@ def test_binding_requires_existing_department_identity_and_unique_subjects(h):
 
 def test_admin_cannot_rebind_an_identity_with_protected_system_authority(h):
     binding = [{"identity_id": h.seed["identities"]["operator"], "subject": "hospital-developer"}]
-    assert h.client("admin").put(PATH, json=provider(h, institutional_bindings=binding)).status_code == 403
+    assert h.client(s.INSTALLATION_ADMIN_ROLE).put(PATH, json=provider(h, institutional_bindings=binding)).status_code == 403
 
 
 @pytest.mark.parametrize("database", DATABASES)
@@ -455,10 +491,11 @@ def test_protected_binding_uses_organisation_local_expiry(request, database, mon
     saved = h.client("developer").put(PATH, json=provider(h, institutional_bindings=links))
     assert saved.status_code == 200, saved.text
     replacement = [dict(links[0], subject="replacement-subject")]
-    response = h.client(actor).put(PATH, json=provider(h, expected_revision=1, institutional_bindings=replacement))
+    client = h.client(s.INSTALLATION_ADMIN_ROLE if actor == "admin" else actor)
+    response = client.put(PATH, json=provider(h, expected_revision=1, institutional_bindings=replacement))
     if protected and actor == "admin":
         assert response.status_code == 403 and response.json()["error"]["code"] == "FORBIDDEN", response.text
-        assert h.client(actor).get(PATH).json() == saved.json()
+        assert client.get(PATH).json() == saved.json()
     else:
         assert response.status_code == 200, response.text
         assert response.json()["institutional_bindings"] == replacement and response.json()["revision"] == 2
@@ -471,13 +508,13 @@ def test_admin_cannot_rebind_an_identity_managed_across_departments(h):
         db.flush()
         db.add(m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=department.id,
                              role="staff", starts_on=m.now().date()))
-    response = h.client("admin").put(PATH, json=provider(h))
+    response = h.client(s.INSTALLATION_ADMIN_ROLE).put(PATH, json=provider(h))
     assert response.status_code == 403 and response.json()["error"]["code"] == "OPERATOR_REQUIRED"
 
 
 def test_future_permanent_grant_cannot_replace_a_current_permanent_recovery_admin(h):
     from datetime import timedelta
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     with transaction(h.app.state.engine, write=True) as db:
         grant = db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == h.seed["identities"]["admin"],
                                                      m.RoleBinding.role == "admin"))
@@ -493,7 +530,7 @@ def test_future_permanent_grant_cannot_replace_a_current_permanent_recovery_admi
 def test_binding_cleanup_cannot_bypass_last_password_admin(request, database, operation):
     from datetime import timedelta
     h = request.getfixturevalue(database)
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     saved = admin.put(PATH, json=provider(h))
     assert saved.status_code == 200, saved.text
     with transaction(h.app.state.engine, write=True) as db:
@@ -511,7 +548,7 @@ def test_binding_cleanup_cannot_bypass_last_password_admin(request, database, op
 
 
 def test_connection_checks_saved_revision_without_authorizing_or_logging_in(h, monkeypatch):
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     assert admin.put(PATH, json=provider(h)).status_code == 200
     calls = []
     monkeypatch.setattr(oidc, "document", lambda settings: calls.append(settings.oidc_issuer) or {"jwks_uri": "https://idp.test/keys"})
@@ -523,7 +560,7 @@ def test_connection_checks_saved_revision_without_authorizing_or_logging_in(h, m
 
 
 def test_connection_change_during_remote_test_is_rejected(h, monkeypatch):
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     assert admin.put(PATH, json=provider(h)).status_code == 200
     def remote(settings):
         assert admin.put(PATH, json=provider(h, expected_revision=1)).status_code == 200
@@ -533,7 +570,7 @@ def test_connection_change_during_remote_test_is_rejected(h, monkeypatch):
 
 
 def test_config_is_environment_database_local(h, tmp_path):
-    assert h.client("admin").put(PATH, json=provider(h)).status_code == 200
+    assert h.client(s.INSTALLATION_ADMIN_ROLE).put(PATH, json=provider(h)).status_code == 200
     from scripts.manage import migrate
     from apps.api.db import make_engine
     other = "sqlite:///" + str(tmp_path / "other-environment.db")
@@ -550,7 +587,8 @@ def test_managed_recovery_admin_survives_institutional_only_and_cannot_be_disabl
     from tests.test_password_login import provision, client_for, USERNAME, PASSWORD
     settings, users, identity_id = provision(h, tmp_path)
     with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.RoleBinding(identity_id=identity_id, department_id=h.seed["department_id"], role="admin", starts_on=m.now().date()))
+        for role in ("admin", s.INSTALLATION_ADMIN_ROLE):
+            db.add(m.RoleBinding(identity_id=identity_id, department_id=h.seed["department_id"], role=role, starts_on=m.now().date()))
         # The second admin is institutional, without a usable local password.
         db.get(m.Identity, h.seed["identities"]["admin"]).password_hash = None
     with client_for(h, settings) as admin:
@@ -571,7 +609,7 @@ def test_managed_recovery_admin_survives_institutional_only_and_cannot_be_disabl
 
 
 def test_enabling_requires_recovery_admin_with_usable_password(h):
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Identity, h.seed["identities"]["admin"]).password_hash = None
     assert admin.put(PATH, json=provider(h, mode="institutional_only")).status_code == 409
@@ -591,6 +629,9 @@ def test_auth_migration_is_additive_and_exposes_required_columns(h):
 def test_access_api_preserves_final_managed_password_admin_before_file_change(h, tmp_path, action, mode):
     from tests.test_password_login import provision, client_for
     settings, users, identity_id = provision(h, tmp_path)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed["identities"]["admin"], department_id=h.seed["department_id"],
+                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=m.now().date()))
     with client_for(h, settings) as admin:
         assert admin.post("/auth/login", json={"username": "admin", "password": h.seed["credentials"]["admin"]}).status_code == 200
         admin.headers["x-csrf-token"] = admin.cookies["rota_csrf"]
@@ -614,7 +655,7 @@ def test_access_api_preserves_final_managed_password_admin_before_file_change(h,
 def test_access_bind_and_pickers_follow_database_provider_and_preserve_old_managed_accounts(h, tmp_path):
     from tests.test_password_login import provision
     _, _, identity_id = provision(h, tmp_path, issuer="https://historical-provider.test")
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     assert admin.put(PATH, json=provider(h)).status_code == 200
     from apps.api.services.access import sign_in_identities
     with transaction(h.app.state.engine) as db:
@@ -633,7 +674,7 @@ def test_access_bind_and_pickers_follow_database_provider_and_preserve_old_manag
 @pytest.mark.parametrize("change_during_exchange", [False, True])
 def test_callback_rejects_configuration_changes_before_and_during_exchange(h, monkeypatch, change_during_exchange):
     from urllib.parse import parse_qs, urlparse
-    admin = h.client("admin")
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     assert admin.put(PATH, json=provider(h)).status_code == 200
     monkeypatch.setattr(oidc, "document", lambda settings: {"authorization_endpoint": "https://idp.test/authorize"})
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
@@ -654,7 +695,7 @@ def test_callback_rejects_configuration_changes_before_and_during_exchange(h, mo
 
 def test_api_institutional_callback_retains_remember_and_existing_identity(h, monkeypatch):
     from urllib.parse import parse_qs, urlparse
-    assert h.client("admin").put(PATH, json=provider(h)).status_code == 200
+    assert h.client(s.INSTALLATION_ADMIN_ROLE).put(PATH, json=provider(h)).status_code == 200
     monkeypatch.setattr(oidc, "document", lambda settings: {"authorization_endpoint": "https://idp.test/authorize"})
     monkeypatch.setattr(oidc, "exchange", lambda settings, flow, code: ({"sub": "hospital-staff-subject"}, None))
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
@@ -744,7 +785,7 @@ def test_authorized_provider_trust_edit_keeps_exact_retained_links(request, data
 def test_same_department_admin_may_edit_trust_for_ordinary_retained_links(request, database, mutation):
     h = request.getfixturevalue(database)
     object.__setattr__(h.settings, 'fmuc_data_key', '17' * 32)
-    client = h.client('admin')
+    client = h.client(s.INSTALLATION_ADMIN_ROLE)
     saved = client.put(PATH, json=provider(h))
     assert saved.status_code == 200
     links = saved.json()['institutional_bindings']

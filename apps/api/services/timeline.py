@@ -247,9 +247,7 @@ def _stored_findings(db, actor, start, end, ids, zone):
 
 def _people(db, actor, data, start, end, person_ids, q, collection_filter, led, trainees_only, area_filter=None):
     trainees = training.trainees(actor.department_id, start, end)
-    query = select(m.Person).where(m.Person.organisation_id == actor.organisation_id, or_(
-        m.Person.id.in_(bulk_selection._people_query(actor).with_only_columns(m.Person.id)),
-        m.Person.id.in_(trainees)))
+    query = bulk_selection._people_query(actor)
     team = actor.permits(*s.TEAM_READER_ROLES)
     if not team:
         require(bool(actor.person_id), "PERSON_REQUIRED", "Your account is not linked to a person", 403)

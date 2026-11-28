@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.api import models as m
+from tests.governance_support import add_department_people
 from apps.api.db import transaction
 
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
@@ -319,8 +320,7 @@ def test_history_shows_a_scope_change_past_the_shortened_list(browser, live_serv
     flag(h)
     with transaction(h.app.state.engine, write=True) as db:
         extra = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Scope person {n}') for n in range(3)]
-        db.add_all(extra)
-        db.flush()
+        add_department_people(h, db, extra)
         people = [*h.seed['people'], *(p.id for p in extra)]
     who = lambda ids: {'conditions': [{'field': 'person_ids', 'values': ids}]}  # noqa: E731
     first = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5}}, who=who(people[:5]))])
