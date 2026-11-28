@@ -682,7 +682,7 @@ function forgetSession(){setTableAccount();watchPanelJob('');leaveCheck=null;
   trackStatusFooter(null);
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;forgetNames();
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;publishedCache=null;
-  deferredPulse=null;burst=null;seenActivity=null;seenUnread=null;streamSeen=0;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
+  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;seenUnread=null;streamSeen=0;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   document.querySelector('#toast-tray')?.replaceChildren();
   directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;
   retiredRules=null;effectiveSources={};retiredVisit++;
@@ -1615,7 +1615,7 @@ const ME_SCOPES:LiveScope[]=['settings','access','catalogue','people'],LIST_SCOP
 async function refreshOnce(stale=()=>false){
   forgetReads(refreshScopes??null,refreshChanges);refreshChanges=[];  // maintenance/118: kept answers (api.ts keptRead) last across redraws until a change can alter them
   if(!me)return;accessRead=null;readAfresh();const saved=[...savedKinds];savedKinds.clear();const local=inPlace&&saved.length>0;inPlace=true;
-  const from=refreshForeground,quiet=from===null;refreshForeground=null;refreshSkipped=false;
+  const from=refreshForeground,quiet=from===null,drop=drops;refreshForeground=null;refreshSkipped=false;
   const scopes=refreshScopes??null;refreshScopes=undefined;const touches=(of:LiveScope[])=>!scopes||of.some(s=>scopes.has(s));
   // Only draft edits since the last refresh, patched in place, on the Schedule: it redraws reading just the draft (the
   // session, lists in memory and the other counts cannot have changed). Anything else reads what it can affect.
@@ -1626,7 +1626,7 @@ async function refreshOnce(stale=()=>false){
     me=account;applyDisplay();
     if(touches(LIST_SCOPES))await loadCatalogues();
     if(session!==sessionKey()||stale())return;
-    refreshFailed=false;showConnection(true);void loadNavBadges(true,saved.length?saved:scopes?[]:undefined,scopes);
+    refreshFailed=false;if(drop===drops)showConnection(true);void loadNavBadges(true,saved.length?saved:scopes?[]:undefined,scopes);
     // A save can close its dialog before the follow-up reads finish. The page opened since then owns its draw.
     if(!quiet&&pageStep()!==from)return;
     if(quiet&&readerBusy()){redrawOwed=true;refreshSkipped=true;return;}
@@ -8837,7 +8837,8 @@ function selfApprovedPanel(){
     void load();}});
 }
 
-let polling=false;
+// drops counts lost connections: an answer to a read started before the last one does not say Connected (onPulse).
+let polling=false,drops=0;
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
   if(me&&!signingOutNow())void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',code==='ACCESS_REVOKED'?'':accountKey(me));});
@@ -8880,7 +8881,7 @@ function newVersion(later=()=>{}){
 }
 window.addEventListener('online',()=>{if(me)void onPulse();});
 // Offline: the live stream stops too (a late message must not say Connected); the 10-second check reopens it.
-window.addEventListener('offline',()=>{stream?.close();stream=null;showConnection(false);});
+window.addEventListener('offline',()=>{drops++;stream?.close();stream=null;showConnection(false);});
 // Draft edits save straight away; their toast offers Undo (see the undo registry in api.ts). "Undo last edit" does the same.
 // The draft on screen names the revision (a stale one is refused: the conflict message says to reload).
 const NO_UNDO='Nothing left to undo';
@@ -8968,7 +8969,8 @@ function mergePulse(older:Row|null,newer:Row):Row{
 const deferPulse=(pulse:Row)=>{deferredPulse=mergePulse(deferredPulse,pulse);};
 // A burst of pushed changes (an import, a bulk edit, several tabs saving) is applied once: pulses arriving within 300 ms,
 // or while the last one is still being applied, are merged and applied together.
-let burst:Row|null=null,burstTimer=0;
+// A fresh read asked for meanwhile (pulseOwed: the reconnect, the periodic check) follows it as one more read.
+let burst:Row|null=null,burstTimer=0,pulseOwed=false;
 function queuePulse(pulse:Row){burst=mergePulse(burst,pulse);if(!burstTimer)burstTimer=window.setTimeout(flushPulse,300);}
 function flushPulse(){burstTimer=0;if(polling||!burst)return;const pulse=burst;burst=null;void onPulse(pulse);}  // onPulse flushes when done
 window.setInterval(()=>{
@@ -8988,9 +8990,10 @@ let seenUnread:number|null=null;
 function showUnread(unread:number){if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;applyNavBadges();setBadge(unread);}
 async function inboxPulse(unread:number){
   showUnread(unread);
-  const rise=seenUnread!==null&&unread>seenUnread;seenUnread=unread;
+  const before=seenUnread,rise=before!==null&&unread>before;seenUnread=unread;
   if(!rise)return;
-  const latest=(await background<{notifications:Row[]}>('/api/notifications')).notifications.find(n=>!noteRead(n));
+  // A failed read leaves the rise unseen, so the next pulse with this count reads the newest message again.
+  const latest=(await background<{notifications:Row[]}>('/api/notifications').catch(e=>{if(seenUnread===unread)seenUnread=before;throw e;})).notifications.find(n=>!noteRead(n));
   if(!latest)return;
   if(document.hidden&&tabAlertsOn()){
     const options={body:String(latest.message||''),tag:'rota-'+latest.id,icon:'/api/pwa/apple-touch-icon.png'};
@@ -9014,7 +9017,10 @@ function liveNeeds(c:LiveChange){
   return c.scope!=='jobs'&&route.live.includes(c.scope)&&(!c.id||!ids||ids.includes(c.id));
 }
 async function onPulse(given?:Row){
-  if(!me||polling)return;polling=true;
+  // One at a time: a pulse or read asked for meanwhile is kept and applied once this one finishes (finally), never
+  // dropped. A kept pulse waits there already (deferredPulse: the 10 s check replays it).
+  if(me&&polling){if(!given)pulseOwed=true;else if(given!==deferredPulse)burst=mergePulse(burst,given);return;}
+  if(!me)return;polling=true;const drop=drops;
   if(given&&given===deferredPulse)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
   try{const pulse:Row=given||await background<Row>('/api/pulse');if(!given)noteDriftInputs(pulse.changes,pulse.input_revision);
     if(seenActivity!==null&&pulse.activity<seenActivity)return;
@@ -9104,9 +9110,10 @@ async function onPulse(given?:Row){
     // The remote edits applied above, with nothing else to read: the schedule is drawn again from memory.
     if(remote.length&&!drawn&&view==='schedule')void redraw();
     // Do not consume a changed pulse while a form is open: refresh after it closes.
-    showConnection(true);
+    // Connected, unless the connection dropped since this read began: the read asked for since then refreshes in full.
+    if(drop===drops)showConnection(true);
   }catch(e){if(sessionChanged(e))return;showConnection(false,e);}
-  finally{polling=false;if(burst&&!burstTimer)flushPulse();}
+  finally{polling=false;if(pulseOwed){pulseOwed=false;void onPulse();}else if(burst&&!burstTimer)flushPulse();}
 }
 // Installable app: the worker keeps only the app's own files for starting offline and shows push alerts. An alert's tap
 // hands its address here: an in-app address goes through the same unsaved-changes guard as any link.
