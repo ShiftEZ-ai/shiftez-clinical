@@ -711,6 +711,10 @@ def pick_view(page, name):
             choose_radio(panel, "Range", days)
         close_popover(page)
         expect(page.locator("#schedule-view")).to_have_attribute("aria-label", f"{name} view")
+        # Each choice above redraws, and the layout's name shows before its Range is drawn (People over the Week's days,
+        # then over 2 weeks): wait for the last redraw, which takes data-loaded-view away when it starts and puts it back
+        # when it is shown. A popover opened on an earlier redraw belongs to another period and closes (dom.ts legend).
+        expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
     else:
         toolbar(bar, "Saved views").get_by_role("menuitemradio", name=name, exact=True).click()
         close_popover(page)
