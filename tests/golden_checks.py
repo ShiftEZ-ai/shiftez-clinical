@@ -308,14 +308,27 @@ def check_mandatory_order(data, ids, spec):
 
     expected = spec['expect']
     witness = expected['validator']
-    with_exception = copy.deepcopy(data)
-    with_exception['availability'] = [row for row in with_exception['availability'] if row['id'] != ids['leave']]
-    place(with_exception, ids['reserved'], [{'person_id': ids['person'], 'fixed': True}])
-    strict = copy.deepcopy(with_exception)
-    no_available_earlier = copy.deepcopy(data)
-    for rota in (strict, no_available_earlier):
+    def reserve(rota):
+        rota['availability'] = [row for row in rota['availability'] if row['id'] != ids['leave']]
+        place(rota, ids['reserved'], [{'person_id': ids['person'], 'fixed': True}])
+
+    def strict_order(rota):
         order = next(p for p in rota['policies'] if p['id'] == ids['order'])
         order['definition']['rule']['lines'] = order['definition']['rule']['lines'][:2]
+
+    unqualified = disabled(data, ids['coverage'])
+    strict_order(unqualified)
+    no_available_earlier = copy.deepcopy(unqualified)
+    del no_available_earlier['people'][ids['second']]
+    with_exception = disabled(data, ids['coverage'])
+    del with_exception['people'][ids['second']]
+    reserve(with_exception)
+    strict = copy.deepcopy(with_exception)
+    strict_order(strict)
+
+    minimum_cover = copy.deepcopy(data)
+    reserve(minimum_cover)
+    strict_order(minimum_cover)
 
     def order_findings(rota):
         return [f for f in finding_observations(evaluate(rota)) if f['code'] == witness['code']]
@@ -343,6 +356,17 @@ def check_mandatory_order(data, ids, spec):
             assert ids['required_later'] in assigned and early not in assigned
             observed[key] = assigned
 
+    cover = expected['required_cover']
+    qualification = expected['unqualified_earlier']
+    for engine in (lambda rota: solve(rota, seeds[0]), lambda rota: greedy(rota, 5, deterministic=True)):
+        candidate = feasible(minimum_cover, engine(minimum_cover))
+        assert {p['person_id'] for p in shift(candidate, ids[cover['duty']])['participants']} == {
+            ids[name] for name in cover['people']}
+        assert not shift(candidate, early)['participants'] and not shift(candidate, late)['participants']
+        candidate = feasible(unqualified, engine(unqualified))
+        assert not shift(candidate, ids[qualification['empty']])['participants']
+        assert shift(candidate, ids[qualification['filled']])['participants']
+
     # The earlier rota is outside the editable focus but keeps its existing late assignment.
     boundary = copy.deepcopy(strict)
     place(boundary, late, [ids['person']])
@@ -354,7 +378,7 @@ def check_mandatory_order(data, ids, spec):
     result = solve(boundary, seeds[0])
     feasible(boundary, result)
     assert result['additions'] == result['removals'] == []
-    return {'assertions': {'validator', 'counterfactual', 'seed_robustness'},
+    return {'assertions': {'validator', 'counterfactual', 'required_cover', 'unqualified_earlier', 'seed_robustness'},
             'bindings': {'order': len(observed['with_exception'] - observed['strict'])}}
 
 

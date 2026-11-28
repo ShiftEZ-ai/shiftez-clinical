@@ -631,7 +631,7 @@ class Recheck:
         self.peers = {}
         self.order_peers = defaultdict(list)
         groups = mandatory_order_groups(self.prepared, self.active.values(), focus)
-        self.prepared['_mandatory_order_groups'] = groups
+        self.order_groups = (focus, self.active.keys(), groups)
         for tiers in groups:
             sessions = {row.shift_id for rows in tiers for row in rows}
             live = sessions & self.live_ids
@@ -646,7 +646,8 @@ class Recheck:
             return [self.active[sid] for sid in sorted(ids, key=self.order.__getitem__)]
 
         r = evaluate({**self.prepared, '_partial': {'shifts': shift_ids, 'people': people,
-                     'setup_cache': self.setup_cache, 'person_shifts': person_shifts}}, explain_findings=False)
+                     'setup_cache': self.setup_cache, 'person_shifts': person_shifts,
+                     'mandatory_order_groups': self.order_groups}}, explain_findings=False)
         sessions, persons, rows = {i: [] for i in shift_ids}, {i: [] for i in [*people, None]}, {i: [] for i in people}
         for f in r['session_findings']:
             sessions[f['shift_id']].append(f)

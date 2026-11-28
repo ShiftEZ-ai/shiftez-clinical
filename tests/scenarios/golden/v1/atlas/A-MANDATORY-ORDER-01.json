@@ -1,17 +1,19 @@
 {
   "id": "A-MANDATORY-ORDER-01",
-  "revision": 2,
+  "revision": 3,
   "title": "Mandatory order resets by week and place",
   "intent": "Within a week and room, fill available earlier places before later places above their minimum.",
   "pressure": "The only eligible person is already reserved on a duty overlapping the earlier place, and can fill both the required and optional later duties.",
   "covers": {
-    "kind.allocation_preference.session_priority": ["validator", "counterfactual", "seed_robustness"]
+    "kind.allocation_preference.session_priority": ["validator", "counterfactual", "required_cover", "unqualified_earlier", "seed_robustness"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "categories", "value": {"name": "Weekly order witness rank", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
     {"key": "service", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "services", "value": {"name": "Weekly order witness service", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
+    {"key": "early_service", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "services", "value": {"name": "Weekly order earlier service", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
     {"key": "room_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "location_types", "value": {"name": "Weekly order witness room type", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
     {"key": "room", "role": "admin", "kind": "catalogue.create",
@@ -24,6 +26,14 @@
      "payload": {"person_id": "$person", "category_id": "$rank", "starts_on": "2027-01-01"}},
     {"key": "eligible", "role": "credentialer", "kind": "eligibility.create",
      "payload": {"person_id": "$person", "service_id": "$service", "starts_on": "2027-01-01"}},
+    {"key": "early_eligible", "role": "credentialer", "kind": "eligibility.create",
+     "payload": {"person_id": "$person", "service_id": "$early_service", "starts_on": "2027-01-01"}},
+    {"key": "second", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "people", "value": {"display_name": "Weekly order second participant", "tags": ["golden"]}, "reason": "Synthetic scenario"}},
+    {"key": "second_member", "role": "admin", "kind": "membership.create",
+     "payload": {"person_id": "$second", "category_id": "$rank", "starts_on": "2027-01-01"}},
+    {"key": "second_eligible", "role": "credentialer", "kind": "eligibility.create",
+     "payload": {"person_id": "$second", "service_id": "$service", "starts_on": "2027-01-01"}},
     {"key": "workspace", "role": "coordinator", "kind": "workspace.create",
      "payload": {"name": "Weekly order witness rota", "starts_on": "2027-01-04", "ends_on": "2027-01-13"}},
     {"key": "early_type", "role": "admin", "kind": "catalogue.create",
@@ -31,9 +41,9 @@
     {"key": "late_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "assignment_types", "value": {"name": "Weekly order late duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 0, "target": 1, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
     {"key": "minimum_type", "role": "admin", "kind": "catalogue.create",
-     "payload": {"catalogue": "assignment_types", "value": {"name": "Weekly order required duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "target": 1, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
+     "payload": {"catalogue": "assignment_types", "value": {"name": "Weekly order required duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "target": 1, "maximum": 2}]}}, "reason": "Synthetic scenario"}},
     {"key": "early", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$early_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}},
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$early_type", "location_id": "$room", "service_ids": ["$early_service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}},
     {"key": "late", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$late_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-05T08:00:00+03:00", "end": "2027-01-05T12:00:00+03:00", "participants": []}},
     {"key": "required_later", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
@@ -61,7 +71,12 @@
          "numbers": {"session_priority": {"value": 10, "level": "medium"}}}
       ]}},
     {"key": "order_active", "role": "approver", "kind": "policy.activate", "target": "$order", "revision": "$order.revision",
-     "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}}
+     "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}},
+    {"key": "coverage", "role": "coordinator", "kind": "policy.create",
+     "payload": {"name": "Weekly order required cover", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01",
+      "definition": {"rule": {"kind": "minimum_cover", "minimum": 2}, "scope": {"assignment_type_id": "$minimum_type"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
+    {"key": "coverage_active", "role": "approver", "kind": "policy.activate", "target": "$coverage", "revision": "$coverage.revision",
+     "payload": {"reason": "Independent synthetic approval"}}
   ],
   "inputs": {
     "generation_options": {"mode": "rebalance", "shortlist_width": 0}
@@ -74,6 +89,8 @@
       "with_exception": ["late", "required_later", "other_room", "other_week"],
       "no_available_earlier": ["late", "required_later", "other_room", "other_week"]
     },
+    "required_cover": {"duty": "required_later", "people": ["person", "second"]},
+    "unqualified_earlier": {"empty": "early", "filled": "late"},
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
   }
 }

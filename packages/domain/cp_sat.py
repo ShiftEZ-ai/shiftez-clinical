@@ -25,7 +25,7 @@ from .participation import presence_intervals
 from .generation import allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment, replacement_summary, citation_finding_key, coverage_findings
 from .time import aware, duration_hours, local_midnight, overlaps
 from .conditions import active_rules, counting_key, counting_views, scope_matches_throughout
-from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified
+from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments
 from .supervision_levelling import levelled_pairing, session_spread_policies, spread_gap, spread_policy_key
@@ -916,10 +916,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                   for lo, hi in presence(sid, pid))]
         if available:
             # New choices already passed canonical whole-duty evidence; only kept work needs another check.
-            people = [pid for pid in people if (sid, pid) in decisions or (qualified(data, pid, shift, shift['type_snapshot']['definition'], a, b)
-                and not rotation_blocks(data, pid, a, b) and not restriction_blocks(data, pid, shift, a, b)
-                and not any(r['person_id'] == pid and overlaps(a, b, aware(r['start']), aware(r['end']))
-                            for r in person_rows(data, 'availability', pid)))]
+            people = [pid for pid in people if (sid, pid) in decisions or coverage_eligible(
+                data, shift, shift['type_snapshot']['definition'], pid, a, b)]
         return people
 
     def distinct(terms):
@@ -943,7 +941,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             tier_complete = [] if complete is None else [complete]
             for row in rows:
                 occupants = [(row.shift_id, pid) for pid in present_at(
-                    shift_lookup[row.shift_id], row.start, row.end) if pid in row.people]
+                    shift_lookup[row.shift_id], row.start, row.end) if pid in row.eligible]
                 if complete is not None:
                     movable = [choices[key] for key in occupants if key in decisions]
                     if movable:
@@ -953,7 +951,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         constraint.only_enforce_if(complete.Not()).with_name(name)
                         strict_constraints.add(constraint.index)
                 if index + 1 < len(tiers):
-                    total = sum(choices[key] for key in occupants if key[1] in row.available)
+                    total = sum(choices[key] for key in occupants)
                     filled = model.new_bool_var('ordered_place_filled')
                     model.add(total >= row.required).only_enforce_if(filled)
                     model.add(total < row.required).only_enforce_if(filled.Not())
