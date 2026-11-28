@@ -23,6 +23,7 @@ pytestmark = pytest.mark.browser
 
 def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
     clinic = 'Continuity clinic'
+    rank = 'Demo practitioners'
     duty = 'Clinical review session'
     rota = 'Release journey rota'
     rule = 'Protected scheduling time'
@@ -42,6 +43,12 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
             save_dialog(form)
             profile = admin.get_by_role('region', name=person, exact=True)
             expect(profile).to_be_visible()
+            profile.get_by_role('button', name='Add rank', exact=True).click()
+            form = admin.get_by_role('dialog', name='Add rank', exact=True)
+            form.get_by_label('Rank', exact=True).select_option(label=rank)
+            form.get_by_label('From', exact=True).fill('2026-10-01')
+            save_dialog(form, 'Add rank')
+            expect(profile).to_contain_text(rank)
             profile.get_by_role('button', name='Close panel', exact=True).click()
 
         credential_context, credentialer = sign_in(browser, cp_server, 'credentialer')
@@ -229,7 +236,7 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
         references = auditor.get_by_role('button', name=re.compile(r'^Copy reference for \d\d:\d\d(–\d\d:\d\d)? change$'))
         expect(references.first).to_be_visible()
         expected = {
-            'admin': ['catalogue.create', 'catalogue.create'],
+            'admin': ['catalogue.create', 'catalogue.create', 'membership.create', 'membership.create'],
             'credentialer': ['bulk.apply'],
             'staff': ['request.create', 'wish.create'],
             'approver': ['request.decide', 'policy.activate', 'workspace.approve', 'workspace.approve'],
