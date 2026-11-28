@@ -653,7 +653,10 @@ function drawPanel(focus=false){
     // redraw (the rules' sentences arriving, a live refresh) never drops the keyboard to the page behind the panel.
     const said=(n:Element)=>n.getAttribute('aria-label')||n.textContent,again=had?[...aside.querySelectorAll<HTMLElement>('button,[role=tab],input,select')].find(n=>n.tagName===had.tagName&&said(n)===said(had)):null;
     if(again)again.focus({preventScroll:true});
-    else if(focus||had)requestAnimationFrame(()=>(aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true}));
+    // Now, so a key pressed before the next frame (Esc) reaches the panel, not the page behind it; again on that frame
+    // when what opened it took the focus back meanwhile (a menu closing after its action).
+    else if(focus||had){const into=()=>{if(aside.isConnected&&!aside.contains(document.activeElement))(aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
+      into();requestAnimationFrame(into);}
   }
 }
 /** The planner's session panel, lent by planner_week.ts (it imports this module, so it registers here). */
