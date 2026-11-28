@@ -7,7 +7,6 @@ from contextlib import ExitStack
 import pytest
 from playwright.sync_api import expect
 
-from apps.worker.main import process_one
 from packages.contracts.schemas import ROLE_LABELS
 from .test_browser import (
     add_filter, auto_setup, browser, condition, decide, live_server, navigate, new_draft, open_rota,
@@ -149,7 +148,7 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
         expect(panel.get_by_role('progressbar')).to_be_visible()
         wait_run_created(coordinator)
-        assert process_one(h.app.state.engine, kinds=('generation',))
+        assert h.process_jobs()
 
         review = panel.get_by_role('region', name='Review')
         expect(review.get_by_role('status').first).to_contain_text('Ready to submit once applied.', timeout=15000)
