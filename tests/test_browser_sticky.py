@@ -166,6 +166,19 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         })""")
         assert clamped == 0, 'the collapsed grid clamps its scroll'
         page.wait_for_function("at => Math.abs((document.querySelector('.planner-main .wk-scroller')?.scrollTop ?? -9) - at) <= 1", arg=at)
+        # The grid's own room grows (the page around it laid out later) while what it holds, the boxes around it and every
+        # scrollbar keep their size (its layout clips it), clamping its scroll short of the place, and is then given back:
+        # the scroll is put back (the scroller's own size is watched, not only what it holds).
+        roomy = page.locator('.planner-main .wk-scroller').evaluate("""g => new Promise(done => {
+          const frames = (n, then) => n ? requestAnimationFrame(() => frames(n - 1, then)) : then();
+          const room = g.closest('.wk-layout'), short = Math.floor(g.scrollTop / 2);
+          room.style.setProperty('overflow', 'clip');
+          g.style.setProperty('max-height', `${g.offsetHeight + g.scrollHeight - g.clientHeight - short}px`);
+          frames(2, () => { const top = g.scrollTop; g.style.removeProperty('max-height');
+            frames(2, () => { room.style.removeProperty('overflow'); done(top); }); });
+        })""")
+        assert roomy < at - 1, 'the roomier grid clamps its scroll'
+        page.wait_for_function("at => Math.abs((document.querySelector('.planner-main .wk-scroller')?.scrollTop ?? -9) - at) <= 1", arg=at)
         # Another rota is another view: it starts at the top.
         old = page.locator('.planner-main .wk-scroller').element_handle()
         open_rota(page, other['id'])

@@ -4687,8 +4687,9 @@ function plannerScroll(){
   const watch=()=>{for(const n of at())for(const e of ['wheel','pointerdown','keydown','touchstart'])n.addEventListener(e,()=>stopScrollRestore(),{once:true,passive:true});};
   return ()=>{if(!view||key()!==view)return;put();watch();
     // Only while every scroller is where the put-back left it: a scroll made since (the page's own too, which fires none
-    // of the events above) is newer than the aim and ends it.
-    const stops=at().flatMap(n=>[...n.children]).map(c=>observeSize(c,()=>{if(key()===view&&at().every((n,i)=>!left[i]||scrollHeld(n,left[i])))put();else stopScrollRestore();}));
+    // of the events above) is newer than the aim and ends it. A scroller's range is its content's size and its own: each
+    // is watched, so room given to the grid (the page around it laid out later) that clamps it is put back too.
+    const stops=at().flatMap(n=>[n,...n.children]).map(c=>observeSize(c,()=>{if(key()===view&&at().every((n,i)=>!left[i]||scrollHeld(n,left[i])))put();else stopScrollRestore();}));
     scrollKept={view,kept,left};
     stopScrollRestore=()=>{stops.forEach(s=>s());scrollKept=null;stopScrollRestore=()=>{};};};
 }
