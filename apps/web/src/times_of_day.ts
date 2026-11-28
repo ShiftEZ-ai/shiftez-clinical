@@ -70,7 +70,7 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
       // A new one starts an hour after the last, with the first free code and colour and a name to type over.
       const last=draft[draft.length-1],m=last?(Number(last.start.slice(0,2))*60+Number(last.start.slice(3))+60)%1440:0;
       const free=(have:string[],from:readonly string[])=>from.find(c=>!have.includes(c))||from[0];
-      const next:TimeOfDay={name:free(draft.map(t=>t.name),Array.from({length:TIMES_OF_DAY_LIMIT+1},(_,n)=>`Time of day ${n+1}`)),
+      const next:TimeOfDay={name:free(draft.map(t=>t.name),Array.from({length:TIMES_OF_DAY_LIMIT+1},(_,n)=>`Time of day ${draft.length+n+1}`)),
         code:free(draft.map(t=>t.code),[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789']),
         start:`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`,colour:free(draft.map(t=>t.colour),PALETTE) as TimeOfDay['colour']};
       draft.push(next);touch();draw(next);},'secondary small',full?{disabled:true,why:`A department has at most ${TIMES_OF_DAY_LIMIT} times of day.`}:{}));
