@@ -80,7 +80,11 @@ export function dateInput(input:HTMLInputElement,options:DateOptions={}):HTMLEle
   // and the API keep ISO; a wrapper object would mean changing ~40 call sites. Playwright runs in its own JS world and
   // reads the shown text (to_have_value('Thu 1 Oct 2026')); fill() accepts any accepted format.
   let committed='';
-  const day=()=>parseDay(raw())||'',setDay=(v:unknown)=>{const text=String(v??''),d=parseDay(text);nativeValue.set!.call(input,d?showDay(d):text);committed=d||'';check();};
+  // A write while the person has the whole text selected (a late answer setting a copy's last day as they start to
+  // type) keeps it selected, so their typing replaces it rather than joining it, as dom.ts suggested does for names.
+  const day=()=>parseDay(raw())||'',setDay=(v:unknown)=>{const text=String(v??''),d=parseDay(text);
+    const all=document.activeElement===input&&input.selectionStart===0&&input.selectionEnd===raw().length;
+    nativeValue.set!.call(input,d?showDay(d):text);if(all)input.select();committed=d||'';check();};
   Object.defineProperty(input,'value',{configurable:true,get:day,set:setDay});
   shown.set(input,{get:day,set:setDay,check});
   input.value=start;
