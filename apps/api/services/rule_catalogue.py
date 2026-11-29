@@ -663,7 +663,9 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
                   'summary_short': rule.get('summary_short') or rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
                   'unexplained': bool(rule.get('unexplained')),
                   'line_ids': rule.get('line_ids') or []} for rule in explained]
-        fingerprint, person_exception_count = rule_set_fingerprint(source, day, rules, data=data)
+        fingerprint, person_exception_count, exception_ids = rule_set_fingerprint(source, day, rules, data=data)
+        for rule in rules:
+            rule['person_exception_ids'] = exception_ids.get(rule['rule_id'], [])
     return {'at': day, 'status': None, 'groups': _question_groups(), 'rules': rules,
             'conflicts': conflicts, 'people_table': people_table, 'fingerprint': fingerprint,
             'person_exception_count': person_exception_count}

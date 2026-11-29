@@ -873,7 +873,7 @@ def _authored_line_index(policies):
 
 
 def rule_set_fingerprint(source, day, rules, *, data=None):
-    """Identify the effective department rules and count their approved person exceptions."""
+    """Identify the effective department rules and return their approved person exception ids by rule."""
     body = {'source': source, 'day': day, 'rules': [
         {'id': rule['rule_id'], 'revision': rule['revision'], 'strength': rule['level'],
          'line_ids': sorted(rule['line_ids'])}
@@ -891,10 +891,16 @@ def rule_set_fingerprint(source, day, rules, *, data=None):
             policy = policies.get(row['policy_id'])
             if policy is not None and exception_for({'organisation': organisation, 'exceptions': (row,)},
                                                     policy, row['person_id'], lo, hi):
-                exceptions.append((row['id'], row['revision']))
-    if exceptions:
-        body['person_exceptions'] = sorted(exceptions)
-    return digest(body), len(exceptions)
+                exceptions.append((row['id'], row['revision'], row['policy_id']))
+    exception_versions = []
+    exception_ids = {}
+    for exception_id, revision, rule_id in sorted(exceptions):
+        exception_versions.append((exception_id, revision))
+        exception_ids.setdefault(rule_id, []).append(exception_id)
+    if exception_versions:
+        body['person_exceptions'] = exception_versions
+    count = sum(len(ids) for ids in exception_ids.values())
+    return digest(body), count, exception_ids
 
 
 def explain_rules(data, *, who=None, where=None, rota=True):

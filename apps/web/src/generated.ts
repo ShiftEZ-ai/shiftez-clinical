@@ -1394,6 +1394,7 @@ export type DepartmentExplainedRule = {
   "summary_short"?: string;
   "unexplained"?: boolean;
   "line_ids"?: Array<string>;
+  "person_exception_ids": Array<string>;
 };
 
 export type DepartmentRulesExplainedResponse = {

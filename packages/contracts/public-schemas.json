@@ -32173,6 +32173,14 @@
             "maxItems": 2000,
             "title": "Line Ids",
             "type": "array"
+          },
+          "person_exception_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Exception Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -32181,7 +32189,8 @@
           "question_group",
           "safety",
           "level",
-          "summary_sentence"
+          "summary_sentence",
+          "person_exception_ids"
         ],
         "title": "DepartmentExplainedRule",
         "type": "object"
