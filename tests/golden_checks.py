@@ -343,6 +343,28 @@ def check_overtime_cap(data, ids, spec):
     return {'assertions': {'validator', 'counterfactual', 'seed_robustness'}, 'bindings': {'offer': len(findings)}}
 
 
+@register_check
+def check_archived_history(data, ids, spec):
+    expected = spec['expect']
+    harness = spec['_harness']
+    past = harness.detail(ids[expected['staleness']['publication_rota']])['workspace']
+    harness.lifecycle(past, 'restore')
+    restored = harness.snapshot(data['workspace'])
+    assert data['fingerprint'] != restored['fingerprint']
+
+    for state, snapshot in (('archived', data), ('restored', restored)):
+        report = evaluate(snapshot)
+        [goal] = [row for row in report['goals'] if row['policy_id'] == ids['share'] and row['metric'] == 'duties']
+        assert {row['person_id']: row['prior'] for row in goal['people']} == {
+            ids[person]: count for person, count in expected['history'][state].items()}
+        assert len(expected_findings(snapshot, ids, expected['rest'], 'rest')) == int(state == 'restored')
+        for seed in expected['seed_robustness']['seeds']:
+            candidate = feasible(snapshot, solve(snapshot, seed))
+            assert [row['person_id'] for row in shift(candidate, ids['early'])['participants']] == [
+                ids[expected['assignment'][state]]]
+    return {'assertions': {'history', 'rest', 'staleness', 'seed_robustness'}, 'bindings': {'rest': 1, 'share': 1}}
+
+
 def check_scenario(data, ids, spec):
     checks = scenario_checks()
     name = spec.get('check')
