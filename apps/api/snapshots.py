@@ -556,12 +556,11 @@ def _fingerprint_shared_inputs(db, workspace):
     return prepared_snapshot_inputs(db, organisation)
 
 
-def cheap_fingerprints(db, workspaces, *, checks, feasibility=False):
-    """Return currencies proven by stored dirty hints without rebuilding snapshots.
+def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False):
+    """Return currencies proven by stored dirty hints.
 
-    Collection and landing reads must never rebuild a department snapshot merely
-    to label a row as fresh. Missing or stale hints are omitted so callers can
-    conservatively show unknown/outdated and let an authoritative read resolve it.
+    Callers can confirm checked drafts after a catalogue-only change through the
+    full fingerprint reader. Other mismatches stay unconfirmed.
     """
     from packages.domain.input_manifest import digest, feasibility_token, toolchain
 
@@ -569,6 +568,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False):
     departments = {}
     revision_stamps = {}
     result = {}
+    catalogue_changes = []
     if feasibility and workspaces:
         _seed_baseline_hints(db, workspaces)
         if checks:
@@ -601,12 +601,24 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False):
             revision_stamps[organisation_id] = {
                 'input_revision': rows[0].input_revision, 'availability_revision': rows[0].availability_revision,
                 'department_revisions': [list(row[:3]) for row in rows]}
-        if (currency_match(hint, {**revision_stamps[organisation_id], 'content_revision': workspace.content_revision,
-                      'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace)})
-                and manifest.get('components', {}).get('toolchain') == current_toolchain
-                and manifest.get('token')):
+        if manifest.get('components', {}).get('toolchain') != current_toolchain or not manifest.get('token'):
+            continue
+        current = {**revision_stamps[organisation_id], 'content_revision': workspace.content_revision,
+                   'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace)}
+        if currency_match(hint, current):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
                                     if feasibility else manifest['token'])
+        elif confirm_catalogue_changes and not feasibility and workspace.status == 'draft':
+            # Access history can move the catalogue counter while the checked inputs stay the same.
+            previous_departments = hint.get('department_revisions')
+            current_departments = current['department_revisions']
+            if (isinstance(previous_departments, list)
+                    and all(isinstance(row, list) and len(row) == 3 for row in previous_departments)
+                    and [row[:2] for row in previous_departments] == [row[:2] for row in current_departments]
+                    and currency_match({**hint, 'department_revisions': current_departments}, current)):
+                catalogue_changes.append(workspace)
+    if catalogue_changes:
+        result.update(fingerprints(db, catalogue_changes, checks=checks))
     return result
 
 
