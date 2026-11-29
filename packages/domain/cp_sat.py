@@ -22,7 +22,9 @@ from .candidate_evidence import candidate_evidence, direct_coverage_shortages, f
 from . import leadership
 from .validation import effective_type_definition, is_open_extra_cover
 from .participation import presence_intervals
-from .generation import allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment, replacement_summary, citation_finding_key, coverage_findings, repair_minima
+from .generation import (allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
+                         replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
+                         repair_minima)
 from .time import aware, duration_hours, local_midnight, overlaps
 from .conditions import active_rules, counting_key, counting_views, scope_matches_throughout
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
@@ -42,6 +44,8 @@ from .recurrence import inactive, with_series_state, series_candidate_allowed, s
 from .fill_priority import STAGE_ORDER, stage_label
 
 CHECKPOINT_INTERVAL_SECONDS = 60
+OBJECTIVE_BOUNDARY = 'Coverage first, then the score-weighted'
+DIAGNOSTIC_BOUNDARY = 'Coverage first, then the number and total depth of mandatory minimum shortfalls, then the score-weighted'
 
 
 def _coverage_floor_key(row):
@@ -618,7 +622,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     decisions = set()  # (sid, pid) whose assignment the search decides
     by_person, by_shift = defaultdict(list), defaultdict(list)
     # Coverage stays first; advisory instances feed the same normalized components as the score.
-    coverage, desired_coverage, diagnostic_minima, coverage_score_rows = [], [], [], []
+    coverage, desired_coverage, coverage_score_rows = [], [], []
+    diagnostic_minima, diagnostic_minimum_depth = [], []
     staffing_targets = [] if relative_fair_share else None
     staffing_choices = []
     staffing_limits = {}
@@ -645,12 +650,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         terms.append(term)
         return terms, term
 
-    def penalise(expression, policy, worst=1, bound=1, subject=None):
+    def penalise(expression, policy, worst=1, bound=1, subject=None, *, unit=1):
         if feasibility_only:
             return
         if policy['definition']['severity'] == 'mandatory':
-            # Keep diagnostic quota pressure independent of advisory score normalization.
-            return append_objective(diagnostic_minima, score_math.positive(expression))
+            diagnostic_minima.append(score_math.positive(expression))
+            # Convert each quota's integer scale back to common units before summing depths.
+            depth_bound = -(-bound // unit) * SCORE_SCALE
+            diagnostic_minimum_depth.append(score_math.ratio(expression, unit, depth_bound))
+            return
         subject = subject or policy.get('_score_person')
         key = rule_copy_key(policy), subject
         return append_objective(score_breaches[key], score_math.positive(expression))
@@ -1042,8 +1050,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                         'start': start.isoformat(), 'end': end.isoformat(), 'rule_id': rule_id})
 
     # Team lead: a variable only for people allowed to lead throughout the duty. Existing leads are hints
-    # (or constants when kept as they are); fixed people and fixed leads never change; without a lead
-    # setting the existing flag rides along with the person.
+    # (or constants when kept as they are). A fixed usual assignee can gain the flag while keeping the
+    # same booking. Without a lead setting the existing flag rides along with the person.
     lead_terms, lead_vars, lead_demand = {}, {}, set()
     for shift in shifts:
         sid, lead = shift['id'], leadership.summary(data, shift)
@@ -1057,13 +1065,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             may_lead = (lead and sid in editable and leadership.qualified(data, pid, shift, aware(p['start']), aware(p['end']))
                         and (lead['continuity'] != 'whole_duty' or leadership.covers_required(data, p, shift)
                              and leadership.qualified(data, pid, shift, start, end)))
-            if not decided and not (may_lead and not was_lead and not (assignment_fixed(shift, p) or protects_existing(data, shift, p))):
+            can_promote = may_lead and not was_lead and (can_promote_usual_assignee(data, shift, p)
+                or not assignment_fixed(shift, p) and not protects_existing(data, shift, p))
+            if not decided and not can_promote:
                 lead_terms[sid, pid] = int(was_lead)  # kept exactly (fixed, locked, or fill-gaps with its lead)
             elif not lead:
                 lead_terms[sid, pid] = choices[sid, pid] if was_lead else 0
             elif may_lead:
                 if not decided:
-                    participants[sid, pid] = dict(p)  # fill-gaps may name a kept person as lead: a changed copy
+                    participants[sid, pid] = dict(p)  # A kept person's lead flag can still change.
                 var = lead_terms[sid, pid] = lead_vars[sid, pid] = model.new_bool_var(f'lead:{sid}:{pid}')
                 model.add(var <= choices[sid, pid])
                 model.add_hint(var, int(was_lead))
@@ -1720,11 +1730,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             from math import isqrt
             result['weighted_loss_radix'] = isqrt(loss_scale // SCORE_SCALE)
     score_constraint_end = len(model.proto.constraints)
+    diagnostic_objectives = {'diagnostic_minima': diagnostic_minima, 'diagnostic_minimum_depth': diagnostic_minimum_depth} if diagnostic_minima else {}
     # Coverage is immutable first priority. Neither legacy order nor tolerance can move or relax it.
     stage_tiers = {
         STAGE_ORDER[0]: [('coverage', coverage, 0)],
-        STAGE_ORDER[1]: ([('diagnostic_minima', diagnostic_minima, 0)]
-                         if diagnostic_minima and diagnostic_proposal else []),
+        STAGE_ORDER[1]: ([(name, terms, 0) for name, terms in diagnostic_objectives.items()]
+                         if diagnostic_proposal else []),
         STAGE_ORDER[2]: [('desired_coverage', desired_coverage, 0)] if desired_coverage else [],
     }
     tier_list = [tier for stage in STAGE_ORDER for tier in stage_tiers[stage]]
@@ -1738,9 +1749,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         tier_list.append(('staffing', staffing_choices, 0))
     tier_list.extend(weighted_prefix)
     tier_list.append(('weighted', weighted, 0))
-    result['optimality_boundary'] = 'Coverage first, then the score-weighted objective at one-millionth component resolution; full-candidate proof only.'
-    if diagnostic_minima and diagnostic_proposal:
-        result['optimality_boundary'] = 'Coverage first, then diagnostic mandatory minimum breaches, then the score-weighted objective at one-millionth component resolution; full-candidate proof only.'
+    boundary = DIAGNOSTIC_BOUNDARY if diagnostic_objectives and diagnostic_proposal else OBJECTIVE_BOUNDARY
+    result['optimality_boundary'] = boundary + ' objective at one-millionth component resolution; full-candidate proof only.'
     if fill_priority.enabled:
         result['optimality_boundary'] += ' Configured fill-priority stages precede weighted quality.'
     if staffing_choices or capped:
@@ -1859,7 +1869,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'scoring': scoring,
         'model': model,
         'diagnostic_domains': diagnostic_domains,
-        'diagnostic_minima': diagnostic_minima,
+        'diagnostic_objectives': diagnostic_objectives,
         'coverage_floor_rows': coverage_floor_rows,
     }
 
@@ -1871,19 +1881,17 @@ def _diagnostic_mode(prepared, enabled):
         domain.clear()
         domain.extend([0, maximum if enabled else 0])
     order, objectives = prepared['objective_order'], prepared['objectives']
-    if enabled and prepared['diagnostic_minima'] and 'diagnostic_minima' not in order:
-        order.insert(1, 'diagnostic_minima')
-        objectives.insert(1, prepared['diagnostic_minima'])
-    elif not enabled and 'diagnostic_minima' in order:
-        index = order.index('diagnostic_minima')
-        order.pop(index)
-        objectives.pop(index)
+    diagnostic_objectives = prepared['diagnostic_objectives']
+    if diagnostic_objectives:
+        index = order.index('coverage') + 1
+        end = index + len(diagnostic_objectives) if order[index] in diagnostic_objectives else index
+        order[index:end] = list(diagnostic_objectives) if enabled else []
+        objectives[index:end] = list(diagnostic_objectives.values()) if enabled else []
+        previous, current = (OBJECTIVE_BOUNDARY, DIAGNOSTIC_BOUNDARY) if enabled else (DIAGNOSTIC_BOUNDARY, OBJECTIVE_BOUNDARY)
+        prepared['result']['optimality_boundary'] = prepared['result']['optimality_boundary'].replace(previous, current)
     prepared['result']['diagnostic_proposal'] = enabled
     if enabled:
         prepared['result']['diagnostic_objective_order'] = list(order)
-        if prepared['diagnostic_minima']:
-            prepared['result']['optimality_boundary'] = prepared['result']['optimality_boundary'].replace(
-                'Coverage first, then the score-weighted', 'Coverage first, then diagnostic mandatory minimum breaches, then the score-weighted')
     else:
         prepared['result'].pop('diagnostic_objective_order', None)
 
@@ -2055,7 +2063,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             overtime_choices, lead_vars, participants, by_shift, decisions, counted_shifts, objectives, objective_order,
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
-            before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_minima,
+            before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
             coverage_floor_rows, strict_probe_seconds=None, _diagnostic_continuation=False, score_program=None):
     from .cp_sat_score import SCORE_SCALE
     from .score import publication_baseline, schedule_score
