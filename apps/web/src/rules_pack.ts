@@ -79,10 +79,12 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{i
     if(ids&&ids.length>DEPARTMENT_EXPLAINED_RULE_ID_LIMIT)throw new Error(`This view lists more than ${DEPARTMENT_EXPLAINED_RULE_ID_LIMIT} rules. Narrow it with Search or Filter to print it.`);
     const d=await read(ids),pack=packOf(d,scope,ctx,names),inc=(k:Include)=>s.include.includes(k);
     const day=formatDate(d.at,'UTC'),fp=ruleSet(d.fingerprint),n=pack.printed.length;
-    const status=captured?`${o.sourceLabel||'Draft'} · not in force`:'Live rules',set=`${plural(n,'rule')}${fp?` · Rule set ${fp}`:''}`;
+    // Approved person exceptions in force on the day are part of the rule set; none, and the wording stays as it was.
+    const rules=`${plural(n,'rule')}${d.person_exception_count>0?` · ${plural(d.person_exception_count,'person exception')}`:''}`;
+    const status=captured?`${o.sourceLabel||'Draft'} · not in force`:'Live rules',set=`${rules}${fp?` · Rule set ${fp}`:''}`;
     const notes=(pack.left?` · ${plural(pack.left,'rule')} in this view ${pack.left===1?'is':'are'} not in force and ${pack.left===1?'is':'are'} left out`:'')
       +(inc('key')&&pack.bare?` · ${plural(pack.bare,'term')} ${pack.bare===1?'has':'have'} no description`:'');
-    const printedAt=stamp(),by=ctx.me.display_name,signed=`Reviewed rule set ${fp||'none'} · ${plural(n,'rule')} · Rules on ${day}`;
+    const printedAt=stamp(),by=ctx.me.display_name,signed=`Reviewed rule set ${fp||'none'} · ${rules} · Rules on ${day}`;
     if(s.format==='text'){
       const name=`Rules ${d.at} ${scope.name}${captured?' (draft, not in force)':''}.txt`;
       const defs=(label:string,rows:[string,string][])=>rows.length?[label,...rows.map(([a,b])=>`- ${a}${b?`: ${b}`:''}`),'']:[];

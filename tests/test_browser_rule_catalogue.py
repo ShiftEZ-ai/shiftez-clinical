@@ -658,6 +658,7 @@ def test_the_browsers_print_opens_every_rule_and_print_or_export_makes_the_sign_
         expect(printed.locator('.rp-rev')).to_have_text(re.compile(r'^rev \d+$'))
         expect(printed.locator('li').filter(has_text=re.compile('^Everyone '))).to_have_count(1)
         expect(preview.locator('.export-page').first.locator('.export-head')).to_contain_text(re.compile(r'\d+ rules? · Rule set [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}'))
+        expect(preview.locator('.export-page').first.locator('.export-head')).not_to_contain_text('person exception')  # none approved
         expect(preview.locator('h3', has_text=re.compile('^Definitions$'))).to_have_count(1)
         expect(preview.locator('.rp-sign')).to_have_count(0)
         expect(dialog.locator('.export-summary')).to_have_text(re.compile(r'^\d+ pages? · A4 portrait'))
@@ -701,6 +702,31 @@ def test_the_browsers_print_opens_every_rule_and_print_or_export_makes_the_sign_
         go = dialog.get_by_role('button', name='Save TXT', exact=True)
         expect(go).to_be_in_viewport()
         assert go.bounding_box()['height'] >= 44
+    finally:
+        context.close()
+
+
+def test_the_sign_off_pack_counts_the_approved_person_exceptions_in_force(browser, live_server, h):
+    flag(h)
+    weekly(h)
+    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, exception=True)
+    day = h.get('coordinator', '/api/rules-explained')['at']
+    exception = h.command('coordinator', 'exception.create', {
+        'policy_id': policy['id'], 'person_id': h.seed['people'][0], 'starts_on': day,
+        'ends_on': (date.fromisoformat(day) + timedelta(days=7)).isoformat(), 'reason': 'Synthetic bounded exception'})['record']
+    h.command('approver', 'exception.approve', {'reason': 'Independent review'}, exception['id'], exception['revision'])
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules')
+        rules_action(page, 'Print or export…')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        preview = dialog.locator('.export-preview')
+        set_line = re.compile(r'\d+ rules? · 1 person exception · Rule set [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}')
+        expect(preview.locator('.export-page').first.locator('.export-head')).to_contain_text(set_line)
+        dialog.locator('.export-preset').click()
+        page.get_by_role('menu', name='Presets').get_by_role('menuitemradio', name='Sign-off pack · A4 portrait', exact=True).click()
+        expect(preview.locator('.export-page').last.locator('.rp-sign .rp-fp')).to_have_text(
+            re.compile(r'^Reviewed rule set [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4} · \d+ rules? · 1 person exception · Rules on '))
     finally:
         context.close()
 
