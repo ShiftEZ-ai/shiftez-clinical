@@ -209,6 +209,7 @@ def render():
     content += "export const GENERATION_STOP_FIELDS = " + json.dumps(described(s.GenerationOptions, ('stop_without_improvement_seconds', 'target_gap_percent', 'target_score', 'stop_by', 'on_conflict'))) + " as const;\n"
     content += "export const GENERATION_CONFLICT_CHOICES = " + json.dumps(s.GENERATION_CONFLICT_CHOICES) + " as const;\n"
     content += "export const GENERATION_STOP_REASONS = " + json.dumps(s.GENERATION_STOP_REASONS) + " as const;\n"
+    content += "export const GENERATION_STAGE_LABELS = " + json.dumps(s.GENERATION_STAGE_LABELS) + " as const;\n"
     content += "export const WISH_KINDS = " + json.dumps(list(s.WISH_KINDS)) + " as const;\n"
     content += "export const SWAP_KINDS = " + json.dumps(list(s.SWAP_KINDS)) + " as const;\n"
     content += "export const PATTERN_WISH_KINDS = " + json.dumps([k for k in s.WISH_KINDS if k in s.PATTERN_WISH_KINDS]) + " as const;\n"
@@ -296,8 +297,8 @@ def render():
                  'LABEL_PART_DEFINITIONS', 'LABEL_SEPARATORS', 'LABEL_HONORIFIC_MODES', 'HONORIFIC_DEFAULTS',
                  'NAME_PARTICLE_DEFAULTS', 'NAME_LABEL_DEFAULTS', 'PERSON_PROPERTY_DEFINITIONS', 'REFERENCE_ROTATION_FILE_LIMIT',
                  'PERSON_PROPERTY_ALIASES', 'FAIRNESS_METRIC_LABELS',
-                 'PLANNER_COLOUR_TAG_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT',
-                 'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS'):
+                 'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT',
+                 'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ENDED_REASON = " + json.dumps(s.ENDED_REASON) + ";\n"
     # Which rule kinds take lines, and the numbers a line may set, first the usual one.

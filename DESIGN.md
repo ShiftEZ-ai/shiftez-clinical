@@ -351,6 +351,10 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- Times of day (Configuration › Scheduling, `times_of_day.ts`): the department's named parts of the day, one row each by start
+  (code in its colour, name, one-character code, start, colour, where it ends), the contract's defaults until saved; a name,
+  code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty
+  in the part its local start falls in, with the code on People and schedule chips and each part in the key.
 - Score weights are relative: each part shows its share ("35%"); any total is fine and is not said. The warning line
   speaks only when the weights cannot be used, and says why.
 - Score review (`score_review.ts`): Configuration › Auto-schedule & scoring ›
@@ -374,6 +378,10 @@ and a desktop window narrowed below it gets the same rule at once.
   scope in its tip and the run's Review; a run still going is a Recent runs row with its stage and time, not Review. The result leads with one sentence, then four numbers (Must fix, Could improve, Open
   places, Score), then the one next step (the top must-fix cause, the rest counted with a link to the Fix list), then
   Discard and Apply. A rota check never takes the card: it is the footer's working item with its Cancel.
+  The run's receipt (`solverReceipt`) badges the status as CP-SAT names it (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN),
+  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
+  `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no
+  worker count.
   Stop when (`stopFields` in `generation_options.ts`, the same component in Configuration › Timing) sits in
   Setup › Change: one line ("After 5 min, or 10 s without improvement") while every stop condition is the department's,
   the conditions under it (no improvement, within % of the best possible, a target score, Stop by — a time today, per
@@ -987,8 +995,14 @@ and a desktop window narrowed below it gets the same rule at once.
   phone agenda; print copies them): what an item says is the view's Properties in order and form, the duty code
   (the duty type's configured short code) included, never hidden by a column's width; each kind of item starts from the
   contract's `VIEW_ITEM_SHOWN_BY_DEFAULT`. Staffing numbers is one switch per view (`PlannerViewSettings.staffing`),
-  also in the export. The List's columns are saved with the view, and the export's key repeats on every page. A
+  also in the export. People's Totals (`PlannerViewSettings.totals`) are kept as Properties are (order, show or hide, add from
+  measures, times of day and duty types); a person quota over the view's days shows n / target with a 4px bar, over
+  target in the warning colour with an alert ("Over target" in the key), and the CSV carries the same columns. The List's columns are saved with the view, and the export's key repeats on every page. A
   setting is offered only where it is drawn.
+  People × Days Row height (`PlannerViewSettings.row_height`, saved with the view): Fit content (default) or Same
+  for every row, where each cell is one line and a day's further duties are one "+n" beside the first chip (keyed
+  "More duties"; it lists the day's duties, each opening as its chip does, and carries a hidden duty's must-fix);
+  print always fits content.
 - Person names: one renderer (`person_label.ts`) and one parser (`nameWords` in
   `dom.ts`, under the department's title and family-name particle lists) name every person; no screen formats a name,
   strips a title or makes initials itself. A name in a chip, cell, row or list item shows the label (the Schedule: its
@@ -1005,6 +1019,10 @@ and a desktop window narrowed below it gets the same rule at once.
   additions and published-change joiners are the same pill with a modifier class, never a hand-drawn name; published
   chips carry the person (data-person), so a person's highlight rings them too
   (`tests/test_web_ssot_guards.py`).
+- Clashing labels (People × Days, the Timeline, print): when people shown in one view would carry the same label,
+  only they widen its short part, first to given and family name, then to the full name where that still clashes
+  (`distinctNames` in `person_label.ts`, one rule for the grids and print); everyone else keeps the view's label, and
+  each row's tip keeps the full name.
 - Tags (Configuration › Tags): one chip per tag everywhere (`tagRef` in `tags.ts`): "#Name" in the tag's palette hue
   with its member count; hover lists the members, click opens them with "Open tag". Pickers that choose people,
   clinics, places, duty types or programmes offer the tags labelling that kind under "Tags".
@@ -1045,6 +1063,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
   labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
   and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- A saved Schedule view keeps the settings last printed from it; Print from that view starts with them, before the
+  session's settings and the personal and department presets.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.

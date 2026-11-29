@@ -1,5 +1,6 @@
 {
   "id": "A-RESTRICTION-01",
+  "check": "check_safety",
   "revision": 1,
   "title": "Restricted hours two days before leave",
   "intent": "Restricted hours two days before leave",
