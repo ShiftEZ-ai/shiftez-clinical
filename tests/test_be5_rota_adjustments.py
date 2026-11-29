@@ -106,6 +106,25 @@ def test_projection_retains_source_strength_precedence_and_dates_without_changin
     assert any(p['starts_on'] == '2026-10-20' for p in maximum)
 
 
+@pytest.mark.parametrize('version', [1, 2])
+def test_a_stored_companion_rule_without_a_trigger_still_resolves_with_a_stricter_adjustment(version):
+    from packages.domain.solver_rules import definition_issues
+    # Rules stored before a trigger was required: snapshots, adjustments and the rule-check job keep reading them.
+    binding = line(numbers={'min': {'value': 1, 'level': 'mandatory'}})
+    policy = {'id': str(uuid4()), 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
+              'definition': {'rule': {'kind': 'catalogue', 'id': 'companion_cover',
+                                      'catalogue_version': version, 'lines': [binding]}}}
+    assert not definition_issues(policy['definition'])
+    whole = {'id': str(uuid4()), 'policy_id': policy['id'], 'mode': 'set', 'amount': 2, 'reason': 'Busier rota'}
+    scoped = {'id': str(uuid4()), 'policy_id': policy['id'], 'line_id': binding['id'], 'number': 'min', 'person_id': None,
+              'mode': 'set', 'amount': 2, 'starts_on': '2026-10-10', 'ends_on': '2026-10-20', 'reason': 'Busier weeks'}
+    for entry in (whole, scoped):
+        assert not weakens_safety(policy, entry)
+        copies = active_rules([adjusted_rules(copy.deepcopy(policy), [entry])])
+        assert copies and all(p['kind'] == 'minimum_cover' and p['definition']['severity'] == 'mandatory' for p in copies)
+        assert any(p['definition']['rule']['minimum'] == 2 for p in copies)
+
+
 def test_shared_rejection_helpers_preserve_other_rows_and_support_legacy_ids():
     rota = SimpleNamespace(id=str(uuid4()), rule_adjustments=[{'policy_id': str(uuid4()), 'reason': 'First'},
         {'id': str(uuid4()), 'policy_id': str(uuid4()), 'reason': 'Second'}],

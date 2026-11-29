@@ -44,8 +44,7 @@ def test_a_new_companion_rule_needs_a_trigger_from_either_form(client_modules):
     bare = {'id': 'l2', 'settings': {}}
     assert needs(client_modules, {}, [named, {**named, 'id': 'l3'}]) == []  # every line carries its own
     assert needs(client_modules, {}, [named, bare]) == asked
-    # The older catalogue already needs its named people: said once, by its own need.
-    assert needs(client_modules, {}, version=1) == ['Only when these people are on duty']
+    assert needs(client_modules, {}, version=1) == asked  # the older catalogue offers both forms too
 
 
 def test_other_rules_ask_for_no_trigger(client_modules):

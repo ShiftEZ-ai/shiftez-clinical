@@ -1,6 +1,6 @@
 """Companion cover in the rule editor's Settings: Who triggers cover picks a role, rank or tag (the fields the contract
 allows), Count companions counts each selected supervisor, and conditions replace the named people an older rule
-kept. Desktop 1440, light and dark."""
+kept. Desktop 1440 light and dark, and phone 390."""
 import pytest
 from playwright.sync_api import expect
 
@@ -16,15 +16,15 @@ pytestmark = pytest.mark.browser
 NAMED = 'Only when these people are on duty'
 
 
-@pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_a_role_triggers_cover_for_each_selected_supervisor_and_reads_back(browser, live_server, h, theme):
+@pytest.mark.parametrize('width,theme', [(1440, 'light'), (1440, 'dark'), (390, 'dark')])
+def test_a_role_triggers_cover_for_each_selected_supervisor_and_reads_back(browser, live_server, h, width, theme):
     flag(h, legacy=False)
     v2_rule(h, 'companion_cover', [line({'min': {'value': 1, 'level': 'mandatory'}})],
             settings={'minimum_cover': {'when_person_ids': [h.seed['people'][0]]}})
     role = s.ROLE_LABELS['approver']
     only = s.MinimumCover.model_json_schema()['properties']['when_conditions']['x-condition-fields']
     offered = [d['label'] for d in s.CONDITION_FIELD_DEFINITIONS if d['key'] in only]
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    context, page = themed(browser, live_server, 'coordinator', width, theme)
     try:
         navigate(page, 'rules/companion_cover')
         page.get_by_role('button', name='Settings', exact=True).click()

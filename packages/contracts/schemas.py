@@ -3756,8 +3756,9 @@ def validate_catalogue_settings(entry, settings, prefix=()):
                 _prefix_setting_error(error, (*prefix, kind, name))
 
 
-def _catalogue_pair_errors(rule, entry, historical=False):
-    """Check resolved pairs, allowing a line to complete or clear inherited settings."""
+def _catalogue_pair_errors(rule, entry, authoring=False):
+    """Check resolved pairs, allowing a line to complete or clear inherited settings. `authoring` (the rule check and
+    propose only) adds the Companion cover trigger, which stored rules from before it may lack."""
     from .rule_catalogue import slot_for_number
     guards = {
         'minimum_cover': lambda values: (_credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0))
@@ -3777,7 +3778,7 @@ def _catalogue_pair_errors(rule, entry, historical=False):
             own = line.settings.get(kind, {}) if line else {}
             prefix = ('lines', n, 'settings', kind) if own else ('settings', kind)
             found = guard({**base, **own})
-            if kind == 'minimum_cover' and entry['id'] == 'companion_cover' and line and not historical:
+            if kind == 'minimum_cover' and entry['id'] == 'companion_cover' and line and authoring:
                 found = found or _companion_trigger_errors({**base, **own})
             errors.extend(((*prefix, *location), code, message) for location, code, message in found)
     _setting_errors(errors)
@@ -3863,7 +3864,7 @@ class CatalogueRule(Schema):
             validate_catalogue_settings(entry, self.settings, ('settings',))
             for n, line in enumerate(self.lines):
                 validate_catalogue_settings(entry, line.settings, ('lines', n, 'settings'))
-        _catalogue_pair_errors(self, entry, (info.context or {}).get('historical', False))
+        _catalogue_pair_errors(self, entry, (info.context or {}).get('authoring', False))
         if self.id == 'team_leads':
             validate_catalogue_settings(entry, self.settings, ('settings',))
             for n, line in enumerate(self.lines):

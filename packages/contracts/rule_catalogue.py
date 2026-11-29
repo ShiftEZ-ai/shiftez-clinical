@@ -206,7 +206,7 @@ FIRST = {
     'rest_after_series': (_line('apply', level='medium'), None, {'shift_succession': ['from_type_ids']}),
     'travel_between_places': (_line('min', 30), None, {'travel_buffer': ['from_location_id', 'to_location_id']}),
     'together_apart': (_line('apply', level='medium'), None, {'together_apart': ['mode', 'person_ids']}),
-    'companion_cover': (_line('min', 1), None, {'minimum_cover': ['when_person_ids']}),
+    'companion_cover': (_line('min', 1), None, {}),  # Either trigger form supplies the condition (schemas.py).
     'protected_time': (_line('apply'), None, {}), 'keep_off': (_line('apply'), None, {}),
     'allocation_order': (_line('session_priority', 1, 'medium'), {'allocation_preference': {'priority': 0}}, {}), 'preferences': (_line('priority', 1, 'medium'), None, {}),
     'overtime_offers': ({**_line('apply', level='medium'),
@@ -313,7 +313,6 @@ _V2_ENTRIES['allocation_order'].update(
     description='Which sessions are filled first. Mandatory places are filled in order within each week and place.',
     levels=list(LEVELS))
 _V2_ENTRIES['allocation_order']['numbers']['session_priority'][0]['advisory'] = False
-_V2_ENTRIES['companion_cover']['needs'] = {}  # Either trigger form can supply the condition.
 _V2_ENTRIES['spread_evenly'] = _entry(
     'spread_evenly', 'staffing', 'Spread evenly',
     'Distribute selected members evenly across supported holders within a bounded period.', None,
