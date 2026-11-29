@@ -51,7 +51,7 @@ def test_owned_identity_disable_enable_and_end_all_sessions(browser, live_server
     try:
         admin, page = sign_in(browser, live_server, 'admin')
         contexts.append(admin)
-        first, _ = sign_in(browser, live_server, actor)
+        first, first_page = sign_in(browser, live_server, actor)
         contexts.append(first)
         navigate(page, 'access/people')
         _account_action(page, name, 'Disable sign-in')
@@ -60,7 +60,7 @@ def test_owned_identity_disable_enable_and_end_all_sessions(browser, live_server
         save_dialog(form, 'Disable sign-in')
         row = page.locator('tr[data-row="'+target+'"]')
         expect(row.get_by_role('cell', name='Disabled', exact=True)).to_be_visible()
-        assert first.request.get(live_server+'/api/me').status == 401
+        assert first_page.evaluate("fetch('/api/me').then(response => response.status)") == 401
         assert next(i for i in h.get('admin', '/api/access')['identities'] if i['id'] == target)['disabled']
 
         _account_action(page, name, 'Enable sign-in')
@@ -71,20 +71,20 @@ def test_owned_identity_disable_enable_and_end_all_sessions(browser, live_server
         expect_loaded(page, 'access')
         expect(row.get_by_role('cell', name='Active', exact=True)).to_be_visible()
         assert [r for r in h.get('admin', '/api/access')['bindings'] if r['identity_id'] == target] == before_roles
-        second, _ = sign_in(browser, live_server, actor)
+        second, second_page = sign_in(browser, live_server, actor)
         contexts.append(second)
-        third, _ = sign_in(browser, live_server, actor)
+        third, third_page = sign_in(browser, live_server, actor)
         contexts.append(third)
-        assert second.request.get(live_server+'/api/me').json()['roles'] == ['staff']
+        assert second_page.evaluate("fetch('/api/me').then(response => response.json())")['roles'] == ['staff']
         ended = _confirmed_menu_command(page, name, 'End all sessions', 'account.end_sessions')
         assert ended['ended'] >= 2  # May include the first session: Disable deliberately keeps it for Undo.
-        for context in (first, second, third):
-            assert context.request.get(live_server+'/api/me').status == 401
+        for session_page in (first_page, second_page, third_page):
+            assert session_page.evaluate("fetch('/api/me').then(response => response.status)") == 401
         assert not next(i for i in h.get('admin', '/api/access')['identities'] if i['id'] == target)['disabled']
-        fresh, _ = sign_in(browser, live_server, actor)
+        fresh, fresh_page = sign_in(browser, live_server, actor)
         contexts.append(fresh)
-        assert fresh.request.get(live_server+'/api/me').json()['roles'] == ['staff']
-        assert admin.request.get(live_server+'/api/me').status == 200
+        assert fresh_page.evaluate("fetch('/api/me').then(response => response.json())")['roles'] == ['staff']
+        assert page.evaluate("fetch('/api/me').then(response => response.status)") == 200
     finally:
         for context in reversed(contexts):
             context.close()

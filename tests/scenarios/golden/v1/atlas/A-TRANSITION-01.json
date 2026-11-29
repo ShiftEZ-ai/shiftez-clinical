@@ -1,5 +1,6 @@
 {
   "id": "A-TRANSITION-01",
+  "check": "check_safety",
   "revision": 1,
   "title": "Overtime on a prohibited next-day pair",
   "intent": "Overtime on a prohibited next-day pair",

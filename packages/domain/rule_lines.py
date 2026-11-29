@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
-from packages.contracts.schemas import NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
 from .conditions import INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -99,6 +99,18 @@ def fact_policy(row):
             'definition': {'rule': {'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': version,
                                     'on': row.get('on', True), 'settings': {}, 'lines': [line]},
                            'exception_allowed': bool(data.get('exception_allowed', False))}}
+
+
+def overtime_offer_quota(fact, cap):
+    """One mandatory overtime-only count over the offer's scope, independent of its permission strength."""
+    policy = fact_policy(fact)
+    [line] = policy['definition']['rule']['lines']
+    body = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': cap,
+            'overtime': 'only', 'starts_on': policy['starts_on'], 'ends_on': policy['ends_on']}
+    definition = _edited_copy({'scope': scope_of(line), 'severity': 'mandatory', 'exception_allowed': False}, body)
+    return {**policy, 'id': str(uuid.uuid5(uuid.NAMESPACE_URL, f"overtime-offer-cap:{fact['id']}")),
+            'kind': 'block_quota', 'name': 'Overtime offer cap', 'definition': definition,
+            '_overtime_cap_fact_id': fact['id'], 'template_line': {'id': line['id'], 'line': 0, 'slot': 'max'}}
 
 
 def _line_identity(line, *, person=None):
@@ -412,6 +424,17 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
 def bound_policies(policies, context=None, *, read_quality=None):
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
     result = _bound_policies(policies, context)
+    if context and not context.get('_catalogue_v2_materialized'):
+        present = {p['id'] for p in result}
+        for fact in context.get('scheduling_facts') or ():
+            cap = (fact.get('data') or {}).get('overtime_duty_cap')
+            if (cap is None or fact['kind'] != 'overtime_offer' or fact.get('request_id')
+                    or fact.get('status') != 'active' or not fact.get('on', True)):
+                continue
+            quota = overtime_offer_quota(fact, cap)
+            if quota['id'] not in present:
+                result.append(quota)
+                present.add(quota['id'])
     from .fairness import legacy_semantics
     if context is None:
         return _complete_fair_share_goals(result, read_quality)
@@ -1003,7 +1026,8 @@ def measure(rule, line, block=False):
         given = resolved_settings(k, settings.get(k, {}))
         out[k] = {f: given.get(f) for f in entry['line_settings'][k]
                   if not (k == 'balance_goal' and f in FAIR_SHARE_DIALS)
-                  and (block or k != 'block_quota' or f not in ('starts_on', 'ends_on'))}
+                  and (block or k != 'block_quota' or f not in ('starts_on', 'ends_on'))
+                  and (k != 'block_quota' or f != 'proration_basis' or given.get(f) != DEFAULT_QUOTA_PRORATION_BASIS)}
     return out
 
 
@@ -1059,7 +1083,9 @@ def _weekly_workload(kind, settings):
         metric = settings.get('metric')
         if (metric in ('duties', 'scheduled_hours') and not settings['assignment_type_ids']
                 and not settings['participation'] and not settings['prorate_partial_windows']
-                and not settings['prorate_department_days']):
+                and not settings['prorate_department_days']
+                and (settings.get('comparison') == 'maximum'
+                     or settings.get('proration_basis') == DEFAULT_QUOTA_PRORATION_BASIS)):
             return metric, settings['overtime']
     return None
 
@@ -1074,7 +1100,9 @@ def _group(rule, line, k, keys, *, default_partition=None):
     given = resolved_settings(kind, settings.get(kind, {}))
     counts = {f: given.get(f) for f in entry['line_settings'][kind]
               if not (kind == 'balance_goal' and f in FAIR_SHARE_DIALS)
-              and (kind != 'block_quota' or f not in ('starts_on', 'ends_on'))}
+              and (kind != 'block_quota' or f not in ('starts_on', 'ends_on'))
+              and (kind != 'block_quota' or f != 'proration_basis'
+                   or k != 'max' and given.get(f) != DEFAULT_QUOTA_PRORATION_BASIS)}
     if kind == 'allocation_overtime':
         counts.pop('volunteer_required', None)  # Volunteering changes permission, not the duty a line applies to.
     bindings = line.get('source_bindings') or {}
@@ -1134,7 +1162,8 @@ def outranking_by_number(policy):
             if tiers[n] > tiers[w]:
                 n, w = w, n
             level, higher = levels[n], levels[w]
-            if level is None or higher is None or (level == 'mandatory') == (higher == 'mandatory'):
+            order_place = entry['id'] == 'allocation_order' and k == 'session_priority'
+            if order_place or level is None or higher is None or (level == 'mandatory') == (higher == 'mandatory'):
                 out.setdefault((n, k), []).append(w)
     return {key: sorted(winners) for key, winners in sorted(out.items())}
 
@@ -1370,6 +1399,8 @@ def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
     if number.get('level', 'mandatory') is not None:
         return [(number.get('level', 'mandatory'), None)]
     fallback = 'medium' if slot['advisory'] or 'mandatory' not in entry['levels'] else 'mandatory'
+    if entry['id'] == 'allocation_order' and k == 'session_priority':
+        fallback = entry['default_line']['numbers'][k]['level']
     mine = sources[keys[n]]
     group_key = (id(broader.get((n, k))), mine['starts_on'], mine['ends_on'])
     if group_key not in groups:

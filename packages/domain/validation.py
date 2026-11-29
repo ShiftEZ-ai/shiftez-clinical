@@ -1295,6 +1295,12 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     return points
 
 
+def coverage_eligible(data, shift, definition, person_id, a, b):
+    return (available_for_coverage(data, person_id, a, b)
+            and qualified(data, person_id, shift, definition, a, b)
+            and not restriction_blocks(data, person_id, shift, a, b))
+
+
 def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
     """Present, eligible and available people, shared by staffing validation and rule reach."""
     definition = effective_type_definition(data, shift) if definition is None else definition
@@ -1307,9 +1313,7 @@ def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
             return []
     return [p for p in shift['participants']
         if any(lo <= a and b <= hi for lo, hi in intervals(p))
-        and available_for_coverage(data, p['person_id'], a, b)
-        and qualified(data, p['person_id'], shift, definition, a, b)
-        and not restriction_blocks(data, p['person_id'], shift, a, b)]
+        and coverage_eligible(data, shift, definition, p['person_id'], a, b)]
 
 
 def staffing_peers(data, policy, a, b, *, shifts=None):
@@ -2028,6 +2032,27 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         add("TIME_OVERLAP", f"{' and '.join(names)} overlap; cancel one occurrence",
             conflict['shift_id'], conflict['person_id'], aware(conflict['start']), aware(conflict['end']),
             extra=detail)
+    from .fill_priority import mandatory_order_groups
+    cached_order = partial.get('mandatory_order_groups') if partial else None
+    ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
+                      else mandatory_order_groups(data, shifts, focus))
+    for tiers in ordered_groups:
+        earlier_gap = None
+        for rows in tiers:
+            tier_gap = None
+            for row in rows:
+                members = {p['person_id'] for p in shifts_by_id[row.shift_id]['participants']} & row.eligible
+                filled = sum(any(a <= row.start and row.end <= b for a, b in presence[row.shift_id, pid])
+                             for pid in members)
+                if filled > row.minimum and earlier_gap and (row.shift_id in focus or earlier_gap.shift_id in focus):
+                    anchor = row if row.shift_id in focus else earlier_gap
+                    if partial is None or complete_partial or anchor.shift_id in partial['shifts']:
+                        add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
+                            anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
+                            extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
+                if filled < row.required and (tier_gap is None or row.shift_id in focus):
+                    tier_gap = row
+            earlier_gap = earlier_gap or tier_gap
     non_session_found = len(findings)
 
     def coverage_people(shift, a, b):
