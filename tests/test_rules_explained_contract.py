@@ -18,13 +18,13 @@ def test_rules_page_capability_is_within_rules_read():
     assert set(PERMISSIONS['rules.read']) <= set(ROLE_NAMES)
 
 
-@pytest.mark.parametrize('scope', ['', '&rule_ids='])
-def test_department_explained_reads_use_rules_read_permission(h, scope):
+def test_department_explained_reads_use_rules_read_permission(h):
     for role in ROLE_NAMES:
         if role not in h.seed['identities']:
             identity(h, role, [role])
-        h.get(role, f'/api/rules-explained?group_by=question{scope}',
-              status=200 if role in PERMISSIONS['rules.read'] else 403)
+        for scope in ('', '&rule_ids='):
+            h.get(role, f'/api/rules-explained?group_by=question{scope}',
+                  status=200 if role in PERMISSIONS['rules.read'] else 403)
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
