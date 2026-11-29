@@ -21,6 +21,7 @@ from dateutil.relativedelta import relativedelta
 from anyio.to_thread import current_default_thread_limiter
 from fastapi.exceptions import RequestValidationError
 from fastapi import BackgroundTasks, Depends, FastAPI, Request, Query
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
@@ -1041,7 +1042,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     return
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
-    @app.get("/api/calendar", response_model=s.CalendarResponse, response_model_exclude_unset=True)
+    # These read models describe the wire contract. Return the existing projections without model serialization.
+    @app.get("/api/calendar", response_model=s.CalendarResponse)
     def calendar_view(request: Request, start: s.date, end: s.date, workspace_id: str | None = None,
                       programme_id: str | None = None, category_id: str | None = None, person_id: str | None = None,
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
@@ -1051,8 +1053,6 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                              service_id, location_id, mode)
-            # The body-hash ETag uses the original JSON encoding. Validate before returning the prebuilt response.
-            s.CalendarResponse.model_validate(value)
             return conditional_json(request, value, actor)
 
     @app.get("/api/schedule/overlaps")
@@ -1094,8 +1094,8 @@ def create_app(settings: Settings | None = None, engine=None):
         response.headers["ETag"] = tag
         return body
 
-    @app.get("/api/schedule/sessions", response_model=s.ScheduleWindow, response_model_exclude_unset=True)
-    def schedule_sessions(request: Request, response: Response, start: s.date, end: s.date, exclude: str | None = None,
+    @app.get("/api/schedule/sessions", response_model=s.ScheduleWindow)
+    def schedule_sessions(request: Request, start: s.date, end: s.date, exclude: str | None = None,
                           session_id: s.ID | None = None, collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
         """Published sessions in force in a window (the layer under a draft, or the published schedule); staff: own duties.
         `exclude`: publication or rota ids to leave out (the rota a draft amends).
@@ -1110,10 +1110,9 @@ def create_app(settings: Settings | None = None, engine=None):
                                                session_id=session_id)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
-        response.headers["ETag"] = tag
-        return body
+        return JSONResponse(jsonable_encoder(body), headers={"ETag": tag})
 
-    @app.get("/api/content", response_model=s.DepartmentContentPage, response_model_exclude_unset=True)
+    @app.get("/api/content", response_model=s.DepartmentContentPage)
     def department_content(request: Request, page: int = Query(default=1, ge=1, le=100000),
                            page_size: int = Query(default=4, ge=1, le=s.CONTENT_PAGE_SIZE)):
         from zoneinfo import ZoneInfo
@@ -1140,10 +1139,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.AnnouncementReceipt.content_id.in_([r.id for r in items]),
                 m.AnnouncementReceipt.identity_id == actor.identity_id))}
             counts = announcements.counts(db, actor, items) if actor.permits('admin', 'coordinator') else {}
-            return {"items": [{**record(r), "receipt": receipts.get(r.id),
+            body = {"items": [{**record(r), "receipt": receipts.get(r.id),
                                "acknowledgement_required": r.kind == 'announcement' and r.importance == 'must_acknowledge',
                                **({"receipts": counts[r.id]} if r.id in counts else {})} for r in items],
                     "page": page, "page_size": page_size, "total": total}
+        return JSONResponse(jsonable_encoder(body))
 
     @app.get('/api/email/settings')
     def email_configuration(request: Request):
@@ -1636,7 +1636,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return profile(db, actor_for(request, db))
 
-    @app.get("/api/directory", response_model=s.DirectoryResponse, response_model_exclude_unset=True)
+    @app.get("/api/directory", response_model=s.DirectoryResponse)
     def directory(request: Request):
         """Active people, with the same field visibility as the people catalogue."""
         with transaction(engine) as db:
@@ -1653,7 +1653,8 @@ def create_app(settings: Settings | None = None, engine=None):
             people = visible_people(db, actor, [{**dict(zip(("id", *DIRECTORY_FIELDS), r)),
                               'title': current.get(r.id, {}).get('display_title', r.title)} for r in rows], directory=True)
             allowed = DIRECTORY_PUBLIC_FIELDS | {row['legacy_field'] for row in s.DEFAULT_CONTACT_TYPES if row['legacy_field']} | {'contacts'}
-            return {"people": [{key: value for key, value in person.items() if key in allowed} for person in people]}
+            body = {"people": [{key: value for key, value in person.items() if key in allowed} for person in people]}
+        return JSONResponse(jsonable_encoder(body))
 
     @app.get('/api/department/display/versions')
     def display_versions(request: Request, response: Response, limit: int = Query(50, ge=1, le=200),
@@ -2983,9 +2984,8 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             return availability.list_requests(db, actor, status)
 
-    @app.get("/api/requests/all", response_model=s.RequestListPage | s.RequestListDetail,
-             response_model_exclude_unset=True)
-    def requests_all(request: Request, response: Response, type: str | None = Query(None, pattern="^(leave|weekly|wish|swap|other)(,(leave|weekly|wish|swap|other))*$"),
+    @app.get("/api/requests/all", response_model=s.RequestListPage | s.RequestListDetail)
+    def requests_all(request: Request, type: str | None = Query(None, pattern="^(leave|weekly|wish|swap|other)(,(leave|weekly|wish|swap|other))*$"),
                      status: str | None = Query(None, pattern="^(waiting|reply|accepted|open|approved|declined|withdrawn|expired)(,(waiting|reply|accepted|open|approved|declined|withdrawn|expired))*$"),
                      person_id: str | None = None, id: str | None = None,
                      limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0, le=100000),
@@ -3013,10 +3013,9 @@ def create_app(settings: Settings | None = None, engine=None):
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
-            response.headers.update(cached)
             db.info['_request_parents'] = {}
             from .services.read_projections import cached_department
-            return cached_department(
+            body = cached_department(
                 db, actor, 'requests', tag,
                 lambda: availability.list_all(
                     db, actor, (type or "").split(",") if type else (),
@@ -3024,6 +3023,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     sort_by=sort_by, sort_direction=sort_direction, collection_filter=collection_filter,
                     decided=decided, for_me=for_me),
                 audience_values=('requests', representation))
+        return JSONResponse(jsonable_encoder(body), headers=cached)
 
     @app.get("/api/availability")
     def availability_list(request: Request):

@@ -5999,14 +5999,18 @@ class FactDecisionInput(PolicyActivationDecision):
         description='Exact active predecessor revision when restoring an approved replacement.')
 
 
+SchedulingFactStage = Literal['waiting', 'approved', 'declined', 'withdrawn']
+SchedulingFactState = Literal['proposed', 'active', 'declined', 'retired']
+
+
 class SchedulingFactApproval(Schema):
     """Pending scheduling facts in the shared Requests list and Home attention sample."""
     id: ID
     revision: int
     source: Literal['scheduling_fact'] = 'scheduling_fact'
     type: Literal['other'] = 'other'
-    stage: Literal['waiting', 'approved', 'declined', 'withdrawn'] = 'waiting'
-    status: Literal['proposed', 'active', 'declined', 'retired'] = 'proposed'
+    stage: SchedulingFactStage = 'waiting'
+    status: SchedulingFactState = 'proposed'
     kind: SchedulingFactKind
     title: str
     catalogue_id: Annotated[str, StringConstraints(pattern=r'^[a-z_]{1,40}$')]
@@ -11253,7 +11257,7 @@ class PublishedScheduleParticipant(ReadRecord):
     source_run_id: str | None
     source_actor_id: str | None
     source_at: str | None
-    override_reason: str | None
+    override_reason: str | None = None
     supervisor_person_id: str | None
     team_lead: bool
     segments: list[ScheduleReadSegment]
@@ -11296,13 +11300,24 @@ class PublishedScheduleShift(ReadRecord):
     staffing: PublishedScheduleStaffing | None = None
 
 
+class PublishedCoverageInterval(CoverageInterval):
+    model_config = ConfigDict(extra='forbid')
+    # Older issued checks can omit interval evidence that current checks include.
+    start: str | None = None
+    end: str | None = None
+    scheduled: int | None = None
+    available_eligible: int | None = None
+    required: int | None = None
+    availability_basis: str | None = None
+
+
 class ScheduleWindow(ReadProjection):
     starts_on: str
     ends_on: str
     timezone: str
     sources: list[PublishedScheduleSource]
     shifts: list[PublishedScheduleShift]
-    coverage: list[CoverageInterval]
+    coverage: list[PublishedCoverageInterval]
     # Issued findings retain the rule-specific evidence saved at publication.
     findings: list[dict[str, Any]]
     events: list[ScheduleEventRow]
@@ -11407,12 +11422,15 @@ class RequestScheduleImpact(ReadProjection):
     duties: list[RequestImpactDuty]
 
 
+RequestListStage = Literal['waiting', 'reply', 'accepted', 'open', 'approved', 'declined', 'withdrawn', 'expired']
+REQUEST_LIST_STAGES = get_args(RequestListStage)
+
+
 class RequestListItem(ReadRecord):
     department_id: str
     person_id: str
     person_name: str
-    stage: str
-    status: str | None = None
+    stage: RequestListStage
     decided_at: str | None
     self_approved: bool = False
 
@@ -11426,6 +11444,7 @@ class RequestWithImpact(RequestListItem):
 class PersonRequestItem(RequestWithImpact):
     source: Literal['request']
     type: Literal['leave', 'other']
+    status: str
     kind: str
     leave_type_id: str | None
     leave_type_name: str
@@ -11474,6 +11493,7 @@ class RecordedAvailabilityItem(RequestWithImpact):
 class WeeklyRequestItem(RequestWithImpact):
     source: Literal['pattern']
     type: Literal['weekly']
+    status: str
     weekdays: list[int]
     start_time: str
     end_time: str
@@ -11488,6 +11508,7 @@ class WeeklyRequestItem(RequestWithImpact):
 class WishRequestItem(RequestListItem):
     source: Literal['wish']
     type: Literal['wish']
+    status: str
     kind: str
     first_day: str
     last_day: str
@@ -11524,6 +11545,7 @@ class SwapRequestDuty(ReadProjection):
 class SwapRequestItem(RequestListItem):
     source: Literal['swap']
     type: Literal['swap']
+    status: str
     department_id: str | None = None
     kind: str
     open_offer: bool
@@ -11555,7 +11577,15 @@ class SwapRequestItem(RequestListItem):
 
 
 class SchedulingFactRequestItem(SchedulingFactApproval):
-    decided_at: str | None
+    source: Literal['scheduling_fact'] = Field()
+    type: Literal['other'] = Field()
+    stage: SchedulingFactStage = Field()
+    status: SchedulingFactState = Field()
+    decided_at: str | None = Field()
+    measure: WorkloadMeasure | None = Field()
+    period: WorkloadPeriod | None = Field()
+    goal_measure: BalanceGoalMeasure | None = Field()
+    goal_period: BalanceGoalPeriod | None = Field()
     self_approved: bool = False
 
 

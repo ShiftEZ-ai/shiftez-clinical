@@ -901,7 +901,7 @@ SWAP_STAGE = {"offered": "reply", "counteroffered": "reply", "accepted": "accept
 WISH_STAGE = {"granted": "approved", "partly": "approved", "declined": "declined"}
 LEAVE_KINDS = leave_types.LEAVE_KINDS
 TYPES = ("leave", "weekly", "wish", "swap", "other")
-STAGES = ("waiting", "reply", "accepted", "open", "approved", "declined", "withdrawn", "expired")
+STAGES = s.REQUEST_LIST_STAGES
 
 
 def requests_etag(db, actor, representation):

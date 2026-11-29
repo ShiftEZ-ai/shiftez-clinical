@@ -3739,8 +3739,7 @@ export type PersonRequestItem = {
   "department_id": string;
   "person_id": string;
   "person_name": string;
-  "stage": string;
-  "status"?: string | null;
+  "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired";
   "decided_at": string | null;
   "self_approved"?: boolean;
   "impact"?: Array<RequestImpact>;
@@ -3748,6 +3747,7 @@ export type PersonRequestItem = {
   "schedule_impact"?: RequestScheduleImpact | null;
   "source": "request";
   "type": "leave" | "other";
+  "status": string;
   "kind": string;
   "leave_type_id": string | null;
   "leave_type_name": string;
@@ -4200,6 +4200,20 @@ export type PublishedAbsenceReport = {
   "status": "submitted" | "approved";
 };
 
+export type PublishedCoverageInterval = {
+  "shift_id": string;
+  "status": string;
+  "places_needed"?: number | null;
+  "places_filled"?: number | null;
+  "places_open"?: number | null;
+  "start"?: string | null;
+  "end"?: string | null;
+  "scheduled"?: number | null;
+  "available_eligible"?: number | null;
+  "required"?: number | null;
+  "availability_basis"?: string | null;
+};
+
 export type PublishedOperationalAction = {
   "key"?: "amend_publication";
   "publication_id": string;
@@ -4257,7 +4271,7 @@ export type PublishedScheduleParticipant = {
   "source_run_id": string | null;
   "source_actor_id": string | null;
   "source_at": string | null;
-  "override_reason": string | null;
+  "override_reason"?: string | null;
   "supervisor_person_id": string | null;
   "team_lead": boolean;
   "segments": Array<ScheduleReadSegment>;
@@ -4509,8 +4523,7 @@ export type RecordedAvailabilityItem = {
   "department_id": string;
   "person_id": string;
   "person_name": string;
-  "stage": string;
-  "status"?: string | null;
+  "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired";
   "decided_at": string | null;
   "self_approved"?: boolean;
   "impact"?: Array<RequestImpact>;
@@ -5457,7 +5470,7 @@ export type ScheduleWindow = {
   "timezone": string;
   "sources": Array<PublishedScheduleSource>;
   "shifts": Array<PublishedScheduleShift>;
-  "coverage": Array<CoverageInterval>;
+  "coverage": Array<PublishedCoverageInterval>;
   "findings": Array<Record<string, unknown>>;
   "events": Array<ScheduleEventRow>;
   "summary"?: PublishedScheduleSummary | null;
@@ -5516,10 +5529,10 @@ export type SchedulingFactInput = {
 export type SchedulingFactRequestItem = {
   "id": string;
   "revision": number;
-  "source"?: "scheduling_fact";
-  "type"?: "other";
-  "stage"?: "waiting" | "approved" | "declined" | "withdrawn";
-  "status"?: "proposed" | "active" | "declined" | "retired";
+  "source": "scheduling_fact";
+  "type": "other";
+  "stage": "waiting" | "approved" | "declined" | "withdrawn";
+  "status": "proposed" | "active" | "declined" | "retired";
   "kind": "workload" | "target" | "overtime_offer" | "protected_time";
   "title": string;
   "catalogue_id": string;
@@ -5537,10 +5550,10 @@ export type SchedulingFactRequestItem = {
   "end_time": string | null;
   "weekdays": Array<number>;
   "numbers": Record<string, LineNumber>;
-  "measure"?: "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | null;
-  "period"?: WorkloadPeriod | null;
-  "goal_measure"?: "duties" | "hours" | "session_units" | "weekends" | "overtime_duties" | "overtime_hours" | "lead_turns" | "supervision" | "pair_exposure" | "workload" | null;
-  "goal_period"?: BalanceGoalPeriod | null;
+  "measure": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | null;
+  "period": WorkloadPeriod | null;
+  "goal_measure": "duties" | "hours" | "session_units" | "weekends" | "overtime_duties" | "overtime_hours" | "lead_turns" | "supervision" | "pair_exposure" | "workload" | null;
+  "goal_period": BalanceGoalPeriod | null;
   "link_target": string;
   "can_decide": boolean;
   "self_approved"?: boolean;
@@ -6400,12 +6413,12 @@ export type SwapRequestItem = {
   "department_id"?: string | null;
   "person_id": string;
   "person_name": string;
-  "stage": string;
-  "status"?: string | null;
+  "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired";
   "decided_at": string | null;
   "self_approved"?: boolean;
   "source": "swap";
   "type": "swap";
+  "status": string;
   "kind": string;
   "open_offer": boolean;
   "publication_id": string;
@@ -6809,8 +6822,7 @@ export type WeeklyRequestItem = {
   "department_id": string;
   "person_id": string;
   "person_name": string;
-  "stage": string;
-  "status"?: string | null;
+  "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired";
   "decided_at": string | null;
   "self_approved"?: boolean;
   "impact"?: Array<RequestImpact>;
@@ -6818,6 +6830,7 @@ export type WeeklyRequestItem = {
   "schedule_impact"?: RequestScheduleImpact | null;
   "source": "pattern";
   "type": "weekly";
+  "status": string;
   "weekdays": Array<number>;
   "start_time": string;
   "end_time": string;
@@ -6972,12 +6985,12 @@ export type WishRequestItem = {
   "department_id": string;
   "person_id": string;
   "person_name": string;
-  "stage": string;
-  "status"?: string | null;
+  "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired";
   "decided_at": string | null;
   "self_approved"?: boolean;
   "source": "wish";
   "type": "wish";
+  "status": string;
   "kind": string;
   "first_day": string;
   "last_day": string;

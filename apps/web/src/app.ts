@@ -2512,7 +2512,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // The issued check as stored (team readers; staff get only whether it was valid): never a fresh check of the source.
   const issued=source?.original_validation as {coverage?:Row[];findings?:Row[]}|undefined;
   const sourceWindow:ScheduleLayer|null=source?{starts_on:source.publication.starts_on,ends_on:source.publication.ends_on,summary:source.summary,sources:[{...source.publication,operational:source.operational}],shifts:source.snapshot.shifts as PlannerSession[],coverage:issued?.coverage||[],findings:issued?.findings||[],people:source.snapshot.people,locations:source.snapshot.locations,services:source.snapshot.services}:null;
-  const layer=sourceWindow||(win as unknown as ScheduleLayer|null),team=may('schedule.read_team');
+  const layer:ScheduleLayer|null=sourceWindow||(win&&{...win,shifts:win.shifts.map(s=>({...s,closed:s.closed??undefined,
+    usual_assignee_unavailability:s.usual_assignee_unavailability??undefined,
+    participants:s.participants.map(p=>({...p,override_reason:p.override_reason??null}))}))}),team=may('schedule.read_team');
   // Staff have no catalogues: names come with the window (only what it shows).
   const sctx=():Context=>({...ctx(),catalogues:{...catalogues,people:merged(rows('people'),layer?.people) as PersonRow[],locations:merged(rows('locations'),layer?.locations),services:merged(rows('services'),layer?.services)}});
   // SX-04 (D38): the published grid counts the change list as staged (an absence's open place shows at once).
@@ -3246,7 +3248,9 @@ function searchSessions(list:PlannerSession[]){
     related:()=>[s.type_snapshot?.name,places.get(s.location_id),...(s.service_ids||[]).map((id:string)=>clinics.get(id)),...(s.participants||[]).map(x=>people.get(x.person_id))],
     refs:()=>[s.assignment_type_id,s.location_id,...(s.service_ids||[]),...(s.participants||[]).map(x=>x.person_id)]}));
 }
-const merged=(list:Row[],extra?:Record<string,Row>)=>{if(!extra)return list;const have=new Set(list.map(r=>r.id));return [...list,...Object.values(extra).filter(r=>!have.has(r.id))];};
+// A schedule label supplies display fields for a row that is absent from the editable catalogue.
+const merged=(list:Row[],extra?:Record<string,{id:string;revision?:number}>)=>{if(!extra)return list;const have=new Set(list.map(r=>r.id));
+  return [...list,...Object.values(extra).filter(r=>!have.has(r.id)).map(r=>({...r,revision:r.revision??0}))];};
 /** Academic calendar entries in view: a labelled band above the People view (never behind an expander). */
 // The academic calendar of the days in view, scoped by the server (staff see their own programmes; planners see every
 // entry and whether confirmed members cover it). Read once per account, period and department input revision (a saved
@@ -3270,7 +3274,7 @@ const liveKey=(layer:ScheduleLayer|null)=>layer?[...layer.sources.map(s=>s.id),l
 // Week and Month filters it again instead of asking again. Only the current check of the publications in view is held:
 // each is a whole publication's evaluation (megabytes for a published year) and every change elsewhere outdates it.
 const liveChecks=new Map<string,{key:string;read:Promise<{evaluation:Evaluation}>}>();
-function liveOf(p:Row){
+function liveOf(p:Pick<Row,'id'>){
   const key=[me?.identity_id,me?.organisation.availability_revision,me?.organisation.input_revision].join('|');
   let held=liveChecks.get(p.id);
   if(held?.key!==key){const read=get<{evaluation:Evaluation}>('/api/publications/'+p.id+'/coverage'),mine={key,read};held=mine;liveChecks.set(p.id,mine);

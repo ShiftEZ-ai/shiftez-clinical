@@ -135,7 +135,9 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
 
 /** The render layer also accepts a stored publication, whose rows use the snapshot format. */
 export type ScheduleLayer=Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'> & Pick<WorkspaceData,'date_set_markers'|'shifts'> &
-  {sources:Row[];coverage:Row[];findings:Row[];people:Record<string,Row>;locations:Record<string,Row>;services:Record<string,Row>};
+  {sources:Array<Row|ScheduleWindow['sources'][number]>;coverage:ScheduleWindow['coverage']|Row[];
+    findings:ScheduleWindow['findings']|Row[];people:ScheduleWindow['people']|Record<string,Row>;
+    locations:ScheduleWindow['locations']|Record<string,Row>;services:ScheduleWindow['services']|Record<string,Row>};
 /** One data set for every renderer. With a draft: its sessions, plus published ones as read-only context (`context`) on
  *  the days around it (and under it in Overlay). Without one: the published sessions with their stored checks. */
 export function layered(draft:WorkspaceData|null,win:ScheduleLayer|null,mode:LayerMode,period:Period,zone:string,live?:Evaluation|null):WorkspaceData{

@@ -91779,65 +91779,6 @@
   },
   "ScheduleWindow": {
     "$defs": {
-      "CoverageInterval": {
-        "additionalProperties": true,
-        "description": "Basic headcount remains evidence; places_* includes scoped/qualified-cover shortages.",
-        "properties": {
-          "shift_id": {
-            "title": "Shift Id",
-            "type": "string"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "places_needed": {
-            "anyOf": [
-              {
-                "minimum": 0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Places Needed"
-          },
-          "places_filled": {
-            "anyOf": [
-              {
-                "minimum": 0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Places Filled"
-          },
-          "places_open": {
-            "anyOf": [
-              {
-                "minimum": 0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Places Open"
-          }
-        },
-        "required": [
-          "shift_id",
-          "status"
-        ],
-        "title": "CoverageInterval",
-        "type": "object"
-      },
       "DateSetMarker": {
         "additionalProperties": false,
         "properties": {
@@ -91976,6 +91917,136 @@
           "status"
         ],
         "title": "PublishedAbsenceReport",
+        "type": "object"
+      },
+      "PublishedCoverageInterval": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "places_needed": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Places Needed"
+          },
+          "places_filled": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Places Filled"
+          },
+          "places_open": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Places Open"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "scheduled": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scheduled"
+          },
+          "available_eligible": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Available Eligible"
+          },
+          "required": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Required"
+          },
+          "availability_basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Availability Basis"
+          }
+        },
+        "required": [
+          "shift_id",
+          "status"
+        ],
+        "title": "PublishedCoverageInterval",
         "type": "object"
       },
       "PublishedOperationalAction": {
@@ -92280,6 +92351,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Override Reason"
           },
           "supervisor_person_id": {
@@ -92324,7 +92396,6 @@
           "source_run_id",
           "source_actor_id",
           "source_at",
-          "override_reason",
           "supervisor_person_id",
           "team_lead",
           "segments",
@@ -93227,7 +93298,7 @@
       },
       "coverage": {
         "items": {
-          "$ref": "#/$defs/CoverageInterval"
+          "$ref": "#/$defs/PublishedCoverageInterval"
         },
         "title": "Coverage",
         "type": "array"
@@ -93849,20 +93920,18 @@
             "type": "string"
           },
           "stage": {
+            "enum": [
+              "waiting",
+              "reply",
+              "accepted",
+              "open",
+              "approved",
+              "declined",
+              "withdrawn",
+              "expired"
+            ],
             "title": "Stage",
             "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Status"
           },
           "decided_at": {
             "anyOf": [
@@ -93914,6 +93983,10 @@
               "other"
             ],
             "title": "Type",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
             "type": "string"
           },
           "kind": {
@@ -94167,6 +94240,7 @@
           "decided_at",
           "source",
           "type",
+          "status",
           "kind",
           "leave_type_id",
           "leave_type_name",
@@ -94213,20 +94287,18 @@
             "type": "string"
           },
           "stage": {
+            "enum": [
+              "waiting",
+              "reply",
+              "accepted",
+              "open",
+              "approved",
+              "declined",
+              "withdrawn",
+              "expired"
+            ],
             "title": "Stage",
             "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Status"
           },
           "decided_at": {
             "anyOf": [
@@ -94607,18 +94679,15 @@
           },
           "source": {
             "const": "scheduling_fact",
-            "default": "scheduling_fact",
             "title": "Source",
             "type": "string"
           },
           "type": {
             "const": "other",
-            "default": "other",
             "title": "Type",
             "type": "string"
           },
           "stage": {
-            "default": "waiting",
             "enum": [
               "waiting",
               "approved",
@@ -94629,7 +94698,6 @@
             "type": "string"
           },
           "status": {
-            "default": "proposed",
             "enum": [
               "proposed",
               "active",
@@ -94815,8 +94883,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "description": "Resolved workload measure from the RuleLine.",
             "title": "Measure"
           },
           "period": {
@@ -94827,9 +94893,7 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null,
-            "description": "Resolved workload counting period from the RuleLine."
+            ]
           },
           "goal_measure": {
             "anyOf": [
@@ -94852,8 +94916,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "description": "Resolved BalanceGoal metric for personal target facts.",
             "title": "Goal Measure"
           },
           "goal_period": {
@@ -94864,9 +94926,7 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null,
-            "description": "Resolved BalanceGoal period for personal target facts; dates retain the goal values."
+            ]
           },
           "link_target": {
             "title": "Link Target",
@@ -94885,6 +94945,10 @@
         "required": [
           "id",
           "revision",
+          "source",
+          "type",
+          "stage",
+          "status",
           "kind",
           "title",
           "catalogue_id",
@@ -94902,6 +94966,10 @@
           "end_time",
           "weekdays",
           "numbers",
+          "measure",
+          "period",
+          "goal_measure",
+          "goal_period",
           "link_target",
           "can_decide"
         ],
@@ -95043,20 +95111,18 @@
             "type": "string"
           },
           "stage": {
+            "enum": [
+              "waiting",
+              "reply",
+              "accepted",
+              "open",
+              "approved",
+              "declined",
+              "withdrawn",
+              "expired"
+            ],
             "title": "Stage",
             "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Status"
           },
           "decided_at": {
             "anyOf": [
@@ -95082,6 +95148,10 @@
           "type": {
             "const": "swap",
             "title": "Type",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
             "type": "string"
           },
           "kind": {
@@ -95348,6 +95418,7 @@
           "decided_at",
           "source",
           "type",
+          "status",
           "kind",
           "open_offer",
           "publication_id",
@@ -95393,20 +95464,18 @@
             "type": "string"
           },
           "stage": {
+            "enum": [
+              "waiting",
+              "reply",
+              "accepted",
+              "open",
+              "approved",
+              "declined",
+              "withdrawn",
+              "expired"
+            ],
             "title": "Stage",
             "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Status"
           },
           "decided_at": {
             "anyOf": [
@@ -95455,6 +95524,10 @@
           "type": {
             "const": "weekly",
             "title": "Type",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
             "type": "string"
           },
           "weekdays": {
@@ -95522,6 +95595,7 @@
           "decided_at",
           "source",
           "type",
+          "status",
           "weekdays",
           "start_time",
           "end_time",
@@ -95563,20 +95637,18 @@
             "type": "string"
           },
           "stage": {
+            "enum": [
+              "waiting",
+              "reply",
+              "accepted",
+              "open",
+              "approved",
+              "declined",
+              "withdrawn",
+              "expired"
+            ],
             "title": "Stage",
             "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Status"
           },
           "decided_at": {
             "anyOf": [
@@ -95602,6 +95674,10 @@
           "type": {
             "const": "wish",
             "title": "Type",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
             "type": "string"
           },
           "kind": {
@@ -95749,6 +95825,7 @@
           "decided_at",
           "source",
           "type",
+          "status",
           "kind",
           "first_day",
           "last_day",
@@ -96087,20 +96164,18 @@
             "type": "string"
           },
           "stage": {
+            "enum": [
+              "waiting",
+              "reply",
+              "accepted",
+              "open",
+              "approved",
+              "declined",
+              "withdrawn",
+              "expired"
+            ],
             "title": "Stage",
             "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Status"
           },
           "decided_at": {
             "anyOf": [
@@ -96152,6 +96227,10 @@
               "other"
             ],
             "title": "Type",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
             "type": "string"
           },
           "kind": {
@@ -96405,6 +96484,7 @@
           "decided_at",
           "source",
           "type",
+          "status",
           "kind",
           "leave_type_id",
           "leave_type_name",
@@ -96451,20 +96531,18 @@
             "type": "string"
           },
           "stage": {
+            "enum": [
+              "waiting",
+              "reply",
+              "accepted",
+              "open",
+              "approved",
+              "declined",
+              "withdrawn",
+              "expired"
+            ],
             "title": "Stage",
             "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Status"
           },
           "decided_at": {
             "anyOf": [
@@ -96823,18 +96901,15 @@
           },
           "source": {
             "const": "scheduling_fact",
-            "default": "scheduling_fact",
             "title": "Source",
             "type": "string"
           },
           "type": {
             "const": "other",
-            "default": "other",
             "title": "Type",
             "type": "string"
           },
           "stage": {
-            "default": "waiting",
             "enum": [
               "waiting",
               "approved",
@@ -96845,7 +96920,6 @@
             "type": "string"
           },
           "status": {
-            "default": "proposed",
             "enum": [
               "proposed",
               "active",
@@ -97031,8 +97105,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "description": "Resolved workload measure from the RuleLine.",
             "title": "Measure"
           },
           "period": {
@@ -97043,9 +97115,7 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null,
-            "description": "Resolved workload counting period from the RuleLine."
+            ]
           },
           "goal_measure": {
             "anyOf": [
@@ -97068,8 +97138,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "description": "Resolved BalanceGoal metric for personal target facts.",
             "title": "Goal Measure"
           },
           "goal_period": {
@@ -97080,9 +97148,7 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null,
-            "description": "Resolved BalanceGoal period for personal target facts; dates retain the goal values."
+            ]
           },
           "link_target": {
             "title": "Link Target",
@@ -97101,6 +97167,10 @@
         "required": [
           "id",
           "revision",
+          "source",
+          "type",
+          "stage",
+          "status",
           "kind",
           "title",
           "catalogue_id",
@@ -97118,6 +97188,10 @@
           "end_time",
           "weekdays",
           "numbers",
+          "measure",
+          "period",
+          "goal_measure",
+          "goal_period",
           "link_target",
           "can_decide"
         ],
@@ -97259,20 +97333,18 @@
             "type": "string"
           },
           "stage": {
+            "enum": [
+              "waiting",
+              "reply",
+              "accepted",
+              "open",
+              "approved",
+              "declined",
+              "withdrawn",
+              "expired"
+            ],
             "title": "Stage",
             "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Status"
           },
           "decided_at": {
             "anyOf": [
@@ -97298,6 +97370,10 @@
           "type": {
             "const": "swap",
             "title": "Type",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
             "type": "string"
           },
           "kind": {
@@ -97564,6 +97640,7 @@
           "decided_at",
           "source",
           "type",
+          "status",
           "kind",
           "open_offer",
           "publication_id",
@@ -97609,20 +97686,18 @@
             "type": "string"
           },
           "stage": {
+            "enum": [
+              "waiting",
+              "reply",
+              "accepted",
+              "open",
+              "approved",
+              "declined",
+              "withdrawn",
+              "expired"
+            ],
             "title": "Stage",
             "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Status"
           },
           "decided_at": {
             "anyOf": [
@@ -97671,6 +97746,10 @@
           "type": {
             "const": "weekly",
             "title": "Type",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
             "type": "string"
           },
           "weekdays": {
@@ -97738,6 +97817,7 @@
           "decided_at",
           "source",
           "type",
+          "status",
           "weekdays",
           "start_time",
           "end_time",
@@ -97779,20 +97859,18 @@
             "type": "string"
           },
           "stage": {
+            "enum": [
+              "waiting",
+              "reply",
+              "accepted",
+              "open",
+              "approved",
+              "declined",
+              "withdrawn",
+              "expired"
+            ],
             "title": "Stage",
             "type": "string"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Status"
           },
           "decided_at": {
             "anyOf": [
@@ -97818,6 +97896,10 @@
           "type": {
             "const": "wish",
             "title": "Type",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
             "type": "string"
           },
           "kind": {
@@ -97965,6 +98047,7 @@
           "decided_at",
           "source",
           "type",
+          "status",
           "kind",
           "first_day",
           "last_day",

@@ -1,10 +1,15 @@
-"""Compare modeled employee reads with the same projections before serialization."""
-from fastapi.routing import APIRoute, request_response
+"""Validate the employee read contracts without rewriting the wire bodies."""
+import json
+from uuid import uuid4
+
+from fastapi.routing import APIRoute
 import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
+from apps.api.auth import authenticate
 from apps.api.db import transaction
+from apps.api.services import availability, read_projections
 from packages.contracts import schemas as s
 
 from .clock_support import freeze_clock
@@ -12,7 +17,12 @@ from .governance_support import identity
 from .test_announcement_receipts import notice, seen
 from .test_event_calendar import event_row
 from .test_home_team_payload import supervision_type
+from .test_open_swap_requests import offer as open_offer
 from .test_requests_unified import leave
+from .test_scheduling_fact_approvals import propose
+from .test_series_overlap_schedule import DAY, publish_synthetic_rows
+from .test_series_reconciliation import materialise
+from .test_source_parity_series import series
 from .test_staff_swaps import offered, source_pair
 
 
@@ -27,27 +37,40 @@ READ_MODELS = {
 
 
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
-def test_employee_read_models_preserve_json_for_each_role(request, monkeypatch, database):
+def test_employee_reads_match_strict_contracts_for_each_role(request, monkeypatch, database):
     h = request.getfixturevalue(database)
     freeze_clock(monkeypatch)
-    publication_id, assignment_id, _, _ = source_pair(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed["department_id"])
+        department.leave_reason_display = "details"
+        db.get(m.Organisation, department.organisation_id).timezone = "UTC"
+    publication_id, assignment_id, _, source = source_pair(h, third=True)
     offered(h, publication_id, assignment_id)
+    third_assignment = source["shifts"][2]["participants"][0]["id"]
+    open_swap = open_offer(h, publication_id, third_assignment, "give", "staff_three")
     staff, colleague, _ = h.seed["people"]
     leave_id = leave(h)["id"]
+    absence = h.command("staff", "request.create", {"kind": "absence_report", "publication_id": publication_id,
+        "assignment_id": assignment_id, "reason": "Synthetic absence report"})["record"]
+    fact = propose(h)
     h.command("staff", "availability_pattern.propose", {
         "person_id": staff, "weekdays": [1], "start_time": "13:00", "end_time": "17:00", "starts_on": "2026-10-01",
     })
-    h.command("staff", "wish.create", {
+    wish = h.command("staff", "wish.create", {
         "person_id": staff, "first_day": "2026-11-10", "last_day": "2026-11-10", "kind": "prefer_off", "points": 2,
-    })
-    h.command("coordinator", "availability.record", {
-        "person_id": staff, "start": "2026-10-06T00:00:00+03:00", "end": "2026-10-07T00:00:00+03:00",
-        "private_reason": "Synthetic time away", "kind": "off_duty",
-    })
+    })["wish"]
+    recorded = h.command("coordinator", "availability.record", {
+        "person_id": staff, "start": "2026-10-04T09:00:00+03:00", "end": "2026-10-04T10:00:00+03:00",
+        "private_reason": "Synthetic time away", "kind": "recorded_leave",
+    })["record"]
     event_row(h)
     bulletin = notice(h, {"roles": ["staff"]}, importance="must_acknowledge")
     seen(h, [bulletin["id"]])
+    stored_name = "  Synthetic notice with surrounding whitespace  "
     with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.DepartmentContent, bulletin["id"]).name = stored_name
+        outcome = db.get(m.StaffWish, wish["id"])
+        outcome.outcome, outcome.publication_id = "granted", publication_id
         db.get(m.Person, colleague).work_phone = "5550100"
         mobile = db.scalar(select(m.ContactType).where(m.ContactType.department_id == h.seed["department_id"],
                                                        m.ContactType.legacy_field == "work_phone"))
@@ -68,44 +91,80 @@ def test_employee_read_models_preserve_json_for_each_role(request, monkeypatch, 
         ("/api/requests/all", {}),
         ("/api/requests/all", {"id": leave_id}),
         ("/api/directory", {}),
+        ("/api/requests/all", {"id": absence["id"]}),
+        ("/api/requests/all", {"id": fact["id"]}),
     ]
-    calendar_model = s.TypeAdapter(s.CalendarResponse)
-    modeled = {}
+    adapters = {path: s.TypeAdapter(route.response_model) for path, route in routes.items()}
+    responses = {}
     for role, client in clients.items():
         for index, (path, params) in enumerate(reads):
             response = client.get(path, params=params)
             assert response.status_code in {200, 403, 404}, (role, path, response.text)
-            modeled[role, index] = response.status_code, response.json()
+            responses[role, index] = response.json()
+            if response.status_code == 200:
+                adapters[path].validate_json(response.content, strict=True, extra="forbid")
 
-    with monkeypatch.context() as raw:
-        # Keep the same router, dependencies and actor. Remove only the response serialization boundary.
-        raw.setattr(s.CalendarResponse, "model_validate", lambda value: value)
-        for route in routes.values():
-            raw.setattr(route, "response_field", None)
-            raw.setattr(route, "app", request_response(route.get_route_handler()))
-        for role, client in clients.items():
-            for index, (path, params) in enumerate(reads):
-                response = client.get(path, params=params)
-                status, body = modeled[role, index]
-                assert response.status_code == status, (role, path, response.text)
-                if status == 200:
-                    assert response.json() == body, (role, path)
-                    if path == "/api/calendar":
-                        projected = calendar_model.validate_python(body)
-                        assert projected.model_dump(mode="json", exclude_unset=True) == body
-                else:
-                    assert response.json()["error"]["code"] == body["error"]["code"], (role, path)
-
-    staff_calendar = modeled["staff", 0][1]
+    staff_calendar = responses["staff", 0]
+    assert staff_calendar["timezone"] == "UTC"
     assert {row["kind"] for row in staff_calendar["events"]} >= {"duty", "availability"}
-    staff_list = modeled["staff", 3][1]
+    assert next(row for row in staff_calendar["events"] if row["kind"] == "duty")["start"].endswith("+00:00")
+    staff_list = responses["staff", 3]
     assert {row["source"] for row in staff_list["items"]} == {"request", "availability", "pattern", "wish", "swap"}
-    assert modeled["staff", 2][1]["items"][0]["receipt"]["read_at"]
-    assert modeled["staff", 4][1]["history"]
+    assert next(row for row in staff_list["items"] if row["id"] == wish["id"])["outcome"] == "granted"
+    assert next(row for row in staff_list["items"] if row["id"] == open_swap["id"])["open_offer"]
+    assert responses["staff", 6]["item"]["absence_progress"] == "waiting_for_approval"
+    assert responses["approver", 7]["item"]["source"] == "scheduling_fact"
+    item = responses["staff", 2]["items"][0]
+    assert item["receipt"]["read_at"] and item["name"] == stored_name
+    assert responses["staff", 4]["history"]
+    assert responses["unlinked_staff", 0]["error"]["code"] == "PERSON_REQUIRED"
+    leave_entry = next(row for row in responses["coordinator", 0]["events"] if row["id"] == recorded["id"])
+    assert leave_entry["note"] == "Synthetic time away"
     for role in ("staff", "coordinator"):
-        entry = next(row for row in modeled[role, 5][1]["people"] if row["id"] == colleague)
+        entry = next(row for row in responses[role, 5]["people"] if row["id"] == colleague)
         assert ("work_phone" in entry) == (role == "coordinator")
         assert any(contact["legacy_field"] == "work_phone" for contact in entry.get("contacts", ())) == (role == "coordinator")
+    for mode in ("type", "none"):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Department, h.seed["department_id"]).leave_reason_display = mode
+        for path in ("/api/calendar", "/api/schedule/sessions"):
+            response = clients["coordinator"].get(path, params=DATES)
+            assert response.status_code == 200, response.text
+            adapters[path].validate_json(response.content, strict=True, extra="forbid")
+            if path == "/api/calendar":
+                entry = next(row for row in response.json()["events"] if row["id"] == recorded["id"])
+                assert (entry["leave_type_name"] is not None) == (mode == "type")
+                assert "note" not in entry
+
+
+def test_request_read_preserves_the_previous_producers_stored_projection(h, monkeypatch):
+    freeze_clock(monkeypatch)
+    h.workspace()
+    leave(h)
+    client = h.client("staff")
+    variant = ["", "", None, None, 100, 0, None, [], None, "asc", False, False, None]
+    with transaction(h.app.state.engine, write=True) as db:
+        actor = authenticate(db, client.cookies["rota_session"], settings=h.settings)
+        previous = availability.list_all(db, actor)
+        previous["wishes"]["multiplier"] = 1
+        db.add(m.WorkspaceReadProjection(workspace_id=read_projections.department_anchor(db, actor.department_id),
+            kind="requests", audience=read_projections.department_audience(db, actor, ("requests", variant)),
+            stamp=availability.requests_etag(db, actor, variant), value=previous))
+    monkeypatch.setattr(availability, "list_all", lambda *a, **kw: pytest.fail("Stored projection was rebuilt"))
+    response = client.get("/api/requests/all")
+    assert response.status_code == 200, response.text
+    assert response.json() == previous
+    assert type(response.json()["wishes"]["multiplier"]) is int
+    s.TypeAdapter(s.RequestListPage).validate_json(response.content, strict=True, extra="forbid")
+
+
+def test_schedule_overlap_contract_accepts_the_occurrence_cancel_actions(h, monkeypatch):
+    freeze_clock(monkeypatch)
+    draft = materialise(h, series(h, usual_assignees_fixed=True))
+    draft = h.shift(draft, *DAY, service=1)["workspace"]
+    overlaps = [flag for row in h.detail(draft)["shifts"] for flag in row.get("double_booking_conflicts", ())]
+    assert overlaps and all(flag["cancel_actions"] for flag in overlaps)
+    s.TypeAdapter(list[s.ScheduleReadOverlap]).validate_json(json.dumps(overlaps), strict=True, extra="forbid")
 
 
 def test_calendar_duty_id_filters_sessions_inside_the_viewers_scope(h, monkeypatch):
@@ -120,6 +179,19 @@ def test_calendar_duty_id_filters_sessions_inside_the_viewers_scope(h, monkeypat
     rota = h.shift(h.workspace(), start, end, people=participants, typ=supervision_type(h))["workspace"]
     rota = h.shift(rota, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[unrelated])["workspace"]
     h.publish(rota)
+    draft = h.shift(h.workspace("Synthetic draft"), start, end, people=[unrelated])
+    foreign = h.shift(h.workspace("Synthetic separate rota"), start, end, people=[unrelated])
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed["department_id"])
+        another = m.Department(organisation_id=department.organisation_id, name="Synthetic separate department")
+        db.add(another)
+        db.flush()
+        db.get(m.Workspace, foreign["workspace"]["id"]).department_id = another.id
+    publish_synthetic_rows(h, foreign["workspace"])
+    h.command("coordinator", "availability.record", {
+        "person_id": unrelated, "start": "2026-10-05T08:00:00+03:00", "end": "2026-10-05T12:00:00+03:00",
+        "private_reason": "Synthetic later absence", "kind": "off_duty",
+    })
     client = h.client("staff")
     calendar = client.get("/api/calendar", params=DATES).json()
     duty, = [row for row in calendar["events"] if row["kind"] == "duty"]
@@ -139,6 +211,18 @@ def test_calendar_duty_id_filters_sessions_inside_the_viewers_scope(h, monkeypat
     assert client.get("/api/schedule/sessions", params={
         "start": "2026-10-05", "end": "2026-10-06", "session_id": duty["shift_id"],
     }).json()["shifts"] == []
-    team = h.client("coordinator").get("/api/schedule/sessions", params=DATES).json()
+    coordinator = h.client("coordinator")
+    team = coordinator.get("/api/schedule/sessions", params=DATES).json()
     hidden, = [row for row in team["shifts"] if row["id"] != duty["shift_id"]]
     assert client.get("/api/schedule/sessions", params={**DATES, "session_id": hidden["id"]}).json()["shifts"] == []
+    warnings = [item for source in team["sources"] for item in source["operational"]["warnings"]]
+    assert {item["shift_id"] for item in warnings} == {hidden["id"]}
+    filtered = coordinator.get("/api/schedule/sessions", params=requested).json()
+    assert all(not source["operational"]["warnings"] for source in filtered["sources"])
+    for session_id in (draft["shift_id"], foreign["shift_id"], str(uuid4())):
+        empty = coordinator.get("/api/schedule/sessions", params={**DATES, "session_id": session_id})
+        assert empty.status_code == 200, empty.text
+        assert empty.json()["shifts"] == [] and empty.json()["people"] == {}
+    malformed = coordinator.get("/api/schedule/sessions", params={**DATES, "session_id": "invalid-id"})
+    assert malformed.status_code == 422
+    assert "shifts" not in malformed.json()
