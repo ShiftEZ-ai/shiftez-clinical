@@ -1,5 +1,6 @@
 {
   "id": "A-WEEKEND-BLOCK-01",
+  "check": "check_weekend_block",
   "revision": 1,
   "title": "Worked weekends in anchored blocks",
   "intent": "A person may work two sessions on the same weekend with a limit of one worked weekend per block.",
