@@ -13,6 +13,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, planner_tool, pick_view  # noqa: F401
+from packages.contracts import schemas as s
 from .test_browser_qa_planner import checked_rota, settled
 
 pytestmark = pytest.mark.browser
@@ -24,6 +25,13 @@ def open_export(page):
     preview = dialog.get_by_role('img', name='Preview of the pages', exact=True)
     expect(preview.locator('.export-page').first).to_be_visible()
     return dialog, preview
+
+
+def dates(dialog, label, first, last):
+    group = dialog.get_by_role('group', name=label, exact=True)
+    for field, day in (('First day', first), ('Last day', last)):
+        group.get_by_label(field, exact=True).fill(day)
+        group.get_by_label(field, exact=True).press('Tab')
 
 
 def preset(page, dialog, name):
@@ -261,15 +269,9 @@ def test_several_views_and_date_ranges_save_one_zip_with_its_contents(browser, l
         choices.get_by_role('option', name='Current view', exact=True).uncheck()
         page.keyboard.press('Escape')
         dialog.get_by_label('Range', exact=True).select_option('dates')
-
-        def dates(label, first, last):
-            group = dialog.get_by_role('group', name=label, exact=True)
-            for field, day in (('First day', first), ('Last day', last)):
-                group.get_by_label(field, exact=True).fill(day)
-                group.get_by_label(field, exact=True).press('Tab')
-        dates('Dates', '2026-10-05', '2026-10-11')
+        dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
         dialog.get_by_role('button', name='Add dates', exact=True).click()
-        dates('Dates 2', '2026-10-12', '2026-10-18')
+        dates(dialog, 'Dates 2', '2026-10-12', '2026-10-18')
         # A row per set (view × dates), each with every day asked for and those the view hides.
         sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
         expect(sets).to_have_count(4)
@@ -305,5 +307,40 @@ def test_several_views_and_date_ranges_save_one_zip_with_its_contents(browser, l
         assert [r['View'] for r in rows] == sorted((r['View'] for r in rows), key=['Every day', 'Weekdays only'].index)
         assert {r['Group'] for r in rows} == {''}
         expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
+# One draw per set when pages do not break by week or month: CSV always, images with Page break None.
+@pytest.mark.parametrize('format_label,save,page_break', [('Data (CSV)', 'Save CSV (.zip)', None), ('Image (PNG)', 'Save images (.zip)', 'none')])
+def test_a_set_longer_than_one_read_is_not_drawn_and_nothing_is_saved(browser, live_server, h, format_label, save, page_break):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    downloads = []
+    page.on('download', downloads.append)
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, _ = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=format_label, exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-05', '2027-02-01')  # 120 days, more than one read of the sessions
+        if page_break:
+            dialog.get_by_label('Page break', exact=True).select_option(page_break)
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(2)
+        expect(sets.nth(1)).to_contain_text('120 days')
+        sets.nth(0).click()
+        expect(dialog.get_by_role('button', name=save, exact=True)).to_be_enabled()
+        dialog.get_by_role('button', name=save, exact=True).click()
+        expect(dialog.get_by_role('status')).to_contain_text('Nothing saved · set 2 of 2 could not be drawn')
+        expect(sets.nth(0)).to_contain_text('Ready')
+        expect(sets.nth(1)).to_contain_text('Not drawn')
+        expect(sets.nth(1)).to_contain_text(f'Choose up to {s.SCHEDULE_SESSIONS_MAX_DAYS} days')
+        # The preview of that set says the same, and Save waits for a set that can be drawn.
+        expect(dialog.get_by_role('img', name='Preview of the pages', exact=True)).to_contain_text(f'Choose up to {s.SCHEDULE_SESSIONS_MAX_DAYS} days')
+        expect(dialog.get_by_role('button', name=save, exact=True)).to_be_disabled()
+        assert downloads == []
     finally:
         context.close()

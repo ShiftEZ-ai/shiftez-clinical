@@ -107,7 +107,7 @@ import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
-import {RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS} from './generated.js';
+import {RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter} from './stale_bundle.js';
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
@@ -252,6 +252,9 @@ const phoneBannerOff=new Set<string>();
 // megabytes and was read again by every redraw, e.g. once its change list arrived); any refresh reads it again.
 const scheduleCache={drafts:new Map<string,WorkspaceData>(),windows:new Map<string,Promise<unknown>>(),source:null as {id:string;read:Promise<PublicData>}|null};
 let draftReadIn='';
+/** What the last Schedule draw could not read (its published sessions or calendar), else null: an export fails that set
+ *  with the read's words instead of saving the read-failure note, or a draft without its published layer, as the schedule. */
+let drawFailure:{what:string;cause:unknown}|null=null;
 let replaceMisses=0,routePerson='';
 /** Draft saves that dropped the windows held: a window read across one is not kept (its reply may predate the save). */
 let windowCuts=0;
@@ -2650,11 +2653,15 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   if(windowed&&!(memo&&scheduleCache.windows.has(range))){
     if(scheduleCache.windows.size>=24)scheduleCache.windows.delete(scheduleCache.windows.keys().next().value!);
     // A failed read: with a draft, the draft still shows (and a toast says what is missing); without one, the view says so.
-    const read=(pre?.range===range&&pre.window||get<ScheduleWindow>('/api/schedule/sessions?'+range)).catch(e=>{scheduleCache.windows.delete(range);if(sessionChanged(e))throw e;
+    // More days than one read gives (only an export without page breaks asks for so many): refused here, before reading.
+    const tooLong=Math.round((Date.parse(addDays(period.days.at(-1)!,1))-Date.parse(period.days[0]))/864e5)>SCHEDULE_SESSIONS_MAX_DAYS;
+    const read=(tooLong?Promise.reject(new Error(`Choose up to ${SCHEDULE_SESSIONS_MAX_DAYS} days at a time, or break PDF and image pages by week or month.`))
+      :pre?.range===range&&pre.window||get<ScheduleWindow>('/api/schedule/sessions?'+range)).catch(e=>{scheduleCache.windows.delete(range);if(sessionChanged(e))throw e;
       if(draftData)notify(couldntLoad('the published sessions',e),'error',undefined,e);return {failed:(e as Error).message,cause:e as unknown};});
     scheduleCache.windows.set(range,read);}
   const got=windowed?await scheduleCache.windows.get(range) as ScheduleWindow|{failed:string;cause?:unknown}|null:null;
   const failed=got&&'failed' in got?got.failed:'',cause=got&&'failed' in got?got.cause:undefined,win=failed?null:got as ScheduleWindow|null;
+  drawFailure=failed?{what:'the published sessions',cause:cause??new Error(failed)}:null;
   if(mySerial!==renderSerial)return;
   // The issued check as stored (team readers; staff get only whether it was valid): never a fresh check of the source.
   const issued=source?.original_validation as {coverage?:Row[];findings?:Row[]}|undefined;
@@ -3137,7 +3144,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       drafts:[w?.id,layerMode==='side'?compareId:''].filter(Boolean) as string[],editId:w?.id||'',
       read:path=>{if(!(memo&&scheduleCache.windows.has(path))){const r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});scheduleCache.windows.set(path,r);}return scheduleCache.windows.get(path)!;},
       pick:day=>{pickedDay=day;},open:(day,v,draftId)=>{planDay=day;switchView(v);plannerViewId='';if(draftId&&draftId!==workspaceId&&drafts.some(d=>d.id===draftId)){workspaceId=draftId;draftNone=false;}void redraw();}})).attention;}
-    catch(e){if(sessionChanged(e))throw e;host.replaceChildren(readFailed('the calendar',e,()=>void redraw()));}
+    catch(e){if(sessionChanged(e))throw e;drawFailure={what:'the calendar',cause:e};host.replaceChildren(readFailed('the calendar',e,()=>void redraw()));}
   }else if(failed&&!draftData){
     const shown=readFailed('the published sessions',cause??new Error(failed),()=>void redraw());  // Retry in the message, as on every page
     viewPanel.append(nav,el('div',{class:'sd-host'},shown));
@@ -3475,7 +3482,9 @@ function exportView(){
   const asked=()=>clipDays(periodFor(rangeNow(),planDay,viewDays.week_start??ws,viewDays.days).days,exportSpan);
   const copy=():ExportSource=>({...scheduleExport!(),view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days}});
   // Drawn for paper: every person in a month's cells, every row of the List.
-  const paper=async()=>{weekView.forPrint=true;try{await redraw();return copy();}finally{weekView.forPrint=false;}};
+  // A draw that could not read its days fails (the dialog says the set was not drawn): its note is never the schedule.
+  const paper=async()=>{weekView.forPrint=true;drawFailure=null;try{await redraw();
+    if(drawFailure)throw new Error(couldntLoad(drawFailure.what,drawFailure.cause));return copy();}finally{weekView.forPrint=false;}};
   // Changes made inside the dialog (View settings in display mode, People) for this export alone: laid over the chosen
   // view on every draw, dropped when the dialog closes. Saving them is the Schedule's own Save as view.
   // `axes`: Rows, Columns and Cells show (and the layout they make), applied through the saved-view reader so a repeated

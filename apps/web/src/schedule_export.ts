@@ -570,6 +570,7 @@ export function exportDialog(host:ExportHost){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
           const next=await host.draw({view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table});
           if(mine!==serial)return;sources=next;drawn=want;
+          if(info[i]?.state==='failed'){info[i]={...info[i],state:undefined,error:''};paintSets();}
         }
         if(s.format==='csv'){
           const csv=csvOf(sources[0].view);ready=!!csv;able();
@@ -584,7 +585,8 @@ export function exportDialog(host:ExportHost){
         if(n!==pages){pages=n;pickPage();}
         summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
         ready=true;able();
-      }catch(error){if(mine===serial){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));ready=false;able();}}
+      }catch(error){if(mine===serial){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));ready=false;able();
+        info[i]={...info[i],state:'failed',error:(error as Error).message};paintSets();}}
     }
     // One save at a time, of the settings and drawn view as they were when Save was chosen (later changes only redraw
     // the preview). An image still drawing when the dialog closes is dropped, never downloaded afterwards.
