@@ -209,6 +209,7 @@ def render():
     content += "export const GENERATION_STOP_FIELDS = " + json.dumps(described(s.GenerationOptions, ('stop_without_improvement_seconds', 'target_gap_percent', 'target_score', 'stop_by', 'on_conflict'))) + " as const;\n"
     content += "export const GENERATION_CONFLICT_CHOICES = " + json.dumps(s.GENERATION_CONFLICT_CHOICES) + " as const;\n"
     content += "export const GENERATION_STOP_REASONS = " + json.dumps(s.GENERATION_STOP_REASONS) + " as const;\n"
+    content += "export const GENERATION_STAGE_LABELS = " + json.dumps(s.GENERATION_STAGE_LABELS) + " as const;\n"
     content += "export const WISH_KINDS = " + json.dumps(list(s.WISH_KINDS)) + " as const;\n"
     content += "export const SWAP_KINDS = " + json.dumps(list(s.SWAP_KINDS)) + " as const;\n"
     content += "export const PATTERN_WISH_KINDS = " + json.dumps([k for k in s.WISH_KINDS if k in s.PATTERN_WISH_KINDS]) + " as const;\n"
@@ -309,6 +310,7 @@ def render():
     content += "export const ANY_LINE_SETTINGS: readonly string[] = " + json.dumps(sorted(s.ANY_LINE_SETTINGS)) + ";\n"
     # The one number each rule kind has: [field, unit, which way is stricter] (packages/domain/rule_map.py NUMBERS).
     from packages.domain.rule_map import NUMBERS
+    content += "export const QUOTA_AMOUNT_MAX = " + str(s.QUOTA_AMOUNT_MAX) + " as const;\n"
     content += ("export const RULE_NUMBERS: Readonly<Record<string, readonly [string, string | null, string | null]>> = "
                 + json.dumps(NUMBERS, sort_keys=True) + ";\n")
     # The rule catalogue: one entry per idea, its numbers' slots and settings.
