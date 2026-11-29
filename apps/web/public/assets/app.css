@@ -2611,6 +2611,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .resolve-what{flex:1;min-width:0;color:var(--muted)}
 .resolve-button{white-space:nowrap}
 .subscription{display:flex;flex-direction:column;gap:10px}
+/* In a window (Schedule tools, search) the window is the panel and names it. */
+.dialog-body>.subscription{border:0;padding:0;margin:0}.dialog-body>.subscription .panel-title{display:none}
 .subscription .subscription-apps,.subscription .subscription-link{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .subscription .feed-url{min-width:260px;flex:1 1 320px;font:12px var(--mono);padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--sub)}
 .toast.with-action{display:flex;align-items:center;gap:12px}
