@@ -82,8 +82,9 @@ def test_people_image_names_each_supervisor_whole_and_supervision_teams_switches
         context.close()
 
 
-def big_team(h, trainees=30):
-    """One supervisor with a team taller than an A4 page at 200 %: every trainee names them, in one session."""
+def big_team(h, trainees=20):
+    """One supervisor with a team taller than an A4 page at 200 % with wide margins: every trainee names them, in one
+    session, at the contract's largest team (trainees_per_supervisor)."""
     # About 100 fixture commands in one window: the command rate limit has its own tests (test_rate_limits.py).
     h.app.state.engine.dispose()
     h.settings = replace(h.settings, rate_commands_per_minute=10_000)
@@ -116,6 +117,7 @@ def test_a_team_taller_than_a_page_continues_on_the_next_page_never_shrunk(brows
         dialog.get_by_label('Scale', exact=True).select_option('custom')
         zoom = dialog.get_by_label('Zoom (%)', exact=True)
         zoom.fill('200'); zoom.dispatch_event('change')
+        dialog.get_by_role('radiogroup', name='Margins').get_by_role('radio', name='Wide', exact=True).click()
         pages = preview.locator('.export-page')
         expect(pages.nth(1)).to_be_visible()
         count = pages.count()
@@ -123,7 +125,7 @@ def test_a_team_taller_than_a_page_continues_on_the_next_page_never_shrunk(brows
         assert {float(b.evaluate("b=>getComputedStyle(b).zoom")) for b in preview.locator('.export-body').all()} == {2.0}
         # Every trainee once, on whole lines; the supervisor's line on each page, never alone at a page's end.
         trainees = [t.strip() for t in preview.locator('.export-page .team-box .tm-tr .pchip-name').all_inner_texts()]
-        assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(30)], trainees
+        assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(20)], trainees
         for k in range(count):
             box = pages.nth(k).locator('.team-box')
             expect(box).to_have_count(1)

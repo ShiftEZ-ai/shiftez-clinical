@@ -5344,8 +5344,8 @@ button.tl-ag-item{cursor:pointer}
    a chip's words wrap between whole words, never cut. A day is as wide as its longest word (never narrower than the
    view's day width): the grid then outgrows the page and Fit width scales it. A rotation's name stays cut (its card says it). */
 .export-body .people-grid:not(.tl-grid){min-width:min-content}
-.export-body .people-grid:not(.tl-grid){grid-template-columns:var(--pg-head) repeat(var(--days),minmax(auto,1fr)) repeat(var(--totals,1),96px)}
-.export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:var(--pg-head) repeat(var(--days),minmax(auto,1fr))}
+.export-body .people-grid:not(.tl-grid){grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
+.export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr))}
 .export-body .people-grid:not(.tl-grid) .pg-cell{container-type:normal;min-width:var(--pg-col)}
 .export-body .people-grid:not(.tl-grid) .pg-chip{overflow:visible;min-width:min-content}
 .export-body .people-grid:not(.tl-grid) .pg-chip :is(.pr,.pg-chip-meta){display:block;max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual;text-align:center}
