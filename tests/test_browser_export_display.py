@@ -28,7 +28,12 @@ pytestmark = pytest.mark.browser
 NAMES = ('Staff 01(test)', 'Staff 02(test)')
 
 
+PHONE_FORMATS = {'Print / PDF': 'PDF', 'Image (PNG)': 'Image', 'Data (CSV)': 'CSV'}
+
+
 def format_as(dialog, label):
+    if (dialog.page.viewport_size or {}).get('width', 1280) <= 720:  # the phone labels
+        label = PHONE_FORMATS[label]
     dialog.get_by_role('radiogroup', name='Format', exact=True).get_by_role('radio', name=label, exact=True).click()
 
 
@@ -672,7 +677,7 @@ def test_preview_finishing_during_save_cannot_enable_duplicate_or_download_after
             const toBlob=HTMLCanvasElement.prototype.toBlob;
             HTMLCanvasElement.prototype.toBlob=function(callback,...args){p.encodes++;
                 toBlob.call(this,blob=>{window.releasePng=()=>{callback(blob);p.finished=true;};},...args);};
-            exportDialog({views:[],rota:true,canShare:true,restore:()=>p.restores++,draw:()=>{
+            exportDialog({views:[],days:['2026-10-05','2026-10-11'],rota:true,canShare:true,restore:()=>p.restores++,draw:()=>{
                 p.draws++;return new Promise(resolve=>window.finishPreview=()=>resolve([source]));}});}''')
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
         page.wait_for_function('() => exportRace.draws===1')
