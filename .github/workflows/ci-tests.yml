@@ -16,8 +16,6 @@ jobs:
       PW_TRACE_MODE: 'off'
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
       SUITE: ${{ inputs.suite }}
-      CI_UNIT_WORKERS: ${{ vars.CI_UNIT_WORKERS }}
-      CI_BROWSER_WORKERS: ${{ vars.CI_BROWSER_WORKERS }}
       SHARD_INDEX: ${{ inputs.shard }}
       UNIT_COUNT: ${{ inputs.unit_count }}
       BROWSER_COUNT: ${{ inputs.browser_count }}

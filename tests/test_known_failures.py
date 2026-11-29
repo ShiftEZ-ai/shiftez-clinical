@@ -607,8 +607,8 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             patch.setattr(target.policy, "accepted_dev_commit", lambda tree, tip: base)
             patch.setattr(target.policy, "read_file", read_file)
             patch.setattr(target.hardening, "load", lambda: {"canaries": False, "node_census": False})
-            settings = {"unit_shards": 1, "browser_shards": 1, "unstable_limit": 80,
-                        "unstable_issue": 1, "unstable_expires_on": "2026-12-19", "cleanup_issue": 1}
+            settings = {"unit_shards": 1, "browser_shards": 1, "unit_workers": 1, "browser_workers": 1,
+                        "unstable_limit": 80, "unstable_issue": 1, "unstable_expires_on": "2026-12-19", "cleanup_issue": 1}
             if merge_group_shards is None:
                 patch.setattr(target, "settings", lambda **_: settings)
             else:

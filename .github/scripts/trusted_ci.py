@@ -30,9 +30,10 @@ TOP_LEVEL_TEST = policy.re.compile(r"tests/test_[\w-]+\.py")
 def settings(*, plan=None):
     data = policy.decode((TRUSTED / "ci/bootstrap-settings.json").read_bytes())
     group_shards = data.pop("merge_group_shards", None)
-    if (set(data) != {"schema", "unit_shards", "browser_shards", "unstable_limit", "unstable_issue",
-                     "unstable_expires_on", "cleanup_issue"} or data["schema"] != 1
-            or any(type(data[k]) is not int or data[k] < 1 for k in ("unit_shards", "browser_shards", "unstable_limit"))):
+    if (set(data) != {"schema", "unit_shards", "browser_shards", "unit_workers", "browser_workers",
+                     "unstable_limit", "unstable_issue", "unstable_expires_on", "cleanup_issue"} or data["schema"] != 1
+            or any(type(data[k]) is not int or data[k] < 1 for k in ("unit_shards", "browser_shards", "unstable_limit"))
+            or any(type(data[k]) is not int or not 1 <= data[k] <= 8 for k in ("unit_workers", "browser_workers"))):
         raise ValueError("Protected bootstrap configuration is invalid")
     if group_shards is not None:
         if (not isinstance(group_shards, dict) or set(group_shards) != {"unit_shards", "browser_shards"}
@@ -437,9 +438,7 @@ def main():
     shards = candidate["suites"][args.suite]["shards"]
     if type(args.shard) is not int or not 1 <= args.shard <= len(shards):
         raise ValueError("Invalid shard")
-    workers = os.getenv(f"CI_{args.suite.upper()}_WORKERS", "")
-    if not policy.re.fullmatch(r"[1-8]", workers):
-        workers = "4"
+    workers = str(settings()[args.suite + "_workers"])
     selected = shards[args.shard - 1]["files"]
     commands = [("junit.xml", selected, [])]
     if args.suite == "unit" and hosted.TIMING_NODE.split("::")[0] in selected:

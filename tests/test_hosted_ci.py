@@ -226,30 +226,51 @@ def test_browser_retry_enables_tracing_for_failed_nodes(tmp_path, monkeypatch):
     assert os.environ["PW_TRACE_MODE"] == "off"
 
 
-@pytest.mark.parametrize("replicas,smoke,event,branch,default", [
-    pytest.param([1], False, "pull_request", "dev", "dev", id="replicas0-False-True"),
-    pytest.param([1], True, "pull_request", "dev", "dev", id="replicas1-True-False"),
-    pytest.param([1, 2], False, "pull_request", "dev", "dev", id="replicas2-False-False"),
-    pytest.param([1], False, "pull_request", "dev", "dev", id="pr-retirement"),
-    pytest.param([1], False, "merge_group", "dev", "dev", id="group-retirement"),
-    pytest.param([1], False, "merge_group", "main", "dev", id="release-uses-accepted-dev"),
-    pytest.param([1], False, "merge_group", "main", "main", id="renamed-main-group-retirement"),
-    pytest.param([1], False, "push", "main", "main", id="default-branch-push"),
-    pytest.param([1], False, "push", "main", "dev", id="non-default-push"),
+@pytest.mark.parametrize("key", ["unit_workers", "browser_workers"])
+@pytest.mark.parametrize("invalid", [None, 0, 9, True, "2", 2.0])
+def test_bootstrap_settings_reject_invalid_worker_counts(tmp_path, monkeypatch, key, invalid):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    path = "ci/bootstrap-settings.json"
+    data = json.loads((trusted_ci.TRUSTED / path).read_text(encoding="utf-8"))
+    if invalid is None:
+        del data[key]
+    else:
+        data[key] = invalid
+    (tmp_path / "ci").mkdir()
+    (tmp_path / path).write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(trusted_ci, "TRUSTED", tmp_path)
+
+    with pytest.raises(ValueError, match="Protected bootstrap configuration is invalid"):
+        trusted_ci.settings()
+
+
+@pytest.mark.parametrize("replicas,smoke,event,branch,default,suite,expected_workers", [
+    pytest.param([1], False, "pull_request", "dev", "dev", "unit", "4", id="replicas0-False-True"),
+    pytest.param([1], True, "pull_request", "dev", "dev", "unit", "4", id="replicas1-True-False"),
+    pytest.param([1, 2], False, "pull_request", "dev", "dev", "unit", "4", id="replicas2-False-False"),
+    pytest.param([1], False, "pull_request", "dev", "dev", "unit", "4", id="pr-retirement"),
+    pytest.param([1], False, "merge_group", "dev", "dev", "unit", "4", id="group-retirement"),
+    pytest.param([1], False, "merge_group", "main", "dev", "unit", "4", id="release-uses-accepted-dev"),
+    pytest.param([1], False, "merge_group", "main", "main", "unit", "4", id="renamed-main-group-retirement"),
+    pytest.param([1], False, "push", "main", "main", "unit", "4", id="default-branch-push"),
+    pytest.param([1], False, "push", "main", "dev", "unit", "4", id="non-default-push"),
+    pytest.param([1], False, "pull_request", "main", "main", "browser", "2", id="browser-workers"),
 ])
 def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
-        tmp_path, monkeypatch, replicas, smoke, event, branch, default):
+        tmp_path, monkeypatch, replicas, smoke, event, branch, default, suite, expected_workers):
     """All previously retry-eligible cases now seal only the first attempt."""
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
 
-    path = "tests/test_x.py"
+    path = "tests/test_browser_x.py" if suite == "browser" else "tests/test_x.py"
     red = path + "::test_red[0]"
     listed = path + "::test_listed"
     quarantined = path + "::test_quarantined"
     new_flake = path + "::test_new_flake"
     candidate = {"sha": "a" * 40, "tree": "b" * 40, "base_sha": "c" * 40, "replicas": replicas, "smoke": smoke,
-                 "suites": {"unit": {"shards": [{"files": [path]}]}}}
+                 "suites": {suite: {"shards": [{"files": [path]}]}}}
     calls = []
 
     def invocation(targets, suite, report, extra, workers, base_targets, *, partial):
@@ -257,7 +278,7 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
         nodes = [red, listed, quarantined, new_flake] if targets == [path] else targets
         cases = ET.Element("testsuite")
         for node in nodes:
-            case = ET.SubElement(cases, "testcase", classname="tests.test_x", name=node.split("::")[1])
+            case = ET.SubElement(cases, "testcase", classname="tests." + Path(path).stem, name=node.split("::")[1])
             if targets == [path]:
                 ET.SubElement(case, "failure")
         ET.ElementTree(cases).write(report)
@@ -276,9 +297,10 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
     monkeypatch.setattr(trusted_ci.policy, "event", lambda: payload)
     monkeypatch.setenv("GITHUB_RUN_ID", "fixture")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
-    monkeypatch.setenv("CI_UNIT_WORKERS", "4")
+    monkeypatch.setenv(f"CI_{suite.upper()}_WORKERS", "8")
+    monkeypatch.delenv("CI_CHECKS_PLAN", raising=False)
     monkeypatch.setattr(sys, "argv", ["trusted_ci.py", "run", "--base-sha", "c" * 40,
-                                     "--suite", "unit", "--shard", "1", "--plan-sha256", hosted_ci.digest(candidate)])
+                                     "--suite", suite, "--shard", "1", "--plan-sha256", hosted_ci.digest(candidate)])
     monkeypatch.setattr(trusted_ci, "plan", lambda *_: candidate)
     monkeypatch.setattr(trusted_ci, "invocation", invocation)
     monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"node_census": False})
@@ -286,7 +308,7 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
     receipt = json.loads((tmp_path / ".run/reports/shard-receipt.json").read_text(encoding="utf-8"))
     assert receipt["reports"][0]["exit_code"] == 1
     assert "retry" not in receipt["reports"][0]
-    assert calls == [([path], "4")]
+    assert calls == [([path], expected_workers)]
     assert not (tmp_path / ".run/reports/junit-retry.xml").exists()
     report = tmp_path / ".run/reports/junit.xml"
     assert trusted_ci.canaries.failed_nodes(trusted_ci.canaries.report_cases(report, receipt["reports"][0])) == sorted(

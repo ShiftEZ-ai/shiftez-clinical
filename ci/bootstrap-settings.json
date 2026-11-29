@@ -2,6 +2,8 @@
   "schema": 1,
   "unit_shards": 25,
   "browser_shards": 18,
+  "unit_workers": 4,
+  "browser_workers": 2,
   "merge_group_shards": {"unit_shards": 25, "browser_shards": 30},
   "unstable_limit": 80,
   "unstable_issue": null,
