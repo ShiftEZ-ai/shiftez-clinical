@@ -42,7 +42,10 @@ function sizesLater(){if(!sizesFrame)sizesFrame=requestAnimationFrame(()=>{sizes
   if(sweepDue)sweep();
   for(const el of due){const s=sized.get(el);if(!s)continue;
     if(!el.isConnected){if(s.shown)letGo(el);continue;}
-    s.shown=true;for(const [run,ran] of [...s.runs])if(ran!==s.key&&s.runs.has(run)){s.runs.set(run,s.key);run(el,s.size);}}});}
+    // One run that throws must not take the frame's other runs with it: a skipped run keeps the size it last ran for, so
+    // its box coming back to that size (a grid restored after a collapse) is skipped too. The error is still raised.
+    s.shown=true;for(const [run,ran] of [...s.runs])if(ran!==s.key&&s.runs.has(run)){s.runs.set(run,s.key);
+      try{run(el,s.size);}catch(e){queueMicrotask(()=>{throw e;});}}}});}
 export function observeSize(el:Element,run:SizeRun):()=>void{
   if(typeof ResizeObserver==='undefined')return ()=>{};
   sizes??=new ResizeObserver(list=>{for(const e of list){const s=sized.get(e.target);if(!s)continue;

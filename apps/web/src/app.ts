@@ -4694,7 +4694,7 @@ function myLeave():Promise<Span[]>{
  *  at the top. The list's table keeps its own (table_view). */
 let stopScrollRestore=()=>{};
 // The put-back in force: where it aims, and where it last left each scroller (short of the aim until the grid has its height).
-let scrollKept:{view:string,kept:number[][],left:number[][]}|null=null;
+let scrollKept:{view:string,kept:(number[]|undefined)[],left:(number[]|undefined)[]}|null=null;
 // Still where the put-back left it, or as near as its content now allows (a collapsed grid clamps its scroll): nothing else moved it.
 const scrollHeld=(n:HTMLElement,p:number[])=>[[n.scrollTop,p[0],n.scrollHeight-n.clientHeight],[n.scrollLeft,p[1],n.scrollWidth-n.clientWidth]]
   .every(([now,was,max])=>Math.abs(now-was)<=1||Math.abs(now)<Math.abs(was)&&Math.abs(now)>=max-1);
@@ -4702,18 +4702,22 @@ function plannerScroll(){
   const at=()=>[...document.querySelectorAll<HTMLElement>('#main .planner-main,#main .planner-main .wk-scroller')];
   const key=()=>document.querySelector<HTMLElement>('#schedule-view')?.dataset.viewKey,view=key(),was=scrollKept?.view===view?scrollKept:null;
   // A scroller the last put-back is still bringing to its place keeps that aim (read now, it would say the clamped place).
-  const kept=at().map((n,i)=>was?.left[i]&&scrollHeld(n,was.left[i])?was.kept[i]:[n.scrollTop,n.scrollLeft]),left:number[][]=[];
+  const kept=at().map((n,i)=>{const l=was?.left[i];return l&&scrollHeld(n,l)?was?.kept[i]:[n.scrollTop,n.scrollLeft];}),left:(number[]|undefined)[]=[];
   stopScrollRestore();  // the previous draw's put-back must not fight this one
-  const put=()=>at().forEach((n,i)=>{if(kept[i]){n.scrollTop=kept[i][0];n.scrollLeft=kept[i][1];left[i]=[n.scrollTop,n.scrollLeft];}});
+  const put=()=>at().forEach((n,i)=>{const k=kept[i];if(k){n.scrollTop=k[0];n.scrollLeft=k[1];left[i]=[n.scrollTop,n.scrollLeft];}});
   // The grid's fitting (observeSize: pill names, toolbar rows) changes its height after the draw, however many frames
   // later a loaded machine takes, which clamped the scroll just put back (Month to the top): each size change of what
   // scrolls puts it back again, until the person moves it, another view is shown or the next draw reads it afresh.
   const watch=()=>{for(const n of at())for(const e of ['wheel','pointerdown','keydown','touchstart'])n.addEventListener(e,()=>stopScrollRestore(),{once:true,passive:true});};
   return ()=>{if(!view||key()!==view)return;put();watch();
-    // Only while every scroller is where the put-back left it: a scroll made since (the page's own too, which fires none
-    // of the events above) is newer than the aim and ends it. A scroller's range is its content's size and its own: each
-    // is watched, so room given to the grid (the page around it laid out later) that clamps it is put back too.
-    const stops=at().flatMap(n=>[n,...n.children]).map(c=>observeSize(c,()=>{if(key()===view&&at().every((n,i)=>!left[i]||scrollHeld(n,left[i])))put();else stopScrollRestore();}));
+    // Each scroller only while it is where the put-back left it: a scroll made since (the page's own too, which fires none
+    // of the events above) is newer than its aim and ends that scroller's put-back, never the other's (the planner column
+    // moving on its own ended the grid's too, and a later reflow left the grid clamped at the top). A scroller's range is
+    // its content's size and its own: each is watched, so room given to the grid (the page around it laid out later)
+    // that clamps it is put back too.
+    const stops=at().flatMap(n=>[n,...n.children]).map(c=>observeSize(c,()=>{if(key()!==view)return stopScrollRestore();
+      at().forEach((n,i)=>{const l=left[i];if(l&&!scrollHeld(n,l))kept[i]=left[i]=undefined;});
+      if(kept.some(Boolean))put();else stopScrollRestore();}));
     scrollKept={view,kept,left};
     stopScrollRestore=()=>{stops.forEach(s=>s());scrollKept=null;stopScrollRestore=()=>{};};};
 }

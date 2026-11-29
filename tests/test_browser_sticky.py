@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect
 
 from .test_browser import browser, live_server, sign_in, navigate, open_rota, pick_view, new_context, planner_tool, SCHEDULE_VIEWS  # noqa: F401
 from .test_browser_overflow import adversarial, crawl, surfaces, settle
@@ -123,6 +123,20 @@ def test_the_guard_finds_a_gap_a_cover_and_a_lost_header(browser):
         context.close()
 
 
+def put_back(page, at):
+    """Waits for the grid's scroll to be put back at `at` (within a pixel's rounding), then marks that grid. A timeout says
+    what the page holds: whether the grid is the one last put back or a new one, where it is, and the planner column's
+    scroll (top, left and their ranges)."""
+    try:
+        page.wait_for_function("at => Math.abs((document.querySelector('.planner-main .wk-scroller')?.scrollTop ?? -9) - at) <= 1", arg=at)
+    except PlaywrightTimeoutError:
+        held = page.evaluate("""() => { const g = document.querySelector('.planner-main .wk-scroller'), m = document.querySelector('.planner-main');
+          return g && m && {top: g.scrollTop, range: g.scrollHeight - g.clientHeight, same: g.hasAttribute('data-put-back'),
+            column: [m.scrollTop, m.scrollLeft, m.scrollHeight - m.clientHeight, m.scrollWidth - m.clientWidth]}; }""")
+        raise AssertionError(f'the grid was not put back at {at}: {held}') from None
+    page.locator('.planner-main .wk-scroller').evaluate("g => g.setAttribute('data-put-back', '')")
+
+
 @pytest.mark.parametrize('view', ['Week', 'Month'])
 def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view):
     """The week and month grids scroll themselves (under the toolbar): a redraw (here a search) keeps where they were;
@@ -148,7 +162,7 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         expect(page.locator('.planner-main .wk-scroller')).to_have_count(1)
         # Put back once the redrawn grid has its height (its fitting runs a frame later): a state, waited for, within a
         # pixel's rounding (the browser may hold a fractional position).
-        page.wait_for_function("at => Math.abs((document.querySelector('.planner-main .wk-scroller')?.scrollTop ?? -9) - at) <= 1", arg=at)
+        put_back(page, at)
         # Content growing above the place put back (a row the fitting makes taller) and shrinking again moves nothing: the
         # grid has no scroll anchoring, which moved it under the put-back and so ended it (first attempts lost it there).
         moved = page.locator('.planner-main .wk-scroller').evaluate("""g => new Promise(done => {
@@ -165,7 +179,23 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
             frames(2, () => { const top = g.scrollTop; g.firstElementChild.style.removeProperty('display'); done(top); }); });
         })""")
         assert clamped == 0, 'the collapsed grid clamps its scroll'
-        page.wait_for_function("at => Math.abs((document.querySelector('.planner-main .wk-scroller')?.scrollTop ?? -9) - at) <= 1", arg=at)
+        put_back(page, at)
+        # The planner column around the grid moves on its own (the page scrolls it: no input event) and the grid then
+        # collapses and comes back: the column's put-back ends, the grid's does not (one box moved ended both, and the
+        # grid stayed at the top).
+        side = page.locator('.planner-main').evaluate("""m => {
+          const wide = document.createElement('div'); wide.dataset.wide = '';
+          for (const [k, v] of [['flex', 'none'], ['width', `${m.clientWidth * 2}px`], ['height', '0']]) wide.style.setProperty(k, v);
+          m.append(wide); m.scrollLeft = 40; return m.scrollLeft; }""")
+        assert side > 1, 'the planner column scrolls'
+        clamped = page.locator('.planner-main .wk-scroller').evaluate("""g => new Promise(done => {
+          const frames = (n, then) => n ? requestAnimationFrame(() => frames(n - 1, then)) : then();
+          frames(2, () => { g.firstElementChild.style.setProperty('display', 'none');
+            frames(2, () => { const top = g.scrollTop; g.firstElementChild.style.removeProperty('display'); done(top); }); });
+        })""")
+        assert clamped == 0, 'the collapsed grid clamps its scroll'
+        put_back(page, at)
+        page.locator('.planner-main > [data-wide]').evaluate('n => n.remove()')
         # The grid's own room grows (the page around it laid out later) while what it holds, the boxes around it and every
         # scrollbar keep their size (its layout clips it), clamping its scroll short of the place, and is then given back:
         # the scroll is put back (the scroller's own size is watched, not only what it holds).
@@ -178,7 +208,7 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
             frames(2, () => { room.style.removeProperty('overflow'); done(top); }); });
         })""")
         assert roomy < at - 1, 'the roomier grid clamps its scroll'
-        page.wait_for_function("at => Math.abs((document.querySelector('.planner-main .wk-scroller')?.scrollTop ?? -9) - at) <= 1", arg=at)
+        put_back(page, at)
         # Another rota is another view: it starts at the top.
         old = page.locator('.planner-main .wk-scroller').element_handle()
         open_rota(page, other['id'])

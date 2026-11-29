@@ -73,3 +73,24 @@ def test_a_kept_stop_never_keeps_its_box_alive(client_modules):
     assert json.loads(run.stdout.strip().splitlines()[-1]) == {
         'released': True, 'afterFirstStop': ['first', 'second', 'second'], 'calls': ['first', 'second', 'second'],
         'observedAfterFirstStop': True, 'observedAfterLastStop': False}
+
+
+def test_a_run_that_throws_never_skips_the_runs_after_it(client_modules):
+    """A size run that throws (any box's) leaves every other run of that frame to run, on its own box and on the others,
+    and its error is still raised. Before, the throw ended the frame: the runs after it never saw their size, and coming
+    back to the size they last ran for was skipped as already seen (a grid's put-back after a collapse)."""
+    loading = (client_modules / 'loading.js').as_uri()
+    script = (
+        "const frames=[];globalThis.requestAnimationFrame=f=>{frames.push(f);return frames.length;};"
+        "let frameThrew=false;const flush=()=>{while(frames.length)try{frames.shift()(0);}catch{frameThrew=true;}};"
+        "const raised=[];process.on('uncaughtException',e=>raised.push(e.message));"
+        "let report;globalThis.ResizeObserver=class{constructor(f){report=f;}observe(){}unobserve(){}};"
+        f"const m=await import({json.dumps(loading)});"
+        "const a={isConnected:true},b={isConnected:true},calls=[];"
+        "m.observeSize(a,()=>{throw new Error('broken run');});m.observeSize(a,()=>calls.push('a'));m.observeSize(b,()=>calls.push('b'));flush();"
+        "report([{target:a,contentRect:{width:5,height:5}},{target:b,contentRect:{width:5,height:5}}]);flush();"
+        "await new Promise(setImmediate);"
+        "console.log(JSON.stringify({calls,raised,frameThrew}));")
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout.strip().splitlines()[-1]) == {'calls': ['a', 'b'], 'raised': ['broken run'], 'frameThrew': False}
