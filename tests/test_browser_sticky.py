@@ -220,7 +220,10 @@ def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_ser
     try:
         open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        # A phone opens the week as the day list; the grid is the layout switch's other choice.
+        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
         grid = page.locator('.planner-main .wk-grid')
+        expect(grid).to_be_visible()
         # The check's findings are drawn (a state, waited for): a day head with a marker and its coverage, and a marker
         # ending the last day's cell in some row.
         page.wait_for_function("""() => {
