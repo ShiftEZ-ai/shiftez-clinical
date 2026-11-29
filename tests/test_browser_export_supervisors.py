@@ -1,0 +1,168 @@
+"""Recorded supervisors on paper (schedule_export.ts, planner_people.ts, team_view.ts): the People image names each paired
+duty's supervisor on a line of its own, whole and never cut, with Supervision teams as its switch; the Service image
+continues a row taller than a page on the next pages at whole sessions, teams or trainees, never shrunk, and a staff
+reader's image holds only the pairs their own schedule shows."""
+import re
+from dataclasses import replace
+
+import pytest
+from playwright.sync_api import expect
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.main import create_app
+from .test_browser import browser, live_server, sign_in, navigate, view_settings, close_popover, show_names  # noqa: F401
+from .test_browser_qa_planner import settled
+from .test_browser_schedule_cards import paired
+from .test_browser_schedule_export import open_export
+
+pytestmark = pytest.mark.browser
+START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+# One word wider than a day column: it widens its day rather than break or end in "…".
+LONG_WORD = 'Fictionalsupervisingconsultantnorthumberland'
+# What is really cut in a duty: an ellipsis on an element that holds more than it shows.
+REALLY_CUT = '''p=>[...p.querySelectorAll('.export-body .pg-chip, .export-body .pg-chip *')].filter(n=>{const s=getComputedStyle(n);
+  return s.textOverflow==='ellipsis'&&s.overflowX!=='visible'&&n.scrollWidth>n.clientWidth+1;}).map(n=>n.className)'''
+
+
+def names(h):
+    return {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
+
+
+def test_people_image_names_each_supervisor_whole_and_supervision_teams_switches_it(browser, live_server, h):
+    w = paired(h)
+    trainee, supervisor = h.seed['people'][:2]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, supervisor).display_name = LONG_WORD
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}); errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        navigate(page, f"schedule/people/2026-10-04?edit={w['id']}"); settled(page)
+        show_names(page, 'full')
+        grid = page.get_by_role('grid', name='Duties by person and day')
+        # On screen the chip keeps the supervisor's code beside ↳; its name and card say who in full.
+        with_lead = grid.get_by_role('button', name=re.compile(r'Paired teaching clinic · .*4 Oct 2026 .* · with ' + LONG_WORD))
+        expect(with_lead.locator('.pr')).to_have_text(re.compile('^↳ '))
+        expect(with_lead.locator('.pr')).not_to_have_text(re.compile(LONG_WORD))
+        dialog, preview = open_export(page)
+        mark = preview.locator('.export-page .pg-chip .pr')
+        expect(mark).to_have_count(1)
+        # On paper: the supervisor's name as their own row reads it, on a line of its own under the code, whole.
+        row_name = preview.locator('.export-page .pg-name strong', has_text=LONG_WORD).first.inner_text().strip()
+        expect(mark).to_have_text('↳ ' + row_name)
+        assert mark.evaluate('n=>getComputedStyle(n).display') == 'block'
+        assert preview.evaluate(REALLY_CUT) == []
+        assert mark.evaluate('n=>n.scrollWidth<=n.clientWidth+1'), 'the name is clipped'
+        # The long word widens its own day: its cell is wider than a day with no supervisor named.
+        widths = preview.evaluate('''p=>{const cells=[...p.querySelectorAll('.export-page .pg-cell')];
+            const w=n=>n.getBoundingClientRect().width,has=cells.filter(c=>c.querySelector('.pr'));
+            return [Math.max(...has.map(w)),Math.min(...cells.filter(c=>!c.querySelector('.pr')).map(w))];}''')
+        assert widths[0] > widths[1] + 1, widths
+        # A trainee whose supervisor is not on the session keeps TR and no name.
+        alone = preview.locator('.export-page .pg-chip.alone')
+        expect(alone).to_have_count(1)
+        expect(alone.locator('.pr')).to_have_count(0)
+        expect(preview).to_contain_text('On the same session as their supervisor')
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+        # Supervision teams off: no ↳ on screen or on paper; the duty's name still says who.
+        panel = view_settings(page.locator('.planner-toolbar'), 'Properties')
+        expect(panel.get_by_label('Show Supervision teams as', exact=True)).to_have_count(0)  # People has no Tree or Box
+        panel.get_by_role('button', name='Hide Supervision teams', exact=True).click()
+        close_popover(page)
+        expect(grid.locator('.pr')).to_have_count(0)
+        expect(with_lead).to_have_count(1)
+        dialog, preview = open_export(page)
+        expect(preview.locator('.export-page .pg-chip')).not_to_have_count(0)
+        expect(preview.locator('.export-page .pr')).to_have_count(0)
+        expect(preview.locator(f'.export-page .pg-chip[aria-label*="with {LONG_WORD}"]')).to_have_count(1)
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        assert not errors
+    finally:
+        context.close()
+
+
+def big_team(h, trainees=30):
+    """One supervisor with a team taller than an A4 page at 200 %: every trainee names them, in one session."""
+    # About 100 fixture commands in one window: the command rate limit has its own tests (test_rate_limits.py).
+    h.app.state.engine.dispose()
+    h.settings = replace(h.settings, rate_commands_per_minute=10_000)
+    h.app, h.clients = create_app(h.settings), {}
+    people = [h.configure('people', {'display_name': 'Fictional Team Supervisor'})['record']['id']]
+    people += [h.configure('people', {'display_name': f'Fictional Team Trainee {i:02}'})['record']['id'] for i in range(trainees)]
+    for i, person in enumerate(people):
+        h.command('coordinator', 'membership.create', {'person_id': person, 'starts_on': '2020-01-01',
+            'category_id': h.seed['trainee_category'] if i else h.seed['category']})
+        h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': h.seed['services'][0],
+            'starts_on': '2020-01-01'})
+    h.command('credentialer', 'grant.create', {'person_id': people[0], 'capability_id': h.seed['supervisor_capability'],
+        'starts_on': '2020-01-01', 'evidence': 'Synthetic supervision qualification'})
+    typ = h.configure('assignment_types', {'name': 'Fictional large teaching clinic', 'starts_on': '2020-01-01',
+        'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': trainees}}})['record']['id']
+    parts = [{'person_id': p, 'start': START, 'end': END,
+              **({'participation': 'supervisor'} if i == 0 else {'participation': 'trainee', 'supervisor_person_id': people[0]})}
+             for i, p in enumerate(people)]
+    return h.shift(h.workspace('Fictional large team print week', '2026-10-04', '2026-10-11'), typ=typ, people=parts)['workspace']
+
+
+def test_a_team_taller_than_a_page_continues_on_the_next_page_never_shrunk(browser, live_server, h):
+    w = big_team(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        show_names(page, 'full')
+        dialog, preview = open_export(page)
+        dialog.get_by_label('Scale', exact=True).select_option('custom')
+        zoom = dialog.get_by_label('Zoom (%)', exact=True)
+        zoom.fill('200'); zoom.dispatch_event('change')
+        pages = preview.locator('.export-page')
+        expect(pages.nth(1)).to_be_visible()
+        count = pages.count()
+        # Never shrunk to fit: every page keeps the chosen zoom.
+        assert {float(b.evaluate("b=>getComputedStyle(b).zoom")) for b in preview.locator('.export-body').all()} == {2.0}
+        # Every trainee once, on whole lines; the supervisor's line on each page, never alone at a page's end.
+        trainees = [t.strip() for t in preview.locator('.export-page .team-box .tm-tr .pchip-name').all_inner_texts()]
+        assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(30)], trainees
+        for k in range(count):
+            box = pages.nth(k).locator('.team-box')
+            expect(box).to_have_count(1)
+            expect(box.locator('.tm-sup')).to_contain_text('Fictional Team Supervisor')
+            assert box.locator('.tm-tr').count() >= 1, f'page {k + 1} ends with the supervisor alone'
+            # The page holds what it draws: nothing runs off the paper.
+            assert pages.nth(k).evaluate('p=>p.scrollHeight<=p.clientHeight+1'), f'page {k + 1} overflows'
+        # Later pages say they continue: the row's head and the supervisor's line.
+        for k in range(1, count):
+            expect(pages.nth(k).locator('.wk-rowhead').first).to_contain_text('(continued)')
+            expect(pages.nth(k).locator('.team-box .tm-sup .export-cont')).to_have_text(' (continued)')
+        expect(pages.first.locator('.export-cont')).to_have_count(0)
+        # The day keeps its column on every page.
+        lefts = {round(pages.nth(k).evaluate('''p=>p.querySelector('.team-box').closest('.wk-cell').getBoundingClientRect().left
+            -p.getBoundingClientRect().left''')) for k in range(count)}
+        assert len(lefts) == 1, lefts
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()
+
+
+def test_a_staff_readers_image_holds_only_their_own_pairs(browser, live_server, h):
+    """No API change: the image draws what the reader's schedule read returns, so a staff trainee's image names their
+    supervisor and never a fellow trainee on the same team."""
+    mine, supervisor, fellow = h.seed['people'][:3]
+    typ = h.configure('assignment_types', {'name': 'Paired image scope', 'starts_on': '2020-01-01', 'definition': {'supervision': {
+        'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+        'trainees_per_supervisor': 2}}})['record']
+    h.publish(h.shift(h.workspace(), START, END, typ=typ['id'], people=[
+        {'person_id': mine, 'start': START, 'end': END, 'participation': 'trainee', 'supervisor_person_id': supervisor},
+        {'person_id': fellow, 'start': START, 'end': END, 'participation': 'trainee', 'supervisor_person_id': supervisor},
+        {'person_id': supervisor, 'start': START, 'end': END, 'participation': 'supervisor'}])['workspace'])
+    who = names(h)
+    context, page = sign_in(browser, live_server, 'staff', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'schedule/week/2026-10-04')
+        dialog, preview = open_export(page)
+        expect(preview).to_contain_text(who[supervisor])
+        expect(preview).not_to_contain_text(who[fellow])
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()

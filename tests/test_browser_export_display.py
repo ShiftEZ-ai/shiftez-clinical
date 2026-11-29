@@ -900,8 +900,8 @@ def small_clinics(h, clinic='Fictional small clinic'):
 
 
 def test_clinics_flow_onto_the_first_page(browser, live_server, h):
-    """maintenance: page 1 is not kept to two clinics. Pagination keeps nothing together but one duty row (never split
-    across sheets) and a clinic heading with its first row (never last on a page), so short clinics flow and fill the
+    """maintenance: page 1 is not kept to two clinics. Pagination keeps nothing together but one duty row (split only
+    when taller than a sheet) and a clinic heading with its first row (never last on a page), so short clinics flow and fill the
     page."""
     w = small_clinics(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
