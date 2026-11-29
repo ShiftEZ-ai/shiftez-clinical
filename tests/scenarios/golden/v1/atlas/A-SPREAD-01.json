@@ -1,10 +1,10 @@
 {
   "id": "A-SPREAD-01",
   "check": "check_spread",
-  "revision": 3,
+  "revision": 5,
   "title": "Spread trainee pairings across session supervisors",
   "intent": "Session imbalances cannot cancel each other, and level sessions can still produce an uneven week.",
-  "pressure": "Pairing preferences favor particular supervisors while both spread bounds still bind.",
+  "pressure": "Pairing preferences challenge the session and weekly spread bounds and the first-place order.",
   "covers": {
     "kind.spread_evenly": [
       "session_loads",
@@ -31,7 +31,8 @@
       "session_loads",
       "permitted_gap",
       "seed_robustness"
-    ]
+    ],
+    "kind.allocation_preference.first_trainee_places": ["first_trainee_places"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
@@ -90,6 +91,15 @@
      "payload": {"person_id": "$p4", "category_id": "$trainee_rank", "starts_on": "2027-01-01"}},
     {"key": "duty_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "assignment_types", "value": {"name": "A-SPREAD-01 supervised duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 5, "maximum": 5}], "supervision": {"trainee_category_ids": ["$trainee_rank"], "trainees_per_supervisor": 3, "require_pairing": true, "capability_id": "$skill"}}}, "reason": "Synthetic scenario"}},
+    {"key": "order", "role": "coordinator", "kind": "rule.propose",
+     "payload": {"catalogue_id": "allocation_order", "catalogue_version": 2, "reason": "Synthetic scenario",
+      "lines": [{"id": "00000000-0000-4000-8000-000000009292", "starts_on": "2027-01-01",
+        "who": {"conditions": [{"field": "category_ids", "values": ["$trainee_rank"]}]},
+        "where": {"conditions": [{"field": "assignment_type_ids", "values": ["$duty_type"]}]},
+        "numbers": {"session_priority": {"value": 10, "level": "medium"}},
+        "settings": {"allocation_preference": {"first_trainee_places": true}}}]}},
+    {"key": "order_active", "role": "approver", "kind": "policy.activate", "target": "$order", "revision": "$order.revision",
+     "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}},
     {"key": "spread", "role": "coordinator", "kind": "policy.create",
      "payload": {"name": "A-SPREAD-01 session pairing", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "spread_evenly", "holder": "supervisors", "within": "session", "mode": "levelled", "maximum_gap": 1}, "scope": {"assignment_type_id": "$duty_type"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
     {"key": "spread_active", "role": "approver", "kind": "policy.activate", "target": "$spread", "revision": "$spread.revision",
@@ -122,8 +132,10 @@
     },
     "binding_rules": [
       "spread",
+      "order",
       "weekly"
     ],
+    "first_trainee_places": {"with_order": [1, 2], "without_order": [0, 3]},
     "weekly_loads": {"levelled": [3, 3], "skewed": [2, 4]},
     "permitted_gap": 3,
     "session_loads": {

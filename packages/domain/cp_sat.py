@@ -273,7 +273,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         search_seconds = 0
     return {**result, 'on_conflict': options.on_conflict, 'stop_reason': final_stop_reason, 'search_stop': {
                 'reason': search_stop_reason, 'search_seconds': search_seconds, 'detail': search_stop_detail},
-            'generation_outcome': outcome, **scope_receipt(snapshot), 'phase_timings': control.phase_timings,
+            'generation_outcome': outcome, **scope_receipt(snapshot), 'phase_timings': control.timings(),
             'score_completion_seconds': control.completion_spent,
             'live_score_metrics': control.score_metrics,
             'improvements_found': control.improvements_found,
@@ -1218,6 +1218,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
         or p['definition']['rule']['kind'] == 'allocation_preference' and (
             p['definition']['rule'].get('supervisor_ids') or p['definition']['rule'].get('supervisor_relationship') == 'mentor'
+            or generating and p['definition']['rule'].get('first_trainee_places')
             or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'})
         or supervised_goal(p)
         for p in data['policies'])
@@ -1292,7 +1293,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             caps, named = interval_caps, named or interval_named
         return trainees, caps or {}, named
 
-    from .fill_priority import FillPriority, allocation_order_rules, allocation_tier
+    from .fill_priority import FillPriority, allocation_order_rules, allocation_tier, first_trainee_place_objectives
     order_rules = allocation_order_rules(data['policies']) if generating else []
     ranks = {}
     if order_rules:
@@ -1352,6 +1353,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
             or p['definition']['rule']['kind'] == 'allocation_preference' and (
                 p['definition']['rule'].get('supervisor_ids') or p['definition']['rule'].get('supervisor_relationship') == 'mentor'
+                or generating and p['definition']['rule'].get('first_trainee_places')
                 or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'}) or supervised_goal(p))
             and any(policy_applies(data, p, pid, shift, a, b)
                     for pid in by_shift[sid] for a, b in zip(sorted(bounds), sorted(bounds)[1:]))
@@ -1836,6 +1838,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # Independent requests may require extra places. Find the smallest roster
         # that meets those requests before sharing the work by weighted score.
         tier_list.append(('staffing', staffing_choices, 0))
+    tier_list.extend(first_trainee_place_objectives(
+        model, data, shift_lookup, choices, pairings, editable, order_rules, control.check))
     tier_list.extend(weighted_prefix)
     tier_list.append(('weighted', weighted, 0))
     boundary = DIAGNOSTIC_BOUNDARY if diagnostic_objectives and diagnostic_proposal else OBJECTIVE_BOUNDARY
@@ -2206,14 +2210,18 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     deadline = clock() + time_budget_seconds if deterministic else None
     remaining_search = (lambda: deadline - clock()) if deterministic else control.remaining
     values, outcome, status, incumbent = None, {}, cp_model.UNKNOWN, []
-    strict_probe_deadline = (clock() + strict_probe_seconds) if strict_probe_seconds is not None else None
+    # Shortlisting and model setup must leave the probe's native solve allowance intact.
+    probe_clock = clock if deterministic else lambda: control.search_spent
+    strict_probe_end = probe_clock() + strict_probe_seconds if strict_probe_seconds is not None else None
+    if strict_probe_end is not None:
+        control.phase_timings['strict_probe_attempts'] = []
 
     def available_search():
         if control.stopped:
             return 0
         remaining = remaining_search()
-        if strict_probe_deadline is not None and values is None:
-            remaining = min(remaining, strict_probe_deadline - clock())
+        if strict_probe_end is not None and values is None:
+            remaining = min(remaining, strict_probe_end - probe_clock())
         return remaining
     strict_constraint_count = len(model.proto.constraints)
     names = ['feasibility'] if feasibility_only else objective_order
@@ -2332,6 +2340,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     # every candidate back in and improves each priority from that schedule, never making an earlier one worse.
     # Every rule is in the model in both passes; the shortlist only narrows who the first pass may choose.
     control.phase('preparation')
+    shortlist_started = time.monotonic()
     width = options.shortlist_width
     chances, shortlisted = defaultdict(int), set(snapshot.get('_greedy_placements', ()))
     for shift in sorted(shifts, key=lambda s: (aware(s['start']), s['id'])):
@@ -2362,8 +2371,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             if index % 1000 == 0:
                 control.check()
             left_out[choices[key].index] = choices[key].domain.flattened_intervals()
+    shortlisted_at = time.monotonic()
+    control.phase_timings['shortlist_preparation_seconds'] = (
+        control.phase_timings.get('shortlist_preparation_seconds', 0) + (shortlisted_at - shortlist_started))
     control.phase('search')
-    control.context['search_started_seconds'] = time.monotonic() - control.started
+    control.context['search_started_seconds'] = shortlisted_at - control.started
 
     def narrow(on):
         variables = model.proto.variables
@@ -2492,11 +2504,16 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                                      'proven_optimal': False, 'stopped_without_improvement': False,
                                      'search_status': 'NOT_RUN'}
                     continue  # The incumbent bound above preserves this tier while quality uses the reserve.
-            until = clock() + limit
+            strict_probe = strict_probe_end is not None and values is None
+            slice_clock = probe_clock if strict_probe else clock
+            until = slice_clock() + limit
             attempted = False
             for core in ([True] if shortlist and not deterministic else [True, False]) if deficit and values is None else [deficit]:
                 trial_solver = new_solver(core)
-                budget = max(0, limit / 2 if core and values is None and (not shortlist or deterministic) else until - clock())
+                budget = max(0, limit / 2 if core and values is None and (not shortlist or deterministic)
+                             else until - slice_clock())
+                if strict_probe and not deterministic and budget <= 0:
+                    break
                 if deterministic:
                     # Work units decide; the wall-clock cap only guards against a runaway (never reached in practice).
                     trial_solver.parameters.max_deterministic_time = budget
@@ -2536,7 +2553,19 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 solver = trial_solver
                 attempted = True
                 solve_started = clock()
-                status = control.solve(solver, search_model, tier)
+                if strict_probe:
+                    attempt_started = time.monotonic() if deterministic else control.search_spent
+                control.strict_probe_end = strict_probe_end if strict_probe and not deterministic else None
+                try:
+                    status = control.solve(solver, search_model, tier)
+                finally:
+                    control.strict_probe_end = None
+                if strict_probe:
+                    attempt_ended = time.monotonic() if deterministic else control.search_spent
+                    control.phase_timings['strict_probe_attempts'] = [
+                        *control.phase_timings['strict_probe_attempts'],
+                        {'candidates': control.context['candidates'], 'core': core,
+                         'seconds': attempt_ended - attempt_started, 'status': solver.status_name(status)}]
                 if deterministic:
                     spent[0] += control.last_solve_deterministic_time
                 if names[tier] == 'coverage' and values is not None and status in (cp_model.UNKNOWN, cp_model.INFEASIBLE):

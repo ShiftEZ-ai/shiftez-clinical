@@ -62,13 +62,15 @@ def check_fair_share(data, ids, spec):
 @register_check
 def check_spread(data, ids, spec):
     expected = spec['expect']
-    weekly_data = data
+    weekly_data = disabled(data, ids['order'])
     data = disabled(data, ids['weekly'])
     observed = expected['session_loads']
     supervisors = [ids[name] for name in observed['supervisors']]
     trainees = [ids[name] for name in observed['trainees']]
     duties = [ids[name] for name in observed['duties']]
     rule_id = ids['spread']
+    first_places = disabled(data, rule_id)
+    data = disabled(data, ids['order'])
     rule = policy(data, rule_id)['definition']['rule']
     assert (rule['holder'], rule['within'], rule['mode'], rule['maximum_gap']) == (
         observed['holder'], observed['within'], observed['mode'], observed['maximum_gap'])
@@ -118,9 +120,29 @@ def check_spread(data, ids, spec):
             assert loads(off, duty_id) == observed['skewed']
             assert {p['supervisor_person_id'] for p in shift(off, duty_id)['participants']
                     if p['participation'] == 'trainee'} == {supervisor}
+    from packages.domain.generation import generate as greedy
+    for duty_id in duties:
+        place(first_places, duty_id, [{'person_id': pid, 'participation': 'supervisor', 'fixed': True}
+                                      for pid in supervisors])
+    without_order = disabled(first_places, ids['order'])
+    order = expected['first_trainee_places']
+    bound = set()
+    for mode in ('weighted', 'tiered'):
+        for variant, original in (('with_order', first_places), ('without_order', without_order)):
+            trial = {**original, 'generation_options': {**original['generation_options'], 'allocation_order': mode}}
+            results = [greedy(trial, 5, deterministic=True),
+                       *(solve(trial, seed) for seed in expected['seed_robustness']['seeds'])]
+            for result in results:
+                candidate = feasible(trial, result)
+                for duty_id in duties:
+                    assert loads(candidate, duty_id) == order[variant], (mode, variant, result)
+                    if variant == 'with_order':
+                        bound.add(duty_id)
     week_findings = check_weekly_spread(weekly_data, ids, expected, duties, supervisors, trainees, loads)
-    return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness', 'weekly_loads'},
-            'bindings': {'spread': len({duty_id for duty_id, _, _ in findings}), 'weekly': week_findings}}
+    return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness',
+                           'first_trainee_places', 'weekly_loads'},
+            'bindings': {'spread': len({duty_id for duty_id, _, _ in findings}),
+                         'order': len(bound), 'weekly': week_findings}}
 
 
 def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, loads):
