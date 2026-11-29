@@ -1,5 +1,6 @@
 {
   "id": "A-FAIR-01",
+  "check": "check_fair_share",
   "revision": 3,
   "title": "Pooled Fair share across a rolling month",
   "intent": "A month ending on 31 March begins on the last day of February.",
