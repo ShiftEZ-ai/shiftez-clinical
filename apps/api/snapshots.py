@@ -517,7 +517,8 @@ def context_draft_hints(db, workspaces):
 
 
 def context_draft_hint(db, workspace):
-    return context_draft_hints(db, [workspace]).get(workspace.id, {})
+    hints = context_draft_hints(db, [workspace])
+    return hints.get(workspace.id, {}) if hints else {}
 
 
 def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
