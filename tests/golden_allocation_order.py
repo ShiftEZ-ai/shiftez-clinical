@@ -2,7 +2,7 @@
 import copy
 
 from packages.domain.validation import evaluate
-from tests.golden_checks import disabled, feasible, place, register_check, solve
+from tests.golden_checks import disabled, feasible, place, register_check, shift, solve
 
 
 @register_check
