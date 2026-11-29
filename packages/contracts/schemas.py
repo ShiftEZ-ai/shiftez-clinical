@@ -3177,6 +3177,13 @@ def _companion_errors(values):
     return []
 
 
+def _companion_trigger_errors(values):
+    """A Companion cover line needs who triggers it, named people or conditions (catalogue needs cannot say "one of")."""
+    if values.get('when_conditions') or values.get('when_person_ids'):
+        return []
+    return [(('when_conditions',), 'value_error', 'Choose who triggers cover')]
+
+
 class MinimumCover(Schema):
     kind: Literal["minimum_cover"]
     aggregation: Literal['assignment', 'service_group'] = 'assignment'
@@ -3749,7 +3756,7 @@ def validate_catalogue_settings(entry, settings, prefix=()):
                 _prefix_setting_error(error, (*prefix, kind, name))
 
 
-def _catalogue_pair_errors(rule, entry):
+def _catalogue_pair_errors(rule, entry, historical=False):
     """Check resolved pairs, allowing a line to complete or clear inherited settings."""
     from .rule_catalogue import slot_for_number
     guards = {
@@ -3769,7 +3776,10 @@ def _catalogue_pair_errors(rule, entry):
         for n, line in relevant or [(None, None)]:
             own = line.settings.get(kind, {}) if line else {}
             prefix = ('lines', n, 'settings', kind) if own else ('settings', kind)
-            errors.extend(((*prefix, *location), code, message) for location, code, message in guard({**base, **own}))
+            found = guard({**base, **own})
+            if kind == 'minimum_cover' and entry['id'] == 'companion_cover' and line and not historical:
+                found = found or _companion_trigger_errors({**base, **own})
+            errors.extend(((*prefix, *location), code, message) for location, code, message in found)
     _setting_errors(errors)
 
 
@@ -3853,7 +3863,7 @@ class CatalogueRule(Schema):
             validate_catalogue_settings(entry, self.settings, ('settings',))
             for n, line in enumerate(self.lines):
                 validate_catalogue_settings(entry, line.settings, ('lines', n, 'settings'))
-        _catalogue_pair_errors(self, entry)
+        _catalogue_pair_errors(self, entry, (info.context or {}).get('historical', False))
         if self.id == 'team_leads':
             validate_catalogue_settings(entry, self.settings, ('settings',))
             for n, line in enumerate(self.lines):

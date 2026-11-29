@@ -87,6 +87,26 @@ def test_companion_trigger_and_count_validate_together_after_line_inheritance():
             s.PolicyDefinition.model_validate(rule('companion_cover', invalid, catalogue_version=2, settings=settings))
 
 
+@pytest.mark.parametrize('version', [1, 2])
+def test_companion_cover_needs_a_trigger_from_either_form(version):
+    named = {'minimum_cover': {'when_person_ids': [str(uuid.uuid4())]}}
+    trigger = {'minimum_cover': {'when_conditions': {'conditions': [{'field': 'roles', 'values': ['credentialer']}]}}}
+    bare = {'numbers': {'min': {'value': 1}}}
+    with pytest.raises(ValidationError, match='Choose who triggers cover'):
+        s.PolicyDefinition.model_validate(rule('companion_cover', bare, catalogue_version=version))
+    with pytest.raises(ValidationError, match='Choose who triggers cover'):  # one line without a trigger is enough
+        s.PolicyDefinition.model_validate(rule('companion_cover', {**bare, 'settings': named}, bare, catalogue_version=version))
+    # Named people (older rules, on the rule or on each line) and conditions each supply it.
+    for definition in (rule('companion_cover', bare, catalogue_version=version, settings=named),
+                       rule('companion_cover', {**bare, 'settings': named}, catalogue_version=version),
+                       rule('companion_cover', bare, catalogue_version=version, settings=trigger)):
+        s.PolicyDefinition.model_validate(definition)
+    # A stored rule stays readable, and an empty rule has nothing to trigger.
+    s.PolicyDefinition.model_validate(rule('companion_cover', bare, catalogue_version=version), context={'historical': True})
+    s.PolicyDefinition.model_validate(rule('companion_cover', catalogue_version=version))
+    s.PolicyDefinition.model_validate(rule('people_per_session', bare, catalogue_version=version))  # minimum cover without companions
+
+
 @pytest.mark.parametrize('definition, message', [
     (rule('nonsense', {'numbers': {'max': {'value': 1}}}), 'Not a rule in the catalogue'),
     (rule('duties_per_week', {'numbers': {'apply': {'value': None}}}), 'has no apply number'),
