@@ -1,28 +1,8 @@
 {
   "version": 1,
-  "revision": 10,
-  "timezone": "Asia/Riyadh",
   "seeds": [
     11,
     29,
     47
-  ],
-  "scenarios": [
-    "atlas/A-REST-01.json",
-    "atlas/A-COVER-01.json",
-    "atlas/A-LEAD-01.json",
-    "atlas/A-PREF-01.json",
-    "interactions/I-LOCK-REST-COVER-01.json",
-    "atlas/A-TRANSITION-01.json",
-    "atlas/A-RESTRICTION-01.json",
-    "atlas/A-POOLED-CREDIT-01.json",
-    "atlas/A-ORDERED-COVER-01.json",
-    "atlas/A-SUPERVISION-01.json",
-    "atlas/A-ALLOCATION-COVER-01.json",
-    "atlas/A-WEEKLY-LIMIT-01.json",
-    "atlas/A-FAIR-01.json",
-    "atlas/A-SPREAD-01.json",
-    "atlas/A-CAPACITY-01.json",
-    "atlas/A-OVERTIME-CAP-01.json"
   ]
 }
