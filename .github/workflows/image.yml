@@ -19,6 +19,8 @@ jobs:
     outputs:
       digest: ${{ steps.push.outputs.digest }}
       public-digest: ${{ steps.public_push.outputs.digest }}
+      public-image: ${{ steps.scan.outputs.public-image }}
+      build-attempt: ${{ github.run_attempt }}
     steps:
     - name: Require GitHub-hosted execution
       env:
@@ -122,6 +124,139 @@ jobs:
         subject-digest: ${{ steps.public_push.outputs.digest }}
         push-to-registry: true
         create-storage-record: false
+  staging-handoff:
+    name: Publish staging handoff
+    needs: publish
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && contains(github.ref_name, '-rc.')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: write
+      actions: read
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - name: Verify the required gate and publish the handoff
+      shell: python
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        IMAGE_REPOSITORY: ${{ needs.publish.outputs.public-image }}
+        DIGEST: ${{ needs.publish.outputs.public-digest }}
+        BUILD_ATTEMPT: ${{ needs.publish.outputs.build-attempt }}
+      run: |
+        import json
+        import os
+        import re
+        import subprocess
+        from datetime import UTC, datetime
+        from pathlib import Path
+
+        def gh(*args):
+            return subprocess.check_output(["gh", *args], text=True, timeout=30)
+
+        def api(path, *args):
+            return json.loads(gh("api", f"repos/{repository}/{path}", *args))
+
+        env = os.environ
+        repository = env["GITHUB_REPOSITORY"]
+        tag = env["GITHUB_REF_NAME"]
+        number = r"(?:0|[1-9][0-9]*)"
+        candidate = re.fullmatch(rf"v({number}\.{number}\.{number})-rc\.{number}", tag)
+        ref = env["GITHUB_REF"]
+        signer, workflow_ref = env["GITHUB_WORKFLOW_REF"].split("@", 1)
+        digest = env["DIGEST"]
+        image = env["IMAGE_REPOSITORY"]
+        run_id = int(env["GITHUB_RUN_ID"])
+        attempt = int(env["GITHUB_RUN_ATTEMPT"])
+        if not candidate or ref != f"refs/tags/{tag}" or workflow_ref != ref:
+            raise SystemExit("Expected a release-candidate tag and its workflow ref")
+        if not image or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise SystemExit("Missing attested public image identity")
+        if env["BUILD_ATTEMPT"] != str(attempt):
+            raise SystemExit("The image was attested in an earlier attempt. Rerun all jobs.")
+
+        target = api(f"git/ref/tags/{tag}")["object"]
+        while target["type"] == "tag":
+            target = api(f"git/tags/{target['sha']}")["object"]
+        commit = target["sha"]
+        if target["type"] != "commit" or not re.fullmatch(r"[0-9a-f]{40}", commit) or commit != env["GITHUB_SHA"]:
+            raise SystemExit("The peeled tag commit differs from the image build commit")
+
+        branches = {env["DEFAULT_BRANCH"], f"release/v{candidate[1]}"}
+        pages = api(f"actions/workflows/ci.yml/runs?event=push&head_sha={commit}&per_page=100", "--paginate", "--slurp")
+        runs = [run for page in pages for run in page["workflow_runs"]
+                if run["head_sha"] == commit and run["head_branch"] in branches
+                and run["head_repository"]["full_name"] == repository]
+        if not runs:
+            raise SystemExit("No protected branch CI run for the peeled tag commit")
+        ci = max(runs, key=lambda run: (run["created_at"], run["id"]))
+        if (ci["status"], ci["conclusion"]) != ("completed", "success"):
+            raise SystemExit(f"CI run {ci['id']} did not complete successfully")
+        ci_id, ci_attempt = ci["id"], ci["run_attempt"]
+        pages = api(f"actions/runs/{ci_id}/attempts/{ci_attempt}/jobs?per_page=100", "--paginate", "--slurp")
+        gates = [job for page in pages for job in page["jobs"] if job["name"] == "ci-gate"]
+        expected = (commit, ci_id, ci_attempt, "completed", "success")
+        if len(gates) != 1 or tuple(gates[0][key] for key in
+                ("head_sha", "run_id", "run_attempt", "status", "conclusion")) != expected:
+            raise SystemExit(f"ci-gate did not complete successfully in CI run {ci_id} attempt {ci_attempt}")
+
+        identity = {
+            "schema_version": 1,
+            "tag": tag,
+            "commit": commit,
+            "image_repository": image,
+            "digest": digest,
+            "source_repository": repository,
+            "workflow_path": signer.removeprefix(repository + "/"),
+            "workflow_ref": env["GITHUB_WORKFLOW_REF"],
+            "run_id": run_id,
+            "attestation": {"signer_workflow": signer, "signer_ref": ref},
+        }
+        record = {
+            **identity,
+            "run_attempt": attempt,
+            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "gate": {"job_id": gates[0]["id"], "run_id": ci_id, "run_attempt": ci_attempt},
+        }
+        asset = Path(env["RUNNER_TEMP"]) / "handoff.json"
+        view = subprocess.run(
+            ["gh", "release", "view", tag, "--json", "assets,isDraft,isImmutable,isPrerelease"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if view.returncode:
+            if view.stderr.strip() != "release not found":
+                raise SystemExit(f"Could not read the release: {view.stderr.strip()}")
+            gh("release", "create", tag, "--verify-tag", "--draft", "--prerelease", "--title", tag, "--notes", "")
+            release = {"assets": [], "isDraft": True, "isImmutable": False, "isPrerelease": True}
+        else:
+            release = json.loads(view.stdout)
+
+        upload = ["release", "upload", tag, str(asset)]
+        if any(item["name"] == asset.name for item in release["assets"]):
+            previous = json.loads(gh("release", "download", tag, "--pattern", asset.name, "--output", "-"))
+            if any(previous.get(key) != value for key, value in identity.items()):
+                raise SystemExit("An existing handoff has a different digest or release identity")
+            prior_attempt = previous["run_attempt"]
+            if type(prior_attempt) is not int or not 1 <= prior_attempt <= attempt:
+                raise SystemExit("An existing handoff has an invalid attempt")
+            if not release["isDraft"] and release["isPrerelease"]:
+                if prior_attempt == attempt:
+                    raise SystemExit(0)
+                prior = api(f"actions/runs/{run_id}/attempts/{prior_attempt}")
+                if (prior["status"], prior["conclusion"]) == ("completed", "success"):
+                    raise SystemExit(0)
+            upload.append("--clobber")
+        if release["isImmutable"]:
+            raise SystemExit("The published release is immutable and has no usable handoff")
+        asset.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        gh(*upload)
+        if release["isDraft"] or not release["isPrerelease"]:
+            gh("release", "edit", tag, "--draft=false", "--prerelease")
 'on':
   push:
     branches:

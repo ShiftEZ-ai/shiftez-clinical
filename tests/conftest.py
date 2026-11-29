@@ -143,8 +143,8 @@ class Harness:
             if not processed:
                 return processed
 
-    def command(self, role, kind, payload=None, target=None, revision=None, status=200, key=None,
-                expected_fingerprint=None, *, hydrate_validation=True):
+    def command(self, role, kind, payload=None, target=None, revision=None, status=200, key=None, expected_fingerprint=None,
+                *, hydrate_validation=True):
         response = self.client(role).post("/api/commands", headers={"idempotency-key": key or str(uuid.uuid4())},
             json={"kind": kind, "payload": payload or {}, "target_id": target, "expected_revision": revision,
                   **({"expected_fingerprint": expected_fingerprint} if expected_fingerprint is not None else {})})
