@@ -500,7 +500,7 @@ class SolverControl:
             self.mark_stop('optimal')
         elif stopped_by:
             self.mark_stop(stopped_by[0])
-        elif searching:
+        elif searching and status in (cp_model.FEASIBLE, cp_model.UNKNOWN):
             # A native FEASIBLE/UNKNOWN return without a watcher callback is
             # still a bounded search stop.  Do not leave the run's reason blank.
             self.mark_stop('time_limit')

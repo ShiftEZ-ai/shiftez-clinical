@@ -1,5 +1,6 @@
 {
   "id": "A-STANDALONE-SUPERVISION-01",
+  "check": "check_standalone_supervision",
   "revision": 2,
   "title": "Trainee rank depends on duty type",
   "intent": "The same senior trainee works alone on the standalone duty and with a named supervisor on the shared duty.",
