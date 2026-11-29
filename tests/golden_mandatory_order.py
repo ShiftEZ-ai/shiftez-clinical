@@ -4,11 +4,12 @@ from datetime import datetime, timedelta
 
 from packages.domain.validation import evaluate, finding_observations
 from tests.golden_checks import disabled, feasible, place, register_check, retime, shift, solve
+from tests.scheduler_departments import apply
 
 
 @register_check
 def check_mandatory_order(data, ids, spec):
-    from packages.domain.generation import generate as greedy
+    from packages.domain.generation import generate as greedy, keep_assignment
 
     expected = spec['expect']
     witness = expected['validator']
@@ -28,6 +29,8 @@ def check_mandatory_order(data, ids, spec):
     overlapping_cover['focus_ids'] = [sid for sid in overlapping_cover['focus_ids'] if sid in overlap_ids]
     overlapping_cover['availability'] = [r for r in overlapping_cover['availability'] if r['id'] != ids['leave']]
     strict_order(overlapping_cover)
+    # One incumbent already covers both pools. The later place tests whether that completes the earlier rank.
+    place(overlapping_cover, ids[overlap['earlier']], [{'person_id': ids[overlap['qualified']], 'fixed': True}])
 
     data = disabled(data, ids['broad_cover'])
     data['shifts'] = [s for s in data['shifts'] if s['id'] != ids[overlap['earlier']]]
@@ -37,6 +40,12 @@ def check_mandatory_order(data, ids, spec):
     reserve(kept)
     strict_order(kept)
     place(kept, fixed_duty, [{'person_id': ids[fixed_cover['fixed']], 'fixed': True}])
+    run_kept = copy.deepcopy(kept)
+    incumbent = ids[fixed_cover['fixed']]
+    place(run_kept, fixed_duty, [incumbent])
+    kept_duty = shift(run_kept, fixed_duty)
+    assert not kept_duty['locked'] and not keep_assignment(run_kept, kept_duty, kept_duty['participants'][0])
+    run_kept['generation_options']['mode'] = 'fill_gaps'
     data = disabled(data, ids['skill_cover'])
 
     unqualified = disabled(data, ids['coverage'])
@@ -99,6 +108,16 @@ def check_mandatory_order(data, ids, spec):
         assert {p['person_id'] for p in shift(candidate, fixed_duty)['participants']} == {
             ids[fixed_cover['fixed']], ids[fixed_cover['added']]}
         assert not shift(candidate, early)['participants'] and not shift(candidate, late)['participants']
+        result = engine(run_kept)
+        assert 'required_cover_repair' not in result, result
+        assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+        assert not result['removals']
+        candidate = apply(run_kept, result)
+        assert {p['person_id'] for p in shift(candidate, fixed_duty)['participants']} == {
+            incumbent, ids[fixed_cover['added']]}
+        assert [f['shift_id'] for f in order_findings(candidate)] == [fixed_duty]
+        in_run = {**candidate, '_order_kept_assignments': {(fixed_duty, incumbent)}}
+        assert evaluate(in_run)['valid']
         result = engine(overlapping_cover)
         assert 'required_cover_repair' not in result
         candidate = feasible(overlapping_cover, result)
