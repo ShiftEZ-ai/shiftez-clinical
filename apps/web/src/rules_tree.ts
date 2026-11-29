@@ -316,7 +316,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const entries=attention?[...new Set(issuesShown(v).list.map(x=>byId.get(x.catalogue_id)).filter((e):e is Entry=>!!e))]:shown(v).map(x=>x.e);
     const name=view?.name||(v.mode==='attention'?'Needs attention':v.mode==='acknowledged'?'Acknowledged':v.filters.state?.join()===WAITING?WAITING:v.filters.state?.length?'Custom view':'All rules');
     const facets=properties(attention),words=conditionsText(tree(v),(_,x)=>x,f=>facets[f]?.[0]||f);
-    return {name,entries,filters:[...(words?[words]:[]),...(v.q.trim()?[`Search: ${v.q.trim()}`]:[])]};
+    return {name,entries,filters:[...(words?[words]:[]),...(v.q.trim()?[`Search: ${v.q.trim()}`]:[])],all:!attention&&!tree(v)&&!v.q.trim()};
   }
   function changed(){save();draw();toolbar.sync();}
 

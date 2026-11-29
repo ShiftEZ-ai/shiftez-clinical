@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 
+from packages.contracts import schemas as s
+
 
 def test_rules_text_reads_every_question_in_order_with_its_rules_lines_and_conflicts(client_modules):
     rules = {
@@ -48,15 +50,16 @@ def _rank_line():
 
 
 def _pack(client_modules, runs):
-    """Saves the pack as TXT for each run ({entries in view order, preset, draft}) through a fresh host; the server
-    stub returns only the in-force rules among the ids asked for, with a fingerprint of exactly those ids."""
+    """Saves the pack as TXT for each run ({entries in view order, preset, draft, all: an unfiltered view, many: more
+    rules than the server's limit}) through a fresh host; the server stub returns the in-force rules among the ids asked
+    for (all of them when no scope is sent), with a fingerprint of exactly the rules returned."""
     script = f"""globalThis.document={{cookie:''}};globalThis.window=globalThis;const asked=[];
-globalThis.fetch=async p=>{{const u=new URL(String(p),'http://x/'),ids=u.searchParams.getAll('rule_ids');
-  asked.push({{ids,workspace:u.searchParams.get('workspace_id')}});
+globalThis.fetch=async p=>{{const u=new URL(String(p),'http://x/'),scoped=u.searchParams.has('rule_ids'),ids=u.searchParams.getAll('rule_ids');
+  asked.push({{ids:scoped?ids:null,workspace:u.searchParams.get('workspace_id')}});
   const rules=[{{rule_id:'r1',catalogue_id:'workload_limit',question_group:'a',safety:false,level:'mandatory',revision:3,
-    summary_sentence:'Seniors work at most 5 duties a week.',line_ids:['l1']}}].filter(r=>ids.includes(r.rule_id));
+    summary_sentence:'Seniors work at most 5 duties a week.',line_ids:['l1']}}].filter(r=>!scoped||ids.includes(r.rule_id));
   return new Response(JSON.stringify({{at:'2026-11-28',groups:[{{key:'a',letter:'A',label:'How many people',order:1}}],rules,conflicts:[],
-    fingerprint:ids.join('+')==='r1+r9'?'a1b2c3d4e5f6a7b8':'0c0c0c0c0c0c9999'}}),{{status:200}});}};
+    fingerprint:!scoped||ids.join('+')==='r1+r9'?'a1b2c3d4e5f6a7b8':'0c0c0c0c0c0c9999'}}),{{status:200}});}};
 const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});
 const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});
 const v=await import({json.dumps((client_modules / 'rule_view.js').as_uri())});
@@ -71,13 +74,14 @@ const out=[];
 for(const run of p.runs){{
   const source=run.draft?{{kind:'snapshot',workspace_id:'w1',baseline_id:'b1',captured_at:'2026-11-20'}}:null;
   const host=pk.rulesPackHost({{ctx,data:{{day:'2026-11-28',source}},names,views:[],sourceLabel:run.draft?'Winter draft, as captured 20 Nov 2026':undefined,
-    scope:()=>({{name:'Workload',entries:run.entries.map(k=>all[k]),filters:['Search: senior']}})}});
+    scope:()=>({{name:'Workload',filters:run.all?[]:['Search: senior'],all:!!run.all,
+      entries:run.many?Array.from({{length:g.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT+1}},(_,i)=>wrap(o1,{{id:'m'+i,definition:{{rule:{{lines:[]}}}}}})):run.entries.map(k=>all[k])}})}});
   const print={{...pk.RULE_PRESETS.find(x=>x.id===run.preset).print,format:'text',view_id:null}};
-  out.push(await host.paged.pages(print));}}
+  out.push(await host.paged.pages(print).catch(e=>({{error:e.message}})));}}
 const words=m.lineWords(e1,p.line,names,Infinity,m.settingsOf(e1));
 console.log(JSON.stringify({{out,asked,words,name:base.name,description:base.description||'',
   level:m.ruleLevels(e1,[p.line]).map(v.levelWords).join(' and '),reading:[v.levelWords('mandatory'),v.levelTip('mandatory')],
-  whoWins:m.whoWins({{safety:false,mixed_safety:false}}),fp:pk.ruleSet('a1b2c3d4e5f6a7b8')}}));process.exit(0);"""
+  whoWins:m.whoWins({{safety:false,mixed_safety:false}}),fp:pk.ruleSet('a1b2c3d4e5f6a7b8'),limit:g.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT}}));process.exit(0);"""
     payload = json.dumps({'line': _rank_line(), 'runs': runs})
     out = subprocess.run(['node', '--input-type=module', '-e', script, payload], capture_output=True, text=True,
                          encoding='utf-8', timeout=30)
@@ -136,3 +140,19 @@ def test_the_same_scope_gives_the_same_rule_set_and_a_draft_is_named_not_in_forc
     assert draft['name'] == 'Rules 2026-11-28 Workload (draft, not in force).txt'
     assert draft['text'].split('\n')[1] == ('Department · Rules on 28 Nov 2026 · '
                                             'Winter draft, as captured 20 Nov 2026 · not in force')
+
+
+def test_an_unfiltered_view_sends_no_scope_and_a_view_over_the_servers_limit_says_so(client_modules):
+    got = _pack(client_modules, [{'entries': ['e1', 'e2', 'e3'], 'preset': 'builtin:rules', 'all': True},
+                                 {'many': True, 'preset': 'builtin:rules'}])
+    whole, over = got['out']
+    # Every rule in force: the whole read, with no rule ids in the query (a full list would make it long).
+    assert got['asked'] == [{'ids': None, 'workspace': None}]
+    lines = whole['text'].split('\n')
+    assert lines[:4] == ['Workload', 'Department · Rules on 28 Nov 2026 · Live rules', '1 rule · Rule set A1B2 C3D4 E5F6', '']
+    assert whole['summary'] == ('1 rule · Rules 2026-11-28 Workload.txt'
+                                ' · 2 rules in this view are not in force and are left out')
+    # The limit comes from the contracts, and a view over it asks for nothing.
+    assert got['limit'] == s.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT
+    assert over == {'error': f'This view lists more than {s.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT} rules. '
+                             'Narrow it with Search or Filter to print it.'}

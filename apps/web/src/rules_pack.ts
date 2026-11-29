@@ -5,7 +5,7 @@
 import {el,icon,plural,formatDate} from './dom.js';
 import {pageBox,TEXT,stamp,type ExportHost,type Paged} from './schedule_export.js';
 import {STANDARD,type Print,type Include} from './print_presets.js';
-import {CONDITION_FIELD_DEFINITIONS,type Conditions,type RuleLine} from './generated.js';
+import {CONDITION_FIELD_DEFINITIONS,DEPARTMENT_EXPLAINED_RULE_ID_LIMIT,type Conditions,type RuleLine} from './generated.js';
 import {departmentRules,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelWords,levelTip} from './rule_view.js';
 import {TERMS} from './terms.js';
@@ -35,8 +35,9 @@ const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.
 const REVIEW='This record does not approve, change or activate any rule.';
 const DECISIONS=['Agree','Agree with comments','Do not agree'];
 
-/** What a view's scope holds: its name, the catalogue rules it lists and its active filters in words. */
-export type RuleScope={name:string;entries:Entry[];filters:string[]};
+/** What a view's scope holds: its name, the catalogue rules it lists and its active filters in words; `all`: it lists
+ *  every rule in force (no search or filter), so the read sends no scope. */
+export type RuleScope={name:string;entries:Entry[];filters:string[];all?:boolean};
 type Printed={r:RuleSummary;e?:Entry;name:string;level:string;lines:RuleLine[];words:string[]};
 
 /** The pack's content for a scope: the rules in force among those the view lists, and the generated definitions. */
@@ -69,11 +70,13 @@ function packOf(d:DepartmentRules,scope:RuleScope,ctx:Context,names:Namer){
 /** The Rules host: `scope` reads a view (null: the one on screen) without changing the page behind the dialog. */
 export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{id:string;name:string}[];scope:(viewId:string|null)=>RuleScope;sourceLabel?:string}):ExportHost{
   const {ctx,data,names}=o,captured=data.source?.kind==='snapshot',reads=new Map<string,Promise<DepartmentRules>>();
-  // A view with no rules reads nothing: its pack is empty, with no rule set to tie it to.
-  const read=(ids:string[])=>{const key=ids.join();let p=reads.get(key);
-    if(!p)reads.set(key,p=ids.length?departmentRules(data.day,get,data.source,ids):Promise.resolve({at:data.day,rules:[],groups:[],conflicts:[]} as DepartmentRules));return p;};
+  // A view with every rule reads the whole department (null: no scope sent, the query stays short); a view with no
+  // rules reads nothing: its pack is empty, with no rule set to tie it to.
+  const read=(ids:string[]|null)=>{const key=ids?ids.join():'*';let p=reads.get(key);
+    if(!p)reads.set(key,p=!ids||ids.length?departmentRules(data.day,get,data.source,ids||undefined):Promise.resolve({at:data.day,rules:[],groups:[],conflicts:[]} as DepartmentRules));return p;};
   async function pages(s:Print):Promise<Paged>{
-    const scope=o.scope(s.view_id),ids=[...new Set(scope.entries.flatMap(e=>e.rule?[String(e.rule.id)]:[]))].sort();
+    const scope=o.scope(s.view_id),ids=scope.all?null:[...new Set(scope.entries.flatMap(e=>e.rule?[String(e.rule.id)]:[]))].sort();
+    if(ids&&ids.length>DEPARTMENT_EXPLAINED_RULE_ID_LIMIT)throw new Error(`This view lists more than ${DEPARTMENT_EXPLAINED_RULE_ID_LIMIT} rules. Narrow it with Search or Filter to print it.`);
     const d=await read(ids),pack=packOf(d,scope,ctx,names),inc=(k:Include)=>s.include.includes(k);
     const day=formatDate(d.at,'UTC'),fp=ruleSet(d.fingerprint),n=pack.printed.length;
     const status=captured?`${o.sourceLabel||'Draft'} · not in force`:'Live rules',set=`${plural(n,'rule')}${fp?` · Rule set ${fp}`:''}`;
