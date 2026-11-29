@@ -75,8 +75,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
 - Dependency pins, lock files and the product modules the checks rely on are allowed and get the label
   `changes what the checks run on` for visibility.
-- The required check counts collected tests at the base and the head. Each disappearing test is declared in the
-  removal ledger at node level; an undeclared disappearance fails, a declared one shows as `collect=+a/-b`.
+- The required check counts collected tests at the base and the head. A unique same-file function rename with the
+  same parameter case IDs is counted separately. Other disappearances require a node-level removal ledger entry.
+  An undeclared disappearance fails.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.

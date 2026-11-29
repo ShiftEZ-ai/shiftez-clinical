@@ -402,6 +402,9 @@ def golden_case(tmp_path_factory, database_template):
                 me['department']['id'], me['organisation']['revision'])
             draft = harness.refresh_draft_baseline(harness.detail(compiled['workspace'])['workspace'])
             data = harness.snapshot(draft)
+            if 'staleness' in spec['expect']:
+                # Staleness assertions make live API edits after taking the snapshot.
+                spec = {**spec, '_harness': harness}
             return check_scenario(data, compiled['ids'], spec)
         finally:
             next(fixture, None)
