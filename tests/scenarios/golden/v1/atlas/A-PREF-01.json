@@ -1,5 +1,6 @@
 {
   "id": "A-PREF-01",
+  "check": "check_preference",
   "revision": 3,
   "title": "Preference (weight, boundaries and safety)",
   "intent": "Positive allocation priority changes choices under pressure, while mandatory protection wins.",

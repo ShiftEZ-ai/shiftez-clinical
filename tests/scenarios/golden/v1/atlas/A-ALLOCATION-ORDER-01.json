@@ -1,5 +1,6 @@
 {
   "id": "A-ALLOCATION-ORDER-01",
+  "check": "check_allocation_order",
   "revision": 1,
   "title": "Allocation places are ordered",
   "intent": "The first eligible place wins under both allocation modes.",

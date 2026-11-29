@@ -1283,7 +1283,8 @@ function strength(level:string|null|undefined):string{
 /** Each number keeps its own strength. A target whose slots are advisory can never become mandatory. */
 const mandatoryNumber=(e:RuleCatalogueEntry,k:string)=>e.levels.includes('mandatory')&&!(e.numbers[k]||[]).every(s=>s.advisory);
 /** A blank strength with no broader line to take it from: what the server applies (rule_lines._levels' fallback). */
-const fallbackLevel=(e:RuleCatalogueEntry,k:string)=>mandatoryNumber(e,k)?'mandatory':'medium';
+const fallbackLevel=(e:RuleCatalogueEntry,k:string)=>e.id==='allocation_order'?
+  e.default_line.numbers?.[k]?.level??'medium':mandatoryNumber(e,k)?'mandatory':'medium';
 /** A number's strength as it applies: its own, else the broader line's, else the fallback (null: the broader line's is blank too). */
 function strengthOf(e:RuleCatalogueEntry,k:string,line:RuleLine,inh?:Inherited):string|null{
   return displayedStrength(line,k,line.numbers?.[k]?.level??(inh?.[k]?inh[k].level:fallbackLevel(e,k))).level;
@@ -2068,6 +2069,8 @@ export function validEditor(l:Pick<RuleLine,'starts_on'|'ends_on'>,label='Valid'
   const from=field('From','date',l.starts_on||''),until=field('Last day (included)','date',l.ends_on||'');lastDayIncluded(until.input);
   return {node:dateRange(label,from,until),read:()=>({starts_on:from.input.value||null,ends_on:until.input.value||null})};
 }
+export const overtimeCapWords=(cap:number|null|undefined)=>cap==null?'':`At most ${plural(cap,'overtime duty')} in this period`;
+
 // ---- One rule per idea (catalogue v2): a Workload line's mode, measure and period; Rest between duties' modes ----
 /** "duty"/"duties", "scheduled hour"/"scheduled hours": a measure (the server's ids) in words. */
 export const measureWords=(m:string,n=2)=>{const base=m.replaceAll('_',' ');return n===1?base.replace(/ies$/,'y').replace(/s$/,''):base.endsWith('s')?base:base+'s';};

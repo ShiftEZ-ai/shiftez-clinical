@@ -1,5 +1,6 @@
 {
   "id": "A-SPREAD-01",
+  "check": "check_spread",
   "revision": 4,
   "title": "Spread trainee pairings across session supervisors",
   "intent": "Opposite imbalances in consecutive sessions do not cancel each other.",

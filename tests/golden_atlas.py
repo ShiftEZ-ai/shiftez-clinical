@@ -7,10 +7,11 @@ from pydantic import ValidationError
 
 from packages.contracts.schemas import SpreadEvenly
 from packages.domain.validation import evaluate, finding_observations
-from tests.golden_checks import disabled, feasible, place, shift, solve
+from tests.golden_checks import disabled, feasible, place, register_check, shift, solve
 from tests.golden_safety import policy
 
 
+@register_check
 def check_fair_share(data, ids, spec):
     expected = spec['expect']
     rule_id = ids['share']
@@ -57,6 +58,7 @@ def check_fair_share(data, ids, spec):
             'bindings': {'share': changed_choices}}
 
 
+@register_check
 def check_spread(data, ids, spec):
     expected = spec['expect']
     observed = expected['session_loads']

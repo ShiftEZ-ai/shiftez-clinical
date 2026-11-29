@@ -1,14 +1,17 @@
 """Configured fill stages over existing staffing and quota opportunities."""
 from collections import defaultdict
+from datetime import datetime, timedelta
 from math import gcd
+from typing import NamedTuple
+from zoneinfo import ZoneInfo
+
+from .time import aware
+
+from packages.contracts.schemas import GENERATION_STAGE_LABELS
 
 
 STAGE_ORDER = ('mandatory_cover', 'mandatory_quota', 'desired')
-STAGE_LABELS = {
-    'mandatory_cover': 'required cover',
-    'mandatory_quota': 'minimum quotas',
-    'desired': 'desired cover',
-}
+STAGE_LABELS = {stage: GENERATION_STAGE_LABELS[stage].lower() for stage in STAGE_ORDER}
 
 
 def stage_label(name):
@@ -43,8 +46,6 @@ def allocation_order_rules(policies):
 def allocation_tier(data, shift, person_id, supervisor_id=None, *, rules=None):
     """A matching place contributes its position once. The first matching place wins."""
     from .generation import allocation_policy_matches, allocation_supervisor_present, preferred_supervisors
-    from .time import aware
-
     ranks = []
     present = None
     for policy in allocation_order_rules(data['policies']) if rules is None else rules:
@@ -110,6 +111,135 @@ def first_trainee_place_objectives(model, data, shifts, choices, pairings, edita
     return [(f'fill:trainee_places:{rank}',
              [sum(choices[key] for key in sorted(ranked_people[rank])) - sum(credits[rank])], 0)
             for rank in sorted(credits, reverse=True)]
+
+
+class OrderedPlaces(NamedTuple):
+    shift_id: str
+    start: datetime
+    end: datetime
+    policy: dict
+    eligible: frozenset[str]
+    minimum: int
+    required: int
+
+
+def _order_cover(data, shift, definition, a, b, coverage_rules):
+    """Eligible people and the mandatory cover pools that can claim the same places."""
+    from .time import overlaps
+    from .validation import capabilities_for, coverage_eligible, staffing_credit
+
+    eligible = frozenset(pid for pid in data['people'] if coverage_eligible(data, shift, definition, pid, a, b))
+    headcount, pools = 0, []
+    start, end = aware(shift['start']), aware(shift['end'])
+    for requirement in definition.get('requirements', ()):
+        lo = start + timedelta(minutes=requirement.get('from_minute', 0))
+        hi = end if requirement.get('to_minute') is None else start + timedelta(minutes=requirement['to_minute'])
+        if not overlaps(a, b, lo, hi):
+            continue
+        headcount = max(headcount, requirement['minimum'])
+        clauses = [(frozenset(pid for pid in eligible if clause['capability_id'] in
+                              capabilities_for(data, pid, shift, max(a, lo), min(b, hi))), clause['minimum'])
+                   for clause in requirement.get('capabilities') or ()]
+        if clauses and requirement.get('distinct_capability_seats'):
+            pools.append((frozenset().union(*(pool for pool, _ in clauses)), sum(size for _, size in clauses)))
+        else:
+            pools.extend(clauses)
+    for policy, lo, hi in coverage_rules:
+        if not overlaps(a, b, lo, hi):
+            continue
+        lo, hi = max(a, lo), min(b, hi)
+        possible = {pid: 1 for pid in data['people'] if coverage_eligible(data, shift, definition, pid, lo, hi)}
+        pools.append((frozenset(staffing_credit(data, policy, shift, lo, hi, possible)),
+                      policy['definition']['rule']['minimum']))
+    return eligible, headcount, pools
+
+
+def _order_member_cover(coverage, members):
+    eligible, headcount, pools = coverage
+    eligible = eligible.intersection(members)
+    required_by_pool = {}
+    for pool, size in pools:
+        covered = eligible.intersection(pool)
+        if covered:
+            required_by_pool[covered] = max(required_by_pool.get(covered, 0), min(size, len(covered)))
+    # Keep room for separate safety populations, even when neither can cover the other's seats.
+    return eligible, min(len(eligible), max(headcount, sum(required_by_pool.values())))
+
+
+def mandatory_order_groups(data, shifts, focus):
+    """Requested places by rule, local week, location and descending rank."""
+    from .conditions import counting_views
+    from .generation import allocation_policy_matches
+    from .validation import (effective_type_definition, person_active_for_interval, scope_intervals, session_matches,
+                             session_scope, within_dates)
+
+    policies = [p for p in allocation_order_rules(data['policies']) if p['definition']['severity'] == 'mandatory']
+    if not policies:
+        return ()
+    check = data.get('_check_budget', lambda: None)
+    minimum_cover = counting_views(data, [p for p in data['policies']
+        if p['definition']['severity'] == 'mandatory' and p['definition']['rule']['kind'] == 'minimum_cover'])
+    zone = ZoneInfo(data['organisation']['timezone'])
+    week_start = data['organisation']['week_start']
+
+    def bucket(shift):
+        day = aware(shift['start']).astimezone(zone).date()
+        return day - timedelta(days=(day.weekday() - week_start) % 7), shift['location_id']
+
+    active_buckets = {bucket(s) for s in shifts if s['id'] in focus}
+    groups = defaultdict(lambda: defaultdict(list))
+    for shift in sorted(shifts, key=lambda s: (s['start'], s['id'])):
+        check()
+        where = bucket(shift)
+        if where not in active_buckets:
+            continue
+        start, end = aware(shift['start']), aware(shift['end'])
+        definition = effective_type_definition(data, shift)
+        matching = [p for p in policies if session_matches(data, p['definition']['scope'], shift)]
+        if not matching:
+            continue
+        coverage_rules = [
+            (policy, lo, hi) for policy in minimum_cover
+            if policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
+            and within_dates(policy, start, end, zone.key)
+            for lo, hi in scope_intervals(data, session_scope(policy['definition']['scope']), None, start, end)]
+        places = {(lo, hi): 0 for _, lo, hi in coverage_rules}
+        for requirement in definition.get('requirements', ()):
+            a = start + timedelta(minutes=requirement.get('from_minute', 0))
+            b = end if requirement.get('to_minute') is None else start + timedelta(minutes=requirement['to_minute'])
+            if a < b:
+                places[a, b] = max(places.get((a, b), 0), requirement['minimum'], requirement.get('target') or 0)
+        if not places:
+            continue
+        winners = {}
+        active_people = [pid for pid in sorted(data['people']) if person_active_for_interval(data, pid, start, end)]
+        for policy in matching:
+            rank = policy['definition']['rule']['session_priority']
+            for pid in active_people:
+                check()
+                key = policy['id'], pid
+                earlier = winners.get(key)
+                if (earlier is None or rank > earlier[0]) and allocation_policy_matches(data, policy, shift, pid):
+                    winners[key] = rank, policy
+        people = defaultdict(set)
+        sources = {}
+        for (rule_id, pid), (rank, policy) in winners.items():
+            people[rule_id, rank].add(pid)
+            sources[rule_id, rank] = policy
+        if not people:
+            continue
+        cover = {(a, b): _order_cover(data, shift, definition, a, b, coverage_rules)
+                 for a, b in places}
+        for (rule_id, rank), members in people.items():
+            for (a, b), target in sorted(places.items()):
+                check()
+                eligible, minimum = _order_member_cover(cover[a, b], members)
+                if target or minimum:
+                    groups[rule_id, where][rank].append(OrderedPlaces(
+                        shift['id'], a, b, sources[rule_id, rank], eligible, minimum,
+                        min(max(target, minimum), len(eligible))))
+    return [tuple(group[rank] for rank in sorted(group, reverse=True)) for group in groups.values()
+            if len(group) > 1 and any(row.shift_id in focus for rows in group.values() for row in rows)]
 
 
 class FillPriority:
