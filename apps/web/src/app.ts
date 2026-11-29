@@ -71,6 +71,7 @@ import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,Public
 import {fillOptions} from './candidates.js';
 import {applyEditDelta,applyCheckDelta,withoutOwnCheck,remoteEdit} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
+import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
 import {timesOfDayPage,timesOfDay} from './times_of_day.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure} from './planner_totals.js';
@@ -101,7 +102,7 @@ import {wishesPanel,wishTypeSettingsFields} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
-import type {ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,AuthConfigStatus,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings} from './generated.js';
+import type {ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,AuthConfigStatus,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings} from './generated.js';
 import {personLabel,personLink,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience} from './contacts.js';
@@ -7470,7 +7471,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   const rota=await rotaWhole(result.workspace_id).catch(()=>null);
   const currentDraft=!!rota&&rota.workspace.status==='draft'&&!rota.workspace.archived_at&&permits(CAPABILITY.COORDINATOR);
   const fits=rota?currency(result,rota.current_fingerprint):'unknown',editable=currentDraft&&currentGeneration(result,rota!);
-  showDialog((result.kind==='validation'?TERMS.backgroundCheck:TERMS.autoSchedule)+(result.result?' results':' run details'),formatDate(result.created_at,zone())+' · '+formatTime(result.created_at,zone()),(body,close)=>{
+  showDialog((result.kind==='validation'?TERMS.backgroundCheck:TERMS.autoSchedule)+(result.result?' results':' run details'),formatDate(result.created_at,zone())+' · '+formatTime(result.created_at,zone()),(body,close,_tryClose,onClose)=>{
   body.classList.add('auto-result');
   // Read-only only when the result no longer matches the rota (or cannot be checked): a current result says nothing here.
   const stale=!rota?'The rota could not be checked, so this result cannot be applied.'
@@ -7559,10 +7560,16 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
       close();proposal=null;await refresh();};
     const applyChosen=button('Apply chosen',()=>applyJob([...pickAdd].map(Number),[...pickRemove].map(k=>Number(k.slice(1)))),'secondary');
     const selectionHint=el('p',{class:'hint',role:'status'});
+    const incompleteNow=()=>[...pickAdd].some(k=>{const a=additions[Number(k)];return removals.some((x:Row,i:number)=>x.shift_id===a.shift_id&&x.person_id===a.participant.person_id&&!pickRemove.has('r'+i));});
+    // The later draft check sends what Apply would: nothing chosen or a half replacement cannot be checked; all is absent.
+    const chosen=():Chosen|null=>{const n=pickAdd.size+pickRemove.size;if(!n||incompleteNow())return null;
+      return n===total?undefined:{addition_indexes:[...pickAdd].map(Number),removal_indexes:[...pickRemove].map(k=>Number(k.slice(1)))};};
+    let laterCheck:{root:HTMLElement;clear:()=>void}|null=null;
     const syncChosen=()=>{const n=pickAdd.size+pickRemove.size;
-      const incomplete=[...pickAdd].some(k=>{const a=additions[Number(k)];return removals.some((x:Row,i:number)=>x.shift_id===a.shift_id&&x.person_id===a.participant.person_id&&!pickRemove.has('r'+i));});
+      const incomplete=incompleteNow();
       applyChosen.textContent=`Apply chosen (${n} of ${total})`;applyChosen.disabled=!n||n===total||incomplete;
-      selectionHint.textContent=incomplete?'Select the matching replacement removal too, or deselect its new assignment.':'';selectionHint.hidden=!incomplete;};
+      selectionHint.textContent=incomplete?'Select the matching replacement removal too, or deselect its new assignment.':'';selectionHint.hidden=!incomplete;
+      laterCheck?.clear();};
     const dayOf=(iso:string)=>formatDate(iso,zone()),draftFindings=(rota?.workspace.validation?.findings||[]) as Row[];
     body.append(el('h3',{},'All changes'));
     // The day has its own column: the time column says only the hours, so the table fits the dialog.
@@ -7588,7 +7595,8 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         {key:'participation',label:'Role',facet:a=>PARTICIPATION[a.participant.participation]||String(a.participant.participation),cell:a=>PARTICIPATION[a.participant.participation]||a.participant.participation},
         {key:'overtime',label:'Overtime',facet:a=>a.participant.overtime?'Yes':'No',cell:a=>a.participant.overtime?'Yes':'No'},
       ]}).root);
-    if(editable){syncChosen();actions.append(button(rechecked(result)?'Check again and apply':total===1?'Apply the change':`Apply all ${total} changes`,()=>applyJob(),'primary'),applyChosen,el('span',{class:'hint'},'You can undo'));body.append(selectionHint,actions);}
+    if(editable){syncChosen();actions.append(button(rechecked(result)?'Check again and apply':total===1?'Apply the change':`Apply all ${total} changes`,()=>applyJob(),'primary'),applyChosen,el('span',{class:'hint'},'You can undo'));
+      laterCheck=laterDraftCheck(result,rota!,chosen,close,details,onClose);body.append(selectionHint,actions,laterCheck.root);}
   }
   if(r.optimality_boundary)details.append(el('p',{},r.optimality_boundary),
     ...(r.objective_approximations||[]).map((a:Row)=>el('p',{},`${name('policies',a.rule_id)}: ${a.searched_opportunities} of ${a.opportunities} pairing opportunities searched.`)));
@@ -7597,6 +7605,67 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   if(r.validation)details.append(findingsBlock(r.validation));
   body.append(details);
 } );}
+
+/** The proposal's chosen suggestions checked against a later draft that uses this one as its earlier draft for checks.
+ *  Advisory: nothing is written; Apply and Apply chosen stay the way to the draft. A result belongs to its request key
+ *  (proposal, exact selection, both drafts and their revisions) and goes when any of them changes. */
+function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,close:()=>void,details:HTMLElement,onClose:(run:()=>void)=>void){
+  const root=el('div',{}),holder=el('div',{}),receipt=el('p',{class:'muted'});
+  root.hidden=true;receipt.hidden=true;details.append(receipt);
+  let seq=0,pending=0,picker:Field<HTMLSelectElement>|null=null;
+  const later=()=>picker?.input.value||'';
+  const check=button('Check the later draft',()=>void run(),'secondary');
+  const sync=()=>{check.disabled=!later()||chosen()===null||!!pending&&pending===seq;};
+  const clear=()=>{seq++;holder.replaceChildren();receipt.hidden=true;sync();};
+  const fresh=(id:string)=>rotaMeta(id,((path:string)=>get(path,{fresh:true})) as typeof get).then(m=>Number(m.workspace.revision));
+  // The page's revision when it holds one (a reply carries it), else the compact read.
+  const revision=async(id:string)=>knownRevision(id)??await fresh(id);
+  const show=(state:ContinuationOutcome,e?:unknown)=>holder.replaceChildren(
+    state==='feasible'?outcome('ok','The later draft can still be scheduled')
+    :state==='requirements_conflict'?outcome('err','The later draft cannot be scheduled with these suggestions','Choose other suggestions or change the later draft.')
+    :state==='inconclusive'?outcome('neutral','No answer within the search time','The result does not establish that the later draft’s rules conflict.')
+    :state==='stale'?outcome('warn','A draft changed',button('Check again',()=>void run(),'secondary small'))
+    :state==='proposal'?outcome('warn','This proposal needs review again',button('Review again',()=>{close();void inspectSchedulingJob(result);},'secondary small'))
+    :state==='superseded'?outcome('warn',SUPERSEDED.state,STALE_WORDS.superseded,button(SUPERSEDED.next,()=>{close();reviewLatestRun(result.workspace_id);},'secondary small'))
+    :state==='busy'?outcome('neutral','Another check is running',button('Check again',()=>void run(),'secondary small'))
+    :outcome('err','The later draft could not be checked',errorWords(e)));
+  const run=async()=>{const pick=chosen(),laterId=later();if(pick===null||!laterId)return;
+    const id=++seq;pending=id;receipt.hidden=true;sync();
+    holder.replaceChildren(el('p',{class:'hint',role:'status'},'Checking the later draft…'));
+    try{
+      const input=continuationInput(result as {id:string;workspace_id:string},pick,await revision(result.workspace_id),laterId,await revision(laterId));
+      if(id!==seq)return;
+      const reply=await request<ContinuationPreview>('/api/planner/continuation-preview',{method:'POST',body:JSON.stringify(input)});
+      if(id!==seq)return;
+      // Kept only while the selection and both drafts are what it answered for (the compact read, never a kept one).
+      const [earlierNow,laterNow]=await Promise.all([fresh(result.workspace_id),fresh(laterId)]);
+      if(id!==seq)return;
+      const now=chosen(),sent=continuationKey(input);
+      const current=now!==null&&reply.earlier_revision===input.earlier_revision&&reply.later_revision===input.later_revision
+        &&continuationKey(continuationInput(result as {id:string;workspace_id:string},now,earlierNow,later(),laterNow))===sent;
+      show(current?continuationOutcome(reply):'stale');
+      if(current){receipt.textContent=`Later draft check: solver status ${reply.solver_status}`;receipt.hidden=false;}
+    }catch(e){
+      if(id!==seq||sessionChanged(e))return;
+      const state=continuationOutcome(null,e instanceof ApiError?e.code:undefined);
+      // A draft changed: both are read again, so Check again sends their current revisions.
+      if(state==='stale')await Promise.all([fresh(result.workspace_id),fresh(laterId)]).catch(()=>undefined);
+      if(id===seq)show(state,e);
+    }finally{if(pending===id){pending=0;sync();}}};
+  // A live change to either draft (or one that names nothing) leaves any result or pending check behind.
+  const live=(ev:Event)=>{if(touchesDrafts((ev as CustomEvent<LiveChange[]|null>).detail,[result.workspace_id,later()].filter(Boolean)))clear();};
+  window.addEventListener('live-changes',live);onClose(()=>window.removeEventListener('live-changes',live));
+  void (async()=>{const rows:Row[]=[];
+    try{for(let more=true;more;){const page=await get<{workspaces:Row[];has_more:boolean}>(`/api/workspaces?start=${rota.workspace.ends_on}&offset=${rows.length}`,{fresh:true});
+      rows.push(...page.workspaces);more=page.has_more&&page.workspaces.length>0;}}
+    catch(e){reportError(e);return;}
+    const drafts=laterDrafts(rows,result.workspace_id);if(!drafts.length)return;
+    const dates=(row:Row)=>spanLabel(row.starts_on+'T00:00:00Z',row.ends_on+'T00:00:00Z','UTC');
+    picker=select('Later draft',drafts.map(d=>({value:String(d.id),label:`${labelOf(d)} · ${dates(d)}`})));
+    picker.input.addEventListener('change',clear);
+    root.replaceChildren(picker.wrap,el('div',{class:'actions'},check),holder);root.hidden=false;sync();})();
+  return {root,clear};
+}
 
 // Proposals the coordinator discarded in this browser session (the job itself stays in history).
 const dismissedJobs=new Set<string>();
@@ -8958,6 +9027,11 @@ window.addEventListener('rota-saved',e=>{const {activity:a,kind}=(e as CustomEve
   if(String(kind).startsWith('notification.'))seenUnread=null;});  // marking read: the next badge count is read afresh
 // Live updates: the server pushes the pulse when something changes (EventSource reconnects by itself). The periodic
 // check stays as a fallback: every minute while the stream is alive, every 10 seconds when it is not.
+let liveActivity:number|undefined;
+/** What a pulse changed, for a dialog holding a result about those records (the later draft check, event `live-changes`):
+ *  the stream's list, or null (anything) when activity moved without one (a poll, a reconnect); otherwise nothing. */
+function sayLiveChanges(pulse:Row){const moved=liveActivity!==undefined&&pulse.activity!==liveActivity;liveActivity=pulse.activity;
+  if(Array.isArray(pulse.changes)?pulse.changes.length:moved)window.dispatchEvent(new CustomEvent('live-changes',{detail:Array.isArray(pulse.changes)?pulse.changes:null}));}
 let stream:EventSource|null=null,streamSeen=0,seenGeneration:number|undefined,streamFailures=0,streamResume=0;
 function listen(){
   stream?.close();stream=null;if(!me||typeof EventSource==='undefined')return;
@@ -8967,6 +9041,7 @@ function listen(){
     // A running auto-schedule reported progress (planners only): its panel reads the job at once (polling is the fallback).
     if(pulse.generation_progress!==undefined)seenGeneration=pulse.generation_progress;
     noteDriftInputs(pulse.changes,pulse.input_revision);
+    sayLiveChanges(pulse);
     // A job changed (or anything may have): a wait on a job (api.ts awaitJob) reads its status now.
     const jobs=(pulse.changes as LiveChange[]|null)?.filter(c=>c.scope==='jobs');
     if(pulse.changes===null||jobs?.length)window.dispatchEvent(new CustomEvent('jobs-changed',{detail:pulse.changes===null||jobs?.some(c=>!c.id)?null:jobs?.map(c=>c.id)}));
@@ -9047,7 +9122,7 @@ async function onPulse(given?:Row){
   const reconnecting=reconnectQueued&&connectionInterrupted;reconnectQueued=false;
   if(reconnecting)connectionInterrupted=false;
   if(given&&given===deferredPulse)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
-  try{const pulse:Row=given||await background<Row>('/api/pulse');if(!given)noteDriftInputs(pulse.changes,pulse.input_revision);
+  try{const pulse:Row=given||await background<Row>('/api/pulse');if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
     // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw.
     if(reconnecting)redrawOwed=true;
     if(seenActivity!==null&&pulse.activity<seenActivity)return;

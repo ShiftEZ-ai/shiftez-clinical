@@ -395,6 +395,10 @@ and a desktop window narrowed below it gets the same rule at once.
   until fixed". A rules conflict's clash card says where and when each cause is (clinics, dates) and its smallest
   fix as one button (an exception for one person, Allow for this rota — never a safety rule — or Leave as open place),
   then two choices: Stop and fix rules (Rules in this rota) or Continue with fewest broken rules (a new run, same options).
+- Later draft check (`continuation.ts`): a review whose draft is the earlier draft of later ones offers Later draft (the one
+  match chosen) and Check the later draft for the chosen suggestions; the answer (can still be scheduled, cannot, or no
+  answer in time) is one outcome under it, the CP-SAT status in Run details, and it goes when the selection or either
+  draft changes. Advisory: Apply and Apply chosen stay the way to the draft.
 - Show, don't hide: prefer tabs (`tabs()` in `dom.ts`), labelled facts and tables to `<details>`.
 - No dead ends: a state that stops the work says why where it happens, with the way forward one
   click away. A choice with nothing to choose from yet says so under the field with its setup step (`missingSetup` in
