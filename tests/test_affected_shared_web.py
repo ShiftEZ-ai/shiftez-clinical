@@ -28,6 +28,15 @@ def test_a_page_module_keeps_its_direct_owners():
     assert owners is not None and not browser_files() <= owners
 
 
+def test_a_client_source_selects_the_unit_tests_that_read_its_compiled_module():
+    # An app.ts change passed its pull-request run without these, then failed them in the merge group.
+    tests = set(selector.test_files())
+    owners = selector.direct_test_owners(["apps/web/src/app.ts"], tests)
+    assert owners is not None
+    assert {"tests/test_client_app_fragments.py", "tests/test_perf_frontend_audit.py"} <= owners
+    assert selector.compiled_web_tests(["apps/web/src/app.ts"]) <= owners
+
+
 # Backend changes whose merge groups failed browser tests that their pull-request runs had not selected.
 MISSED_BACKEND_CHANGES = [
     (["apps/api/services/bulk.py"], "tests/test_browser_perf.py"),
@@ -47,8 +56,13 @@ def test_a_browser_driven_service_change_selects_every_browser_test():
         assert owners is not None and failed in owners and browser_files() <= owners, changed
     for path in ("apps/api/commands.py", "apps/api/snapshots.py", "apps/api/services/planning.py"):
         owners = selector.direct_test_owners([path], tests)
-        unit = {test for test in tests if selector.suite(test) == "unit"}
-        assert browser_files() <= owners and not unit <= owners, path
+        assert owners == tests, path
+
+
+def test_policy_service_selects_indirect_api_approval_coverage():
+    tests = set(selector.test_files())
+    owners = selector.direct_test_owners(["apps/api/services/policies.py"], tests)
+    assert "tests/test_policy_transition_approvals.py" in owners
 
 
 def test_other_backend_paths_keep_their_direct_owners():

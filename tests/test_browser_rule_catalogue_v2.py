@@ -12,7 +12,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_NAMES
-from .governance_support import identity
+from .governance_support import identity, retirement_vote
 from .test_browser import add_filter, browser, condition, holding, live_server, fonts_ready, navigate, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_rule_catalogue import flag, rule_action, rules_action
 from .test_browser_rule_filter_builder import pick, rota_this_week
@@ -84,6 +84,33 @@ def simple_legacy(h):
     h.policy({'kind': 'min_rest', 'hours': 11})
 
 
+def test_allocation_order_editor_offers_mandatory_and_keeps_it_in_the_proposal(browser, live_server, h):
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}})])
+    first = rule['definition']['rule']['lines'][0]['id']
+    context, page = themed(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f'rules/allocation_order/{first}')
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Session priority: advisory · medium', exact=True).click()
+        page.get_by_role('menu', name='Session priority strength').get_by_role(
+            'menuitemradio', name='Mandatory', exact=True).click()
+        expect(panel.get_by_role('button', name='Session priority: mandatory', exact=True)).to_be_visible()
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
+        reason(page, 'Require the allocation order', 'Propose')
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        page.reload()
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        proposals = h.get('coordinator', '/api/policies?status=proposed')['policies']
+        [saved] = [row for proposal in proposals for row in proposal['definition']['rule'].get('lines', [])
+                   if row['id'] == first]
+        assert saved['numbers']['session_priority'] == {'value': 10, 'level': 'mandatory'}
+    finally:
+        context.close()
+
+
 def reason(page, text, label):
     dialog = page.get_by_role('dialog').filter(has=page.get_by_label('Reason', exact=True))
     dialog.get_by_label('Reason', exact=True).fill(text)
@@ -91,6 +118,36 @@ def reason(page, text, label):
     confirm = dialog.get_by_role('button', name=re.compile('^Confirm ' + re.escape(label.lower()) + r'\?'))
     if confirm.count():
         confirm.click()
+
+
+def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, live_server, h):
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}})])
+    first = rule['definition']['rule']['lines'][0]['id']
+    context, page = themed(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f'rules/allocation_order/{first}')
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        settings = page.get_by_role('dialog', name='Allocation order settings', exact=True)
+        control = settings.locator('.rc-line-setting').filter(has_text='Fill first trainee places')
+        control.get_by_role('radio', name='Own value', exact=True).click()
+        control.get_by_role('checkbox', name='Fill first trainee places', exact=True).check()
+        settings.get_by_role('button', name='Keep', exact=True).click()
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('Fill first trainee places')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
+        reason(page, 'Spread the supervised places', 'Propose')
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        page.reload()
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        proposals = h.get('coordinator', '/api/policies?status=proposed')['policies']
+        [saved] = [row for proposal in proposals for row in proposal['definition']['rule'].get('lines', [])
+                   if row['id'] == first]
+        assert saved['settings']['allocation_preference']['first_trainee_places'] is True
+    finally:
+        context.close()
 
 
 def choose(page, scope, label, option):
@@ -102,6 +159,28 @@ def choose(page, scope, label, option):
     expect(picker.get_by_role('combobox')).to_be_focused()
     picker.get_by_role('option', name=option, exact=True).click()
     expect(picker).to_have_count(0)
+
+
+def test_spread_settings_offer_the_additive_calendar_week_scope(browser, live_server, h):
+    flag(h, legacy=False)
+    v2_rule(h, 'spread_evenly', [line({'max': {'value': 1, 'level': 'mandatory'}})],
+            settings={'spread_evenly': {'within': 'session'}})
+    context, page = themed(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules/spread_evenly')
+        page.get_by_role('button', name='Settings', exact=True).click()
+        settings = page.locator('.rc-settings')
+        within = settings.get_by_label('Within', exact=True)
+        expect(within).to_have_value('session')
+        choose(page, settings, 'Within', 'Each session and calendar week')
+        with page.expect_response(lambda response: response.request.method == 'POST'
+                                  and response.url.endswith('/api/rules/catalogue/spread_evenly/check')) as checked:
+            settings.get_by_role('button', name='Keep', exact=True).click()
+        assert checked.value.ok
+        assert checked.value.request.post_data_json['settings']['spread_evenly']['within'] == 'calendar_week'
+        expect(settings).to_have_count(0)
+    finally:
+        context.close()
 
 
 def collection_filter(page, main, field, value):
@@ -532,6 +611,14 @@ def test_person_quota_propose_reload_review_change_and_durable_undo(browser, liv
 
 
 def test_overtime_offer_uses_shared_scope_builder_and_independent_review(browser, live_server, h):
+    review_overtime_offer(browser, live_server, h, redraw_during_review=False)
+
+
+def test_overtime_offer_review_survives_a_panel_rebuild_while_its_rota_read_waits(browser, live_server, h):
+    review_overtime_offer(browser, live_server, h, redraw_during_review=True)
+
+
+def review_overtime_offer(browser, live_server, h, redraw_during_review):
     flag(h, legacy=False)
     person = h.seed['people'][1]
     context, page = themed(browser, live_server, 'coordinator', 390, 'dark')
@@ -546,13 +633,31 @@ def test_overtime_offer_uses_shared_scope_builder_and_independent_review(browser
         reason(page, 'Synthetic overtime offer', 'Propose')
         expect(panel.locator('.ph-section').filter(has_text='Waiting for approval')).to_contain_text('Continuity clinic')
         rpanel = facts_panel(review, person)
-        rpanel.get_by_role('button', name=re.compile('^Approve')).click()
-        reason(review, 'Independent offer review', 'Approve')
-        expect(rpanel.locator('.ph-section').filter(has_text='Overtime offers')).to_contain_text('Continuity clinic')
+        approve = rpanel.get_by_role('button', name=re.compile('^Approve'))
+        if redraw_during_review:
+            # The review's rota read can still be open when the person panel is rebuilt.
+            pending = []
+            path = '/api/workspaces?limit=100&current_only=true'
+            review.route(re.compile(re.escape(path) + '$'), lambda route: pending.append(route), times=1)
+            original = rpanel.locator('.ph-section').filter(has_text='Waiting for approval').element_handle()
+            with review.expect_request(lambda r: r.url.endswith(path)):
+                approve.click()
+            review.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+            review.wait_for_function("section => !section.isConnected", arg=original)
+            expect(approve).to_be_visible()
+            pending.pop().continue_()
+        else:
+            approve.click()
+        with review.expect_response(lambda r: r.url.endswith('/api/commands') and
+                                    (r.request.post_data_json or {}).get('kind') == 'person.overtime.activate') as approved:
+            reason(review, 'Independent offer review', 'Approve')
+        assert approved.value.ok, approved.value.text()
+        assert approved.value.json()['fact']['status'] == 'active'
         facts = h.get('auditor', f'/api/people/{person}/scheduling-facts')
         [offer] = facts['active']
         assert offer['kind'] == 'overtime_offer'
         assert offer['data']['line']['where']['conditions'][0]['values'] == [h.seed['services'][0]]
+        expect(rpanel.locator('.ph-section').filter(has_text='Overtime offers')).to_contain_text('Continuity clinic')
         rpanel.get_by_role('button', name=re.compile('^Undo')).click()
         reason(review, 'Undo the offer', 'Undo')
         expect(rpanel.locator('.ph-section').filter(has_text='Overtime offers')).to_contain_text('No overtime offered.')
@@ -913,7 +1018,8 @@ def test_approver_can_review_a_live_catalogue_rule_from_detail_actions(browser, 
 def test_catalogue_rule_page_has_retire_and_in_draft(browser, live_server, h):
     """UX-16: the catalogue rule page shows how the rule fares in the draft being planned and lets an approver retire it."""
     flag(h, legacy=False)
-    v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
+    rule = v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
+    retirement_vote(h, rule, 'No longer needed')
     h.shift(h.workspace('Retire draft'))
     context, page = sign_in(browser, live_server, 'approver')
     try:
@@ -933,15 +1039,14 @@ def test_catalogue_rule_page_has_retire_and_in_draft(browser, live_server, h):
 
 def test_catalogue_retire_waiting_for_a_second_approval_keeps_the_rule(browser, live_server, h):
     """With two approvals required, the first approver's retire says it waits (never "retired") and its Undo withdraws."""
-    from .test_policy_transition_approvals import settings
     flag(h, legacy=False)
     v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
-    settings(h, 2)
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules/duty_spacing')
         rule_action(page, 'Retire rule')
         dialog = page.get_by_role('dialog', name=re.compile('^Retire '))
+        expect(dialog).to_contain_text('Retiring a safety rule needs approval from at least two different people')
         dialog.get_by_label('Reason', exact=True).fill('No longer needed')
         dialog.get_by_role('button', name='Retire rule', exact=True).click()
         waiting = page.locator('.toast').filter(has_text='Retiring approved by you (1 of 2) · 1 more approval needed from a different approver')
@@ -988,7 +1093,9 @@ def test_retiring_a_revised_rule_says_the_version_it_replaced_applies_again(brow
     first = v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
     revised = propose_rule(h, 'duty_spacing', [line({'min': {'value': 8, 'level': 'mandatory'}})], catalogue_version=2,
                            policy_id=first['id'], revision=first['revision'])['record']
-    h.command('approver', 'policy.activate', {'reason': 'Independent review'}, revised['id'], revised['revision'])
+    revised = h.command('approver', 'policy.activate', {'reason': 'Independent review'},
+                        revised['id'], revised['revision'])['record']
+    retirement_vote(h, revised, 'Back to the earlier rest')
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules/duty_spacing')

@@ -185,7 +185,20 @@ class DefaultBranchTests(unittest.TestCase):
     def test_default_branch_image_keeps_the_dev_tag_names(self):
         doc = yaml.load((self.REPO / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
         script = next(step["run"] for step in doc["jobs"]["publish"]["steps"] if step.get("id") == "push")
-        self.assertIn('--push --tag "$image:dev" --tag "$image:dev-${COMMIT:0:12}"', script)
+        block = script[script.index("case "):script.index("esac") + 4]
+        commit = "0123456789ab" + "c" * 28
+        for default in ("dev", "main", ""):
+            other = "main" if default == "dev" else "dev"
+            for ref_type, ref_name, expected in (
+                    ("branch", default, "img:dev img:dev-0123456789ab" if default else None),
+                    ("tag", "v1.2.3-rc.2", "img:v1.2.3-rc.2"), ("tag", "v1.2.3", "img:v1.2.3"),
+                    ("branch", other, None), ("branch", "release/v1.2.3", None), ("branch", "feature", None)):
+                with self.subTest(default=default, ref=ref_type + "/" + ref_name):
+                    env = {**os.environ, "REF_TYPE": ref_type, "REF_NAME": ref_name, "COMMIT": commit,
+                           "DEFAULT_BRANCH": default}
+                    result = subprocess.run([SHELL, "-c", 'set -euo pipefail; image=img\n' + block + '\necho "${tags[@]}"'],
+                                            env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.stdout.strip() if result.returncode == 0 else None, expected, result.stderr)
 
     def test_public_image_requires_main_and_a_passing_scan_before_push_and_attestation(self):
         doc = yaml.load((self.REPO / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
@@ -197,54 +210,74 @@ class DefaultBranchTests(unittest.TestCase):
             "contents": "read", "packages": "write", "id-token": "write", "attestations": "write",
         })
         for name, job in jobs.items():
-            if name != "publish":
+            if name not in {"publish", "staging-handoff"}:
                 permissions = job.get("permissions", {})
                 self.assertTrue(permissions == "read-all" or
                                 (isinstance(permissions, dict) and set(permissions.values()) <= {"read"}))
 
-        private_push, scanner, scan, login, push, attest = jobs["publish"]["steps"][-6:]
-        self.assertEqual(private_push["id"], "push")
-        main_push = "github.ref == 'refs/heads/main'"
-        self.assertEqual(private_push["if"], main_push)
-        self.assertNotIn("if", scanner)
-        self.assertEqual(scanner["working-directory"], "scripts")
-        when_present, _, when_absent = scanner["run"].partition("else\n")
-        self.assertIn("if [[ -f privacy_check.py ]]; then", when_present)
-        self.assertIn('echo \'available=true\' >> "$GITHUB_OUTPUT"', when_present)
-        self.assertIn('elif [[ "$REF_TYPE" == tag ]]; then', when_present)
-        self.assertIn('exit 1', when_present)
-        self.assertIn("$GITHUB_STEP_SUMMARY", when_absent)
-        self.assertNotIn("$GITHUB_OUTPUT", when_absent)
-        self.assertEqual(scan["if"], f"steps.{scanner['id']}.outputs.available == 'true'")
+        scan, login, push, public_push, attest = jobs["publish"]["steps"][-5:]
+        self.assertEqual(scan["id"], "scan")
+        self.assertNotIn("if", scan)
+        scripts = "\n".join(step.get("run", "") for step in jobs["publish"]["steps"])
+        self.assertEqual(scripts.count("docker buildx build "), 1)
+        self.assertEqual(scripts.count("scripts/scan_public_image.py "), 1)
         self.assertNotIn("continue-on-error", scan)
         self.assertTrue(scan["run"].startswith("set -euo pipefail\n"))
-        self.assertIn("--load --provenance=false", scan["run"])
+        self.assertIn("--provenance=false", scan["run"])
+        self.assertIn('--output "type=docker,dest=$archive" --iidfile "$iid"', scan["run"])
         self.assertIn("--build-arg PUBLIC_IMAGE=1", scan["run"])
-        self.assertNotIn("PUBLIC_IMAGE", private_push["run"])
         self.assertNotIn("--push", scan["run"])
-        self.assertIn('docker image save --output "$archive" "$image:$tag"', scan["run"])
-        self.assertIn('python3 scripts/scan_public_image.py "$archive" "$base_config" "$image_id"', scan["run"].splitlines())
+        self.assertNotIn("--tag", scan["run"])
+        self.assertNotIn("docker image tag", scan["run"])
+        scanner = 'python3 scripts/scan_public_image.py "$archive" "$base_config" "$image_id"'
+        self.assertLess(scan["run"].index(scanner), scan["run"].index("docker image load"))
         passed = f"steps.{scan['id']}.outcome == 'success'"
         self.assertEqual(login["if"], passed)
+        self.assertEqual(push["id"], "push")
         self.assertEqual(push["if"], passed)
-        self.assertEqual(push["env"], {
-            "IMAGE": "${{ steps.public_scan.outputs.image }}", "TAG": "${{ steps.public_scan.outputs.tag }}",
-            "IMAGE_ID": "${{ steps.public_scan.outputs.image-id }}",
+        self.assertEqual(push["env"]["IMAGE_ID"], "${{ steps.scan.outputs.image-id }}")
+        # Version tags publish and attest their public image too; the push step's ref check gates both.
+        self.assertEqual(public_push["if"], passed)
+        self.assertEqual(scan["env"]["REF_TYPE"], "${{ github.ref_type }}")
+        self.assertEqual(scan["env"]["REF_NAME"], "${{ github.ref_name }}")
+        self.assertEqual(public_push["env"], {
+            "IMAGE": "${{ steps.scan.outputs.public-image }}", "TAG": "${{ steps.scan.outputs.public-tag }}",
+            "IMAGE_ID": "${{ steps.scan.outputs.image-id }}",
         })
-        self.assertIn('docker push "$IMAGE:$TAG"', push["run"])
-        self.assertIn('docker buildx imagetools inspect --raw "$IMAGE@$digest"', push["run"])
         self.assertEqual(jobs["publish"]["outputs"], {
-            "digest": "${{ steps.push.outputs.digest || steps.public_push.outputs.digest }}",
-            "public-digest": "${{ github.ref == 'refs/heads/main' && steps.public_push.outputs.digest || '' }}",
+            "digest": "${{ steps.push.outputs.digest }}", "public-digest": "${{ steps.public_push.outputs.digest }}",
+            "public-image": "${{ steps.scan.outputs.public-image }}", "build-attempt": "${{ github.run_attempt }}",
         })
-        self.assertEqual(attest["if"], f"{main_push} && steps.{push['id']}.outcome == 'success'")
+        self.assertEqual(attest["if"], f"steps.{public_push['id']}.outcome == 'success'")
         self.assertRegex(attest["uses"], r"^actions/attest-build-provenance@[0-9a-f]{40}$")
         self.assertEqual(attest["with"], {
-            "subject-name": "${{ steps.public_scan.outputs.image }}",
+            "subject-name": "${{ steps.scan.outputs.public-image }}",
             "subject-digest": "${{ steps.public_push.outputs.digest }}",
             "push-to-registry": "true",
             "create-storage-record": "false",
         })
+
+    def test_staging_handoff_scopes_release_access_to_candidate_tags(self):
+        doc = yaml.load((self.REPO / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
+        handoff = doc["jobs"]["staging-handoff"]
+        self.assertEqual(handoff["needs"], "publish")
+        self.assertEqual(handoff["if"], (
+            "github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && contains(github.ref_name, '-rc.')"
+        ))
+        self.assertEqual(handoff["permissions"], {"contents": "write", "actions": "read"})
+        self.assertEqual(handoff["steps"][0], workflow_privacy.HOSTED_STEP)
+        self.assertEqual(handoff["steps"][1]["env"], {
+            "GH_TOKEN": "${{ github.token }}",
+            "GH_REPO": "${{ github.repository }}",
+            "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+            "IMAGE_REPOSITORY": "${{ needs.publish.outputs.public-image }}",
+            "DIGEST": "${{ needs.publish.outputs.public-digest }}",
+            "BUILD_ATTEMPT": "${{ needs.publish.outputs.build-attempt }}",
+        })
+        for job in doc["jobs"].values():
+            for step in job["steps"]:
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"^[\w./-]+@[0-9a-f]{40}$")
 
     def test_only_public_build_disables_install_time_bytecode(self):
         dockerfile = (self.REPO / "infra/Dockerfile").read_text(encoding="utf-8")
@@ -261,63 +294,282 @@ class DefaultBranchTests(unittest.TestCase):
                 self.assertEqual("--no-compile" in result.stdout.splitlines(), public == "1")
 
 
+def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_path):
+    repo = DefaultBranchTests.REPO
+    doc = yaml.load((repo / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
+    script = doc["jobs"]["staging-handoff"]["steps"][1]["run"]
+    repository, tag, commit, annotated = "owner/repo", "v1.2.3-rc.4", "a" * 40, "b" * 40
+    ref = f"refs/tags/{tag}"
+    signer = f"{repository}/.github/workflows/image.yml"
+    digest = "sha256:" + "c" * 64
+    image = "ghcr.io/owner/repo-public"
+    asset = tmp_path / "handoff.json"
+    env = {
+        "GITHUB_REPOSITORY": repository, "GITHUB_SHA": commit,
+        "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2",
+        "DEFAULT_BRANCH": "main", "DIGEST": digest, "IMAGE_REPOSITORY": image, "RUNNER_TEMP": str(tmp_path),
+    }
+    ci = {"id": 51, "run_attempt": 3, "head_sha": commit, "head_branch": "release/v1.2.3",
+          "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
+          "status": "completed", "conclusion": "success"}
+    gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": commit,
+            "status": "completed", "conclusion": "success"}
+
+    def run_handoff(*, current_gate=gate, previous=None, prior_status="success", draft=False,
+                    ci_runs=(ci,), build_attempt="2", tag_name=tag, view_error="release not found"):
+        tag_ref = f"refs/tags/{tag_name}"
+        run_env = {
+            **env, "GITHUB_REF_NAME": tag_name, "GITHUB_REF": tag_ref,
+            "GITHUB_WORKFLOW_REF": f"{signer}@{tag_ref}", "BUILD_ATTEMPT": build_attempt,
+        }
+        writes = []
+
+        def command(args, **kwargs):
+            tool, endpoint, *_ = args[1:]
+            if tool == "api":
+                prefix = f"repos/{repository}/"
+                assert endpoint.startswith(prefix)
+                return json.dumps({
+                    f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
+                    f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}},
+                    f"actions/workflows/ci.yml/runs?event=push&head_sha={commit}&per_page=100": [
+                        {"workflow_runs": ci_runs}],
+                    "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
+                    "actions/runs/21/attempts/1": {"status": "completed", "conclusion": prior_status},
+                }[endpoint.removeprefix(prefix)])
+            if endpoint == "download":
+                assert previous is not None
+                return json.dumps(previous)
+            writes.append(tuple(args[1:]))
+            return ""
+
+        def view(args, **kwargs):
+            assert args[:4] == ["gh", "release", "view", tag_name]
+            if previous is None and not draft:
+                return SimpleNamespace(returncode=1, stderr=view_error + "\n")
+            assets = [] if previous is None else [{"name": asset.name}]
+            release = {"assets": assets, "isDraft": draft, "isImmutable": not draft, "isPrerelease": True}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(release))
+
+        with patch.dict(os.environ, run_env, clear=True), patch.object(subprocess, "check_output", command), \
+                patch.object(subprocess, "run", side_effect=view) as release_view:
+            try:
+                exec(script, {})
+            except SystemExit as error:
+                return error.code, writes, release_view.call_count
+        return 0, writes, release_view.call_count
+
+    bad_gate = {**gate, "conclusion": "failure"}
+    result, writes, views = run_handoff(current_gate=bad_gate)
+    assert "ci-gate did not complete successfully" in result
+    assert writes == [] and views == 0 and not asset.exists()
+
+    for excluded in ({"head_branch": "feature"}, {"head_repository": {"full_name": "fork/repo"}}):
+        assert run_handoff(ci_runs=({**ci, **excluded},)) == (
+            "No protected branch CI run for the peeled tag commit", [], 0,
+        )
+
+    for status, conclusion in (("completed", "failure"), ("in_progress", None)):
+        newer = {**ci, "id": 52, "created_at": "2026-01-01T00:01:00Z", "status": status, "conclusion": conclusion}
+        assert run_handoff(ci_runs=(ci, newer)) == ("CI run 52 did not complete successfully", [], 0)
+
+    assert run_handoff(build_attempt="1") == (
+        "The image was attested in an earlier attempt. Rerun all jobs.", [], 0,
+    )
+    assert run_handoff(tag_name="v1.2.3-rc.04") == (
+        "Expected a release-candidate tag and its workflow ref", [], 0,
+    )
+    assert run_handoff(view_error="HTTP 403: forbidden") == ("Could not read the release: HTTP 403: forbidden", [], 1)
+    assert not asset.exists()
+
+    result, writes, views = run_handoff()
+    assert result == 0 and views == 1
+    assert writes == [
+        ("release", "create", tag, "--verify-tag", "--draft", "--prerelease", "--title", tag, "--notes", ""),
+        ("release", "upload", tag, str(asset)),
+        ("release", "edit", tag, "--draft=false", "--prerelease"),
+    ]
+    record = json.loads(asset.read_text())
+    assert record["created_at"].endswith("+00:00")
+    assert {key: value for key, value in record.items() if key != "created_at"} == {
+        "schema_version": 1, "tag": tag, "commit": commit, "image_repository": image, "digest": digest,
+        "source_repository": repository, "workflow_path": ".github/workflows/image.yml",
+        "workflow_ref": f"{signer}@{ref}", "run_id": 21, "run_attempt": 2,
+        "attestation": {"signer_workflow": signer, "signer_ref": ref},
+        "gate": {"job_id": 61, "run_id": 51, "run_attempt": 3},
+    }
+
+    assert run_handoff(draft=True) == (0, [
+        ("release", "upload", tag, str(asset)),
+        ("release", "edit", tag, "--draft=false", "--prerelease"),
+    ], 1)
+
+    previous = {**record, "run_attempt": 1}
+    assert run_handoff(previous=previous) == (0, [], 1)
+    assert run_handoff(previous=previous, draft=True) == (0, [
+        ("release", "upload", tag, str(asset), "--clobber"),
+        ("release", "edit", tag, "--draft=false", "--prerelease"),
+    ], 1)
+    result, writes, views = run_handoff(previous={**previous, "digest": "sha256:" + "d" * 64})
+    assert "different digest" in result and writes == [] and views == 1
+    result, writes, views = run_handoff(previous=previous, prior_status="failure")
+    assert "immutable" in result and writes == [] and views == 1
+
+
 def test_public_publish_stops_on_scan_failure_or_config_mismatch(tmp_path):
     repo = DefaultBranchTests.REPO
     doc = yaml.load((repo / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
     steps = {step.get("id"): step for step in doc["jobs"]["publish"]["steps"]}
     published = "sha256:" + "a" * 64
 
-    def run(step, stubs, *, cwd=repo, **values):
+    def run(step, stubs, **values):
         output = tmp_path / "github-output"
         output.write_text("")
         env = {**os.environ, "GITHUB_OUTPUT": output.as_posix(), "GITHUB_STEP_SUMMARY": "/dev/null", **values}
         result = subprocess.run([SHELL, "-c", stubs + steps[step]["run"]],
-                                env=env, cwd=cwd, capture_output=True, text=True, timeout=30)
+                                env=env, cwd=repo, capture_output=True, text=True, timeout=30)
         return result.returncode, output.read_text().splitlines()
 
-    assert run("scanner", "", cwd=tmp_path, REF_TYPE="tag") == (1, [])
-    assert run("scanner", "", cwd=repo / "scripts", REF_TYPE="tag") == (0, ["available=true"])
     scan = """
-docker() { if [[ "$1 $2" == 'image inspect' ]]; then echo matching; fi; }
+docker() {
+  case "$1/$2" in
+    buildx/build) printf '%s' "$IMAGE_ID" > "$RUNNER_TEMP/image-id" ;;
+    image/load) return 91 ;;
+  esac
+}
 git() { :; }
-python3() { return "$SCAN_STATUS"; }
+python3() { return 44; }
 """
-    for ref_type, ref_name, image, tag in (
-        ("branch", "main", "ghcr.io/owner/repo-public", "dev-000000000000"),
-        ("tag", "v1.2.3-rc.2", "ghcr.io/owner/repo", "v1.2.3-rc.2"),
-        ("tag", "v1.2.3", "ghcr.io/owner/repo", "v1.2.3"),
-    ):
-        args = {"COMMIT": "0" * 40, "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SERVER_URL": "",
-                "RUNNER_TEMP": tmp_path.as_posix(), "REF_TYPE": ref_type, "REF_NAME": ref_name}
-        assert run("public_scan", scan, **args, SCAN_STATUS="44") == (44, [])
-        assert run("public_scan", scan, **args, SCAN_STATUS="0") == (0, ["image-id=matching", f"image={image}", f"tag={tag}"])
+    runtime = {"RUNNER_TEMP": tmp_path.as_posix(), "COMMIT": "0" * 40, "GITHUB_REPOSITORY": "owner/repo",
+               "GITHUB_SERVER_URL": "", "IMAGE_ID": "matching"}
+    assert run("scan", scan, **runtime) == (44, [])
 
+    trace = tmp_path / "registry"
     push = """
 docker() {
-  if [[ "$1" == push ]]; then printf '%s: digest: %s\n' "$TAG" "$PUBLISHED"; fi
+  case "$1/$2" in
+    image/tag) [[ "$3" == "$IMAGE_ID" ]] ;;
+    buildx/imagetools) [[ "$3/$4" == "inspect/--raw" && "$5" == "$PUBLISHED_IMAGE@$PUBLISHED" ]] ;;
+    push/*)
+      printf '%s\n' "$2" >> "$TRACE"
+      printf '%s: digest: %s\n' "${2##*:}" "$PUBLISHED"
+      ;;
+    *) return 90 ;;
+  esac
 }
 jq() { printf '%s\n' "$REMOTE_CONFIG"; }
 """
-    for remote in ("wrong", "matching"):
-        result = run("public_push", push, IMAGE="image", TAG="tag", IMAGE_ID="matching",
-                     REMOTE_CONFIG=remote, PUBLISHED=published)
-        expected = [f"digest={published}"] if remote == "matching" else []
-        assert result == (int(remote != "matching"), expected)
+    primary = "ghcr.io/owner/repo"
+    public = primary + "-public"
+    for step, ref_type, ref_name, image, tags in (
+        ("push", "branch", "main", primary, ["dev", "dev-000000000000"]),
+        ("push", "tag", "v1.2.3-rc.2", primary, ["v1.2.3-rc.2"]),
+        ("push", "tag", "v1.2.3", primary, ["v1.2.3"]),
+        ("public_push", "branch", "main", public, ["dev-000000000000"]),
+        ("public_push", "tag", "v1.2.3-rc.2", public, ["v1.2.3-rc.2"]),
+    ):
+        for remote in ("wrong", "matching"):
+            trace.write_text("")
+            result = run(step, push, **runtime, IMAGE=image, TAG=tags[0], REF_TYPE=ref_type, REF_NAME=ref_name,
+                         DEFAULT_BRANCH="main", REMOTE_CONFIG=remote, PUBLISHED=published,
+                         PUBLISHED_IMAGE=image, TRACE=trace.as_posix())
+            expected = [f"digest={published}"] if remote == "matching" else []
+            assert result == (int(remote != "matching"), expected)
+            assert trace.read_text().splitlines() == [f"{image}:{tag}" for tag in tags]
+
+
+def image_tar(files):
+    data = BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        for name, content in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(content)
+            archive.addfile(entry, BytesIO(content))
+    return data.getvalue()
+
+
+def image_digest(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def test_image_build_step_requires_verified_layers_without_findings(tmp_path):
+    repo = DefaultBranchTests.REPO
+    doc = yaml.load((repo / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
+    scan = next(step["run"] for step in doc["jobs"]["publish"]["steps"] if step.get("id") == "scan")
+    stubs = """
+git() { :; }
+python3() { "$TEST_PYTHON" "$@"; }
+docker() {
+  case "$1/$2" in
+    buildx/imagetools) cat "$FIXTURE_BASE" ;;
+    buildx/create) : ;;
+    buildx/build)
+      while (( $# )); do
+        case "$1" in
+          --output) cp "$FIXTURE_ARCHIVE" "${2#type=docker,dest=}"; shift ;;
+          --iidfile) printf '%s' "$FIXTURE_ID" > "$2"; shift ;;
+          --tag|--push) return 90 ;;
+        esac
+        shift
+      done
+      ;;
+    image/load) echo 'loaded' >> "$TRACE" ;;
+    *) return 90 ;;
+  esac
+}
+"""
+    base = image_tar({"base.txt": b"clean"})
+    # Construct synthetic values at runtime so the source tree stays clean.
+    marker = ("gh" + "p_" + "aB3d" * 9).encode()
+    address = ("10." + "20.30.40").encode()
+    base_config = tmp_path / "base.json"
+    fixture = tmp_path / "fixture.tar"
+    output = tmp_path / "output"
+    trace = tmp_path / "trace"
+
+    def config(layers):
+        return json.dumps({"os": "linux", "architecture": "amd64",
+                           "rootfs": {"type": "layers", "diff_ids": [image_digest(layer) for layer in layers]}}).encode()
+
+    base_config.write_bytes(config([base]))
+    for expected, ref_type, ref_name in ((0, "branch", "main"), (0, "tag", "v1.2.3-rc.2"), (1, "branch", "main"),
+                                         (2, "branch", "main")):
+        first = image_tar({"removed.txt": marker + b"\n" + address if expected == 1 else b"clean"})
+        later = image_tar({".wh.removed.txt": b""})
+        content = config([base, first, later])
+        manifest = [{"Config": "config.json", "Layers": ["base.tar", "first.tar", "later.tar"]}]
+        fixture.write_bytes(image_tar({"manifest.json": json.dumps(manifest).encode(), "config.json": content,
+                                       "base.tar": base, "first.tar": first, "later.tar": later}))
+        output.write_bytes(b"")
+        trace.write_bytes(b"")
+        image_id = image_digest(b"wrong config" if expected == 2 else content)
+        env = {**os.environ, "GITHUB_OUTPUT": output.as_posix(), "RUNNER_TEMP": tmp_path.as_posix(),
+               "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SERVER_URL": "", "COMMIT": "0" * 40,
+               "REF_TYPE": ref_type, "REF_NAME": ref_name,
+               "TEST_PYTHON": Path(sys.executable).as_posix(), "FIXTURE_BASE": base_config.as_posix(),
+               "FIXTURE_ARCHIVE": fixture.as_posix(), "FIXTURE_ID": image_id, "TRACE": trace.as_posix()}
+        result = subprocess.run([SHELL, "-c", stubs + scan], env=env, cwd=repo, capture_output=True, timeout=30)
+        assert result.returncode == expected
+        assert all(value not in result.stdout + result.stderr for value in (marker, address))
+        if expected:
+            assert output.read_bytes() == trace.read_bytes() == b""
+            if expected == 1:
+                assert result.stdout.splitlines()[:3] == [b"github-token: 1", b"ipv4: 1", b"Image privacy scan: 2 hits"]
+            else:
+                assert b"Image privacy scan could not verify or read its inputs." in result.stderr
+        else:
+            assert b"Image privacy scan: 0 hits" in result.stdout
+            public_tag = "dev-000000000000" if ref_type == "branch" else ref_name
+            assert output.read_text().splitlines() == [
+                f"image-id={image_id}", "public-image=ghcr.io/owner/repo-public", f"public-tag={public_tag}",
+            ]
+            assert trace.read_text().splitlines() == ["loaded"]
 
 
 def test_public_image_scan_verifies_upstream_content_and_scans_the_rest(tmp_path, capsys):
     from scripts import scan_public_image
 
     marker = "planted value"
-
-    def tar(files):
-        data = BytesIO()
-        with tarfile.open(fileobj=data, mode="w") as archive:
-            for name, content in files.items():
-                entry = tarfile.TarInfo(name)
-                entry.size = len(content)
-                archive.addfile(entry, BytesIO(content))
-        return data.getvalue()
 
     image = tmp_path / "image.tar"
     base_config = tmp_path / "base.json"
@@ -326,7 +578,7 @@ def test_public_image_scan_verifies_upstream_content_and_scans_the_rest(tmp_path
     dpkg_status = "var/lib/dpkg/status"
     dpkg_line = b"Depends: " + upstream + b"\xff"
     base_status = b"Version: 1\n" + dpkg_line + b"\n"
-    base_layer = tar({"base.txt": upstream, dpkg_status: base_status})
+    base_layer = image_tar({"base.txt": upstream, dpkg_status: base_status})
     upgraded_status = b"Version: 2\n" + dpkg_line + b"\n\nPackage: extra\nVersion: 1\n"
     root = "usr/local/lib/python3.13/site-packages"
     installed = f"{root}/module.py"
@@ -336,32 +588,29 @@ def test_public_image_scan_verifies_upstream_content_and_scans_the_rest(tmp_path
     excepted = "generated.bin"
     exceptions.write_text(json.dumps({excepted: {hashlib.sha256(upstream).hexdigest(): ["test-pattern"]}}))
 
-    def digest(data):
-        return "sha256:" + hashlib.sha256(data).hexdigest()
-
     def config(layers, value="clean"):
         return {"os": "linux", "architecture": "amd64", "rootfs": {"type": "layers", "diff_ids": layers},
                 "config": {"Env": [f"VALUE={value}"]}}
 
     def make_image(files, later, *, value="clean", changed_base=False, missing_config=False):
-        layers = [base_layer, tar(files), tar(later)]
-        content = json.dumps(config([digest(layer) for layer in layers], value)).encode()
+        layers = [base_layer, image_tar(files), image_tar(later)]
+        content = json.dumps(config([image_digest(layer) for layer in layers], value)).encode()
         manifest = [{"Config": "config.json", "Layers": ["base.tar.gz", "first.tar", "second.tar"]}]
         members = {
             "manifest.json": json.dumps(manifest).encode(),
-            "base.tar.gz": gzip.compress(tar({"new-base.txt": upstream}) if changed_base else base_layer),
+            "base.tar.gz": gzip.compress(image_tar({"new-base.txt": upstream}) if changed_base else base_layer),
             "first.tar": layers[1],
             "second.tar": layers[2],
         }
         if not missing_config:
             members["config.json"] = content
-        image.write_bytes(tar(members))
-        return digest(content)
+        image.write_bytes(image_tar(members))
+        return image_digest(content)
 
     def findings(text):
         return [(number, "test-pattern") for number, line in enumerate(text.split("\n"), 1) if marker in line]
 
-    base_config.write_text(json.dumps(config([digest(base_layer)])))
+    base_config.write_text(json.dumps(config([image_digest(base_layer)])))
     good = {installed: upstream, record: wheel_record, excepted: upstream, dpkg_status: upgraded_status}
     removed = {".wh.removed.txt": b""}
     with (patch.dict(sys.modules, {"privacy_check": SimpleNamespace(findings=findings)}),
@@ -390,8 +639,8 @@ def test_public_image_scan_verifies_upstream_content_and_scans_the_rest(tmp_path
             image_id = make_image(good, removed, **changes)
             assert scan_public_image.main(image, base_config, image_id) == 2
         image_id = make_image(good, removed)
-        assert scan_public_image.main(image, base_config, digest(b"wrong cfg")) == 2
-        base_config.write_text(json.dumps(config([digest(b"wrong base")])))
+        assert scan_public_image.main(image, base_config, image_digest(b"wrong cfg")) == 2
+        base_config.write_text(json.dumps(config([image_digest(b"wrong base")])))
         assert scan_public_image.main(image, base_config, image_id) == 2
 
 

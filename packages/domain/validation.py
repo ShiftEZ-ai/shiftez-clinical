@@ -1100,6 +1100,20 @@ def _focal_workload_windows(data, rule, selected, focal, zone):
     return ((a, b) for a, b in sorted(windows) if any(overlaps(a, b, c, d) for _, _, c, d in focal))
 
 
+def _max_hours_observations(data, rule, selected, focal, zone, cache):
+    if cache is not None:
+        # Applicability and the selected duties are resolved afresh before reusing this arithmetic.
+        key = (zone, data['organisation']['week_start'], rule['window'], rule.get('window_days'),
+               tuple((a, b) for _, _, a, b in selected), tuple((a, b) for _, _, a, b in focal))
+        if key in cache:
+            return cache[key]
+    observations = [(a, b, workload_actual(rule, selected, a, b, zone)[0][1])
+                    for a, b in _focal_workload_windows(data, rule, selected, focal, zone)]
+    if cache is not None and len(cache) < 8192:
+        cache[key] = observations
+    return observations
+
+
 @lru_cache(maxsize=8192)
 def _workload_windows(a, b, window, window_days, zone, week_start):
     if window == 'rolling':
@@ -1277,6 +1291,12 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     return points
 
 
+def coverage_eligible(data, shift, definition, person_id, a, b):
+    return (available_for_coverage(data, person_id, a, b)
+            and qualified(data, person_id, shift, definition, a, b)
+            and not restriction_blocks(data, person_id, shift, a, b))
+
+
 def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
     """Present, eligible and available people, shared by staffing validation and rule reach."""
     definition = effective_type_definition(data, shift) if definition is None else definition
@@ -1289,9 +1309,114 @@ def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
             return []
     return [p for p in shift['participants']
         if any(lo <= a and b <= hi for lo, hi in intervals(p))
-        and available_for_coverage(data, p['person_id'], a, b)
-        and qualified(data, p['person_id'], shift, definition, a, b)
-        and not restriction_blocks(data, p['person_id'], shift, a, b)]
+        and coverage_eligible(data, shift, definition, p['person_id'], a, b)]
+
+
+def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, check, *, touched=None):
+    """Collect matching trainee duties once, with the opportunities that make holders comparable.
+
+    Each duty belongs to the department-local week of its start. Interval observations preserve changes
+    in eligibility and capacity within the duty without counting the same pairing twice.
+    """
+    spreads = [p for p in policies if p['definition']['rule'].get('within') == 'calendar_week'
+               and p['definition']['rule']['kind'] == 'spread_evenly' and p['status'] == 'active']
+    if not spreads or not focus:
+        return
+    limits = [p for p in policies if p['definition']['rule']['kind'] == 'supervision_limit']
+    zone = data['organisation']['timezone']
+    local = ZoneInfo(zone)
+    week_start = data['organisation']['week_start']
+
+    def week_of(shift):
+        day = aware(shift['start']).astimezone(local).date()
+        return day - timedelta(days=(day.weekday() - week_start) % 7)
+
+    requested = focus if touched is None else touched
+    weeks = {week_of(shift) for shift in data['shifts'] if shift['id'] in requested}
+    inputs = coverage_boundary_inputs(data)
+    buckets = {}
+    for shift in shifts:
+        week, sid = week_of(shift), shift['id']
+        if week not in weeks:
+            continue
+        check()
+        definition = effective_type_definition(data, shift)
+        supervision = definition.get('supervision')
+        if not supervision:
+            continue
+        bounds = sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=inputs))
+        for a, b in zip(bounds, bounds[1:]):
+            people = people_at(shift, definition, a, b)
+            trainees = [p for p in people if is_trainee(data, supervision, p, a, b)]
+            if not trainees:
+                continue
+            supervisors = {}
+            for person in people:
+                pid = person['person_id']
+                if not qualified_supervisor(data, shift, person, a, b, definition=definition):
+                    continue
+                rules = [p['definition']['rule'] for p in supervision_limit_policies(data, shift, pid, a, b,
+                                                                                     policies=limits)]
+                allowed = [set(rule['trainee_category_ids']) for rule in rules if rule['mode'] == 'allowed_ranks']
+                capacity = tuple(sorted({(tuple(sorted(rule['trainee_category_ids'])), rule['maximum'],
+                                          rule.get('overflow_maximum', 0), tuple(sorted(rule.get('overflow_category_ids', ()))))
+                                         for rule in rules if rule['mode'] == 'capacity'}))
+                supervisors[pid] = allowed, capacity
+            for trainee in trainees:
+                tid = trainee['person_id']
+                applicable = session_spread_policies(spreads,
+                    lambda policy, member, duty, lo, hi: (
+                        policy['definition'].get('workspace_id') in (None, duty.get('workspace_id'))
+                        and policy_applies(data, policy, member, duty, lo, hi)), tid, shift, a, b)
+                if not applicable:
+                    continue
+                ranks = categories_for(data, tid, a, b)
+                eligible = {pid: (capacity, chosen(sid, pid)) for pid, (allowed, capacity) in supervisors.items()
+                            if all(ranks.intersection(group) for group in allowed)
+                            and all(maximum > 0 or overflow > 0 and ranks.intersection(overflow_ranks)
+                                    for selected, maximum, overflow, overflow_ranks in capacity
+                                    if not selected or ranks.intersection(selected))}
+                for policy in applicable:
+                    _, sessions, opportunities, loads = buckets.setdefault(
+                        (week, spread_policy_key(policy)), (policy, set(), [], defaultdict(dict)))
+                    sessions.add(sid)
+                    opportunities.append((chosen(sid, tid), eligible))
+                    for pid in eligible:
+                        term = paired(sid, tid, pid)
+                        if term is not None:
+                            loads[pid][sid, tid] = term
+    for (week, _), (policy, sessions, opportunities, loads) in buckets.items():
+        if sessions & focus:
+            yield policy, sessions, opportunities, loads, local_midnight(week, zone), local_midnight(week + timedelta(days=7), zone)
+
+
+def weekly_spread_findings(data, shifts, focus, policies, add, check, *, selected, touched):
+    def people_at(shift, definition, a, b):
+        return rule_coverage_people(data, shift, a, b, definition=definition)
+
+    assignments = {(shift['id'], p['person_id']): p.get('supervisor_person_id')
+                   for shift in shifts for p in shift['participants'] if p.get('supervisor_person_id')}
+    for policy, sessions, opportunities, loads, start, end in weekly_spread(
+            data, shifts, focus, policies, people_at, lambda *_: 1,
+            lambda sid, tid, pid: int(assignments.get((sid, tid)) == pid), check, touched=touched):
+        profiles = defaultdict(list)
+        for opportunity, (_, holders) in enumerate(opportunities):
+            for pid, (capacity, _) in holders.items():
+                profiles[pid].append((opportunity, capacity))
+        peers = defaultdict(list)
+        for pid, profile in profiles.items():
+            peers[tuple(profile)].append(pid)
+        gap = spread_gap(policy)
+        for comparable in peers.values():
+            actual = {pid: sum(loads[pid].values()) for pid in sorted(comparable)}
+            minimum, maximum = min(actual.values()), max(actual.values())
+            if maximum - minimum > gap:
+                add('SUPERVISION_LEVEL', 'Selected members are not spread evenly across calendar-week supervisors',
+                    pooled_anchor(sessions, selected, focus), a=start, b=end, rule=policy,
+                    severity='error' if policy['definition']['severity'] == 'mandatory' else 'warning',
+                    extra={'within': 'calendar_week', 'reason': 'imbalance', 'actual': actual,
+                           'minimum': minimum, 'maximum': maximum, 'maximum_gap': gap,
+                           'affected_shift_ids': sorted(sessions)})
 
 
 def staffing_peers(data, policy, a, b, *, shifts=None):
@@ -1680,7 +1805,8 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
     coverage.sort(key=lambda row: (row['status'] in {'cancelled', 'closed'}, order[row['shift_id']]))
 
 
-def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False, trial_cache=None) -> dict:
+def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
+             trial_cache=None, workload_hours_cache=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -1689,7 +1815,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     Greedy's private person-duty lookup belongs to an assignment-only trial. It needs only
     mandatory personal rules, because advisory workload observations do not guide placements.
     `trial_cache` reuses personal rule checks and quota attribution for unchanged duties. Rebuild it after any fact,
-    rule or session setup edit; participant edits and focus changes are checked by their complete signatures."""
+    rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
+    `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison."""
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
@@ -2008,6 +2135,27 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         add("TIME_OVERLAP", f"{' and '.join(names)} overlap; cancel one occurrence",
             conflict['shift_id'], conflict['person_id'], aware(conflict['start']), aware(conflict['end']),
             extra=detail)
+    from .fill_priority import mandatory_order_groups
+    cached_order = partial.get('mandatory_order_groups') if partial else None
+    ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
+                      else mandatory_order_groups(data, shifts, focus))
+    for tiers in ordered_groups:
+        earlier_gap = None
+        for rows in tiers:
+            tier_gap = None
+            for row in rows:
+                members = {p['person_id'] for p in shifts_by_id[row.shift_id]['participants']} & row.eligible
+                filled = sum(any(a <= row.start and row.end <= b for a, b in presence[row.shift_id, pid])
+                             for pid in members)
+                if filled > row.minimum and earlier_gap and (row.shift_id in focus or earlier_gap.shift_id in focus):
+                    anchor = row if row.shift_id in focus else earlier_gap
+                    if partial is None or complete_partial or anchor.shift_id in partial['shifts']:
+                        add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
+                            anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
+                            extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
+                if filled < row.required and (tier_gap is None or row.shift_id in focus):
+                    tier_gap = row
+            earlier_gap = earlier_gap or tier_gap
     non_session_found = len(findings)
 
     def coverage_people(shift, a, b):
@@ -2424,6 +2572,17 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     session_keys = {tuple(f.get(key) for key in ('code', 'shift_id', 'person_id', 'rule_id', 'start'))
                     for f in findings[non_session_found:]} if session_parts else set()
     session_found = len(findings)
+    if (not data.get('skip_coverage') and (partial is None or complete_partial or partial['shifts'])
+            and any(p['definition']['rule'].get('within') == 'calendar_week'
+                    and p['definition']['rule']['kind'] == 'spread_evenly' for p in counted_policies)):
+        # Cross-session findings are refreshed independently of cached session checks.
+        touched = data.get('_published_session_checks')
+        if partial is not None and not complete_partial and person_shifts is None:
+            touched = partial['shifts'] if touched is None else touched & partial['shifts']
+        weekly_data = ({**data, '_supervision_commitments': supervision_commitments(data)}
+                       if person_shifts is not None else data)
+        weekly_spread_findings(weekly_data, shifts, focus, counted_policies, add, check,
+                               selected=selected_session_ids(data), touched=touched)
     personal_parts = {}
     retained_people = (partial['previous'].get('_person_parts') if complete_partial else None)
     signatures = {pid: (frozenset(focus), tuple((id(s), repr(p)) for s, p, _, _ in entries))
@@ -2501,8 +2660,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if observed is None:
                 selected, unknown_external = workload_selected(data, policy, pid, entries)
                 if hours_by_person is not None:
-                    hour_windows = [(a, b, workload_actual(rule, selected, a, b, zone)[0][1])
-                                    for a, b in _focal_workload_windows(data, rule, selected, focal, zone)]
+                    hour_windows = _max_hours_observations(data, rule, selected, focal, zone, workload_hours_cache)
                     hours_by_person[pid] = focal, unknown_external, hour_windows
             else:
                 _, unknown_external, hour_windows = observed
