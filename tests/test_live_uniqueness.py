@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import event, inspect, select, update
+from sqlalchemy import MetaData, Table, event, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 
 from apps.api import commands, models as m
@@ -34,21 +34,22 @@ def test_seeded_upgrade_preflights_retained_rows(session_limits_database, duplic
     try:
         with transaction(engine, write=True) as db:
             seed = manage.demo_data(db, {role: TEST_PASSWORD for role in ROLES})
+            owner = seed['identities']['coordinator']
+            workspace_id = m.uid()
+            workspaces = Table('workspaces', MetaData(), autoload_with=db.connection())
+            db.execute(workspaces.insert().values(
+                id=workspace_id, department_id=seed['department_id'], name='Retained test rota',
+                starts_on=date(2026, 1, 1), ends_on=date(2026, 1, 2), status='draft',
+                created_by=owner, last_edited_by=owner, revision=1, content_revision=1, created_at=m.now()))
             if duplicate == 'calendar_feed':
                 table = m.CalendarFeed.__table__
                 values = [{'department_id': seed['department_id'], 'identity_id': seed['identities']['staff'],
                            'person_id': seed['people'][0], 'token_hash': uuid4().hex} for _ in range(2)]
                 index_name = 'uq_calendar_feeds_active'
             elif duplicate:
-                owner = seed['identities']['coordinator']
-                workspace = m.Workspace(department_id=seed['department_id'], name='Retained test rota',
-                                        starts_on=date(2026, 1, 1), ends_on=date(2026, 1, 2),
-                                        created_by=owner, last_edited_by=owner)
-                db.add(workspace)
-                db.flush()
                 table = m.Job.__table__
                 snapshot = {'validation_request_key': 'retained-test-key'} if duplicate == 'validation' else {}
-                values = [job_row(seed, workspace.id, duplicate, input_snapshot=snapshot) for _ in range(2)]
+                values = [job_row(seed, workspace_id, duplicate, input_snapshot=snapshot) for _ in range(2)]
                 index_name = f'uq_jobs_live_{duplicate}'
             if duplicate:
                 db.execute(table.insert(), values)
@@ -63,9 +64,11 @@ def test_seeded_upgrade_preflights_retained_rows(session_limits_database, duplic
                 assert db.execute(select(table).order_by(table.c.id)).all() == retained
             return
         assert manage.check_migrations(url)[0] == '0158_live_uniqueness'
-        command.upgrade(config, '0158_live_uniqueness')
+        command.upgrade(config, 'head')
         with transaction(engine) as db:
             assert db.get(m.Department, seed['department_id']) is not None
+            workspace = db.get(m.Workspace, workspace_id)
+            assert workspace.name == 'Retained test rota' and workspace.context_draft_id is None
     finally:
         engine.dispose()
 
