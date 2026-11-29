@@ -32604,11 +32604,17 @@
         "pattern": "^[a-f0-9]{64}$",
         "title": "Fingerprint",
         "type": "string"
+      },
+      "person_exception_count": {
+        "minimum": 0,
+        "title": "Person Exception Count",
+        "type": "integer"
       }
     },
     "required": [
       "at",
-      "fingerprint"
+      "fingerprint",
+      "person_exception_count"
     ],
     "title": "DepartmentRulesExplainedResponse",
     "type": "object"

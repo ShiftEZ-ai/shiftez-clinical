@@ -1076,8 +1076,9 @@ and a desktop window narrowed below it gets the same rule at once.
 - The Rules page's *Print or export…* uses the same dialog for the rules its toolbar shows, in force for the day and
   source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
   with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
-  set's fingerprint, shared by print and text, which records nothing in the app. The browser's own print still prints
-  the list opened to its lines.
+  set's fingerprint, shared by print and text, which records nothing in the app. The fingerprint covers the approved
+  person exceptions in force on the day, and the title and Review count them when there are any. The browser's own
+  print still prints the list opened to its lines.
 
 ## Constraints
 

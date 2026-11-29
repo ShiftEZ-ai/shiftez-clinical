@@ -5933,6 +5933,7 @@ class DepartmentRulesExplainedResponse(Schema):
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
     people_table: ExplainedPeopleTable | None = None
     fingerprint: Sha256
+    person_exception_count: int = Field(ge=0, strict=True)
 
 
 class RulesExplainedResponse(Schema):
