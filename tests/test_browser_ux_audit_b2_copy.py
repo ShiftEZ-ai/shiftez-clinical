@@ -67,6 +67,36 @@ def test_copy_previous_preselects_the_rota_before_and_copies_a_fortnight(browser
         context.close()
 
 
+def test_a_late_rota_pick_keeps_the_last_day_selected_for_typing(browser, live_server, h):
+    """The rota before a new first day is found by the server. When that answer sets the last day while the person
+    has its text selected to type over, the text stays selected: the typed day replaces it rather than joining it
+    ("Sat 31 Oct 20262026-10-31"), and the name follows the dates (issue 2043)."""
+    a = h.workspace('Fortnight A', start='2026-10-04', end='2026-10-18')
+    h.workspace('Fortnight B', start='2026-10-18', end='2026-11-01')
+    context, page, dialog = open_new_draft(browser, live_server)
+    try:
+        dialog.get_by_label('Start from', exact=True).select_option('previous')
+        last = dialog.get_by_label('Last day', exact=True)
+        expect(last).to_have_value('Sat 14 Nov 2026')
+        held = []
+        page.route(re.compile(r'/api/workspaces\?limit=1&copy_starts_on=2026-10-18$'), lambda route: held.append(route))
+        try:
+            set_day(dialog, 'First day', '2026-10-18')
+            wait_held(page, held)
+            last.select_text()
+            held.pop().continue_()
+            expect(dialog.get_by_label('Previous rota', exact=True)).to_have_value(a['id'])
+        finally:
+            page.unroute_all(behavior='ignoreErrors')
+        expect(last).to_have_value('Sat 31 Oct 2026')
+        page.keyboard.insert_text('2026-10-31')
+        last.press('Tab')
+        expect(last).to_have_value('Sat 31 Oct 2026')
+        expect(dialog.get_by_label('Rota name', exact=True)).to_have_value('Rota 18–31 Oct 2026')
+    finally:
+        context.close()
+
+
 def test_days_in_no_rota_are_named_with_one_click_to_use_them(browser, live_server, h):
     h.workspace('Early October', start='2026-10-04', end='2026-10-18')
     h.workspace('Late October', start='2026-10-20', end='2026-11-01')
