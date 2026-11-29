@@ -1,5 +1,6 @@
 {
   "id": "A-CAPACITY-01",
+  "check": "check_safety",
   "revision": 1,
   "title": "Participant capacity across overlapping duties",
   "intent": "One service shares ordinary places and rank-specific overflow across concurrent duties.",
