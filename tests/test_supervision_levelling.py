@@ -59,6 +59,108 @@ def test_solver_and_validator_share_the_same_levelled_result():
     assert strict and strict['reason'] == 'unavoidable_gap'
 
 
+@pytest.mark.parametrize('left,right,extra_trainee,symbolic,feasible', [
+    (0, 1, None, False, True),
+    (2, 0, None, False, False),
+    (0, 2, False, False, False),
+    (2, 0, True, False, True),
+    (2, 0, False, True, False),
+    (2, 0, True, True, True),
+])
+def test_weekly_spread_enforces_the_gap_only_for_comparable_supervisors(left, right, extra_trainee, symbolic, feasible):
+    from ortools.sat.python import cp_model
+    from packages.domain.cp_sat import add_weekly_spread
+
+    model = cp_model.CpModel()
+    policy = {'id': 'weekly', 'name': 'Weekly supervision', 'revision': 1,
+              'definition': {'rule': {'kind': 'spread_evenly', 'within': 'calendar_week'}}}
+    opportunities = [(1, {'first': ((), 1), 'second': ((), 1)})]
+    if extra_trainee is not None:
+        active = model.new_bool_var('extra_trainee')
+        model.add(active == int(extra_trainee))
+        opportunities.append((active, {'first': ((), 1)}))
+    first = left
+    if symbolic:
+        first = model.new_int_var(0, 2, 'first_load')
+        model.add(first == left)
+    loads = {'first': {0: first}, 'second': {0: right}}
+
+    add_weekly_spread(model, {}, policy, (), opportunities, loads, None, None, lambda: None)
+    expected = cp_model.OPTIMAL if feasible else cp_model.INFEASIBLE
+    assert cp_model.CpSolver().solve(model) == expected
+
+
+def test_weekly_spread_balances_editable_duties_against_fixed_context(h):
+    from packages.domain.validation import evaluate, finding_observations
+    from tests.golden_checks import disabled, feasible, place, shift, solve
+
+    trainee, preferred, other = h.seed['people']
+    h.command('coordinator', 'membership.create', {'person_id': trainee,
+        'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    typ = h.configure('assignment_types', {'name': 'Supervised duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 3, 'maximum': 3}], 'supervision': {
+            'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
+            'require_pairing': True}}})['record']
+    scope = {'assignment_type_id': typ['id']}
+    weekly = h.policy({'kind': 'spread_evenly', 'within': 'calendar_week'}, scope)
+    h.policy({'kind': 'allocation_preference', 'priority': 9, 'supervisor_ids': [preferred]},
+             {**scope, 'person_id': trainee}, severity='advisory')
+
+    workspace = h.workspace()
+    for day in (4, 5):
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
+                            end=f'2026-10-{day:02}T12:00:00+03:00', typ=typ['id'], people=[])['workspace']
+    skewed = h.snapshot(workspace)
+    first, second = [row['id'] for row in sorted(skewed['shifts'], key=lambda row: row['start'])]
+    for sid in (first, second):
+        place(skewed, sid, [preferred, other, trainee])
+        for participant in shift(skewed, sid)['participants']:
+            if participant['person_id'] == trainee:
+                participant.update(participation='trainee', supervisor_person_id=preferred)
+            else:
+                participant['participation'] = 'supervisor'
+
+    def breaches(validation, key='findings'):
+        return [f for f in finding_observations({'findings': validation[key]})
+                if f['code'] == 'SUPERVISION_LEVEL' and f['rule_id'] == weekly['id'] and f['severity'] == 'error']
+
+    [finding] = breaches(evaluate(skewed))
+    detail = finding['detail']
+    assert detail['within'] == 'calendar_week' and detail['reason'] == 'imbalance'
+    assert set(detail['affected_shift_ids']) == {first, second}
+    assert detail['actual'] == {preferred: 2, other: 0}
+    assert evaluate(disabled(skewed, weekly['id']))['valid']
+    partial = evaluate({**skewed, '_partial': {'shifts': {second}, 'people': set()}})
+    assert breaches(partial, 'person_findings')
+    separate = {**skewed, 'organisation': {**skewed['organisation'], 'week_start': 0}}
+    assert evaluate(separate)['valid']
+
+    first_duty = shift(skewed, first)
+    restricted = {**skewed, 'shifts': [{**first_duty, 'participants': [
+        p for p in first_duty['participants'] if p['person_id'] != other]}, shift(skewed, second)]}
+    assert not breaches(evaluate(restricted))
+
+    # Keep the first duty fixed and ask the solver to fill the trainee place on the second.
+    second_duty = shift(skewed, second)
+    second_duty['participants'] = [p for p in second_duty['participants'] if p['person_id'] != trainee]
+    skewed['generation_session_ids'] = [second]
+    skewed['generation_options'] = {'mode': 'fill_gaps', 'shortlist_width': 0,
+        'scoring': {'weights': {'coverage': 0, 'rules': 0, 'fairness': 0, 'preferences': 100, 'stability': 1}}}
+
+    def assigned_supervisor(data, sid):
+        return next(p['supervisor_person_id'] for p in shift(data, sid)['participants'] if p['person_id'] == trainee)
+
+    for seed in (11, 29, 47):
+        result = solve(skewed, seed)
+        assert result['solver_status'] in {'OPTIMAL', 'FEASIBLE'}, result
+        candidate = feasible(skewed, result)
+        assert (assigned_supervisor(candidate, first), assigned_supervisor(candidate, second)) == (preferred, other)
+    without_weekly = disabled(skewed, weekly['id'])
+    candidate = feasible(without_weekly, solve(without_weekly, 11))
+    assert assigned_supervisor(candidate, second) == preferred
+
+
 @pytest.mark.cpu_budget
 def test_department_scale_pairing_helper_stays_bounded():
     began = time.process_time()
