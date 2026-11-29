@@ -68,8 +68,8 @@ def test_people_image_names_each_supervisor_whole_and_supervision_teams_switches
             const w=n=>n.getBoundingClientRect().width,has=cells.filter(c=>c.querySelector('.pr'));
             return [Math.max(...has.map(w)),Math.min(...cells.filter(c=>!c.querySelector('.pr')).map(w))];}''')
         assert widths[0] > widths[1] + 1, widths
-        # A trainee whose supervisor is not on the session keeps TR and no name.
-        alone = preview.locator('.export-page .pg-chip.alone')
+        # A trainee whose supervisor is not on the session keeps TR and no name (the key below the rows has its own TR).
+        alone = preview.locator('.export-body .pg-chip.alone')
         expect(alone).to_have_count(1)
         expect(alone.locator('.pr')).to_have_count(0)
         expect(preview).to_contain_text('On the same session as their supervisor')
@@ -134,10 +134,11 @@ def test_a_team_taller_than_a_page_continues_on_the_next_page_never_shrunk(brows
         # Never shrunk to fit: every page keeps the chosen zoom.
         assert {float(b.evaluate("b=>getComputedStyle(b).zoom")) for b in preview.locator('.export-body').all()} == {2.0}
         # Every trainee once, on whole lines; the supervisor's line on each page, never alone at a page's end.
-        trainees = [t.strip() for t in preview.locator('.export-page .team-box .tm-tr .pchip-name').all_inner_texts()]
+        # The rows only: the key repeated below them on every page draws a sample team box of its own.
+        trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_inner_texts()]
         assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(20)], trainees
         for k in range(count):
-            box = pages.nth(k).locator('.team-box')
+            box = pages.nth(k).locator('.export-body .team-box')
             expect(box).to_have_count(1)
             expect(box.locator('.tm-sup')).to_contain_text('Fictional Team Supervisor')
             assert box.locator('.tm-tr').count() >= 1, f'page {k + 1} ends with the supervisor alone'
@@ -149,7 +150,7 @@ def test_a_team_taller_than_a_page_continues_on_the_next_page_never_shrunk(brows
             expect(pages.nth(k).locator('.team-box .tm-sup .export-cont')).to_have_text(' (continued)')
         expect(pages.first.locator('.export-cont')).to_have_count(0)
         # The day keeps its column on every page.
-        lefts = {round(pages.nth(k).evaluate('''p=>p.querySelector('.team-box').closest('.wk-cell').getBoundingClientRect().left
+        lefts = {round(pages.nth(k).evaluate('''p=>p.querySelector('.export-body .team-box').closest('.wk-cell').getBoundingClientRect().left
             -p.getBoundingClientRect().left''')) for k in range(count)}
         assert len(lefts) == 1, lefts
         dialog.get_by_role('button', name='Cancel', exact=True).click()
