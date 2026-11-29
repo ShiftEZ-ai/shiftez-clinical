@@ -350,12 +350,15 @@ def multipliers(db, department_id, people, settings, before=None):
     out = {pid: 1.0 for pid in people}
     if not people or not budget or cap <= 1:
         return out
+    from .schedule import current_publications
+    publication_ids = (current_publications(db, [department_id], end=before, as_query=True)
+                       .with_only_columns(m.Publication.id).order_by(None))
     ledger = m.WishLedger
     ranked = select(ledger.person_id, ledger.metric, ledger.value, ledger.period_start,
         func.dense_rank().over(partition_by=ledger.person_id, order_by=ledger.period_start.desc()).label('period_rank')).where(
             ledger.department_id == department_id, ledger.person_id.in_(list(people)),
             ledger.metric.in_(("wishes_granted", "wishes_declined")),
-            ledger.period_start < (before or date.max)).subquery()
+            ledger.period_start < (before or date.max), ledger.publication_id.in_(publication_ids)).subquery()
     rows = db.execute(select(ranked.c.person_id, ranked.c.metric, ranked.c.value, ranked.c.period_start)
                       .where(ranked.c.period_rank <= settings.wish_history_periods)
                       .order_by(ranked.c.period_start.desc()))
