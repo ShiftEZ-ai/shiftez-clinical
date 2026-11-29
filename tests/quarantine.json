@@ -1113,21 +1113,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_new_rota_autoschedule.py::test_create_before_the_suggested_name_lands_clears_its_error_when_it_does",
-    "reason": "unstable: failed its first attempt in merge queue run 46146136369 and passed in runs 46148339485 and 46152154854, all on queue base 84d6fbb8; the locator fix is ready.",
-    "owner": "maintainers",
-    "added": "2026-11-28",
-    "expires": "2026-12-05",
-    "issue": 1765,
-    "milestone": "v0.1.2",
-    "blocker": false,
-    "recovered_runs": [
-      "46146136369",
-      "46148339485",
-      "46152154854"
-    ]
-  },
-  {
     "nodeid": "tests/test_browser_operations_history_query.py::test_operations_queries_find_old_events_and_preserve_role_actions[case-pndgicbcehegpaapbjieijjmolpnbibkmccacpocagoieemmkbhalocjmdlldkia]",
     "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
     "owner": "maintainers",
@@ -1448,20 +1433,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_pwa.py::test_worker_registers_under_csp_and_shows_a_visible_alert_for_every_push",
-    "reason": "unstable: failed its first attempt in run 46138131269 on queue base 228c3869 and passed in run 46138086728, which tested 228c3869 itself.",
-    "owner": "maintainers",
-    "added": "2026-11-28",
-    "expires": "2026-12-05",
-    "issue": 1631,
-    "milestone": "v0.1.2",
-    "blocker": false,
-    "recovered_runs": [
-      "46138131269",
-      "46138086728"
-    ]
-  },
-  {
     "nodeid": "tests/test_browser_qa_planner.py::test_view_changes_keep_the_shell_and_close_a_stale_popover",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
@@ -1630,21 +1601,6 @@
     "issue": 772,
     "milestone": "v0.2.0",
     "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_schedule_flows.py::test_a_draft_overtaken_by_a_publication_is_flagged_and_publish_offers_the_fit",
-    "reason": "unstable: failed its first attempt in run 46146136369 and passed in run 46148339485, both on queue base 84d6fbb8; recovered on retry in runs 46133145477 and 46131967759.",
-    "owner": "maintainers",
-    "added": "2026-11-28",
-    "expires": "2026-12-05",
-    "issue": 2000,
-    "blocker": false,
-    "recovered_runs": [
-      "46146136369",
-      "46148339485",
-      "46133145477",
-      "46131967759"
-    ]
   },
   {
     "nodeid": "tests/test_browser_schedule_flows.py::test_change_the_published_rota_opens_an_amendment_that_supersedes_it",
