@@ -13,6 +13,8 @@ from playwright.sync_api import expect
 from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in, navigate  # noqa: F401
 from .test_browser_live_scopes import RECORD_PULSES, command
 from .governance_support import identity
+from apps.api import models as m
+from apps.api.db import transaction
 
 pytestmark = pytest.mark.browser
 
@@ -124,6 +126,12 @@ def test_an_automatic_check_that_answers_during_an_opening_is_not_shown_from_a_k
     while the page opening was still running, the redraw was answered from the rota reply kept before the check, so the
     rota stayed shown as unchecked ("Needs a check") with nothing left to read it again."""
     w = h.workspace('Kept reply check')
+    # Creating a small draft already stores a current check, which the automatic check reuses unchanged; erased, the
+    # rota needs a check, as it did after the activation in issue 2034.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, w['id']).validation = None
+    w = h.detail(w)['workspace']
+    assert w['validation_current'] is False
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         path = f"/api/workspaces/{w['id']}?view=compact"
@@ -131,5 +139,7 @@ def test_an_automatic_check_that_answers_during_an_opening_is_not_shown_from_a_k
         assert seen['before']['memory'] is True  # kept: an opening answers from memory
         assert seen['after']['memory'] is False  # the check's answer sends the next read to the server
         assert seen['after']['workspace'] != seen['before']['workspace']  # and it shows the checked rota
+        assert json.loads(seen['before']['workspace'])['validation_current'] is False
+        assert json.loads(seen['after']['workspace'])['validation_current'] is True
     finally:
         context.close()
