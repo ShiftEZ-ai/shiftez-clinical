@@ -43,6 +43,11 @@ export {issueKey};
 type Issue={key:string;f:Row;shift?:Row;resolved?:string;saving?:string;failed?:{retry?:()=>void}};
 type Preview={plan:Row[];plan_hash:string;replaceable:number;open:number;keys:Set<string>};
 
+/** The last batch's header Undo: it outlives a redraw of the page (a refresh, a reconnect, a live update), not a visit. */
+type LastBatch={workspaceId:string;said:string;slot:HTMLElement;run:()=>Promise<void>};
+let lastBatch:LastBatch|null=null;
+/** A page opened by navigation (app.ts openPage) is a visit: the header Undo of the page left goes. */
+export const forgetLastBatch=()=>{lastBatch=null;};
 export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesHooks){
   if(!workspaceId){target.append(note('Open a draft rota first: the issues belong to one draft.','warning'));return;}
   const data=await rotaWhole(workspaceId);
@@ -257,7 +262,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       rows.splice(0,rows.length,...rows.filter(r=>!gone.has(r.key)));
       for(const r of rows)if(r.resolved==='Accepted'&&!accepted.has(r.key))r.resolved=undefined;
       for(const f of result.issues.added as Row[])add(f);}
-    preview=null;banner.hidden=true;undoSlot.replaceChildren();for(const k of [...selected])if(!open().some(r=>r.key===k))selected.delete(k);
+    preview=null;banner.hidden=true;undoSlot.replaceChildren();lastBatch=null;for(const k of [...selected])if(!open().some(r=>r.key===k))selected.delete(k);
     keepFocus();return true;
   });
 
@@ -290,17 +295,23 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     offerUndo(said);
   }
   /** The batch's Undo: on its message and, until the next batch or leaving the page, as "Undo last batch" in the header
-   *  (a message times out; the Undo must not). Either runs it once; the other then goes. */
+   *  (a message times out; the Undo must not). Either runs it once; the other then goes. The header's is kept in
+   *  `lastBatch`, so a redraw of this rota's page draws it again. */
   const undoSlot=el('span',{class:'issues-undo'});
+  const showUndo=()=>{if(!lastBatch)return;lastBatch.slot=undoSlot;
+    undoSlot.replaceChildren(button('Undo last batch',lastBatch.run,'secondary',{'data-tip':'Undo: '+lastBatch.said}));};
   function offerUndo(said:string){
-    const undo=takeUndo();undoSlot.replaceChildren();
+    const undo=takeUndo();lastBatch=null;undoSlot.replaceChildren();
     if(!undo){notify(said);return;}
     let used=false,dismiss:(()=>void)|undefined;
-    const run=async()=>{if(used)return;used=true;dismiss?.();undoSlot.replaceChildren();
-      try{await undo.run();notify(undo.done||'Undone. The previous arrangement is back and checked again.');}catch(e){reportError(e);}};
-    undoSlot.append(button('Undo last batch',run,'secondary',{'data-tip':'Undo: '+said}));
-    dismiss=notify(said,'success',{label:'Undo',run});
+    const batch:LastBatch={workspaceId,said,slot:undoSlot,run:async()=>{if(used)return;used=true;dismiss?.();
+      if(lastBatch===batch){batch.slot.replaceChildren();lastBatch=null;}
+      try{await undo.run();notify(undo.done||'Undone. The previous arrangement is back and checked again.');}catch(e){reportError(e);}}};
+    lastBatch=batch;showUndo();
+    dismiss=notify(said,'success',{label:'Undo',run:batch.run});
   }
+  if(lastBatch?.workspaceId!==workspaceId)lastBatch=null;
+  showUndo();
 
   status();
   target.append(el('div',{class:'issues-head'},el('div',{},el('h2',{},`All checks · ${(w.name||'').replace(/\s+issues$/i,'')||w.name}`),counts),
