@@ -1,8 +1,8 @@
 """Use the current default name for untouched seeded pager contact types."""
 from alembic import op
 
-revision = '0159_seeded_pager_name'
-down_revision = '0158_live_uniqueness'
+revision = '0160_seeded_pager_name'
+down_revision = '0159_context_draft'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 

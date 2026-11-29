@@ -276,7 +276,7 @@ def test_migration_retains_all_existing_data(session_limits_database):
             return {name: list(db.execute(table.select().order_by(*table.primary_key.columns)))
                     for name, table in old.tables.items() if name != 'alembic_version'}
     before = snapshot()
-    command.upgrade(cfg, '0158_live_uniqueness')
+    command.upgrade(cfg, '0159_context_draft')
     with transaction(engine) as db:
         pager = db.scalars(select(m.ContactType).where(m.ContactType.legacy_field == 'pager')).one()
         default = next(t for t in s.DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'pager')
@@ -317,9 +317,9 @@ def test_seeded_pager_name_upgrade_preserves_edits_and_is_idempotent(session_lim
 
     url = session_limits_database
     config = alembic_config(url)
-    revision = '0159_seeded_pager_name'
+    revision = '0160_seeded_pager_name'
     pager_id = next(t['id'] for t in s.DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'pager')
-    command.upgrade(config, '0158_live_uniqueness')
+    command.upgrade(config, '0159_context_draft')
     engine = make_engine(url)
 
     def snapshot():
