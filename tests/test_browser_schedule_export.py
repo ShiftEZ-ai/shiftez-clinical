@@ -367,9 +367,11 @@ def test_each_group_saves_one_zip_of_people_images_by_group(browser, live_server
         context.close()
 
 
-# Staff on top of a team-reading role still reads only its own leave: the images say they are without leave.
-@pytest.mark.parametrize('roles,offered', [(['staff'], False), (['admin'], True), (['admin', 'staff'], True)])
-def test_each_group_is_for_team_readers_and_says_when_leave_is_not_drawn(browser, live_server, h, roles, offered):
+# Leave is drawn for the roles the server gives colleagues' leave (coordinator or approver; an administrator holds
+# coordinator). A team reader without them, staff on top included, reads only its own: the images say they are without leave.
+@pytest.mark.parametrize('roles,offered,drawn', [(['staff'], False, False), (['admin'], True, True), (['admin', 'staff'], True, True),
+                                                 (['programme_lead', 'staff'], True, False), (['auditor', 'staff'], True, False)])
+def test_each_group_is_for_team_readers_and_says_when_leave_is_not_drawn(browser, live_server, h, roles, offered, drawn):
     group_rota(h)
     role = '_'.join(roles)
     if len(roles) > 1:
@@ -382,7 +384,12 @@ def test_each_group_is_for_team_readers_and_says_when_leave_is_not_drawn(browser
             return
         images_for.get_by_role('radio', name='Each group', exact=True).click()
         dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
-        expect(dialog.get_by_role('status')).to_contain_text('without leave')
+        status = dialog.get_by_role('status')
+        expect(status).to_contain_text('Published schedule · 1 group')
+        if drawn:
+            expect(status).not_to_contain_text('without leave')
+        else:
+            expect(status).to_contain_text('without leave')
     finally:
         context.close()
 

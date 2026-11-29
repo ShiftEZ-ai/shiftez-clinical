@@ -432,7 +432,7 @@ const scrub=(n:Element):Element=>{const c=n.cloneNode(true) as Element;
 /** One group's copy of a drawn People × Days chunk, rebuilt from the allow-list (never cleaned of a deny-list): the
  *  members' rows under the view's rank or tag headers, each with their name, colour dot and code; every published duty
  *  in the parts the view's properties show, one the group's filter does not keep dashed and said "outside this group";
- *  blocking leave as Away (its type only where worded for colleagues); totals as plain counts. Never contacts, tags,
+ *  blocking leave as Away alone (never its type); totals as plain counts. Never contacts, tags,
  *  wishes, findings, open places, pairs, targets or drafts. */
 export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps:(session:string,person:string)=>boolean):ExportSource{
   const panel=src.view.cloneNode(true) as HTMLElement,grid=panel.querySelector<HTMLElement>('.people-grid');
