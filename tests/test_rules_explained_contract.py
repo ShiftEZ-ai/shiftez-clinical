@@ -1,11 +1,12 @@
 """Focused contracts for the department-wide Why projection."""
 
 from datetime import date, timedelta
+from urllib.parse import urlencode
 
 import pytest
 
-from packages.domain.rule_explainer import explain_rules
-from packages.contracts.schemas import CAPABILITIES, PERMISSIONS, ROLE_NAMES
+from packages.contracts.schemas import CAPABILITIES, DEPARTMENT_EXPLAINED_RULE_ID_LIMIT, PERMISSIONS, ROLE_NAMES
+from packages.domain.rule_explainer import explain_rules, rule_set_fingerprint
 from .governance_support import identity
 from .test_rule_catalogue_api import approve, line, propose
 from .test_rule_catalogue_conflicts import lines_for
@@ -17,11 +18,12 @@ def test_rules_page_capability_is_within_rules_read():
     assert set(PERMISSIONS['rules.read']) <= set(ROLE_NAMES)
 
 
-def test_department_explained_reads_use_rules_read_permission(h):
+@pytest.mark.parametrize('scope', ['', '&rule_ids='])
+def test_department_explained_reads_use_rules_read_permission(h, scope):
     for role in ROLE_NAMES:
         if role not in h.seed['identities']:
             identity(h, role, [role])
-        h.get(role, '/api/rules-explained?group_by=question',
+        h.get(role, f'/api/rules-explained?group_by=question{scope}',
               status=200 if role in PERMISSIONS['rules.read'] else 403)
 
 
@@ -32,6 +34,7 @@ def test_department_explained_groups_legacy_rule_by_its_workload_question(h):
     row = next(rule for rule in result['rules'] if rule['rule_id'] == policy['id'])
 
     assert row['question_group'] == 'workload_group'
+    assert row['revision'] == policy['revision']
     assert row['unexplained'] is False
     assert 'at most 5 duties a week' in row['summary_sentence']
     assert 'a week' in row['summary_short']
@@ -71,6 +74,43 @@ def test_department_explained_conflicts_are_server_bound_and_reached(h, safety):
     assert conflict['line_ids'] == [lines[n - 1]['id'] for n in expected]
     assert conflict['reach']['sessions_count'] == 2
     assert all(isinstance(value, int) and value >= 1 for value in conflict['line_refs'])
+
+    path = f'/api/rules-explained?at={day}'
+    rule_id = policy['id']
+    scoped = h.get('coordinator', f'{path}&rule_ids={rule_id}')
+    assert scoped['rules'] == [row for row in first['rules'] if row['rule_id'] == rule_id]
+    assert scoped['conflicts'] == [conflict]
+    assert scoped['people_table'] is None
+    draft_path = f'{path}&workspace_id={workspace["id"]}'
+    captured = h.get('coordinator', f'{draft_path}&rule_ids={rule_id}')
+    assert captured['conflicts'] == [conflict]
+    for source in (path, draft_path):
+        excluded = h.get('coordinator', f'{source}&rule_ids=')
+        assert excluded['rules'] == excluded['conflicts'] == []
+        assert excluded['fingerprint'] != scoped['fingerprint']
+
+
+def test_department_explained_bounds_and_validates_scope(h):
+    path = '/api/rules-explained?'
+    rule_ids = [h.seed['people'][0]] * DEPARTMENT_EXPLAINED_RULE_ID_LIMIT
+    query = urlencode({'rule_ids': rule_ids}, doseq=True)
+    result = h.get('coordinator', path + query)
+    assert result['rules'] == result['conflicts'] == []
+    h.get('coordinator', path + query + '&rule_ids=' + rule_ids[0], status=422)
+    h.get('coordinator', path + 'rule_ids=invalid', status=422)
+
+
+def test_rule_set_fingerprint_tracks_rule_content_and_ignores_display_order():
+    source = {'kind': 'live'}
+    day = date(2026, 11, 11)
+    first = {'rule_id': 'a', 'revision': 2, 'level': 'mandatory', 'line_ids': ['x', 'y']}
+    second = {'rule_id': 'b', 'revision': 3, 'level': 'advisory', 'line_ids': ['z']}
+    fingerprint = rule_set_fingerprint(source, day, [first, second])
+    assert len(fingerprint) == 64
+    assert fingerprint == rule_set_fingerprint(source, day, [second, {**first, 'line_ids': ['y', 'x']}])
+    for change in ({'rule_id': 'c'}, {'revision': 3}, {'level': 'advisory'}, {'line_ids': ['x']}):
+        assert fingerprint != rule_set_fingerprint(source, day, [{**first, **change}, second])
+    assert fingerprint != rule_set_fingerprint(source, day + timedelta(days=1), [first, second])
 
 
 def test_explained_conflicts_are_unchanged_when_held_reach_is_skipped(h, monkeypatch):

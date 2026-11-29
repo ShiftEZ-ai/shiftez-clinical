@@ -1385,6 +1385,7 @@ export type DepartmentCreatePreview = {
 
 export type DepartmentExplainedRule = {
   "rule_id": string;
+  "revision": number;
   "catalogue_id"?: string | null;
   "question_group": string;
   "safety": boolean;
@@ -1402,6 +1403,7 @@ export type DepartmentRulesExplainedResponse = {
   "rules"?: Array<DepartmentExplainedRule>;
   "conflicts"?: Array<ExplainedConflict>;
   "people_table"?: ExplainedPeopleTable | null;
+  "fingerprint": string;
 };
 
 export type DepartmentSettingsInput = {
@@ -3863,7 +3865,7 @@ export type PrintSettings = {
   "page_break"?: "none" | "group" | "week" | "month";
   "range"?: "view" | "week" | "2weeks" | "month" | "rota";
   "view_id"?: string | null;
-  "format"?: "print" | "png" | "csv";
+  "format"?: "print" | "png" | "csv" | "text";
   "image_dpi"?: 96 | 150 | 200 | 300 | null;
   "wrap"?: boolean | null;
 };
