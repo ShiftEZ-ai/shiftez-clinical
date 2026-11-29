@@ -6,7 +6,7 @@ from packages.contracts.schemas import PolicyDefinition
 from packages.domain.rule_catalogue_migration import lines_of
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
-from tests.golden_checks import disabled, feasible, place, shift, solve
+from tests.golden_checks import disabled, feasible, place, register_check, shift, solve
 from tests.scheduler_departments import _id
 
 
@@ -64,6 +64,7 @@ def with_narrower_line(data, rid, narrower):
     return trial
 
 
+@register_check
 def check_safety(data, ids, spec):
     expected = spec['expect']
     [rule_key] = expected['binding_rules']

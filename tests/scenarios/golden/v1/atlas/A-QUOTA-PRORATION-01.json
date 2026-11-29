@@ -1,5 +1,6 @@
 {
   "id": "A-QUOTA-PRORATION-01",
+  "check": "check_quota_proration",
   "revision": 1,
   "title": "A workload minimum follows part-week rotation days",
   "intent": "A clinician on a two-day rotation can meet a minimum based on the clinic calendar.",

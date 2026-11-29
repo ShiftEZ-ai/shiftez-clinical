@@ -1,7 +1,10 @@
 """Small acceptance witnesses using the canonical solver, validator and score."""
 import copy
 from datetime import datetime, timedelta
+from functools import cache
+from importlib import import_module
 from itertools import combinations
+from pathlib import Path
 from random import Random
 from unittest.mock import patch
 
@@ -11,6 +14,27 @@ from packages.contracts.schemas import ParticipantInput
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, _id
+
+
+_checks = {}
+
+
+def register_check(check):
+    name = check.__name__
+    if name in _checks:
+        raise ValueError(f'Duplicate golden check {name!r}')
+    _checks[name] = check
+    return check
+
+
+@cache
+def scenario_checks():
+    """Discover checks registered by golden modules when the pack is exercised."""
+    source = Path(__file__)
+    for path in sorted(source.parent.glob('golden_*.py')):
+        if path != source:
+            import_module(f'{__package__}.{path.stem}')
+    return _checks
 
 
 def solve(data, seed, *, feasibility_only=False):
@@ -83,6 +107,7 @@ def retime(data, sid, start):
         participant.update(start=row['start'], end=row['end'])
 
 
+@register_check
 def check_rest(data, ids, spec):
     sid, pid, rid = ids['early'], ids['p0'], ids['rest']
     expected = spec['expect']
@@ -113,6 +138,7 @@ def check_rest(data, ids, spec):
             'bindings': {'rest': len(bound)}}
 
 
+@register_check
 def check_cover(data, ids, spec):
     sid, rid = ids['cover_shift'], ids['cover']
     at = copy.deepcopy(data)
@@ -139,6 +165,7 @@ def check_cover(data, ids, spec):
             'bindings': {'cover': len(bound)}}
 
 
+@register_check
 def check_interaction(data, ids, spec):
     sid, night = ids['early'], ids['night']
     data = copy.deepcopy(data)
@@ -213,6 +240,7 @@ def check_interaction(data, ids, spec):
             'bindings': {key: len(value) for key, value in bound.items()}}
 
 
+@register_check
 def check_allocation_cover(data, ids, spec):
     from packages.domain.score import schedule_score
 
@@ -262,6 +290,7 @@ def check_allocation_cover(data, ids, spec):
             'bindings': {'balance': len(bound)}}
 
 
+@register_check
 def check_weekly_limit(data, ids, spec):
     expected = spec['expect']
     sid, first, second, rid = ids['s2'], ids['p0'], ids['p1'], ids['workload']
@@ -294,60 +323,7 @@ def check_weekly_limit(data, ids, spec):
     return {'assertions': {'validator', 'counterfactual', 'seed_robustness'}, 'bindings': {'workload': len(bound)}}
 
 
-def check_quota_proration(data, ids, spec):
-    expected = spec['expect']
-    amounts = expected['validator']
-    person = ids[expected['counterfactual']['person']]
-    sessions = [ids[key] for key in expected['counterfactual']['sessions']]
-    rule = ids['workload']
-
-    def observed(work):
-        report = evaluate(work)['quota_report']
-        assert report['complete'], report
-        [row] = [r for r in report['rows'] if r['policy_id'] == rule and r['person_id'] == person]
-        return row
-
-    def change_basis(basis):
-        work = copy.deepcopy(data)
-        [policy] = [p for p in work['policies'] if p['id'] == rule]
-        [line] = policy['definition']['rule']['lines']
-        line['settings']['block_quota']['proration_basis'] = basis
-        return work
-
-    row = observed(data)
-    assert row['amount'] == amounts['amount']
-    assert (row['proration']['basis'], row['proration']['working_days'], row['proration']['full_working_days']) == (
-        amounts['basis'], amounts['rotation_days'], amounts['department_days'])
-    assert observed(change_basis('department_days'))['amount'] == amounts['default_amount']
-    structural = expected['precheck']
-    too_little = change_basis(structural['basis'])
-    assert observed(too_little)['amount'] == structural['required']
-
-    progress = []
-    result = generate(too_little, 5, workers=1, feasibility_only=True, progress=progress.append)
-    assert any(update['stage'] == 'preparing' and any(item['code'] == structural['code']
-               and {'rule_id': rule, 'person_id': person} in item['samples'] for item in update['precheck_issues'])
-               for update in progress if update.get('precheck_issues')), progress
-    [warning] = [r for r in result['diagnostics'] if r['code'] == structural['code']]
-    assert (warning['required'], warning['available_upper_bound'], warning['proven']) == (
-        structural['required'], structural['available'], True)
-    assert result['status'] == 'requirements_conflict', result
-
-    counted = set()
-    for seed in expected['seed_robustness']['seeds']:
-        result = solve(data, seed, feasibility_only=True)
-        assert result['status'] == expected['counterfactual']['on'], result
-        candidate = feasible(data, result)
-        assert all(person in {p['person_id'] for p in shift(candidate, sid)['participants']} for sid in sessions)
-        without_one = copy.deepcopy(candidate)
-        place(without_one, sessions[0], [])
-        reduced = observed(without_one)
-        assert reduced['status'] == 'below_minimum' and reduced['actual'] == amounts['amount'] - 1
-        counted.update(sessions)
-    return {'assertions': {'validator', 'counterfactual', 'precheck', 'seed_robustness'},
-            'bindings': {'workload': len(counted)}}
-
-
+@register_check
 def check_overtime_cap(data, ids, spec):
     expected = spec['expect']
     [cap] = [p for p in data['policies'] if p.get('_overtime_cap_fact_id') == ids['offer']]
@@ -368,22 +344,8 @@ def check_overtime_cap(data, ids, spec):
 
 
 def check_scenario(data, ids, spec):
-    if 'solver_choice' in spec['expect']:
-        from tests.golden_atlas import check_fair_share
-        return check_fair_share(data, ids, spec)
-    if 'session_loads' in spec['expect']:
-        from tests.golden_atlas import check_spread
-        return check_spread(data, ids, spec)
-    if 'safety' in spec['expect']:
-        from tests.golden_safety import check_safety
-        return check_safety(data, ids, spec)
-    if spec['id'] == 'A-LEAD-01':
-        from tests.golden_leadership import check_leadership
-        return check_leadership(data, ids, spec)
-    if spec['id'] == 'A-PREF-01':
-        from tests.golden_preference import check_preference
-        return check_preference(data, ids, spec)
-    return {'A-REST-01': check_rest, 'A-COVER-01': check_cover, 'A-ALLOCATION-COVER-01': check_allocation_cover,
-            'A-WEEKLY-LIMIT-01': check_weekly_limit, 'A-QUOTA-PRORATION-01': check_quota_proration,
-            'A-OVERTIME-CAP-01': check_overtime_cap,
-            'I-LOCK-REST-COVER-01': check_interaction}[spec['id']](data, ids, spec)
+    checks = scenario_checks()
+    name = spec.get('check')
+    if not isinstance(name, str) or name not in checks:
+        raise ValueError(f"Golden scenario {spec['id']!r} needs a registered check, got {name!r}")
+    return checks[name](data, ids, spec)
