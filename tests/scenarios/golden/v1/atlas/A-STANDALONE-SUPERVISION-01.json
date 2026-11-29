@@ -1,6 +1,6 @@
 {
   "id": "A-STANDALONE-SUPERVISION-01",
-  "revision": 1,
+  "revision": 2,
   "title": "Trainee rank depends on duty type",
   "intent": "The same senior trainee works alone on the standalone duty and with a named supervisor on the shared duty.",
   "pressure": "The standalone duty has one place. On the shared duty the supervisor can fill ordinary cover alone, but the scoped cover rule requires someone from the senior rank.",
@@ -50,18 +50,18 @@
          "trainee_category_ids": ["$junior_rank", "$senior_rank"], "capability_id": "$skill", "trainees_per_supervisor": 1, "require_pairing": true}}}, "reason": "Synthetic scenario"}},
     {"key": "workspace", "role": "coordinator", "kind": "workspace.create",
      "payload": {"name": "A-STANDALONE-SUPERVISION-01", "starts_on": "2027-01-04", "ends_on": "2027-01-06"}},
-    {"key": "standalone", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$standalone_type", "location_id": "$room",
-       "service_ids": ["$standalone_service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}},
-    {"key": "shared", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$shared_type", "location_id": "$room",
-       "service_ids": ["$shared_service"], "start": "2027-01-05T08:00:00+03:00", "end": "2027-01-05T12:00:00+03:00", "participants": []}},
     {"key": "cover", "role": "coordinator", "kind": "policy.create",
      "payload": {"name": "Shared duty senior cover", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01",
        "definition": {"rule": {"kind": "minimum_cover", "minimum": 1}, "scope": {"assignment_type_id": "$shared_type", "category_id": "$senior_rank"},
          "severity": "mandatory", "workspace_id": "$workspace"}}},
     {"key": "activate_cover", "role": "approver", "kind": "policy.activate", "target": "$cover", "revision": "$cover.revision",
-     "payload": {"reason": "Synthetic scenario review"}}
+     "payload": {"reason": "Synthetic scenario review"}},
+    {"key": "standalone", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$standalone_type", "location_id": "$room",
+       "service_ids": ["$standalone_service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}},
+    {"key": "shared", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$shared_type", "location_id": "$room",
+       "service_ids": ["$shared_service"], "start": "2027-01-05T08:00:00+03:00", "end": "2027-01-05T12:00:00+03:00", "participants": []}}
   ],
   "inputs": {
     "generation_options": {"shortlist_width": 0}
