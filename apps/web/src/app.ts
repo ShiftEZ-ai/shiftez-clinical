@@ -19,6 +19,7 @@ import {rememberedAccount,rememberAccount,forgetAccount,signingInAs,forgetDevice
 import {applyTheme,setTheme,theme,isDark,motionStill,setMotionStill,navPinned,setNavPinned,clearPrefs,nameMode,setNameMode,type Theme,type NameMode,setDepartmentNames,ownNameMode} from './theme.js';
 import {openPalette,compactSearch,type PaletteItem} from './palette.js';
 import {exportDialog,type ExportSource} from './schedule_export.js';
+import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
 import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,actsOn,defaultRotaStates,footerIsPublished,periodFor,weekOf,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
@@ -98,13 +99,13 @@ import {wishesPanel,wishTypeSettingsFields} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
-import type {ViewProperty,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,AuthConfigStatus,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact} from './generated.js';
+import type {ViewProperty,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,AuthConfigStatus,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings} from './generated.js';
 import {personLabel,personLink,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
-import {RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED} from './generated.js';
+import {RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter} from './stale_bundle.js';
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
@@ -1342,7 +1343,11 @@ function applyNavBadges(){
 }
 // The commands each nav count can change (by prefix): after saves, only those counts are read again.
 // What can move each count: the saves (by command kind) and the live changes (by scope).
-const BADGE_SOURCES:Record<string,{kinds:string[];live:LiveScope[]}>={schedule:{kinds:['workspace.','shift.','draft.','generation.','series.','job.','review_route.','review_delegation.'],live:['workspace','rules','availability']},
+// The Schedule's dot has two reads: the rota list (draft open places) moves only with rotas; the actionable reviews (Home)
+// also with rules and availability, which can make a rota's inputs stale.
+const ROTA_KINDS=['workspace.','shift.','draft.','generation.','series.','job.'];
+const BADGE_SOURCES:Record<string,{kinds:string[];live:LiveScope[]}>={schedule:{kinds:ROTA_KINDS,live:['workspace']},
+  reviews:{kinds:[...ROTA_KINDS,'review_route.','review_delegation.'],live:['workspace','rules','availability']},
   requests:{kinds:['request.','availability_pattern.','availability.','swap.','person.workload.','person.overtime.','calendar.protection.'],live:['requests','swaps','availability','rules']}};
 /** The coordinator's draft session count. Actionable reviews come from Home. */
 function scheduleBadge(rotas:Row[]):{text:string;label:string}|undefined{
@@ -1367,7 +1372,7 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
     if(reads('schedule')&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))jobs.push((list||background<RotaList>('/api/workspaces?limit=50&offset=0')).then(r=>{rotaTotal=r.total;
       const b=scheduleBadge(r.workspaces);if(b)next.schedule=b;
     }).catch(()=>{}));
-    if(view!=='home'&&reads('schedule')&&permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD))jobs.push(background<HomeData>('/api/home').then(r=>{
+    if(view!=='home'&&reads('reviews')&&permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD))jobs.push(background<HomeData>('/api/home').then(r=>{
       if(me===account&&run===badgesRun&&view!=='home')setScheduleReviews(reviewAttention(r)?.count??0);
     }).catch(()=>{}));
     // The dot on Requests counts what waits on you (requests to decide, weekly availability to approve, swaps to answer or prepare).
@@ -2042,7 +2047,8 @@ function updateSelectionBar(){selectionUpdate?.();}
 // A saved planner view keeps the view, its filters and how the week grid is shown.
 type PlannerSettings=PlannerViewSettings;
 // The List's columns (shown, order, wrap, widths) are the view's top-level hidden, order, wrap and widths.
-type PlannerSaved={planner:PlannerSettings;conditions?:Conditions|null}&Partial<TableColumns>;
+// `print`: the print settings last used from the view (Print starts with them).
+type PlannerSaved={planner:PlannerSettings;conditions?:Conditions|null;print?:PrintSettings|null}&Partial<TableColumns>;
 let plannerViewId='';
 weekView.onWidth=()=>scheduleSync?.();
 // Views saved before ranges existed: "month" is the calendar layout over a month; people and list showed the whole rota
@@ -3188,7 +3194,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       active:on.map(([,key,value])=>({name:'Only',value,remove:()=>{weekView[key]=false;refilter();}}))};}});
   // The view's name for the View settings button: the built-in view, its range when it differs, and the drafts layer.
   const viewLabel=SCHED_VIEWS.find(v=>v.key===schedView)!.label+(viewRange?' · '+RANGE_NAMES.find(r=>r[0]===viewRange)![1]:'')+(w&&layerMode!=='edit'?` · ${layerMode==='side'?'Side by side':'Overlay'}`:'');
-  const views={key:'planner',noun:'sessions',saved:plannerSaved,activeId:plannerViewId,shareable:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),current:plannerDefinition,dirty:(d:PlannerSaved)=>!sameView(d.planner,plannerDefinition().planner)||JSON.stringify(d.conditions||null)!==JSON.stringify(schedConditions)||!sameColumns('planner-list',d),
+  const views={key:'planner',noun:'sessions',saved:plannerSaved,activeId:plannerViewId,shareable:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),
+    // Update view keeps the print settings last used from the view.
+    current:():PlannerSaved=>({...plannerDefinition(),...(activeView?.definition.print?{print:activeView.definition.print}:{})}),dirty:(d:PlannerSaved)=>!sameView(d.planner,plannerDefinition().planner)||JSON.stringify(d.conditions||null)!==JSON.stringify(schedConditions)||!sameColumns('planner-list',d),
     // The menu reads these when it opens: a view just saved, renamed or deleted counts before the redraw it starts ends.
     done:(next:SavedView<PlannerSaved>[],id:string)=>{views.saved=next;views.activeId=id;if(plannerMemo)plannerMemo.views=next;plannerViewId=id;
       // The address names the view at once (a reload before the redraw ends opens it, collapsed groups included: SI-35).
@@ -3462,8 +3470,16 @@ function exportView(){
   // Back to the chosen view's own settings (Reset, or another view chosen in What); People stays: it is about the picked person.
   const forget=()=>{over={...(over.people?{people:over.people}:{})};list();};
   const looks=()=>({props:weekView.props,colourBy:weekView.colourBy,colourTags:[...weekView.colourTags],compact:weekView.compact,teamRows:weekView.teamRows,staffing:weekView.staffing});
+  // The saved view on screen keeps the print settings last used from it, when this person can change it.
+  const onScreen=plannerMemo?.views.find(v=>v.id===before.id),own=onScreen&&onScreen.can_edit!==false?onScreen:undefined;
   exportDialog({views:(plannerMemo?.views||[]).map(v=>({id:v.id,name:v.name})),rota:!!exportRota,canShare:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),
-    publishedSheet:printSheet,
+    publishedSheet:printSheet,kept:onScreen?.definition.print,
+    keep:own&&(print=>{const now=plannerMemo?.views.find(v=>v.id===own.id);
+      if(!now||(now.definition.print&&samePrint(now.definition.print,print)))return;
+      // The print goes on either way: a refused write (a newer revision) leaves the view as it was.
+      void command<{view:SavedView<PlannerSaved>}>('table_view.update',{table_key:'planner',name:now.name,definition:{...now.definition,print}},now.id,now.revision)
+        // In place: the Schedule's menu and Update view hold this same object (its new revision and print).
+        .then(r=>{Object.assign(now,r.view);}).catch(()=>{});}),
     adjust:scheduleSettings?(panel,close,changed)=>{
       // A choice shows at once in the popover (the state is the drawn one) and is kept in `over` for the next draws;
       // every choice (List columns too) ends in the popover's sync, which draws the preview again.
@@ -7721,6 +7737,9 @@ let panelJob='',releasePanelJob:(()=>void)|null=null;
 function watchPanelJob(id:string){if(id===panelJob)return;releasePanelJob?.();panelJob=id;releasePanelJob=id?watchJob(id):null;}
 /** Re-says whether Run can start when the schedule's selection changes. */
 let autoRunSync:(()=>void)|null=null;
+/** What continuing past a rules conflict costs: the contract's help for If rules conflict after its first sentence
+ *  (the choice itself), said beside the choice in Stop when and on the clash. */
+const CONFLICT_COST=GENERATION_STOP_FIELDS.on_conflict.help.replace(/^[^.]*\.\s*/,'');
 async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:boolean,reuse:boolean,closePanel?:()=>void){
   const w=data.workspace;
   if(schedulingSettings.workspace!==w.id){const open=schedulingSettings.open;
@@ -7847,7 +7866,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // open while one differs (a changed condition is never out of sight). Only CP-SAT has stop conditions.
   let stopOpen=stopsChanged();
   const stopLine=el('span',{class:'grow'}),stopMore=el('div',{class:'auto-numbers auto-stop-more'},...stops.inputs.map(f=>f.wrap));
-  const stopWarn=el('p',{class:'hint auto-stop-warn'},icon('alert'),'Every break is a must-fix and blocks publishing until fixed.');
+  const stopWarn=el('p',{class:'hint auto-stop-warn'},icon('alert'),CONFLICT_COST);
   const stopToggle=el('button',{type:'button',class:'link-button','aria-label':'Change stop conditions'},'Change');
   const paintStops=()=>{const changed=stopsChanged();stopOpen||=changed;stopLine.textContent=stopWords(Number(minutes.input.value)||Number(defaults.search_minutes)||AUTO_SCHEDULE_LIMITS.default_minutes,stops.read());
     stopMore.hidden=!stopOpen;stopToggle.hidden=changed;stopToggle.setAttribute('aria-expanded',String(stopOpen));stopToggle.textContent=stopOpen?'Done':'Change';
@@ -8089,7 +8108,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // card, and nothing is applied before Review; the run's history records the choice as its reason.
   const fillRest=async(conflicted:Row)=>{
     if(!conflicted.result?.resume_available)return queue('generation',true,{on_conflict:'continue_flagged'});
-    const continued=await command<Row>('job.continue',{reason:'Chosen: Fill everything else (flag every break)'},conflicted.id).catch(e=>supersededRun(e,w.id));
+    const continued=await command<Row>('job.continue',{reason:'Chosen: Fill everything else (broken rules flagged Must fix)'},conflicted.id).catch(e=>supersededRun(e,w.id));
     if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');await load();};
   // Continue a run from its saved checkpoint (job.continue) for the minutes chosen; nothing is applied until reviewed.
   const resumeControls=(latest:Row,tone:string)=>{const saved=st().resume;
@@ -8281,12 +8300,12 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         reasons=shortfallBlock(result,cpSat&&editable?'Fill everything else now; these places stay open for you.':'Nothing was changed.');
         const facts=runFacts(latest),clash=isClash(facts),act=clash&&editable&&cpSat;
         // Nothing more happens until the person chooses (on_conflict 'report', the owner's default). A clash: two choices.
-        // Stop and fix the rules (this rota's rules beside the schedule), or Fill everything else (each break a must-fix
-        // that blocks publishing). Without a clash the footer offers Fill everything else (shortfall).
+        // Stop and fix the rules (this rota's rules beside the schedule), or Fill everything else (each broken rule a
+        // must-fix that blocks publishing). Without a clash the footer offers Fill everything else (shortfall).
         if(act)shortfall=null;
         const choices=act?el('section',{class:'auto-choices','aria-label':'Rules conflict'},el('div',{class:'actions'},
             button('Stop and fix rules',()=>openRotaRules(),'secondary'),button('Fill everything else',()=>fillRest(latest),'primary',{disabled:!runnable(),why:runReason()})),
-          el('p',{class:'hint'},icon('alert'),'Every break is a must-fix and blocks publishing until fixed.')):'';
+          el('p',{class:'hint'},icon('alert'),CONFLICT_COST)):'';
         feedback.append(reasons,clash?clashCard(facts.conflict!,{...clashHooks(data,()=>{}),...(act?{leaveOpen:()=>fillRest(latest)}:{})}):'',choices,
           el('div',{class:'actions'},first?button('Show on schedule',()=>showOnSchedule(first),'secondary small'):'',
             allowed('people')?button('Open People',()=>navigate('people'),'secondary small'):''),
@@ -8993,8 +9012,10 @@ async function inboxPulse(unread:number){
     const options={body:String(latest.message||''),tag:'rota-'+latest.id,icon:'/api/pwa/apple-touch-icon.png'};
     const worker=await navigator.serviceWorker?.getRegistration().catch(()=>undefined);
     if(worker)await worker.showNotification(String(latest.title),options);else new Notification(String(latest.title),options);
-  }else if(view!=='inbox')notify(String(latest.title),'info',{label:'Open inbox',run:()=>navigate('inbox')});
+  }else if(view!=='inbox'&&!runShown(latest))notify(String(latest.title),'info',{label:'Open inbox',run:()=>navigate('inbox')});
 }
+/** A finished run's message while that rota's Auto-schedule panel is open: the panel already shows the result. */
+const runShown=(n:Row)=>n.kind==='generation_finished'&&document.getElementById('auto-panel')?.hidden===false&&n.link?.workspace_id===schedulingSettings.workspace;
 /** Someone is typing, or has changes not yet saved (a rule's draft lines): a live update is not drawn over them. */
 // A field that cannot be edited (readonly, disabled) is not editing: focus merely left on it never holds live updates.
 const editingNow=()=>!!document.activeElement?.matches('input:not([readonly]):not([disabled]),textarea:not([readonly]):not([disabled]),select:not([disabled]),[contenteditable="true"]')||!!leaveCheck?.()||dockDirty();

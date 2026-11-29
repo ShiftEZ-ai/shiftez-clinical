@@ -374,19 +374,23 @@ and a desktop window narrowed below it gets the same rule at once.
   scope in its tip and the run's Review; a run still going is a Recent runs row with its stage and time, not Review. The result leads with one sentence, then four numbers (Must fix, Could improve, Open
   places, Score), then the one next step (the top must-fix cause, the rest counted with a link to the Fix list), then
   Discard and Apply. A rota check never takes the card: it is the footer's working item with its Cancel.
+  The run's receipt (`solverReceipt`) badges the status as CP-SAT names it (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN),
+  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
+  `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no
+  worker count.
   Stop when (`stopFields` in `generation_options.ts`, the same component in Configuration › Timing) sits in
   Setup › Change: one line ("After 5 min, or 10 s without improvement") while every stop condition is the department's,
   the conditions under it (no improvement, within % of the best possible, a target score, Stop by — a time today, per
-  run only — and If rules conflict: Stop and show me / Continue with fewest breaks, which warns that every break is a
-  must-fix and blocks publishing); a changed condition stays open and is said on the setup line. Words and bounds are the
+  run only — and If rules conflict: Stop and show me / Continue with fewest broken rules, which warns that every broken
+  rule is a must-fix and blocks publishing); a changed condition stays open and is said on the setup line. Words and bounds are the
   contract's (`GENERATION_STOP_FIELDS`, `GENERATION_CONFLICT_CHOICES`); a run sends options only when one differs. Why a
   search stopped is said once, in the solver receipt above the result, in the contract's words (`GENERATION_STOP_REASONS`,
   from `search_stop.reason`). A
   run that stopped with a saved checkpoint (`resume_available`) shows "Best found before it stopped" with More search
-  time and Continue (`job.continue`); a run continued past a conflict says "Continued with N breaks · each must be fixed
-  before publishing". A rules conflict's clash card says where and when each cause is (clinics, dates) and its smallest
+  time and Continue (`job.continue`); a run continued past a conflict says "Continued with N must fix · each blocks publishing
+  until fixed". A rules conflict's clash card says where and when each cause is (clinics, dates) and its smallest
   fix as one button (an exception for one person, Allow for this rota — never a safety rule — or Leave as open place),
-  then two choices: Stop and fix rules (Rules in this rota) or Continue with fewest breaks (a new run, same options).
+  then two choices: Stop and fix rules (Rules in this rota) or Continue with fewest broken rules (a new run, same options).
 - Show, don't hide: prefer tabs (`tabs()` in `dom.ts`), labelled facts and tables to `<details>`.
 - No dead ends: a state that stops the work says why where it happens, with the way forward one
   click away. A choice with nothing to choose from yet says so under the field with its setup step (`missingSetup` in
@@ -1005,6 +1009,10 @@ and a desktop window narrowed below it gets the same rule at once.
   additions and published-change joiners are the same pill with a modifier class, never a hand-drawn name; published
   chips carry the person (data-person), so a person's highlight rings them too
   (`tests/test_web_ssot_guards.py`).
+- Clashing labels (People × Days, the Timeline, print): when people shown in one view would carry the same label,
+  only they widen its short part, first to given and family name, then to the full name where that still clashes
+  (`distinctNames` in `person_label.ts`, one rule for the grids and print); everyone else keeps the view's label, and
+  each row's tip keeps the full name.
 - Tags (Configuration › Tags): one chip per tag everywhere (`tagRef` in `tags.ts`): "#Name" in the tag's palette hue
   with its member count; hover lists the members, click opens them with "Open tag". Pickers that choose people,
   clinics, places, duty types or programmes offer the tags labelling that kind under "Tags".
@@ -1045,6 +1053,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
   labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
   and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- A saved Schedule view keeps the settings last printed from it; Print from that view starts with them, before the
+  session's settings and the personal and department presets.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.

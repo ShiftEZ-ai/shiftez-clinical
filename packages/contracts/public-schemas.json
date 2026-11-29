@@ -5156,7 +5156,7 @@
         "properties": {
           "on_conflict": {
             "default": "report",
-            "description": "Stop and show the rules that cannot all be met, or continue with the fewest broken rules. Every break is a must-fix and blocks publishing until fixed.",
+            "description": "Stop and show the rules that cannot all be met, or continue with the fewest broken rules. Every broken rule is a must-fix and blocks publishing until fixed.",
             "enum": [
               "report",
               "continue_flagged"
@@ -11510,7 +11510,7 @@
         "properties": {
           "on_conflict": {
             "default": "report",
-            "description": "Stop and show the rules that cannot all be met, or continue with the fewest broken rules. Every break is a must-fix and blocks publishing until fixed.",
+            "description": "Stop and show the rules that cannot all be met, or continue with the fewest broken rules. Every broken rule is a must-fix and blocks publishing until fixed.",
             "enum": [
               "report",
               "continue_flagged"
@@ -33642,6 +33642,20 @@
         "$ref": "#/$defs/RuleLine",
         "bulk": true
       },
+      "overtime_duty_cap": {
+        "anyOf": [
+          {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Overtime Duty Cap"
+      },
       "goal_ref": {
         "anyOf": [
           {
@@ -34189,6 +34203,20 @@
         "description": "Fact line numbers keyed by catalogue number.",
         "title": "Numbers",
         "type": "object"
+      },
+      "overtime_duty_cap": {
+        "anyOf": [
+          {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Overtime Duty Cap"
       },
       "measure": {
         "anyOf": [
