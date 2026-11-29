@@ -316,8 +316,10 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                         'rotation_weekdays': (' rotation days', 'department days'),
                         'countable_session_days': ('', 'matching session days'),
                     }.get(proration.get('basis'), ('', 'working days'))
+                    horizon = (f" × {proration['planned_days']} / {proration['window_days']} planned days"
+                               if 'planned_days' in proration else '')
                     explanation = (f"{proration['configured_amount']:g} × {proration['working_days']}{day_unit} / "
-                        f"{proration['full_working_days']} {full_unit}, rounded up to {proration['amount']:g}. "
+                        f"{proration['full_working_days']} {full_unit}{horizon}, rounded up to {proration['amount']:g}. "
                         f"The check covers {human_date_range(proration['starts_on'], proration['ends_on'])}, "
                         'including published duties outside this draft; only this draft’s days can be replanned here.')
                 session_evidence = [context['sessions'][sid] for sid in sorted(evidence_ids) if sid in context.get('sessions', {})]

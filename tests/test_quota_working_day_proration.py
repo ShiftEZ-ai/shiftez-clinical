@@ -76,12 +76,22 @@ def test_session_basis_counts_distinct_matching_days_and_the_effective_overlap(w
                 'end': '2026-09-28T12:00:00+03:00', 'assignment_type_id': other_type,
                 'type_snapshot': data['types'][other_type]}
     data['shifts'] += [earlier, repeated, excluded]
-    data['workspace']['starts_on'] = '2026-10-01'
-    add_quota(data, pid, proration_basis='countable_session_days', comparison='target',
+    add_quota(data, pid, starts_on='2026-10-01', proration_basis='countable_session_days', comparison='target',
               assignment_type_ids=[current['assignment_type_id']])
     _, row = checked_row(data)
     assert (row['amount'], row['proration']['basis'], row['proration']['working_days'],
             row['proration']['full_working_days']) == (3, 'countable_session_days', 1, 2)
+
+
+def test_session_basis_includes_empty_planned_publications(working_data):
+    data, pid = working_data
+    add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
+              proration_basis='countable_session_days')
+    # The published ranges overlap each other and the draft, and can contain zero matching sessions.
+    data['quota_context']['planned_publication_intervals'] = [('2026-09-30', '2026-10-07'), ('2026-10-05', '2026-10-11')]
+    _, row = checked_row(data)
+    assert row['amount'] == 4, row
+    assert (row['proration']['planned_days'], row['proration']['window_days']) == (14, 21), row
 
 
 @pytest.mark.parametrize('first,last,days,amount', [

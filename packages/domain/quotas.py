@@ -380,6 +380,22 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     return (sum(any(can_count(personal, pid, shift) for shift in days.get(day, ())) for day in present), len(days))
 
 
+def planned_quota_days(data, first, last, cache):
+    key = ('quota_planned_days', first, last)
+    if key not in cache:
+        w = data['workspace']
+        intervals = [(w['starts_on'], w['ends_on']), *data['quota_context'].get('planned_publication_intervals', ())]
+        planned, cursor = 0, first
+        for start, end in sorted(intervals):
+            start = max(cursor, date.fromisoformat(start))
+            end = min(last, date.fromisoformat(end))
+            if start < end:
+                planned += (end - start).days
+                cursor = end
+        cache[key] = planned
+    return cache[key]
+
+
 def window_proration(data, policy, pid, amount, cache, budget):
     """Resolve a person's lower bound once, before any scheduler consumes the report."""
     from .conditions import quota_day_scope
@@ -402,8 +418,11 @@ def window_proration(data, policy, pid, amount, cache, budget):
         return amount, None  # Full windows retain even fractional configured amounts.
     if basis == 'countable_session_days':
         days, full_days = countable_session_days(data, policy, pid, present, lo, hi, cache, budget)
-        # With no matching sessions the configured minimum remains visible for the shortfall check.
-        return prorated_window(amount, days, full_days, first, last, None, basis)
+        planned, nominal = planned_quota_days(data, lo, hi, cache), (hi - lo).days
+        horizon = (planned, nominal) if planned < nominal else None
+        if horizon and not full_days:
+            raise ValueError('No matching sessions are planned in the loaded part of this workload window')
+        return prorated_window(amount, days, full_days, first, last, None, basis, horizon=horizon)
     department = data.get('department', {})
     calendar_id = department.get('operating_calendar_id')
     calendar = data.get('operating_calendars', {}).get(calendar_id)
@@ -423,13 +442,17 @@ def window_proration(data, policy, pid, amount, cache, budget):
     return prorated_window(amount, days, len(working), first, last, calendar_id, basis)
 
 
-def prorated_window(amount, days, full_days, first, last, calendar_id, basis):
-    if days >= full_days:
+def prorated_window(amount, days, full_days, first, last, calendar_id, basis, *, horizon=None):
+    if not horizon and days >= full_days:
         return amount, None
-    prorated = min(amount, max(0, math.ceil(Fraction(str(amount)) * days / full_days)))
+    share = Fraction(min(days, full_days), full_days)
+    if horizon:
+        share *= Fraction(*horizon)
+    prorated = min(amount, max(0, math.ceil(Fraction(str(amount)) * share)))
     return prorated, {'configured_amount': amount, 'amount': prorated, 'working_days': days,
         'full_working_days': full_days, 'starts_on': first, 'ends_on': last, 'calendar_id': calendar_id, 'rounding': 'up',
-        **({'basis': basis} if basis != DEFAULT_QUOTA_PRORATION_BASIS else {})}
+        **({'basis': basis} if basis != DEFAULT_QUOTA_PRORATION_BASIS else {}),
+        **({'planned_days': horizon[0], 'window_days': horizon[1]} if horizon else {})}
 
 
 def quota_opportunity(data, policy, pid, shift, a, b, *, subject):
@@ -722,10 +745,14 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                    "slot": (policy.get("template_line") or {}).get("slot"),
                    **({'count_bucket': policy['count_bucket']} if 'count_bucket' in policy else {})}
             report["rows"].append(row)
-            row['display'] = f"{row['actual']:g} of {amount:g}" + (
-                f" (prorated: {proration['working_days']} of {proration['full_working_days']} days)" if proration else '')
+            row['display'] = f"{row['actual']:g} of {amount:g}"
             if proration:
                 row['proration'] = proration
+                days = f"{proration['working_days']} of {proration['full_working_days']} days"
+                if 'planned_days' in proration:
+                    days = (f"{proration['working_days']} of {proration['full_working_days']} matching session days, "
+                            f"{proration['planned_days']} of {proration['window_days']} planned days")
+                row['display'] += f" (prorated: {days})"
             if calculation is not None:
                 row['target_calculation'] = calculation
             if state not in {"met", "unresolved"}:
