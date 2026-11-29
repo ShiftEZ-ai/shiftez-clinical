@@ -1354,6 +1354,9 @@ export function enhanceTooltips(){
     // A touch is a tap, not a hover: no card on top of what the tap opens (S-11). Help buttons still answer the tap.
     if(e.pointerType==='touch')return;
     if(hoverNode?.contains(e.target as Node)){window.clearTimeout(hoverLeaveTimer);return;}
+    // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
+    // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
+    if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
     const content=hoverContent(e.target);if(content)showHover(content);
   });
   document.addEventListener('pointerout',e=>{
