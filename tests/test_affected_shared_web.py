@@ -28,6 +28,15 @@ def test_a_page_module_keeps_its_direct_owners():
     assert owners is not None and not browser_files() <= owners
 
 
+def test_a_client_source_selects_the_unit_tests_that_read_its_compiled_module():
+    # An app.ts change passed its pull-request run without these, then failed them in the merge group.
+    tests = set(selector.test_files())
+    owners = selector.direct_test_owners(["apps/web/src/app.ts"], tests)
+    assert owners is not None
+    assert {"tests/test_client_app_fragments.py", "tests/test_perf_frontend_audit.py"} <= owners
+    assert selector.compiled_web_tests(["apps/web/src/app.ts"]) <= owners
+
+
 # Backend changes whose merge groups failed browser tests that their pull-request runs had not selected.
 MISSED_BACKEND_CHANGES = [
     (["apps/api/services/bulk.py"], "tests/test_browser_perf.py"),
