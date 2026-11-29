@@ -58,6 +58,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies, and
   `image.yml` publishes deployable images; the published build contains public code only. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
   records first-attempt timings by job producer and event, using each run's slowest leg of each matrix.
+- `route-screens.yml` runs `tests/browser_route_screens.py` on the default branch nightly and on dispatch. The workflow
+  retains the PNGs for design review.
 - File a bug for a red scheduled run that day and link the run. Nightly admission applies the capacity check first.
 - Every check, build, image publish and release job runs on GitHub-hosted runners, never on a machine of ours. A
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label. No host holds a credential for the

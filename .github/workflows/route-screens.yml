@@ -1,0 +1,65 @@
+name: Route screenshots
+permissions:
+  contents: read
+'on':
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch: {}
+jobs:
+  screenshots:
+    if: vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+      ROTA_ALLOW_TEST_ROLES: 'yes'
+      RC_SHOTS: .run/route-screens
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    services:
+      postgres:
+        image: postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
+        env:
+          POSTGRES_DB: rota_disposable_test
+          POSTGRES_USER: rota_test
+          POSTGRES_PASSWORD: ephemeral-ci-only-password
+        ports:
+          - 5432/tcp
+        options: --tmpfs /var/lib/postgresql/data --health-cmd "pg_isready -U rota_test -d rota_disposable_test" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - name: Require GitHub-hosted execution
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        working-directory: .
+        run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install the committed runtime pins
+        run: |
+          python3 .github/scripts/hosted_ci.py runtime --tool python
+          python3 .github/scripts/hosted_ci.py runtime --tool node
+      - name: Install hash-locked dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/route-screens-venv"
+          "$RUNNER_TEMP/route-screens-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock
+          echo "$RUNNER_TEMP/route-screens-venv/bin" >> "$GITHUB_PATH"
+          npm ci --ignore-scripts
+      - name: Install the locked Chromium and build the web client
+        run: |
+          python -m playwright install --with-deps --no-shell chromium
+          python scripts/build_web.py
+      - name: Capture every route
+        env:
+          PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          export TEST_POSTGRES_URL="postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:$PG_PORT/rota_disposable_test"
+          python -m pytest -q tests/browser_route_screens.py
+      - name: Retain route PNGs
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: route-screens-${{ github.sha }}
+          path: .run/route-screens/*.png
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
