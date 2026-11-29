@@ -22,7 +22,7 @@ from .conditions import active_rules, bucket_keys, counting_key, counting_views,
 from .supervision_levelling import levelled_order, session_spread_policies
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
-from .fill_priority import STAGE_ORDER
+from .fill_priority import STAGE_ORDER, allocation_order_rules, allocation_tier, mandatory_order_groups, stage_progress
 
 # 43: reject proposals that introduce or worsen missing supervision.
 ALGORITHM_VERSION = "bounded-greedy-44"
@@ -63,6 +63,11 @@ def assignment_fixed(shift, participant):
 def keep_assignment(data, shift, participant):
     return assignment_fixed(shift, participant) or protects_existing(data, shift, participant) or (
         data.get('generation_options', {}).get('mode') == 'fill_gaps')
+
+
+def can_promote_usual_assignee(data, shift, participant):
+    return (usual_assignee_fixed(shift, participant['person_id'])
+            and not participant.get('team_lead') and not protects_existing(data, shift, participant))
 
 
 def replacement_summary(data, removals):
@@ -389,14 +394,17 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
             if (selected or rule.get('supervisor_relationship') == 'mentor') and not eligible:
                 continue
             weight = allocation_weight(policy, strengths)
-            priority += weight * rule.get(priority_field, 0)
+            if priority_field != 'session_priority':
+                priority += weight * rule.get(priority_field, 0)
             overtime_priority += weight * rule.get('overtime_priority', 0)
             if priority_field == 'priority' and rule.get('balance_by', 'none') != 'none':
                 priority -= float(weight) * rule.get('balance_weight', 1) * preference_load(data, policy, shift, pid, eligible, history)
         else:
             offers.append(policy)
     overtime = allocation_overtime_allowed(data, shift, pid, offers=offers)
-    if priority_field == 'priority':
+    if priority_field == 'session_priority':
+        priority = allocation_tier(data, shift, pid, supervisor_id, rules=allocation_order_rules(index['rules']))
+    elif priority_field == 'priority':
         from .fairness_distribution import marginal_priority
         priority += marginal_priority(data, shift, {
             'person_id': pid, 'start': shift['start'], 'end': shift['end'],
@@ -702,6 +710,14 @@ class Recheck:
         self.live_ids = focus & self.active.keys()
         self.spans = [(aware(s['start']), aware(s['end']), sid) for sid, s in self.active.items() if sid in focus]
         self.peers = {}
+        self.order_peers = defaultdict(list)
+        groups = mandatory_order_groups(self.prepared, self.active.values(), focus)
+        self.order_groups = (focus, self.active.keys(), groups)
+        for tiers in groups:
+            sessions = {row.shift_id for rows in tiers for row in rows}
+            live = sessions & self.live_ids
+            for sid in sessions:
+                self.order_peers[sid].append(live)
         people = set(data['people']) | {p['person_id'] for s in data['shifts'] for p in s['participants']}
         self.parts = self._check(self.live_ids, people)
 
@@ -711,7 +727,8 @@ class Recheck:
             return [self.active[sid] for sid in sorted(ids, key=self.order.__getitem__)]
 
         r = evaluate({**self.prepared, '_partial': {'shifts': shift_ids, 'people': people,
-                     'setup_cache': self.setup_cache, 'person_shifts': person_shifts}}, explain_findings=False)
+                     'setup_cache': self.setup_cache, 'person_shifts': person_shifts,
+                     'mandatory_order_groups': self.order_groups}}, explain_findings=False)
         sessions, persons, rows = {i: [] for i in shift_ids}, {i: [] for i in [*people, None]}, {i: [] for i in people}
         for f in r['session_findings']:
             sessions[f['shift_id']].append(f)
@@ -734,6 +751,8 @@ class Recheck:
             if sid not in self.peers:
                 self.peers[sid] = affected_sessions((), [shift], spans=self.spans) | ({sid} & self.live_ids)
             affected.update(self.peers[sid])
+            for peers in self.order_peers.get(sid, ()):
+                affected.update(peers)
         return affected
 
     def result(self, parts=None):
@@ -764,7 +783,9 @@ class Recheck:
 def pair_attached(data, shifts, added, removals, period):
     """Pair each trainee with the consultant they are attached to when both are on a session (required first), where
     the rota check allows it. Only work this run may change: its own additions, or unfixed draft assignments."""
-    mine = {id(r['participant']): r for r in added}
+    removed_ids = {r['assignment_id'] for r in removals}
+    # An edit retaining the same ID names a lead on a fixed booking.
+    mine = {id(r['participant']): r for r in added if r['participant']['id'] not in removed_ids}
     draft_safety = data.get('_draft_type_safety', {})
     for shift in shifts:
         if shift['locked']:
@@ -976,15 +997,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         changed = wish_outcomes(trial, {pid: after})
         return sum(w['weight'] * (changed[w['id']][0] - before[w['id']][0])
                    for w in wishes if w['id'] in before)
-    # Only configured session preferences add work; keep the same scope evaluator.
-    session_data = {**data, 'policies': [p for p in data['policies']
-        if p['definition']['rule']['kind'] == 'allocation_preference'
-        and p['definition']['rule'].get('session_priority', 0)]}
+    order_rules = allocation_order_rules(data['policies'])
     session_priorities = {}
-    from .fill_priority import allocation_tier, stage_progress
-    tiered = data.get('generation_options', {}).get('allocation_order', 'weighted') == 'tiered'
     stage_people = defaultdict(list)
-    if session_data['policies']:
+    if order_rules:
         for shift in shifts:
             scores = []
             a, b = aware(shift['start']), aware(shift['end'])
@@ -993,10 +1009,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     timed_out = True
                     break
                 if person_active_for_interval(data, pid, a, b) and population_allows(data, shift, pid):
-                    score = allocation_tier(session_data, shift, pid)
-                    scores.append(score)
-                    if tiered:
-                        stage_people[score, shift['id']].append(pid)
+                    rank = allocation_tier(data, shift, pid, rules=order_rules)
+                    scores.append(rank)
+                    stage_people[rank, shift['id']].append(pid)
             session_priorities[shift['id']] = max(scores, default=0)
             if timed_out:
                 break
@@ -1038,15 +1053,19 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 continue
             a, b = aware(shift['start']), aware(shift['end'])
             options = sorted((p for p in shift['participants'] if not p.get('team_lead')
-                              and (id(p) in mine or not p.get('fixed', bool(shift.get('series_id'))) and not protects_existing(data, shift, p) and not period.get('base_publication_id'))
+                              and (id(p) in mine or not period.get('base_publication_id')
+                                   and (can_promote_usual_assignee(data, shift, p)
+                                        or not p.get('fixed', bool(shift.get('series_id')))
+                                        and not protects_existing(data, shift, p)))
                               and lead_qualified(data, p['person_id'], shift, lead, a, b)),
                              key=lambda p: lead_rank(shift, p['person_id']))
             for p in options:
                 if interrupted() or not needs_leads(shift):
                     break
-                promoted = {**p, 'team_lead': True} if id(p) in mine else {
-                    **p, 'id': str(uuid.uuid5(uuid.NAMESPACE_URL, data['fingerprint'] + shift['id'] + p['person_id'] + ':lead')),
-                    'team_lead': True, 'fixed': False}
+                promoted = {**p, 'team_lead': True}
+                if id(p) not in mine and not can_promote_usual_assignee(data, shift, p):
+                    promoted.update(id=str(uuid.uuid5(uuid.NAMESPACE_URL,
+                        data['fingerprint'] + shift['id'] + p['person_id'] + ':lead')), fixed=False)
                 index = shift['participants'].index(p)
                 shift['participants'][index] = promoted
                 result = recheck.trial([shift], [p['person_id']])
