@@ -1,5 +1,6 @@
 {
   "id": "A-OVERTIME-CAP-01",
+  "check": "check_overtime_cap",
   "revision": 1,
   "title": "Overtime duty cap on a personal offer",
   "intent": "Only matching overtime duties use the approved offer cap.",

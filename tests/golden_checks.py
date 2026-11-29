@@ -1,7 +1,10 @@
 """Small acceptance witnesses using the canonical solver, validator and score."""
 import copy
 from datetime import datetime, timedelta
+from functools import cache
+from importlib import import_module
 from itertools import combinations
+from pathlib import Path
 from random import Random
 from unittest.mock import patch
 
@@ -11,6 +14,27 @@ from packages.contracts.schemas import ParticipantInput
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, _id
+
+
+_checks = {}
+
+
+def register_check(check):
+    name = check.__name__
+    if name in _checks:
+        raise ValueError(f'Duplicate golden check {name!r}')
+    _checks[name] = check
+    return check
+
+
+@cache
+def scenario_checks():
+    """Discover checks registered by golden modules when the pack is exercised."""
+    source = Path(__file__)
+    for path in sorted(source.parent.glob('golden_*.py')):
+        if path != source:
+            import_module(f'{__package__}.{path.stem}')
+    return _checks
 
 
 def solve(data, seed, *, feasibility_only=False):
@@ -83,6 +107,7 @@ def retime(data, sid, start):
         participant.update(start=row['start'], end=row['end'])
 
 
+@register_check
 def check_rest(data, ids, spec):
     sid, pid, rid = ids['early'], ids['p0'], ids['rest']
     expected = spec['expect']
@@ -113,6 +138,7 @@ def check_rest(data, ids, spec):
             'bindings': {'rest': len(bound)}}
 
 
+@register_check
 def check_cover(data, ids, spec):
     sid, rid = ids['cover_shift'], ids['cover']
     at = copy.deepcopy(data)
@@ -139,6 +165,7 @@ def check_cover(data, ids, spec):
             'bindings': {'cover': len(bound)}}
 
 
+@register_check
 def check_interaction(data, ids, spec):
     sid, night = ids['early'], ids['night']
     data = copy.deepcopy(data)
@@ -213,6 +240,7 @@ def check_interaction(data, ids, spec):
             'bindings': {key: len(value) for key, value in bound.items()}}
 
 
+@register_check
 def check_allocation_cover(data, ids, spec):
     from packages.domain.score import schedule_score
 
@@ -262,6 +290,7 @@ def check_allocation_cover(data, ids, spec):
             'bindings': {'balance': len(bound)}}
 
 
+@register_check
 def check_weekly_limit(data, ids, spec):
     expected = spec['expect']
     sid, first, second, rid = ids['s2'], ids['p0'], ids['p1'], ids['workload']
@@ -294,54 +323,7 @@ def check_weekly_limit(data, ids, spec):
     return {'assertions': {'validator', 'counterfactual', 'seed_robustness'}, 'bindings': {'workload': len(bound)}}
 
 
-def check_draft_context(data, ids, spec, harness):
-    expected = spec['expect']
-    prior, current = ids['night'], ids['early']
-    assert set(data['focus_ids']) == {current}
-    assert shift(data, prior)['workspace_id'] == ids['earlier']
-
-    forced = copy.deepcopy(data)
-    forced.pop('_person_rows', None)
-    place(forced, current, [ids['p0']])
-    rest = expected_findings(forced, ids, expected['rest'], 'rest')
-    assert rest and not expected_findings(disabled(forced, ids['rest']), ids, expected['rest'], 'rest')
-
-    def quota_actual(value):
-        [row] = [row for row in evaluate(value)['quota_report']['rows'] if row['policy_id'] == ids['quota']]
-        return row['actual']
-
-    without = {**data, 'shifts': [shift(data, current)]}
-    without.pop('context_draft')
-    without.pop('_person_rows', None)
-    assert quota_actual(data) == expected['quota']['actual']
-    assert quota_actual(without) == expected['quota']['without_context']
-
-    for seed in expected['seed_robustness']['seeds']:
-        result = solve(data, seed)
-        solved = feasible(data, result)
-        assert [row['person_id'] for row in shift(solved, current)['participants']] == [ids['p1']]
-        assert shift(solved, prior)['participants'] == shift(data, prior)['participants']
-
-    wid = ids['workspace']
-    path = f'/api/workspaces/{wid}?view=compact'
-    workspace = harness.detail(wid)['workspace']
-    harness.lifecycle(workspace, 'validate')
-    before = harness.get('coordinator', path)
-    assert before['health']['fresh']
-    change = expected['staleness']
-    earlier = harness.detail(ids[change['earlier']])['workspace']
-    harness.command('coordinator', 'shift.action', {
-        'workspace_id': earlier['id'], 'action': change['edit'], 'shift_ids': [ids[change['session']]],
-        'reason': 'Changed the earlier duty'}, revision=earlier['revision'])
-    after = harness.get('coordinator', path)
-    assert after['workspace']['revision'] == before['workspace']['revision']
-    assert after['current_fingerprint'] != before['current_fingerprint']
-    assert not after['health']['fresh']
-
-    return {'assertions': {'rest', 'quota', 'staleness', 'seed_robustness'},
-            'bindings': {'rest': len(rest), 'quota': 1}}
-
-
+@register_check
 def check_overtime_cap(data, ids, spec):
     expected = spec['expect']
     [cap] = [p for p in data['policies'] if p.get('_overtime_cap_fact_id') == ids['offer']]
@@ -361,24 +343,9 @@ def check_overtime_cap(data, ids, spec):
     return {'assertions': {'validator', 'counterfactual', 'seed_robustness'}, 'bindings': {'offer': len(findings)}}
 
 
-def check_scenario(data, ids, spec, *, harness=None):
-    if spec['id'] == 'I-DRAFT-CONTEXT-01':
-        return check_draft_context(data, ids, spec, harness)
-    if 'solver_choice' in spec['expect']:
-        from tests.golden_atlas import check_fair_share
-        return check_fair_share(data, ids, spec)
-    if 'session_loads' in spec['expect']:
-        from tests.golden_atlas import check_spread
-        return check_spread(data, ids, spec)
-    if 'safety' in spec['expect']:
-        from tests.golden_safety import check_safety
-        return check_safety(data, ids, spec)
-    if spec['id'] == 'A-LEAD-01':
-        from tests.golden_leadership import check_leadership
-        return check_leadership(data, ids, spec)
-    if spec['id'] == 'A-PREF-01':
-        from tests.golden_preference import check_preference
-        return check_preference(data, ids, spec)
-    return {'A-REST-01': check_rest, 'A-COVER-01': check_cover, 'A-ALLOCATION-COVER-01': check_allocation_cover,
-            'A-WEEKLY-LIMIT-01': check_weekly_limit, 'A-OVERTIME-CAP-01': check_overtime_cap,
-            'I-LOCK-REST-COVER-01': check_interaction}[spec['id']](data, ids, spec)
+def check_scenario(data, ids, spec):
+    checks = scenario_checks()
+    name = spec.get('check')
+    if not isinstance(name, str) or name not in checks:
+        raise ValueError(f"Golden scenario {spec['id']!r} needs a registered check, got {name!r}")
+    return checks[name](data, ids, spec)

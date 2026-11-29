@@ -1,5 +1,6 @@
 {
   "id": "I-DRAFT-CONTEXT-01",
+  "check": "check_draft_context",
   "revision": 1,
   "title": "Adjacent draft context",
   "intent": "Rest and minimum duty quotas use the earlier planning draft.",

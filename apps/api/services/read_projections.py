@@ -50,14 +50,21 @@ def input_stamp(db, workspace, *, for_feasibility=False, context_hint=None):
         digest(toolchain(quota_policy_limit())), *policy_basis.values(), *context_hint.values()])
 
 
-def _store(db, audience, kind, values, stamps):
-    """Store disposable values, isolating a lock from the reader's work."""
+def _store(db, audience, kind, values, stamps, seen):
+    """Store disposable values, isolating a lock from the reader's work.
+
+    `seen` is each existing row's stamp as the reader found it: a row a writer changed since then holds newer
+    work (a check's write-time projection), so the reader's older value never replaces it.
+    """
     C = m.WorkspaceReadProjection
     bind = db.get_bind()
     engine = getattr(bind, 'engine', bind)
     if engine.dialect.name != 'postgresql':
         # SQLite (local development) has one writer and no row locks; a second connection would only
         # wait for this transaction, so store in it and let its commit publish the values.
+        # ponytail: no stamp comparison here; a reader that began its own transaction gets BUSY_SNAPSHOT
+        # (skipped) after a newer commit, one that did not can still replace it. Compare `seen` as below if
+        # SQLite ever serves real use.
         from sqlalchemy.dialects.sqlite import insert
         statement = insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
                                        'value': values[wid], 'stamp': stamps[wid]} for wid in values])
@@ -97,7 +104,9 @@ def _store(db, audience, kind, values, stamps):
             lockable = set(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(values), *key)
                 .with_for_update(skip_locked=True)))
             for wid in lockable:
-                connection.execute(C.__table__.update().where(C.workspace_id == wid, *key)
+                # This connection is outside the reader's snapshot: a writer may have committed newer work since.
+                connection.execute(C.__table__.update().where(C.workspace_id == wid, *key,
+                                   C.stamp.is_not_distinct_from(seen.get(wid)))
                                    .values(value=values[wid], stamp=stamps[wid]))
             if new := [wid for wid in values if wid not in lockable]:
                 # DO NOTHING never waits on an existing row's lock, only on a concurrent uncommitted insert.
@@ -184,5 +193,5 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     missing = sorted(wid for wid in workspaces if wid not in rows or rows[wid][0] != stamps[wid])
     values = acquire(missing) if missing else {}
     if values:
-        _store(db, audience, kind, values, stamps)
+        _store(db, audience, kind, values, stamps, {wid: rows[wid][0] for wid in values if wid in rows})
     return {wid: (values[wid] if wid in values else rows[wid][1]) for wid in workspaces}

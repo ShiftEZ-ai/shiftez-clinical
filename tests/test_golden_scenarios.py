@@ -1,11 +1,13 @@
 """The reviewed golden scenarios; fixtures share executed coverage receipts."""
 from contextlib import contextmanager
 from functools import partial
+import json
 
 import pytest
 
-from scripts.golden_scenarios import load_pack
+from scripts.golden_scenarios import PACK, load_pack
 from tests.conftest import sqlite_harness
+from tests.golden_checks import check_scenario, scenario_checks
 from .test_autoschedule_budget_api import budget_h  # noqa: F401
 
 
@@ -13,6 +15,24 @@ from .test_autoschedule_budget_api import budget_h  # noqa: F401
 def test_golden_scenario(scenario_id, golden_case):
     receipt = golden_case(scenario_id)
     assert receipt['bindings'] and all(value > 0 for value in receipt['bindings'].values())
+
+
+def test_golden_pack_registers_every_scenario_and_check():
+    manifest = json.loads((PACK / 'manifest.json').read_text(encoding='utf-8'))
+    files = sorted(path for folder in PACK.iterdir() if folder.is_dir()
+                   for path in folder.rglob('*.json'))
+    on_disk = [json.loads(path.read_text(encoding='utf-8')) for path in files]
+    loaded = load_pack()
+    assert manifest.keys() == {'version', 'seeds'}
+    assert files and len(loaded) == len(files)
+    assert loaded == on_disk
+    assert {spec['check'] for spec in loaded} == scenario_checks().keys()
+
+
+@pytest.mark.parametrize('registration', [{}, {'check': 'unknown'}, {'check': []}])
+def test_golden_dispatch_rejects_invalid_registration(registration):
+    with pytest.raises(ValueError, match='Golden scenario .* needs a registered check'):
+        check_scenario(None, None, {'id': 'example', **registration})
 
 
 @pytest.fixture
@@ -54,7 +74,7 @@ def test_golden_compiler_is_idempotent(golden_harness):
             second = compile(h, spec)
             assert first == second
             assert h.snapshot(second['workspace']) == before
-    spec = specs[0]
+    spec = next(spec for spec in specs if spec['id'] == 'A-REST-01')
     assert command_key(spec, 'rest') == command_key(spec, 'rest')
     assert command_key(spec, 'rest') != command_key({**spec, 'revision': spec['revision'] + 1}, 'rest')
 
@@ -65,7 +85,7 @@ def test_golden_replayed_activation_still_rejects_changed_content(budget_h):
     from scripts.golden_scenarios import compile_scenario
 
     h = budget_h
-    spec = load_pack()[0]
+    spec = next(spec for spec in load_pack() if spec['id'] == 'A-REST-01')
     compile_scenario(h.command, spec, read=h.get, committed=h.committed,
                      work=lambda: process_one(h.app.state.engine, solver_workers=1))
     changed = copy.deepcopy(spec)
@@ -271,14 +291,15 @@ def test_golden_compiler_replays_committed_approval_before_creating_checks(check
 
 @pytest.mark.parametrize('seeds,workers', [([11, 29], 1), ([11, 11, 47], 1), ([11, 29, 47], 2)])
 def test_golden_micro_pack_requires_three_distinct_seeds_and_one_worker(tmp_path, monkeypatch, seeds, workers):
-    import json
     from scripts import golden_scenarios as golden
 
     spec = load_pack()[0]
     spec['expect']['seed_robustness'].update(seeds=seeds, workers=workers)
-    (tmp_path / 'entry.json').write_text(json.dumps(spec), encoding='utf-8')
+    folder = tmp_path / 'cases'
+    folder.mkdir()
+    (folder / 'entry.json').write_text(json.dumps(spec), encoding='utf-8')
     (tmp_path / 'manifest.json').write_text(json.dumps({
-        'version': 1, 'seeds': [11, 29, 47], 'scenarios': ['entry.json']}), encoding='utf-8')
+        'version': 1, 'seeds': [11, 29, 47]}), encoding='utf-8')
     monkeypatch.setattr(golden, 'PACK', tmp_path)
     with pytest.raises(ValueError, match='three distinct seeds and one worker'):
         golden.load_pack()
