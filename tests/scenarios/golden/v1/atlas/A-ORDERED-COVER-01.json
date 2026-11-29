@@ -1,5 +1,6 @@
 {
   "id": "A-ORDERED-COVER-01",
+  "check": "check_safety",
   "revision": 1,
   "title": "Weekly cover selection with a named trigger",
   "intent": "Weekly cover selection with a named trigger",
