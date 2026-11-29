@@ -260,14 +260,15 @@ def test_cancel_session_needs_a_reason_and_the_armed_confirm(browser, live_serve
         context.close()
 
 
-def test_an_admin_who_is_also_staff_sees_a_published_duty_must_fix_in_its_panel(browser, live_server, h):
-    """Issue 2091: an admin reads the team's stored check, as the day header does. The live re-check answers an account
-    without publications.read_team as a staff member (own duties, no findings): it never stands in for that check."""
+def test_a_programme_lead_who_is_also_staff_sees_a_published_duty_must_fix_in_its_panel(browser, live_server, h):
+    """Issue 2091: a programme lead reads the team's stored check, as the day header does. The live re-check answers an
+    account without publications.read_team as a staff member (own duties, no findings): it never stands in for that
+    check. (An admin inherits publications.read_team and reads the full live check.)"""
     tomorrow, _ = published(h)
     person = h.seed['people'][0]
-    identity(h, 'admin_staff', ['admin', 'staff'], person=person)
+    identity(h, 'lead_staff', ['programme_lead', 'staff'], person=person)
     words = FINDING_MESSAGES['NOT_ELIGIBLE']
-    context, page = sign_in(browser, live_server, 'admin_staff', DESKTOP)
+    context, page = sign_in(browser, live_server, 'lead_staff', DESKTOP)
     try:
         def stored_finding(route):  # the issued check holds a Must fix on the person's published duty
             response = route_fetch(route)
@@ -287,7 +288,7 @@ def test_an_admin_who_is_also_staff_sees_a_published_duty_must_fix_in_its_panel(
         expect(panel).to_contain_text(words)
         expect(panel).not_to_contain_text('Passes every check')
         # On main the schedule asked for the staff-shaped re-check while drawing (before its chips), and the panel then
-        # took its empty findings: the admin never asks for it.
+        # took its empty findings: the programme lead never asks for it.
         assert live == []
     finally:
         context.close()
