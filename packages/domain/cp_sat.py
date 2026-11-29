@@ -1271,12 +1271,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                    and not is_open_extra_cover(definition) and all(not r['capabilities'] for r in definition['requirements']))
         places_to_fill = 0
         maximum_places = len(mutable_people)
-        intervals = list(zip(sorted(bounds), sorted(bounds)[1:]))
+        duty_intervals = list(zip(sorted(bounds), sorted(bounds)[1:]))
         companion_pairing = supervision and any(
             p['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
             and cover_trigger_ids(data, p['definition']['rule'], shift, by_shift[sid])
             and any(within_dates(p, lo, hi, zone) and scope_matches_throughout(data, selector, None, shift, lo, hi)
-                    for lo, hi in intervals)
+                    for lo, hi in duty_intervals)
             for p, selector in paired_staffing)
         needs_pairing = supervision and (companion_pairing or bool(attachments_on(shift)) or supervision.get('require_pairing') or any(
             (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly'} or
@@ -1285,10 +1285,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 p['definition']['rule'].get('supervisor_ids') or p['definition']['rule'].get('supervisor_relationship') == 'mentor'
                 or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'}) or supervised_goal(p))
             and any(policy_applies(data, p, pid, shift, a, b)
-                    for pid in by_shift[sid] for a, b in intervals)
+                    for pid in by_shift[sid] for a, b in duty_intervals)
             for p in data['policies']))
         pairing = supervision and sid in editable and needs_pairing and not companion_pairing and counted_pairing(
-            shift, supervision, intervals)
+            shift, supervision, duty_intervals)
         if pairing:
             trainees, caps, named = pairing
             counted_shifts[sid] = (trainees, caps, named['id'] if named else None)
@@ -1337,7 +1337,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     strict_constraints.add(constraint.index)
                 else:
                     model.add(sum(pairs) <= choices[sid, pid])
-        for a, b in intervals:
+        for a, b in duty_intervals:
             minutes = max(1, (b - a) // timedelta(minutes=1))
             present = present_at(shift, a, b)
             available = present_at(shift, a, b, True)
@@ -1368,9 +1368,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         credit = sum(counted.values())
                         # Excess trainees under one supervisor cannot fill another supervisor's minimum.
                         if len(counted) > minimum:
-                            capped = model.new_int_var(0, minimum, 'paired_cover_credit')
-                            model.add_min_equality(capped, [minimum, credit])
-                            credit = capped
+                            paired_credit = model.new_int_var(0, minimum, 'paired_cover_credit')
+                            model.add_min_equality(paired_credit, [minimum, credit])
+                            credit = paired_credit
                         credits.append(minimum * active - credit)
                         fill_priority.target([(1, chosen, [((sid, pid), chosen)]) for pid, chosen in counted.items()],
                             minimum, active, stage='mandatory_cover' if policy['definition']['severity'] == 'mandatory' else 'desired')
