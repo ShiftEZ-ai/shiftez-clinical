@@ -1,5 +1,6 @@
 {
   "id": "A-WEEKLY-LIMIT-01",
+  "check": "check_weekly_limit",
   "revision": 3,
   "title": "Weekly maximum with an inherited minimum",
   "intent": "A more specific weekly maximum replaces only the broad maximum.",
