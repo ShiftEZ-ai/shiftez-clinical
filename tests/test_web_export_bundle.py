@@ -72,14 +72,14 @@ def test_numbers_widen_past_99_files(client_modules):
     assert out == ['001 Week · 1 Dec 2026 · page 1 of 1.png', '100 Week · 1 Dec 2026 · page 1 of 1.png', '000 Contents.csv']
 
 
-def test_away_days_keep_the_range_and_the_first_worded_type(client_modules):
+def test_away_days_keep_the_range_and_nothing_else(client_modules):
     out = node(client_modules, 'schedule_export.js',
-               "(()=>{const a=m.awayMap([{person_id:'p',first:'2026-11-28',last:'2026-12-02',type:''},"
-               "{person_id:'p',first:'2026-12-02',last:'2026-12-03',type:'Annual leave'},"
-               "{person_id:'q',first:'2027-01-01',last:'2027-01-05',type:'Study'}],['2026-12-03','2026-12-01','2026-12-02']);"
-               "return [[...a.keys()],Object.fromEntries(a.get('p')),m.awayMap([{person_id:'p',first:'2026-12-01',last:'2026-12-01',type:''}],[]).size];})()")
-    # Outside the days asked nothing is kept; a day keeps the first type worded for colleagues.
-    assert out == [['p'], {'2026-12-01': '', '2026-12-02': 'Annual leave', '2026-12-03': 'Annual leave'}, 0]
+               "(()=>{const a=m.awayMap([{person_id:'p',first:'2026-11-28',last:'2026-12-02'},"
+               "{person_id:'p',first:'2026-12-02',last:'2026-12-03'},"
+               "{person_id:'q',first:'2027-01-01',last:'2027-01-05'}],['2026-12-03','2026-12-01','2026-12-02']);"
+               "return [[...a.keys()],[...a.get('p')],m.awayMap([{person_id:'p',first:'2026-12-01',last:'2026-12-01'}],[]).size];})()")
+    # Outside the days asked nothing is kept; inside, the day alone (a group image says Away, never the type).
+    assert out == [['p'], ['2026-12-01', '2026-12-02', '2026-12-03'], 0]
 
 
 def test_the_saved_toast_names_the_groups_with_no_one(client_modules):

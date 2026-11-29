@@ -33,7 +33,7 @@ export interface ExportSource{
   days?:{asked:string[];shown:string[]};
   /** Each group (People × Days, drawn with `groups`): who is in each group over the whole range, and blocking leave by
    *  person and day (absent: this role cannot read leave). */
-  group?:ExportGroups;away?:Map<string,Map<string,string>>;
+  group?:ExportGroups;away?:Map<string,Set<string>>;
 }
 /** What the Schedule offers the dialog: the view on screen, its saved views, and drawing another view or range. */
 export interface ExportHost{
@@ -404,12 +404,12 @@ export function bundleName(department:string,items:BundleItem[]):string{
 export interface ExportGroups{everyone:Set<string>;of(view_id:string):{members:Set<string>;keeps(session_id:string,person_id:string):boolean}}
 /** Everyone else's place among a set's groups (never a view id). */
 const EVERYONE='everyone-else';
-/** Blocking leave on the days asked: person → day → the leave type in words ('' where it is not worded for colleagues). */
-export function awayMap(entries:{person_id:string;first:string;last:string;type:string}[],days:string[]):Map<string,Map<string,string>>{
-  const out=new Map<string,Map<string,string>>(),on=[...days].sort();if(!on.length)return out;
+/** Blocking leave on the days asked: person → the days away (a group image says Away alone, never the type). */
+export function awayMap(entries:{person_id:string;first:string;last:string}[],days:string[]):Map<string,Set<string>>{
+  const out=new Map<string,Set<string>>(),on=[...days].sort();if(!on.length)return out;
   for(const a of entries){if(a.last<on[0]||a.first>on.at(-1)!)continue;
-    let m=out.get(a.person_id);if(!m)out.set(a.person_id,m=new Map());
-    for(const d of on)if(d>=a.first&&d<=a.last&&!m.get(d))m.set(d,a.type);}
+    let m=out.get(a.person_id);if(!m)out.set(a.person_id,m=new Set());
+    for(const d of on)if(d>=a.first&&d<=a.last)m.add(d);}
   return out;
 }
 /** The saved toast: the images, and the groups skipped because no one is in them (two named, then "+N"). */
@@ -470,13 +470,13 @@ export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps
       let day=0;
       for(const c of r.children as HTMLCollectionOf<HTMLElement>){
         if(c.matches('.pg-cell')){
-          const d=c.dataset.day||'',label=labels[day++]||d,away=src.away?.get(pid)?.get(d),cell=el('div',{class:'pg-cell',role:'gridcell','data-day':d});
+          const d=c.dataset.day||'',label=labels[day++]||d,away=src.away?.get(pid)?.has(d),cell=el('div',{class:'pg-cell',role:'gridcell','data-day':d});
           for(const chip of c.querySelectorAll<HTMLElement>(':scope>.pg-chip')){
             if(chip.classList.contains('cancelled'))continue;
             const inside=keeps(chip.dataset.session||'',pid),kids=[...chip.children].filter(x=>x.matches('.tod-code')||GROUP_PARTS.has((x as HTMLElement).dataset.part||''));
             cell.append(stamp(chip,el('span',{class:['pg-chip',...hues(chip),...(inside?[]:['outside'])].join(' '),
               'aria-label':[who,...kids.filter(x=>!x.matches('.tod-code')).map(x=>(x.textContent||'').trim()),label,inside?'':'outside this group'].filter(Boolean).join(' · ')},...kids.map(scrub)),...(inside?[]:[`${keyId}:outside`])));}
-          if(away!==undefined){cell.classList.add('leave');cell.setAttribute('data-lg',`${keyId}:away`);cell.setAttribute('aria-label',away?`Away · ${away}`:'Away');if(away)cell.append(el('small',{class:'pg-away'},away));}
+          if(away){cell.classList.add('leave');cell.setAttribute('data-lg',`${keyId}:away`);cell.setAttribute('aria-label','Away');}
           row.append(cell);}
         // Totals are counts alone: no target, bar or over-target mark.
         else if(c.matches('[data-total]'))row.append(el('div',{class:c.matches('.pg-hours')?'pg-hours':'pg-tot',role:'gridcell'},

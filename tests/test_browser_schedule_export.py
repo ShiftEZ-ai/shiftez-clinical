@@ -15,6 +15,7 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, sign_in, navigate, planner_tool, pick_view  # noqa: F401
 from .test_browser_qa_planner import checked_rota, settled
 from .governance_support import identity
+from .test_leave_disclosure import setting
 
 pytestmark = pytest.mark.browser
 
@@ -382,5 +383,31 @@ def test_each_group_is_for_team_readers_and_says_when_leave_is_not_drawn(browser
         images_for.get_by_role('radio', name='Each group', exact=True).click()
         dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
         expect(dialog.get_by_role('status')).to_contain_text('without leave')
+    finally:
+        context.close()
+
+
+# Whatever the department shows planners of leave, a group image says Away alone: never the type or the reason.
+@pytest.mark.parametrize('mode', ['type', 'details'])
+def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browser, live_server, h, mode):
+    group_rota(h)
+    setting(h, mode)
+    kind = next(t for t in h.get('admin', '/api/catalogues')['leave_types'] if t.get('counts_as_unavailable', True))
+    reason = 'Synthetic leave note'
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
+              'leave_type_id': kind['id'], 'start': '2026-10-04T14:00:00+03:00', 'end': '2026-10-04T20:00:00+03:00',
+              'private_reason': reason})
+    context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
+    try:
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+        expect(dialog.get_by_role('status')).not_to_contain_text('without leave')
+        leave = preview.locator('.export-body .pg-cell.leave')
+        expect(leave).to_have_count(1)
+        expect(leave).to_have_attribute('aria-label', 'Away')
+        labels = preview.locator('[aria-label]').evaluate_all('els => els.map(e => e.getAttribute("aria-label"))')
+        for word in (kind['name'], reason):
+            expect(preview).not_to_contain_text(word)
+            assert not [x for x in labels if word in x]
     finally:
         context.close()

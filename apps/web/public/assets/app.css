@@ -5330,10 +5330,9 @@ button.tl-ag-item{cursor:pointer}
 .export-summary{display:inline-flex;align-items:center;gap:6px}
 .export-more{border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:12px}
 .export-more>summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
-/* A group image: a duty the group's filter does not keep is dashed and unfilled; Away is the leave hatch with its type. */
+/* A group image: a duty the group's filter does not keep is dashed and unfilled; Away is the leave hatch alone. */
 .pg-chip.outside{background:none;border:1px dashed var(--duty-ink,var(--muted));color:var(--ink-2)}
 .view-legend .pg-chip.outside{background:none}
-.pg-away{display:block;font-size:10px;line-height:1.2;color:var(--ink-2);text-align:center}
 /* A page: the paper's size with its margins as padding, the footer at the bottom. */
 .export-page{box-sizing:border-box;width:var(--pw);min-height:var(--ph);padding:var(--pm);display:flex;flex-direction:column;background:var(--surface);color:var(--ink);font-family:var(--font);font-size:13px;line-height:1.5;overflow-wrap:break-word;box-shadow:var(--sh-md)}
 .export-page *{animation:none!important;transition:none!important}
