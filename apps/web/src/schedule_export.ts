@@ -9,9 +9,9 @@ import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {printPages,type PrintData} from './schedule_print.js';
 import {zipStore} from './zip.js';
-import {savedViewItems,fetchViews,type SavedView} from './table_view.js';
+import {savedViewItems,builtinViewItems,fetchViews,type SavedView} from './table_view.js';
 import {PRINT_IMAGE_DPI,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
-import {BUILT_INS,INCLUDES,normalise,samePrint,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print} from './print_presets.js';
+import {BUILT_INS,INCLUDES,normalise,samePrint,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -52,13 +52,20 @@ export interface ExportHost{
   adjust?:(panel:HTMLElement,close:()=>void,changed:()=>void)=>void;
   /** A picked person (Search or Filter): who each duty lists in this export (Show). */
   people?:{options:[string,string][];value:()=>string;set:(key:string)=>void};
+  /** A host that draws its own pages (Rules): the formats, built-in presets, views and Include labels it offers, the
+   *  settings it keeps for the session, and the pages or text for settings. Range, Page break, Scale, Colour and saved
+   *  presets are not offered. */
+  paged?:{formats:[Print['format'],string][];presets:typeof BUILT_INS;includes:[Include,string][];session:typeof session;
+    pages(s:Print):Promise<Paged>};
 }
+/** A host's drawing: the pages to print (`doc`) or the text to save, the summary and the file name. */
+export type Paged={doc?:HTMLElement;text?:string;summary:string;name:string};
 const TOO_LARGE='The image is too large for this browser. Choose a lower image quality or a smaller paper, or save a PDF.';
 
 type Paper=Print['paper'];
 const PAPER:Record<Paper,[number,number]>={a4:[210,297],a3:[297,420],letter:[215.9,279.4],legal:[215.9,355.6]};  // mm, portrait
 const MARGIN:Record<Print['margins'],number>={narrow:6,normal:12,wide:20};  // mm
-const TEXT:Record<Print['text_size'],number>={small:.85,normal:1,large:1.2};
+export const TEXT:Record<Print['text_size'],number>={small:.85,normal:1,large:1.2};
 const PX=96/25.4;
 /** The page in mm and its printable box in CSS px. */
 export function pageBox(s:Pick<Print,'paper'|'orientation'|'margins'>){
@@ -70,7 +77,7 @@ export function pagePixels(s:Pick<Print,'paper'|'orientation'>,dpi:number){
   const [w,h]=PAPER[s.paper],[pw,ph]=s.orientation==='landscape'?[h,w]:[w,h];
   return {width:Math.round(pw/25.4*dpi),height:Math.round(ph/25.4*dpi)};
 }
-const stamp=()=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date());
+export const stamp=()=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date());
 
 /** What paper never shows, in every view (D-127 E2): fields, icon and text buttons, an empty state's icon, planner editing
  *  state (a lock, a selection box, a drag handle: DL-060), and what a view marks `data-export-skip`. Any other button is content drawn as a button and is kept as plain text. */
@@ -347,18 +354,23 @@ const RANGES:[Print['range'],string][]=[['view','As on screen'],['week','This we
 const BREAKS:[Print['page_break'],string][]=[['none','None'],['group','Each group'],['week','Each week'],['month','Each month']];
 const SCALES:[Print['scale'],string][]=[['fit_width','Fit width'],['fit_page','Fit on one page'],['actual','Actual size'],['custom','Custom']];
 const PAPERS:[Paper,string][]=[['a4','A4'],['a3','A3'],['letter','Letter'],['legal','Legal']];
+const ORIENTATIONS:[Print['orientation'],string][]=[['landscape','Landscape'],['portrait','Portrait']];
+const MARGINS:[Print['margins'],string][]=[['narrow','Narrow'],['normal','Normal'],['wide','Wide']];
+const TEXT_SIZES:[Print['text_size'],string][]=[['small','Small'],['normal','Normal'],['large','Large']];
 
 export function exportDialog(host:ExportHost){
-  const opening=openingPrint(host.kept,session.last),fresh=!opening;
-  let presets:View[]=[],defaults:TableViewDefaults|undefined,presetId=opening?.id||BUILT_INS[0].id;
-  let s:Print={...(opening?.print||BUILT_INS[0].print)},sources:ExportSource[]=[],drawn='',serial=0,closed=false;
-  const presetPrint=()=>BUILT_INS.find(b=>b.id===presetId)?.print||normalise(presets.find(v=>v.id===presetId)?.definition.print);
-  const presetName=()=>BUILT_INS.find(b=>b.id===presetId)?.name||presets.find(v=>v.id===presetId)?.name||BUILT_INS[0].name;
+  // A host drawing its own pages (Rules) brings its built-in presets and session; it has no saved presets.
+  const paged=host.paged,builtIns=paged?.presets||BUILT_INS,kept=paged?.session||session;
+  const opening=paged?kept.last:openingPrint(host.kept,session.last),fresh=!opening;
+  let presets:View[]=[],defaults:TableViewDefaults|undefined,presetId=opening?.id||builtIns[0].id;
+  let s:Print={...(opening?.print||builtIns[0].print)},sources:ExportSource[]=[],drawn='',serial=0,closed=false;
+  const presetPrint=()=>builtIns.find(b=>b.id===presetId)?.print||normalise(presets.find(v=>v.id===presetId)?.definition.print);
+  const presetName=()=>builtIns.find(b=>b.id===presetId)?.name||presets.find(v=>v.id===presetId)?.name||builtIns[0].name;
   showDialog('Print or export','',(body,close,_tryClose,onClose)=>{
-    body.classList.add('export-dialog');
+    body.classList.add('export-dialog');if(paged)body.classList.add('paged');
     // A preset saved, deleted or brought back by Undo while the dialog is open shows in its menu.
     const saved=(e:Event)=>{if(String((e as CustomEvent).detail?.kind).startsWith('table_view.'))void reload().catch(()=>{});};
-    window.addEventListener('rota-saved',saved);
+    if(!paged)window.addEventListener('rota-saved',saved);
     // The Schedule is put back once, as the dialog closes (by any way); a preview still drawing then is dropped.
     onClose(()=>{closed=true;serial++;window.removeEventListener('rota-saved',saved);host.restore();});
     const stage=el('div',{class:'export-preview',role:'img','aria-label':'Preview of the pages'});
@@ -376,7 +388,7 @@ export function exportDialog(host:ExportHost){
       if(had)(menu.list.querySelector<HTMLElement>(`[data-view-key="${CSS.escape(key||'')}"]`)||menu.list.querySelector<HTMLElement>('[role^=menuitem]'))?.focus();};
 
     // One menu for presets, defaults included (savedViewItems: set as my / department default, follow the department's).
-    const presetItems=(closeMenu:()=>void):HTMLElement[]=>savedViewItems<TableViewDefinition>({key:PRINT_KEY,noun:'print settings',thing:'preset',saved:presets,
+    const presetItems=(closeMenu:()=>void):HTMLElement[]=>paged?builtinViewItems(builtIns.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)})),closeMenu):savedViewItems<TableViewDefinition>({key:PRINT_KEY,noun:'print settings',thing:'preset',saved:presets,
       activeId:presetId.startsWith('builtin:')?'':presetId,close:closeMenu,shareable:host.canShare,
       current:()=>({schema_version:1,print:s}),dirty:d=>!samePrint(d.print||{},s),
       apply:v=>{if(v)use(v.id,normalise(v.definition.print));},done:(next,id)=>{presets=next as View[];if(id)presetId=id;else if(!presets.some(v=>v.id===presetId))presetId=BUILT_INS[0].id;sync();},
@@ -391,7 +403,8 @@ export function exportDialog(host:ExportHost){
 
     // Controls, rebuilt when a preset is chosen (each reads `s` and redraws the preview on change).
     // A new format changes which settings apply (CSV is data: no paper, look or inclusions), so the form is redrawn.
-    const change=(next:Partial<Print>,redraw=true)=>{const format=next.format&&next.format!==s.format;s=normalise({...s,...next});if(format)build();else sync();if(redraw)void draw();};
+    // A paged host's own formats (Plain words) stay as chosen: stored settings never hold them, so normalise does not know them.
+    const change=(next:Partial<Print>,redraw=true)=>{const format=next.format&&next.format!==s.format;s={...normalise({...s,...next}),...(paged?{format:next.format||s.format}:{})};if(format)build();else sync();if(redraw)void draw();};
     const again=()=>{drawn='';void draw();};  // the drawn view changed (Adjust what shows, People): draw it again
     const adjust:HTMLElement|null=host.adjust?withIcon(button('Adjust what shows…',()=>popover(adjust!,(panel,closeIt)=>host.adjust!(panel,closeIt,again),{label:'Adjust what shows',placement:'below'}),'secondary small'),'eye'):null;
     const sel=<K extends keyof Print>(label:string,key:K,options:[string,string][])=>{
@@ -410,25 +423,34 @@ export function exportDialog(host:ExportHost){
         c.input.addEventListener('change',()=>change({include:c.input.checked?[...s.include,k]:s.include.filter(x=>x!==k)}));return c.wrap;});
       const repeat=check('Repeat column headers on every page',s.repeat_headers);repeat.input.addEventListener('change',()=>change({repeat_headers:repeat.input.checked}));
       const csv=s.format==='csv',people=host.people;
+      // A paged host: Format and What, then paper and text size (not for text), then its own Include labels.
+      if(paged){const text=s.format==='text',own=paged.includes.map(([k,label])=>{const c=check(label,s.include.includes(k));
+          c.input.addEventListener('change',()=>change({include:c.input.checked?[...s.include,k]:s.include.filter(x=>x!==k)}));return c.wrap;});
+        form.replaceChildren(el('div',{class:'export-preset-row'},el('span',{class:'dt-pop-label'},'Preset'),presetButton),
+          section('Content',...seg('Format','format',paged.formats),what.wrap),
+          section('Include',el('div',{class:'export-checks'},...own)),
+          text?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',ORIENTATIONS)),...seg('Margins','margins',MARGINS)),
+          text?'':section('Appearance',...seg('Text size','text_size',TEXT_SIZES)));
+        sync();return;}
       form.replaceChildren(
         el('div',{class:'export-preset-row'},el('span',{class:'dt-pop-label'},'Preset'),presetButton),
         section('Content',...seg('Format','format',[['print','Print / PDF'],['png','Image (PNG)'],['csv','Data (CSV)']]),what.wrap,sel('Range','range',RANGES.filter(([k])=>k!=='rota'||host.rota)),
           people?(()=>{const f=select('People on each duty',people.options.map(([value,label])=>({value,label})),people.value());f.input.addEventListener('change',()=>{people.set(f.input.value);again();});return f.wrap;})():'',
           csv?'':sel('Page break','page_break',BREAKS),adjust||''),
-        csv?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',[['landscape','Landscape'],['portrait','Portrait']])),
-          el('div',{class:'export-pair'},scale,pct.wrap),...seg('Margins','margins',[['narrow','Narrow'],['normal','Normal'],['wide','Wide']]),
+        csv?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',ORIENTATIONS)),
+          el('div',{class:'export-pair'},scale,pct.wrap),...seg('Margins','margins',MARGINS),
           ...(s.format==='png'?[...segment('Image quality',Object.entries(PRINT_IMAGE_DPI),String(dpiOf(s)),k=>change({image_dpi:Number(k) as Print['image_dpi']},false)),pageSlot]:[])),
-        csv?'':section('Appearance',...seg('Text size','text_size',[['small','Small'],['normal','Normal'],['large','Large']]),...seg('Colour','colour',[['colour','Colour'],['greyscale','Greyscale']])),
+        csv?'':section('Appearance',...seg('Text size','text_size',TEXT_SIZES),...seg('Colour','colour',[['colour','Colour'],['greyscale','Greyscale']])),
         csv?'':section('Include',el('div',{class:'export-checks'},...includes),repeat.wrap));
       sync();
     }
     /** The preset button (name, and "changed" when the settings differ from it), the action and the summary. */
     function sync(){
-      const changed=!samePrint(presetPrint(),s);
+      const changed=!samePrint(presetPrint(),s)||presetPrint().format!==s.format;
       presetButton.replaceChildren(el('span',{class:'truncate'},presetName()),changed?el('span',{class:'badge'},'Changed'):'');
       presetButton.setAttribute('aria-label',`Preset: ${presetName()}${changed?', changed':''}`);
-      go.lastChild!.textContent=s.format==='print'?'Print…':s.format==='png'?'Save PNG':'Save CSV';
-      session.last={id:presetId,print:s};
+      go.lastChild!.textContent=s.format==='print'?'Print…':s.format==='png'?'Save PNG':s.format==='text'?'Save TXT':'Save CSV';
+      kept.last={id:presetId,print:s};
       // An image is one page: its exact pixels, and which page of how many (the PDF holds every page).
       if(s.format==='png'&&pages){const px=pagePixels(s,dpiOf(s));
         summary.textContent=(pages<2?'1 page':pick==='all'?`${pages} pages`:`Page ${pick} of ${pages}`)+` · ${px.width} × ${px.height} px`+notes;}
@@ -445,6 +467,15 @@ export function exportDialog(host:ExportHost){
     let ready=false,saving=false;const able=()=>{go.disabled=saving||!ready;};
     async function draw(){
       if(closed)return;
+      if(paged){const mine=++serial;ready=false;able();
+        try{const out=await paged.pages({...s});if(mine!==serial)return;
+          if(out.doc){out.doc.setAttribute('aria-hidden','true');out.doc.inert=true;stage.replaceChildren(out.doc);
+            // Fitted to one page's width: on a phone the pages sit side by side and scroll sideways.
+            const first=out.doc.querySelector<HTMLElement>('.export-page');out.doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/(first||out.doc).offsetWidth)));}
+          else stage.replaceChildren(el('pre',{class:'export-csv'},out.text||''));
+          summary.textContent=out.summary;ready=true;able();
+        }catch(error){if(mine===serial){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));able();}}
+        return;}
       const table=s.format==='csv',mine=++serial,chunk=!table&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null,want=JSON.stringify([s.view_id,s.range,chunk,table]);
       try{
         if(want!==drawn){
@@ -475,6 +506,10 @@ export function exportDialog(host:ExportHost){
       const print={...s},from=sources,page=pick,count=pages;
       host.keep?.(print);
       try{
+        // A paged host draws afresh for the settings as chosen: the text saved as a file, the pages printed.
+        if(paged){const out=await paged.pages(print);if(closed)return;
+          if(out.text!==undefined)download(new Blob([out.text],{type:'text/plain;charset=utf-8'}),out.name);else if(out.doc)printPdf(out.doc,print);
+          close();return;}
         // A draft's file says so in its name, as its page says "Draft, not published"; the CSV's columns stay as they are.
         const src=from[0],name=`${src.title} ${src.period}${src.draft?' (draft, not published)':''}`;
         if(print.format==='csv'){const csv=csvOf(src.view);if(csv)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+'.csv');}
@@ -499,7 +534,7 @@ export function exportDialog(host:ExportHost){
     build();
     requestAnimationFrame(()=>void draw());
     // Saved presets and defaults: a default applies only when this session has not chosen settings yet.
-    void reload().then(()=>{const start=startingPreset(presets,defaults);if(fresh&&!closed&&start.id!==presetId)use(start.id,start.print);})
+    if(!paged)void reload().then(()=>{const start=startingPreset(presets,defaults);if(fresh&&!closed&&start.id!==presetId)use(start.id,start.print);})
       .catch(()=>{/* built-ins still work */});
   });
 }

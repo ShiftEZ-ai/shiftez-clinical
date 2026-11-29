@@ -1073,9 +1073,11 @@ and a desktop window narrowed below it gets the same rule at once.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
-- The Rules page prints every rule it lists opened to its lines, whatever is open on screen (Print and the browser's
-  own print); its more menu also downloads the department's rules in plain words, one text file by question.
-- A scoped Rules sign-off pack uses the effective rules and their revisions for the selected day and source, with one fingerprint shared by print and text.
+- The Rules page's *Print or export…* uses the same dialog for the rules its toolbar shows, in force for the day and
+  source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
+  with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
+  set's fingerprint, shared by print and text, which records nothing in the app. The browser's own print still prints
+  the list opened to its lines.
 
 ## Constraints
 
