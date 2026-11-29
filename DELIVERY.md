@@ -188,6 +188,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - **Production deploy gate.** Use exactly the digest staging qualified for the same commit. The Delivery Lead
   puts the production deploy item in Waiting on owner with the staging session report, verified backup evidence
   and rollback instructions. The owner's explicit yes is required for each production deploy.
+- **One department per organisation (v0.1.1).** The staff directory reads the whole organisation until issue 1392
+  ships. Before each production deploy, the operator confirms that every organisation holding real data has exactly
+  one department and records it in the deploy item. Department creation stays operator-only.
 - Before production, verify a fresh backup and retain the previous image by digest until the new release is
   healthy. Check `/health/ready` after deployment. On failure, run the approved deploy command from the private
   runbook with the recorded previous digest. Check readiness again and append the outcome to the deploy record.
