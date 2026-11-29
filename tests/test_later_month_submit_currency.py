@@ -126,3 +126,25 @@ def test_a_publication_inside_the_snapshot_window_invalidates_its_reader(databas
     assert input_revision(h) > revision
     assert h.snapshot(first)['fingerprint'] != before
     assert 'resubmit' in attention(h, 'coordinator')
+
+
+@pytest.mark.parametrize('database', DATABASES)
+def test_archiving_and_restoring_a_context_draft_invalidates_its_reader(database, request):
+    h = request.getfixturevalue(database)
+    earlier = month(h, 'Earlier draft', '2026-10-01', '2026-11-01', '2026-10-05')
+    reader = month(h, 'Context reader', '2026-11-01', '2026-12-01', '2026-11-09')
+    reader = h.command('coordinator', 'workspace.context', {
+        'context_draft_id': earlier['id'], 'reason': 'Use the earlier draft as context',
+    }, reader['id'], reader['revision'])['workspace']
+    before, revision = h.snapshot(reader), input_revision(h)
+    assert before['context_draft']['id'] == earlier['id']
+
+    archived = h.lifecycle(earlier, 'archive')['workspace']
+    after = h.snapshot(reader)
+    assert input_revision(h) == revision + 1
+    assert 'context_draft' not in after
+    assert after['fingerprint'] != before['fingerprint']
+
+    h.lifecycle(archived, 'restore')
+    assert input_revision(h) == revision + 2
+    assert h.snapshot(reader)['context_draft'] == before['context_draft']

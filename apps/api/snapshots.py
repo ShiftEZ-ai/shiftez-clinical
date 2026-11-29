@@ -8,7 +8,7 @@ from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
 from datetime import date, timedelta
 from operator import itemgetter
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from sqlalchemy import false, func, or_, select, tuple_
+from sqlalchemy import and_, false, func, or_, select, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
@@ -76,7 +76,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     # changes (db._wish_reservation_changes); other check saves do not.
     ('workspaces', m.Workspace, 'general', 'department', None, frozenset({
         'access_version_id', 'name', 'origin', 'content_revision', 'created_by', 'last_edited_by',
-        'base_publication_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
+        'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
         'urgency_reason', 'target_overrides', 'rule_adjustments', 'accepted_issues', 'archived_by',
         'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
         'id', 'revision', 'created_at', 'department_id', 'validation'})),
@@ -399,7 +399,9 @@ def workspace_content(db, workspace) -> dict:
 def precondition_snapshot(db, workspace):
     """Acquire current preview inputs once per unchanged rota in this transaction."""
     held = db.info.get('_precondition_snapshot') or {}
-    if (held.get('workspace_id'), held.get('content_revision')) == (workspace.id, workspace.content_revision):
+    context = context_draft_hint(db, workspace)
+    if (held.get('workspace_id'), held.get('content_revision'), held.get('context_draft')) == (
+            workspace.id, workspace.content_revision, context):
         return held['data']
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
@@ -407,14 +409,15 @@ def precondition_snapshot(db, workspace):
     content = workspace_content(db, workspace)
     data = domain_snapshot(db, workspace, shared_inputs=inputs, own_shifts=content['shifts'])
     db.info['_precondition_snapshot'] = {'workspace_id': workspace.id, 'content_revision': workspace.content_revision,
-                                         'inputs': inputs, 'data': data, 'content': content,
+                                         'inputs': inputs, 'data': data, 'content': content, 'context_draft': context,
                                          'context': (department, organisation)}
     return data
 
 
 def take_precondition(db, workspace):
     held = db.info.pop('_precondition_snapshot', None) or {}
-    return held if (held.get('workspace_id'), held.get('content_revision')) == (workspace.id, workspace.content_revision) else {}
+    return held if (held.get('workspace_id'), held.get('content_revision'), held.get('context_draft')) == (
+        workspace.id, workspace.content_revision, context_draft_hint(db, workspace)) else {}
 
 
 def fingerprint(db, workspace, *, content_revision=None) -> str:
@@ -488,6 +491,36 @@ def draft_policy_hint(workspace, *, current_mandatory=False):
     return {'draft_policy_basis': DRAFT_POLICY_BASIS} if status == 'draft' else {}
 
 
+UNPUBLISHED_ROTA_STATES = ('draft', 'submitted', 'approved')
+
+
+def context_draft_clauses():
+    from .services.workspace_access import shared_clause
+
+    W = m.Workspace
+    return (W.status.in_(UNPUBLISHED_ROTA_STATES), W.archived_at.is_(None), shared_clause(),
+            ~W.id.in_(select(m.PublicationChangeList.workspace_id).where(m.PublicationChangeList.workspace_id.is_not(None))))
+
+
+def context_draft_hints(db, workspaces):
+    """Read shared planning context and its currency in one query for any batch."""
+    W = m.Workspace
+    linked = [w for w in workspaces if getattr(w, 'context_draft_id', None) and w.status in UNPUBLISHED_ROTA_STATES]
+    if not linked:
+        return {}
+    sources = {row.id: row for row in db.execute(select(W.id, W.department_id, W.starts_on, W.ends_on, W.content_revision)
+        .where(W.id.in_({w.context_draft_id for w in linked}), *context_draft_clauses()))}
+    return {w.id: {'context_draft': {'id': source.id, 'content_revision': source.content_revision,
+                                   'starts_on': source.starts_on.isoformat(), 'ends_on': source.ends_on.isoformat()}}
+            for w in linked if (source := sources.get(w.context_draft_id)) is not None
+            and source.department_id == w.department_id and source.ends_on <= w.starts_on}
+
+
+def context_draft_hint(db, workspace):
+    hints = context_draft_hints(db, [workspace])
+    return hints.get(workspace.id, {}) if hints else {}
+
+
 def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
     """One shared acquisition per organisation for a visible batch; never authority across transactions.
 
@@ -507,6 +540,7 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
         checks = stored_checks(db, workspaces)
     from .services.read_projections import cached as cached_reads, input_stamp, CANONICAL_AUDIENCE
     shared, result, pending, department_revisions = {}, {}, {}, {}
+    context_hints = context_draft_hints(db, workspaces)
     current_toolchain = digest(toolchain(quota_policy_limit()))
     for workspace in workspaces:
         department = db.get(m.Department, workspace.department_id)
@@ -519,7 +553,8 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
         cached = checks[workspace.id].get('input_manifest') or {}
         if (currency_match(cached.get('dirty_hint'), {'input_revision': org.input_revision,
                 'availability_revision': org.availability_revision, 'content_revision': workspace.content_revision,
-                'department_revisions': revisions, 'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace)}
+                'department_revisions': revisions, 'baseline': _baseline_hint(db, workspace),
+                **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})}
                 ) and cached.get('components', {}).get('toolchain') == current_toolchain):
             result[workspace.id] = cached['token']
             continue
@@ -530,7 +565,7 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
         C = m.WorkspaceReadProjection
         stored = db.execute(select(C.workspace_id, C.stamp, C.value).where(C.workspace_id.in_(skipped),
             C.audience == CANONICAL_AUDIENCE, C.kind == 'fingerprint')).all()
-        result.update({wid: value for wid, stamp, value in stored if stamp == input_stamp(db, pending[wid])})
+        result.update({wid: value for wid, stamp, value in stored if stamp == input_stamp(db, pending[wid], context_hint=context_hints.get(wid, {}))})
         for wid in skipped:
             del pending[wid]
     def build(wid):
@@ -545,7 +580,8 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
             db.info.setdefault('read_snapshots', {})[wid] = data
         return data['fingerprint']
     result.update(cached_reads(db, pending, 'fingerprint',
-        {wid: input_stamp(db, workspace) for wid, workspace in pending.items()}, build))
+        {wid: input_stamp(db, workspace, context_hint=context_hints.get(wid, {}))
+         for wid, workspace in pending.items()}, build))
     return result
 
 
@@ -569,6 +605,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False):
     departments = {}
     revision_stamps = {}
     result = {}
+    context_hints = context_draft_hints(db, workspaces)
     if feasibility and workspaces:
         _seed_baseline_hints(db, workspaces)
         if checks:
@@ -578,7 +615,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False):
             result.update({wid: value for wid, stamp, value in db.execute(
                 select(C.workspace_id, C.stamp, C.value).where(C.workspace_id.in_(by_id),
                     C.audience == CANONICAL_AUDIENCE, C.kind == 'feasibility_fingerprint'))
-                if value is not None and stamp == input_stamp(db, by_id[wid], for_feasibility=True)})
+                if value is not None and stamp == input_stamp(db, by_id[wid], for_feasibility=True, context_hint=context_hints.get(wid, {}))})
     for workspace in workspaces:
         if workspace.id in result:
             continue
@@ -602,7 +639,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False):
                 'input_revision': rows[0].input_revision, 'availability_revision': rows[0].availability_revision,
                 'department_revisions': [list(row[:3]) for row in rows]}
         if (currency_match(hint, {**revision_stamps[organisation_id], 'content_revision': workspace.content_revision,
-                      'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace)})
+                      'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})})
                 and manifest.get('components', {}).get('toolchain') == current_toolchain
                 and manifest.get('token')):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
@@ -622,7 +659,9 @@ def feasibility_fingerprints(db, workspaces, *, shared_inputs=None):
     from packages.domain.input_manifest import feasibility_token
     from .services.read_projections import cached, input_stamp
     rows = {workspace.id: workspace for workspace in workspaces}
-    stamps = {wid: input_stamp(db, workspace, for_feasibility=True) for wid, workspace in rows.items()}
+    context_hints = context_draft_hints(db, workspaces)
+    stamps = {wid: input_stamp(db, workspace, for_feasibility=True, context_hint=context_hints.get(wid, {}))
+              for wid, workspace in rows.items()}
     def build_many(ids):
         nonlocal shared_inputs
         if shared_inputs is None:
@@ -662,24 +701,75 @@ def tag_data(db, department_ids, *, acquired=None) -> dict:
     return tags
 
 
-def policies_as_of(db, policies, when, *, keep_catalogue_lineage=False):
-    """Active rules at `when`; approved retired catalogue versions may supply reconstruction lineage only."""
-    ids = [p["id"] for p in policies]
-    H = m.DefinitionHistory
-    # Rank metadata before loading JSON: publication reconstruction needs one version per policy,
-    # never every historical definition. The ordering matches the former chronological overwrite.
+def _policy_json_array(db, value, name, *, strings=False):
+    from sqlalchemy import JSON, Text, case, column, literal
+
+    if db.bind.dialect.name == 'sqlite':
+        return func.json_each(value).table_valued(column('value', Text if strings else JSON)).alias(name)
+    array = case((func.json_typeof(value) == 'array', value), else_=literal([], JSON))
+    expand = func.json_array_elements_text if strings else func.json_array_elements
+    return expand(array).table_valued(column('value', Text if strings else JSON)).render_derived(name=name)
+
+
+def _policy_lineage_ids(db, policies, bindings):
+    """Find reachable IDs without materializing unrelated policy content or adding a round trip."""
+    from sqlalchemy import Text, cast, true, union
+
+    child = cast(policies.c.policy_id, Text)
+    replaces = policies.c.definition['replaces_id'].as_string()
+    merged = _policy_json_array(db, policies.c.definition['merged_ids'], 'merged_policy', strings=True)
+    edges = select(child.label('child'), cast(replaces, Text).label('parent')).where(replaces.is_not(None)).union(
+        select(child, cast(merged.c.value, Text)).select_from(policies.join(merged, true()))
+        .where(merged.c.value.is_not(None))).cte('policy_lineage_edges')
+
+    destinations = _policy_json_array(db, bindings.c.data['destinations'], 'bound_policy')
+    descendants = select(cast(destinations.c.value['id'].as_string(), Text).label('id')).select_from(
+        bindings.join(destinations, true())).where(
+            destinations.c.value['kind'].as_string() == 'policy').cte('policy_bound_descendants', recursive=True)
+    descendants = descendants.union(select(edges.c.child).join(descendants, edges.c.parent == descendants.c.id))
+
+    roots = union(select(child.label('id')).where(policies.c.status.in_(('active', 'proposed'))),
+                  select(cast(bindings.c.source_policy_id, Text)), select(descendants.c.id)).subquery()
+    reachable = select(roots.c.id).cte('policy_reachable', recursive=True)
+    reachable = reachable.union(select(edges.c.parent).join(reachable, edges.c.child == reachable.c.id))
+    return select(reachable.c.id)
+
+
+POLICY_ORDER = (m.Policy.seq, m.Policy.id)
+
+
+def policies_as_of(db, policies, when, *, keep_catalogue_lineage=False, department_ids=(), bindings=()):
+    """Resolve this publication's pins even when it receives workspace-less shared inputs."""
+    P, H = m.Policy, m.DefinitionHistory
+    eligible = (select(P.id).where(P.department_id.in_(department_ids)) if policies is None
+                else [policy['id'] for policy in policies])
+    # Rank metadata before loading JSON, and test status only after choosing the version.
     latest = select(H.id, func.row_number().over(partition_by=H.object_id,
         order_by=(H.created_at.desc(), H.object_revision.desc())).label('position')).where(
-            H.kind == 'policy', H.object_id.in_(ids), H.created_at <= when).subquery()
-    then = {ident: snapshot for ident, snapshot in db.execute(select(H.object_id, H.snapshot)
-        .join(latest, H.id == latest.c.id).where(latest.c.position == 1))}
-    out = []
-    for policy in policies:
-        version = then.get(policy["id"], {})
-        if version.get("status") == "active" or (keep_catalogue_lineage and version.get("status") == "retired"
-                and version.get("approved_by") and version.get("definition", {}).get("rule", {}).get("kind") == "catalogue"):
-            out.append(version)
-    return out
+            H.kind == 'policy', H.object_id.in_(eligible), H.created_at <= when).subquery()
+    versions = select(H.object_id.label('policy_id'), H.snapshot, H.snapshot['status'].as_string().label('status'),
+        H.snapshot['definition'].label('definition')).join(
+            latest, H.id == latest.c.id).where(latest.c.position == 1).subquery()
+    active = versions.c.status == 'active'
+    where = active
+    if keep_catalogue_lineage or bindings:
+        lineage = ((versions.c.status == 'retired') & versions.c.snapshot['approved_by'].as_string().is_not(None)
+                   & (versions.c.definition['rule']['kind'].as_string() == 'catalogue'))
+        if bindings:
+            from sqlalchemy import JSON, literal
+
+            bound = _policy_json_array(db, literal(bindings, JSON), 'issued_binding')
+            bound = select(bound.c.value['source_policy_id'].as_string().label('source_policy_id'),
+                           bound.c.value.label('data')).cte('policy_bindings')
+            linked = select(versions.c.policy_id, versions.c.status, versions.c.definition).where(
+                or_(active, lineage)).cte('policy_history_rows')
+            lineage &= versions.c.policy_id.in_(_policy_lineage_ids(db, linked, bound))
+        where = or_(active, lineage)
+    query = select(versions.c.policy_id, versions.c.snapshot).where(where)
+    if policies is None:
+        return [version for _, version in db.execute(query.join(P, P.id == versions.c.policy_id).order_by(*POLICY_ORDER))]
+    then = {ident: version for ident, version in db.execute(query)}
+    return [then[policy['id']] for policy in policies if policy['id'] in then]
 
 
 def exceptions_as_of(db, exceptions, publication):
@@ -777,7 +867,7 @@ def _offer_history(db, facts, when=None):
 
 
 def _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit):
-    """Reuse unchanged published context within a write; own rows and every derived check stay fresh."""
+    """Reuse unchanged neighbouring duties within a write; own rows and derived checks stay fresh."""
     if previous is None or current['workspace']['status'] != 'draft':
         return None
     keys = ('id', 'department_id', 'status', 'starts_on', 'ends_on', 'base_publication_id', 'replaces_publication_id')
@@ -790,6 +880,7 @@ def _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit):
     if (previous.get('fingerprint') != expected
             or any(previous['organisation'].get(k) != current['organisation'].get(k) for k in dirty)
             or any(before.get(key) != after.get(key) for key in keys)
+            or previous.get('context_draft') != current.get('context_draft')
             or previous['organisation']['timezone'] != zone
             or previous.get('quota_policy_limit') != current['quota_policy_limit']):
         return None
@@ -937,6 +1028,7 @@ def currency_hint(db, workspace, *, mandatory_rules=True):
         'content_revision': workspace.content_revision,
         'baseline': _baseline_hint(db, workspace),
         **(draft_policy_hint(workspace) if mandatory_rules else {}),
+        **context_draft_hint(db, workspace),
     }, organisation)
     return current
 
@@ -985,6 +1077,14 @@ def prepared_snapshot_inputs(db, org):
     return value
 
 
+def _snapshot_policy_where(db, department_ids, binding_where):
+    P, B = m.Policy, m.RuleSourceBinding
+    department = P.department_id.in_(department_ids)
+    policies = select(P.id.label('policy_id'), P.status, P.definition).where(department).cte('snapshot_policy_rows')
+    bindings = select(B.source_policy_id, B.data).where(binding_where).cte('policy_bindings')
+    return department & P.id.in_(_policy_lineage_ids(db, policies, bindings))
+
+
 def _snapshot_inputs(db, org):
     """Shared current records for a read-only batch of snapshots in one transaction."""
     department_ids = snapshot_department_ids(db, org.id)
@@ -996,11 +1096,13 @@ def _snapshot_inputs(db, org):
     sources['people'] = (m.Person, m.Person.organisation_id == org.id)
     sources['departments'] = (m.Department, m.Department.organisation_id == org.id)
     sources.update(scheduling_sources(department_ids))
+    sources['policies'] = (m.Policy, _snapshot_policy_where(db, department_ids, sources['source_bindings'][1]))
     sources.update({name: (cls, cls.department_id.in_(department_ids)) for name, cls, _category, scope, shape, _exclusions
                     in SNAPSHOT_INPUT_SOURCE_SPECS if scope == 'department' and shape in {'date_set', 'tag', 'tag_member'}})
     # A pager number is a contact detail, not a scheduling input: the rota snapshot leaves it out.
     acquired = records_many(db, sources, exclude={'people': ('pager',)},
-        order_by={**SCHEDULING_ORDER, 'eligibilities': (m.Eligibility.created_at, m.Eligibility.seq, m.Eligibility.id)})
+        order_by={**SCHEDULING_ORDER, 'eligibilities': (m.Eligibility.created_at, m.Eligibility.seq, m.Eligibility.id),
+                  'policies': POLICY_ORDER})
     result.update({name: {row['id']: row for row in acquired[name]} for name in [*keyed, 'people']})
     # Department rows carry the captured score/auto/display settings used by
     # draft baselines; keep them in the shared payload as keyed records.
@@ -1017,13 +1119,23 @@ def _snapshot_inputs(db, org):
     return result
 
 
-def external_schedule(db, workspace, department_ids, lo, hi, zone):
-    """In-force context for a draft, excluding its own publication and the version it amends."""
+def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None):
+    """Neighbouring duties, with the selected draft replacing its days for planning."""
     from .services.schedule import current_publications, in_force_clause
     publications = [p for p in current_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
                     if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
-    clauses = [in_force_clause(p, zone, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
-               for p in publications]
+    clauses = []
+    if context_draft:
+        start = local_midnight(date.fromisoformat(context_draft['starts_on']), zone)
+        end = local_midnight(date.fromisoformat(context_draft['ends_on']), zone)
+        draft_days = and_(m.Shift.start >= start, m.Shift.start < end)
+        clauses.append(and_(m.Shift.workspace_id == context_draft['id'], draft_days))
+    for publication in publications:
+        before = workspace.starts_on if publication.id == workspace.replaces_publication_id else None
+        clause = in_force_clause(publication, zone, before)
+        if context_draft and publication.department_id == workspace.department_id:
+            clause = and_(clause, ~draft_days)
+        clauses.append(clause)
     query = select(m.Shift).where(or_(*clauses) if clauses else false(),
                                  m.Shift.start < hi, m.Shift.end > lo).order_by(m.Shift.start, m.Shift.id)
     return publications, query
@@ -1035,14 +1147,15 @@ def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, lim
     import pickle
     preparation = db.info.get('_planning_preparation') or {}
     shared = (preparation.get('kind') == 'shift.update' and not preparation['replay'] and previous is None)
+    context = current.get('context_draft')
     if shared:
         memo = db.info.setdefault('_prepared_external_schedule', {})
         key = (workspace.id, workspace.base_publication_id, workspace.replaces_publication_id, workspace.starts_on,
-               tuple(department_ids), lo, hi, zone, limit)
+               tuple(department_ids), lo, hi, zone, limit, tuple(context.values()) if context else None)
         if key in memo:
             publications, rows = memo[key]
             return publications, pickle.loads(rows)
-    publications, query = external_schedule(db, workspace, department_ids, lo, hi, zone)
+    publications, query = external_schedule(db, workspace, department_ids, lo, hi, zone, context_draft=context)
     external = _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit)
     if external is None:
         external = shift_records(db, db.scalars(query if limit is None else query.limit(limit)))
@@ -1166,6 +1279,16 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             if draft_capacity:
                 live_inputs = _current_safety_inputs(db, workspace, org, live_inputs)
                 captured_locations = validity_baseline.get('locations', {})
+            if location_ids:
+                # Booked places need their types for validation even when the baseline predates both.
+                locations = saved_inputs['locations']
+                location_types = saved_inputs.get('location_types') or {}
+                referenced_types = {locations[ident]['location_type_id'] for ident in location_ids & locations.keys()}
+                if missing_types := referenced_types - location_types.keys():
+                    live_types = live_inputs.get('location_types', {})
+                    saved_inputs['location_types'] = {
+                        **location_types, **{ident: live_types[ident] for ident in missing_types & live_types.keys()},
+                    }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
                                               validity_baseline=validity_baseline)
@@ -1258,8 +1381,8 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                               if 'date_sets' in own_publication.snapshot
                               else date_set_data(db, department_ids, own_publication.created_at))
         result.update(scheduling_inputs(db, department_ids, own_publication.created_at))
-        result["policies"] = policies_as_of(db, result["policies"], own_publication.created_at,
-            keep_catalogue_lineage=bool(result["source_bindings"]))
+        result["policies"] = policies_as_of(db, result["policies"] if baseline is not None else None,
+            own_publication.created_at, department_ids=department_ids, bindings=result["source_bindings"])
         result["exceptions"] = exceptions_as_of(db, result["exceptions"], own_publication)
         if 'leadership' in own_publication.snapshot:
             evidence = own_publication.snapshot['leadership']
@@ -1435,10 +1558,10 @@ def _snapshot_window_inputs(db, department_ids, people, lo, hi, availability_lo,
 
 
 def _quota_window(lo, hi, policies, zone):
-    from packages.domain.quotas import MAX_ROWS, period_bounds
+    from packages.domain.quotas import MAX_ROWS, quota_context_bounds
     for policy in policies[:MAX_ROWS]:
         try:
-            a, b = period_bounds(policy, zone)
+            a, b = quota_context_bounds(policy, zone)
         except ValueError:
             continue  # The evaluator emits the explicit ambiguous-time finding.
         lo, hi = min(lo, a), max(hi, b)
@@ -1631,6 +1754,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         if wishes != result["wishes"]:
             score_context["wishes"] = wishes
     result["focus_ids"] = [s["id"] for s in own]
+    result.update(context_draft_hint(db, workspace))
     publications, external = _snapshot_external_schedule(
         db, workspace, department_ids, lo, hi, org.timezone, MAX_SHIFTS + 1 if quota_policies else None,
         external_snapshot, result)
@@ -1786,7 +1910,8 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     if not supported or not (writer or state and not state['replay']):
         return _domain_snapshot(db, workspace, *args, **kwargs)
     db.flush()
-    key = snapshot_hash({'workspace': record(workspace, exclude=('validation',)), 'options': kwargs})
+    key = snapshot_hash({'workspace': record(workspace, exclude=('validation',)), 'options': kwargs,
+                         **context_draft_hint(db, workspace)})
     if state and not state['replay']:
         # Reuse across rollback rounds at the same check position. Later checks may
         # follow assignment writes that leave the workspace row unchanged.

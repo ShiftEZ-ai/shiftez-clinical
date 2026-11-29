@@ -249,7 +249,7 @@ def _wish_reservation_changes(row, name, old, new):
 
 
 def _unread_draft_lifecycle(session, row, changed):
-    """Unpublished drafts enter other snapshots only through rota-level wish overrides."""
+    """Archiving or restoring a draft can change another rota's published, wish or draft context."""
     from . import models as m
     if (not isinstance(row, m.Workspace) or set(changed) != {'archived_at'}
             or 'status' in inspect(row).unloaded or row.status != 'draft'):
@@ -258,7 +258,8 @@ def _unread_draft_lifecycle(session, row, changed):
     with session.no_autoflush:
         return not session.scalar(select(or_(
             exists().where(m.Publication.__table__.c.workspace_id == row.id),
-            exists().where(m.WishOverride.__table__.c.workspace_id == row.id))))
+            exists().where(m.WishOverride.__table__.c.workspace_id == row.id),
+            exists().where(m.Workspace.__table__.c.context_draft_id == row.id))))
 
 
 def _unread_status_change(session, row, changed, *, include_archived=False):

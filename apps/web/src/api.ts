@@ -132,12 +132,16 @@ async function sent<T>(path:string, options:RequestOptions, renewed:boolean, ans
     const own=(v:{code?:string})=>v.code==='value_error'||v.code==='assertion_error';
     const details=list.map(v=>own(v)?plainWords(v.message):detailWords(v)).filter(Boolean).join('; ');
     const said=list.length&&list.every(own)&&details?details:`${error.message}${details?' '+details:''}`;
-    // ME-16: a write refused for its stale CSRF token (a tab left open over a new sign-in) renews the session's tokens and
-    // is sent once more with the same body (its idempotency key too). Still refused: sign in again, the page is kept.
-    if(!question&&response.status===403&&error.code==='CSRF_FAILED'&&options.method&&!['GET','HEAD'].includes(options.method)&&!path.startsWith('/auth/')&&!signingOut){
-      if(!renewed&&await refreshSession()){requireSession(generation);return request<T>(path,options,true);}
+    // ME-16: a stale token on a write or a POST question renews once and sends the same request within its original deadline.
+    if(response.status===403&&error.code==='CSRF_FAILED'&&!readMethod(options.method)&&!path.startsWith('/auth/')&&!signingOut){
+      if(!renewed){
+        const fresh=await refreshSession(options.signal);
+        requireSession(generation);left();
+        if(fresh)return sent<T>(path,options,true,answered);
+      }
       window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
-      throw new ApiError(error.code,'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
+      throw new ApiError(error.code,question?'Your sign-in needs renewing. Sign in again to continue the check.'
+        :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
     if(!signingOut&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details);
   }
@@ -166,8 +170,8 @@ function keep(path:string,entry:Kept){
 }
 /** FNV-1a over the reply's text: tells an unchanged reply without an ETag from a changed one. */
 function textDigest(text:string){let h=0x811c9dc5;for(let i=0;i<text.length;i++){h^=text.charCodeAt(i);h=Math.imul(h,0x01000193);}return h>>>0;}
-/** Bumped by every save (command) and every live change (forgetReads): a reply kept from before it is never shown as
- *  current, only read again (with its ETag: a conditional read). */
+/** Bumped by every save as it starts, every write as it answers (command, changesPages) and every live change
+ *  (forgetReads): a reply kept from before it is never shown as current, only read again (with its ETag: a conditional read). */
 let keptEpoch=0;
 type KeptBatch={changed:boolean;error:unknown;checks:Promise<unknown>[];paths:Set<string>};
 let keptBatch:KeptBatch|null=null;
@@ -268,6 +272,9 @@ export const savingNow=()=>inFlight>0;
 /** Commands that only read (a draft's baseline drift, checked as the Schedule draws): nothing is saved, so nothing held
  *  is dropped or read again (app.ts patchDraft) and the save state stays quiet (automatic). */
 export const READ_ONLY_COMMANDS=new Set(['workspace.baseline.refresh.preview']);
+/** Writes whose answer may change what a page shows (all but the read-only ones and Home's read marker, sent on every
+ *  draw of its notices): their answer drops every kept reply from being shown as current (keptReads). */
+const changesPages=(kind:string)=>!READ_ONLY_COMMANDS.has(kind)&&kind!=='department_content.seen';
 /** D-4: commands that are not the person's saves (a rota check, synchronous or a validation job; a rule change's effect
  *  or trial check, a feasibility job; an auto-schedule run, a generation job, nothing saved until its proposal is applied
  *  with generation.apply, which is a save; a job's cancel, release or attach; a read marker; the draft baseline's
@@ -282,7 +289,7 @@ export const ownSavingNow=()=>ownInFlight>0;
 /** Draft edits (each keeps the arrangement before it: `draftEdit` below) and bulk changes: the ones that change a draft's
  *  inputs, so an auto-schedule proposal made from them can no longer be applied. */
 const DRAFT_EDITS=new Set(['shift.create','shift.update','shift.action','shift.copy','issues.resolve','draft.swap','workspace.target_override',
-  'workspace.rule_adjust','workspace.resolve_overlap','series.expand','series.reconcile','import.apply','bulk.apply']);
+  'workspace.rule_adjust','workspace.resolve_overlap','workspace.context','series.expand','series.reconcile','import.apply','bulk.apply']);
 // Asked before such an edit is sent (app.ts guardDraftEdits: a waiting proposal); false keeps the draft as it is.
 let draftGuard:((kind:string,payload:Record<string,unknown>,target_id?:string)=>Promise<boolean>)|null=null;
 export const guardDraftEdits=(fn:typeof draftGuard)=>{draftGuard=fn;};
@@ -337,7 +344,8 @@ export async function command<T=any>(kind:string,payload:Record<string,unknown>=
       finally{clearTimeout(timer);}
     }
     if(checking){checking=false;if(own)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
-  catch(caught) {if(checking&&own)confirming--;inFlight--;if(own)ownInFlight--;window.dispatchEvent(new CustomEvent('rota-save-settled'));let e=caught;
+  catch(caught) {if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
+    if(checking&&own)confirming--;inFlight--;if(own)ownInFlight--;window.dispatchEvent(new CustomEvent('rota-save-settled'));let e=caught;
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
     if(e instanceof ApiError && e.status>0 && e.status<500)release();
     // SW3-B-03b/21: a rota decision refused because the rota moved on (returned, reopened, approved elsewhere) reads the
@@ -354,6 +362,8 @@ export async function command<T=any>(kind:string,payload:Record<string,unknown>=
     // The footer's save icon turns red until the next save goes through; a refused rota decision says so once, itself.
     if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,code:(e as ApiError).code,message:(e as Error).message}}));throw e;}
   inFlight--;if(own)ownInFlight--;
+  // The automatic rota check too: a reply kept before this answer, even one read while it ran, is read again.
+  if(changesPages(kind))keptEpoch++;
   // `activity` is the pulse value this change leads to: the page already shows it, so that pulse is not a reason to refresh.
   // `replayed`: confirmed after an unknown outcome; the page reads the rota again so it shows what the server has.
   window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,result,activity:(result as {activity?:number})?.activity,replayed}}));return result;
@@ -402,7 +412,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // A retained or refused proposal offers no Undo (it would undo the edit before).
   'generation.apply':(p,x)=>applyWrote(x)?draftEdit('Suggestions applied to the draft')(p,x):{said:'',undo:[]},
   'workspace.target_override':draftEdit('Target saved'),'workspace.rule_adjust':draftEdit('Rule changed for this rota'),
-  'workspace.resolve_overlap':draftEdit('Rota dates changed'),
+  'workspace.resolve_overlap':draftEdit('Rota dates changed'),'workspace.context':draftEdit('Earlier draft changed'),
   // A Redo is an edit like any other: its Undo takes it off again (SW3-A-06).
   'workspace.redo':draftEdit('Redone'),
   // Bulk draft edits keep the arrangement before them too (one server Undo for the whole batch).
@@ -504,11 +514,11 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'policy.create':(p,x)=>({said:'Rule proposed',done:p?.definition?.replaces_id?'Change withdrawn.':'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Calendar entries added on the way stay (they are not rules): then only the proposals could be undone, so none is.
   'policy.group':(_,x)=>({said:'Rules proposed',done:(x?.records||[]).length===1?'Proposal withdrawn.':`${(x?.records||[]).length} proposals withdrawn.`,undo:x?.calendar_entries?[]:(x?.records||[]).flatMap((r:Row)=>back('policy.decline',{reason:WITHDRAWN},r))}),
-  'policy.activate':(_,x)=>activationUndo(x?.record?[x.record]:[],x?.replaced),
+  'policy.activate':(_,x)=>activationUndo(x?.record?[x.record]:[],x?.replaced,served(x)),
   // SW3-B-16 (D42): a retirement is undone by retiring what it brought back, then restoring the rule (the server refuses
   // a restore while a rule it replaced is in force). One still waiting for other approvers changed nothing: no Undo.
   'policy.retire':(_,x)=>({said:'Rule retired',done:'Retirement undone: the rule applies again.',
-    undo:x?.approval&&!x.approval.complete?[]:[...(x?.restored||[]).flatMap((r:Row)=>back('policy.retire',{reason:'Undo retirement'},r)),...back('policy.restore',{reason:'Undo retirement'},x?.record)]}),
+    undo:x?.approval&&!x.approval.complete?[]:x?.undo?served(x):[...(x?.restored||[]).flatMap((r:Row)=>back('policy.retire',{reason:'Undo retirement'},r)),...back('policy.restore',{reason:'Undo retirement'},x?.record)]}),
   // A catalogue rule's proposal is withdrawn by Undo (as a legacy policy.create is); a declined or withdrawn proposal
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
   'rule.propose':(_,x)=>({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
@@ -522,7 +532,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   ...Object.fromEntries(['person.workload','person.overtime','calendar.protection'].flatMap(f=>[
     [f+'.propose',(_:unknown,x:any)=>({said:'Proposed for approval',done:'Proposal withdrawn.',undo:back(f+'.undo',{reason:WITHDRAWN},x?.fact)})],
     ...['activate','retire'].map(a=>[`${f}.${a}`,(_:unknown,x:any)=>({said:a==='activate'?'Approved':'Retired',undo:back(f+'.undo',{reason:'Undo'},x?.fact)})])])),
-  'policy.activate_many':(_,x)=>activationUndo(x?.records||[],x?.replaced),
+  'policy.activate_many':(_,x)=>activationUndo(x?.records||[],x?.replaced,served(x)),
   // Governance: a self-approval permission added is ended again; a delegation recorded is revoked. One ended or revoked is
   // restored by the server from that record (its original delegator or creator, scope, route revision and dates, checked
   // again), never recreated as the person pressing Undo; an expired delegation cannot be restored.
@@ -546,10 +556,10 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
 // A rule's new version names the version it replaces (a catalogue version in merged_ids, a legacy one in replaces_id):
 // undoing it brings that one back.
 const replacesVersion=(r:Row)=>!!r.definition?.replaces_id||r.definition?.rule?.kind==='catalogue'&&!!r.definition?.merged_ids?.length;
-const activationUndo=(made:Row[],replaced:Row[]=[]):Undo=>({said:made.length>1?`${made.length} rules activated`:'Rule activated',
+const activationUndo=(made:Row[],replaced:Row[]=[],stored:Command[]=[]):Undo=>({said:made.length>1?`${made.length} rules activated`:'Rule activated',
   done:!replaced.length&&made.length&&made.every(replacesVersion)?`Activation undone: the previous version${made.length>1?'s apply':' applies'} again.`
     :`Activation undone: ${made.length>1?'the rules are':'the rule is'} retired${replaced.length?' and what '+(made.length>1?'they':'it')+' replaced applies again':''}.`,
-  undo:[...made.flatMap(r=>back('policy.retire',{reason:'Undo activation'},r)),...replaced.flatMap(r=>back('policy.restore',{reason:'Undo activation'},r))]});
+  undo:stored.length?stored:[...made.flatMap(r=>back('policy.retire',{reason:'Undo activation'},r)),...replaced.flatMap(r=>back('policy.restore',{reason:'Undo activation'},r))]});
 let undoBatch:Undo[]=[],undoTimer=0,undoing=false,holding=0;
 // A change nobody reports within 1.2 s gets its own "Saved" message with Undo, unless a run of changes holds the batch.
 const unclaimed=()=>{window.clearTimeout(undoTimer);if(holding||!undoBatch.length)return;
@@ -620,6 +630,11 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
     try{for(const c of steps){
       requireSession(generation);
       const r:any=await command(c.kind,c.payload,c.target_id??undefined,(c.target_id&&seen.get(c.target_id))||c.expected_revision||undefined);done.push({kind:c.kind,result:r});
+      if(c.kind==='bulk.apply'&&c.payload?.undo_of){
+        const pending=r?.items?.[0]?.results?.[0];
+        if(awaitingApproval([pending]).length){done.push({kind:'policy.'+pending.approval.action,result:pending});break;}
+      }
+      if(awaitingApproval([r]).length)break;
       if(Number(r?.kept)>0)kept=`${Number(r.removed??r.reverted??0)} undone; ${r.kept} changed since and kept.`;
       for(const row of [r?.record,r?.workspace,r?.department,r?.view,...(r?.records||[])])if(row?.id)seen.set(row.id,row.revision);}}
     catch(e){if(sessionChanged(e))throw e;const why=undoRefused(e) as Error;throw done.length?new Error(`${done.length} of ${steps.length} undone. Stopped: ${why.message}`):why;}
@@ -809,7 +824,7 @@ export const oidcChoose=(continuation:string,department_id:string)=>request<OIDC
 export const oidcCancel=(continuation:string)=>request<{cancelled:boolean}>('/auth/oidc/cancel',{method:'POST',body:JSON.stringify({continuation} satisfies OIDCContinuation)});
 /** Rotates the session's token pair (same session and deadline). Raw fetch: a refusal here is not a sign-out; the
  *  next ordinary read says so if the session really ended. */
-export async function refreshSession(){try{return (await fetch('/auth/refresh',{method:'POST',headers:{'X-CSRF-Token':csrf(),Accept:'application/json'},credentials:'same-origin',cache:'no-store'})).ok;}catch{return false;/* the next read reports it */}}
+export async function refreshSession(signal?:AbortSignal|null){try{return (await fetch('/auth/refresh',{method:'POST',signal,headers:{'X-CSRF-Token':csrf(),Accept:'application/json'},credentials:'same-origin',cache:'no-store'})).ok;}catch{return false;/* the next read reports it */}}
 /** maintenance: how long a sign-out waits for the server before it says it could not (the session may still be valid). */
 export const SIGN_OUT_TIMEOUT_MS=20_000;
 /** The server's word on a sign-out: ended (2xx, or 401 because the session had already gone), else not known to have ended. */

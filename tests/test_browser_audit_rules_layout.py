@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, sign_in, wait_held, fonts_ready, toolbar, choose  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, shot
+from .test_browser_kept_reads import live_pulse, rebuild
 from .rules_support import rules_by_family
 
 pytestmark = pytest.mark.browser
@@ -429,14 +430,14 @@ def test_switching_rule_and_issue_views_starts_at_their_identifying_facts(browse
         assert position(scroll)['y'] == 0
         expect(page.locator('.rt-issue .rt-rule-link').first).to_be_in_viewport()
         expect(page.locator('.rt-iline .rt-n').first).to_be_in_viewport()
-        scroll.evaluate('e=>e.scrollLeft=e.scrollWidth')
-        x = position(scroll)['x']
-        assert x > 0, position(scroll)
-        view('Acknowledged')
-        expect(page.locator('.rt-issue').first).to_be_visible()
-        assert position(scroll)['x'] == x
-        view('Needs attention')
-        assert position(scroll)['x'] == x
+        # A phone reads each issue as one block (issue 1639): neither issue view scrolls sideways, so the rule name and
+        # the actions never part.
+        for label in ['Acknowledged', 'Needs attention']:
+            scroll.evaluate('e=>e.scrollLeft=e.scrollWidth')
+            assert position(scroll)['x'] == 0, position(scroll)
+            view(label)
+            expect(page.locator('.rt-issue').first).to_be_visible()
+            expect(page.locator('.rt-issue .rt-rule-link').first).to_be_in_viewport()
         view('All rules')
         expect(page.locator('.rt-scroll')).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
@@ -468,6 +469,21 @@ def test_acknowledge_and_undo_keep_the_native_issue_scroll_position(browser, liv
         assert position(scroll) == before
         page.get_by_role('button', name='Undo', exact=True).click()
         expect(page.locator(f'[data-issue="{issue_id}"]')).to_have_count(1)
+        expect(rows).to_have_count(24)
+        assert position(scroll) == before
+        # Another person's change rebuilds the page in the background (as a live update after Undo can): the list stays
+        # on screen, moved into the new page while its catalogue is read, at the same place, and the rebuilt list too.
+        held, moved, catalogue = [], [0], re.compile(r'/api/rules/catalogue(\?|$)')
+        live_pulse(page, 'workspace', moved)  # someone else changed a draft: the Rules page follows that scope
+        page.route(catalogue, lambda route: held.append(route))
+        shown = scroll.element_handle()
+        rebuild(page, held, moved, 1)
+        moved[0] = 0
+        assert position(scroll) == before
+        page.unroute(catalogue)
+        for route in held:
+            route.continue_()
+        page.wait_for_function('e => !e.isConnected', arg=shown)
         expect(rows).to_have_count(24)
         assert position(scroll) == before
     finally:

@@ -4,7 +4,7 @@ import {ruleReview} from './rule_review.js';
 import {draftImpact} from './draft_impact.js';
 import {helpButton,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {isolate,autoCode,plural,announce,suggested,rankColour,markFields,PROBLEM_HUES} from './dom.js';
+import {isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type Overlaps} from './schedule.js';
@@ -627,6 +627,52 @@ export function attributesForm(definitions:CustomField[],values:Record<string,un
   return {wrap,read};
 }
 
+function draftContextField(startsOn:()=>string,value=''){
+  const context=select('Earlier draft for checks',[],value,false,'Published rotas only');
+  let request=0,loadedDay='';
+  const load=async()=>{
+    const day=startsOn();
+    if(day&&day===loadedDay)return;
+    const id=++request,current=context.input.value||value;
+    loadedDay=day;
+    context.input.disabled=true;
+    if(!day)return;
+    const rows:Row[]=[];
+    try{
+      let more=true;
+      while(more){
+        const page=await get<{workspaces:Row[];has_more:boolean}>(`/api/workspaces?context_before=${day}&offset=${rows.length}`);
+        if(id!==request)return;
+        rows.push(...page.workspaces);more=page.has_more;
+      }
+      const dates=(row:Row)=>spanLabel(row.starts_on+'T00:00:00Z',row.ends_on+'T00:00:00Z','UTC');
+      const choices=rows.map(row=>el('option',{value:row.id},`${labelOf(row)} · ${dates(row)}`));
+      if(current&&!rows.some(row=>row.id===current)&&current===value)choices.push(el('option',{value},'Previous draft no longer available'));
+      context.input.replaceChildren(el('option',{value:''},'Published rotas only'),...choices);
+      context.input.value=[...context.input.options].some(option=>option.value===current)?current:'';
+      context.input.disabled=false;
+      value=context.input.value;
+    }catch(error){
+      if(id===request){loadedDay='';reportError(error);}
+    }
+  };
+  context.input.addEventListener('change',()=>{value=context.input.value;});
+  return {...context,load};
+}
+
+export function draftContextForm(workspace:Row,done:()=>unknown){
+  formDialog('Earlier draft for checks','',form=>{
+    const context=draftContextField(()=>workspace.starts_on,workspace.context_draft_id??'');
+    form.append(context.wrap);
+    void context.load();
+    return async()=>{
+      if(context.input.disabled)throw new Error('Wait for the earlier drafts to load.');
+      await command('workspace.context',{context_draft_id:context.input.value||null,reason:'Changed the earlier draft used for checks'},workspace.id,workspace.revision);
+      await done();
+    };
+  });
+}
+
 /** New draft (or, with `base`, an amendment of a published rota). `preset`: a name and dates to start from, as Home's
  *  "Start" for one month gives them (`ends_on` is the day after the last). */
 export async function workspaceForm(ctx:Context,base?:Row,preset?:{name:string;starts_on:string;ends_on:string}){
@@ -671,6 +717,7 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:{name:string;s
     const rotaChoice=(r:Row)=>({value:r.id,label:[labelOf(r),dates(r.starts_on,r.ends_on),STATE[r.status]||r.status].filter(Boolean).join(' · ')});
     const byNewest=[...previous].sort((a,b)=>String(b.starts_on).localeCompare(String(a.starts_on))||String(b.created_at||'').localeCompare(String(a.created_at||'')));
     const source=select('Previous rota',byNewest.map(rotaChoice));
+    const context=base?null:draftContextField(()=>choice?.value()?.starts_on||start.input.value);
     // The list is the newest 100 rotas: said when there are more, never cut silently (maintenance).
     if(list.has_more)source.wrap.append(el('small',{class:'muted'},`Showing the latest ${previous.length} rotas`));
     source.wrap.append(el('small',{class:'muted'},'Copies sessions day by day; the last day follows its length.'));
@@ -723,9 +770,11 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:{name:string;s
       const key=start.input.value+'|'+end.input.value;if(key===asked)return;asked=key;
       const o=await get<Overlaps>(`/api/schedule/overlaps?starts_on=${start.input.value}&ends_on=${shift(end.input.value,1)}`).catch(()=>null);
       if(key!==asked)return;
-      // Dates changed after a choice was made (or an answer for half-typed dates was drawn first): the choice stays.
-      choice=o&&o.publications.length?overlapChoice(o,ctx.me.organisation.timezone,label,undefined,choice?.value()?.choice):null;
+      // Dates changed after a choice was made (or an answer for half-typed dates was drawn first): the choice stays, with
+      // a takeover date the person chose.
+      choice=o&&o.publications.length?overlapChoice(o,ctx.me.organisation.timezone,label,undefined,choice?.kept()):null;
       suggest((o as {suggested_name?:string}|null)?.suggested_name);
+      void context?.load();
       fit.replaceChildren(...(choice?[choice.root]:o?.drafts.length?[note(`Also being planned for these days: ${o.drafts.map(d=>d.name).join(', ')}. You can compare them side by side once this one is created.`,'info')]:[]),...gapNotes());label();
     };
     // Days in no rota: next to these dates, or anywhere ahead in the department. One line each, with the dates to use.
@@ -750,16 +799,17 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:{name:string;s
     start.input.addEventListener('change',()=>{if(sourceChosen)fitSource();else void pickSource();});
     queueMicrotask(()=>{void checkDates();void pickSource();});
     form.append(name.wrap,dateRange('Dates',start,end),fit);if(base)form.append(urgency.wrap,urgentReason.wrap);
-    else form.append(setup.wrap,source.wrap,people.wrap,allTemplates.wrap,templates.wrap,automate.wrap);
+    else form.append(setup.wrap,source.wrap,people.wrap,allTemplates.wrap,templates.wrap,automate.wrap,context!.wrap);
     form.append(baseline);
     // "Use all" with none active is an empty rota, never a choice to make; only a hand-picked empty list asks for one.
     return async()=>{if(!base&&setup.input.value==='patterns'&&!allTemplates.input.checked&&!templates.values().length)throw new Error('Choose at least one recurring session.');
       const fits=choice?.value();
+      if(context?.input.disabled&&context.input.value)throw new Error('Wait for the earlier drafts to load.');
       if(fits?.choice==='amend'){const p=(await get<{publications:Row[]}>('/api/publications')).publications.find(x=>x.id===fits.publication_id);if(p){form.closest('dialog')?.remove();return workspaceForm(ctx,p);}}
       const custom=customScope.input.checked,sources=scopeChecks.filter(f=>f.input.checked).map(f=>f.input.value);
       if(custom&&!sources.length){baseline.open=true;throw new Error('Choose at least one baseline group.');}
       const urgent=Boolean(base&&urgency.input.value==='urgent');const result=await command('workspace.create',{name:name.input.value,starts_on:fits?fits.starts_on:start.input.value,
-        ...(fits?.choice==='replace_from'?{replaces_publication_id:fits.publication_id}:{}),ends_on:base?base.ends_on:shift(end.input.value,1),base_publication_id:base?.id||null,urgency:urgent?'urgent':'routine',urgency_reason:urgent?urgentReason.input.value:'',baseline:custom?{mode:'custom',sources}:{mode:'department'},source_workspace_id:!base&&setup.input.value==='previous'?source.input.value:null,source_revision:!base&&setup.input.value==='previous'?previous.find(r=>r.id===source.input.value)?.revision:null,copy_people:people.input.checked,series_ids:!base&&setup.input.value==='patterns'?templateIds():[],generate_assignments:!base&&setup.input.value!=='empty'&&automate.input.checked});
+        ...(fits?.choice==='replace_from'?{replaces_publication_id:fits.publication_id}:{}),ends_on:base?base.ends_on:shift(end.input.value,1),base_publication_id:base?.id||null,context_draft_id:context?.input.value||null,urgency:urgent?'urgent':'routine',urgency_reason:urgent?urgentReason.input.value:'',baseline:custom?{mode:'custom',sources}:{mode:'department'},source_workspace_id:!base&&setup.input.value==='previous'?source.input.value:null,source_revision:!base&&setup.input.value==='previous'?previous.find(r=>r.id===source.input.value)?.revision:null,copy_people:people.input.checked,series_ids:!base&&setup.input.value==='patterns'?templateIds():[],generate_assignments:!base&&setup.input.value!=='empty'&&automate.input.checked});
       if(!base&&setup.input.value!=='empty'&&automate.input.checked)window.dispatchEvent(new CustomEvent('rota-auto-schedule',{detail:{workspace:result.workspace.id}}));
       ctx.setWorkspace(result.workspace.id);ctx.navigate('schedule');notify(base?'Amendment draft saved. Nothing published.':['Draft saved',result.setup?.created?plural(result.setup.created,'session')+' created':!base&&setup.input.value==='previous'&&!result.setup?.skipped?'0 sessions copied (the previous rota has none)':'',result.setup?.skipped?plural(result.setup.skipped,'date')+' skipped':'',result.template_skipped?.length?plural(result.template_skipped.length,'template place')+' left open (on leave, away or already booked)':''].filter(Boolean).join(' · ')+'. Nothing published.');await ctx.refresh();};
   },'Create draft');
@@ -971,6 +1021,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.
     return async()=>{const next=assignNext;assignNext='';const result=await save();
+      // Saved: the panel holds nothing unsaved while the refresh runs, so the message's Assign (or any other way out)
+      // closes it and goes on at once instead of asking about changes the save already kept.
+      d.clean();
       const name=next&&fullNameOf(ctx.catalogues.people.find(p=>p.id===next)),saved=(result.shifts as Row[]|undefined)?.find(s=>s.id===result.shift_id);
       if(name&&saved&&ctx.fill)notify(shift?'Session saved.':'Session added.','success',undefined,undefined,{label:`Assign ${name} in the fill panel`,run:()=>ctx.fill!(ws.id,saved,name)});
       await ctx.refresh();};
@@ -1224,7 +1277,7 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
 /** Duty colour as swatches. The colour follows the duty everywhere in the schedule and calendars. */
 export function colourSwatches(value:string,automatic=false,hint='Shown on every session of this duty in the schedule and calendars.',exclude:readonly string[]=[]){
   const input=el('input',{type:'hidden',value}) as HTMLInputElement;
-  const names:Record<string,string>={...(automatic?{'':'Automatic'}:{}),teal:'Teal',blue:'Sky',violet:'Purple',amber:'Gold',slate:'Slate',coral:'Coral',indigo:'Indigo',pink:'Pink'};
+  const names:Record<string,string>={...(automatic?{'':'Automatic'}:{}),...COLOUR_NAMES};
   const wrap=el('fieldset',{class:'multi-field swatches',role:'radiogroup','aria-label':'Colour'},el('legend',{},'Colour'),
     el('div',{class:'swatch-row'},...Object.entries(names).filter(([v])=>!exclude.includes(v)).map(([v,label])=>{
       const radio=el('input',{type:'radio',name:'duty-colour',value:v,'aria-label':label}) as HTMLInputElement;radio.checked=v===value;
@@ -1801,7 +1854,8 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         config.append(limits.wrap,metric.wrap,overtime.wrap,types.wrap,participation.wrap,
           el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
-        readRule=()=>({kind:value,...limits.read(),prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
+        readRule=()=>({kind:value,...limits.read(),...(given.proration_basis?{proration_basis:given.proration_basis}:{}),
+          prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
           window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
           starts_on:blockStart.input.value,ends_on:blockEnd.input.value,metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values()});
       }else if(value==='max_consecutive_weekends'){
