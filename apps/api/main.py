@@ -2737,7 +2737,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require(actor.permits(*s.PERMISSIONS['publications.read_team']), 'NOT_FOUND', 'Publication not found', 404)
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
-                              if key != 'fairness_qualification'})
+                              if key not in {'fairness_qualification', 'staffing_role_bindings'}})
         from .auth import can_read_rules
         if not can_read_rules(actor) and 'leadership' in data:
             data['leadership']['policies'] = []

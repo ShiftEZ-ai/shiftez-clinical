@@ -66,6 +66,27 @@ def test_a_catalogue_rule_validates_its_lines():
     assert value.rule.on and value.rule.lines[0].numbers['target'].level == 'high'
 
 
+def test_companion_trigger_and_count_validate_together_after_line_inheritance():
+    trigger = {'conditions': [{'field': 'roles', 'values': ['credentialer']}]}
+    line = {'numbers': {'min': {'value': 1}}, 'settings': {'minimum_cover': {'when_conditions': trigger}}}
+    settings = {'minimum_cover': {'companion_count': 'supervisor'}}
+    definition = rule('companion_cover', line, catalogue_version=2, settings=settings)
+    validated = s.PolicyDefinition.model_validate(definition)
+    assert validated.rule.lines[0].settings['minimum_cover']['when_conditions'].fields() == {'roles'}
+
+    for extra, message in (
+        ({'when_conditions': None}, 'needs trigger conditions'),
+        ({'when_person_ids': [str(uuid.uuid4())]}, 'either conditions or'),
+        ({'aggregation': 'service_group'}, 'per-session aggregation'),
+        ({'when_conditions': {'conditions': [{'field': 'person_ids', 'values': [str(uuid.uuid4())]}]}},
+         'cannot filter on: person_ids'),
+        ({'when_conditions': {'conditions': [{'field': 'roles', 'values': ['unknown']}]}}, 'Choose a known role'),
+    ):
+        invalid = {**line, 'settings': {'minimum_cover': {'when_conditions': trigger, **extra}}}
+        with pytest.raises(ValidationError, match=message):
+            s.PolicyDefinition.model_validate(rule('companion_cover', invalid, catalogue_version=2, settings=settings))
+
+
 @pytest.mark.parametrize('definition, message', [
     (rule('nonsense', {'numbers': {'max': {'value': 1}}}), 'Not a rule in the catalogue'),
     (rule('duties_per_week', {'numbers': {'apply': {'value': None}}}), 'has no apply number'),

@@ -139,7 +139,7 @@ RULE_CATALOGUE = (
            {'min': [_slot('travel_buffer', 'minutes')]}),
     _entry('together_apart', 'together', 'Together or apart', 'Named people work the same days (or sessions), or not.', None,
            {'apply': [_slot('together_apart', advisory=True)]}, ADVISORY),
-    _entry('companion_cover', 'together', 'Companion cover', 'When named people are on duty, a session needs more people.', 'people',
+    _entry('companion_cover', 'together', 'Companion cover', 'Require companions when selected people are on duty.', 'people',
            {'min': [_slot('minimum_cover', 'minimum')], 'target': [_slot('minimum_cover', 'minimum', True)]}),
     _entry('protected_time', 'protected', 'Protected time', 'Academic and protected time: no duties.', None,
            {'apply': [_slot('restriction')]}),
@@ -265,6 +265,8 @@ def _line_settings(entry):
         slots = [s for ss in entry['numbers'].values() for s in ss if s['kind'] == kind]
         taken = {s['field'] for s in slots} | {k for s in slots for k in s['fixed']}
         out[kind] = [f for f in _MODELS[kind].model_fields if f != 'kind' and f not in taken]
+        if kind == 'minimum_cover' and entry['id'] != 'companion_cover':
+            out[kind] = [f for f in out[kind] if f not in {'when_conditions', 'companion_count'}]
     return out
 
 
@@ -281,6 +283,10 @@ for _e in RULE_CATALOGUE:
         _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups'}
         _e['setting_option_labels'] = {'comparison': {
             'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'}}
+    if _e['id'] == 'companion_cover':
+        _e['setting_labels'] = {'when_conditions': 'Who triggers cover', 'companion_count': 'Count companions'}
+        _e['setting_option_labels'] = {'companion_count': {
+            'session': 'Once per session', 'supervisor': 'For each selected supervisor'}}
     _kinds = set(entry_kinds(_e))
     _e['count_sides'] = (['where'] if _kinds & (WORKLOAD_COUNT_KINDS | {'forbidden_transition'}) else
                          ['who', 'where'] if _kinds & {'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly', 'together_apart'} else [])
@@ -307,6 +313,7 @@ _V2_ENTRIES['allocation_order'].update(
     description='Which sessions are filled first. Mandatory places are filled in order within each week and place.',
     levels=list(LEVELS))
 _V2_ENTRIES['allocation_order']['numbers']['session_priority'][0]['advisory'] = False
+_V2_ENTRIES['companion_cover']['needs'] = {}  # Either trigger form can supply the condition.
 _V2_ENTRIES['spread_evenly'] = _entry(
     'spread_evenly', 'staffing', 'Spread evenly',
     'Distribute selected members evenly across supported holders within a bounded period.', None,

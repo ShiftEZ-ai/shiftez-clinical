@@ -13,7 +13,7 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import json_value, record, records_many, rows_many, shift_link_rows
-from packages.domain.conditions import with_tags
+from packages.domain.conditions import has_session_lines, with_tags
 from packages.domain.time import aware, local_midnight
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
@@ -160,7 +160,7 @@ def mapped_score_baseline(rows, published, details=None):
 
 
 def generation_role_bindings(db, workspace):
-    """Freeze only the dated, linked role facts used by a scheduling population."""
+    """Freeze only dated, linked role facts used by scheduling conditions."""
     binding, identity = m.RoleBinding, m.Identity
     rows = db.execute(select(identity.person_id, binding.role, binding.starts_on, binding.ends_on).join(
         identity, identity.id == binding.identity_id).where(
@@ -173,6 +173,10 @@ def generation_role_bindings(db, workspace):
     for person, role, starts, ends in rows:
         result[person].append({'role': role, 'starts_on': starts.isoformat(), 'ends_on': ends.isoformat() if ends else None})
     return dict(result)
+
+
+def companion_role_trigger(policy):
+    return has_session_lines(policy['definition']['rule'].get('when_conditions'), {'roles'})
 
 
 def publication_score_baseline(db, workspace, rows=None, own_publication=None):
@@ -1500,6 +1504,13 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
     result["_catalogue_v2_materialized"] = True
     # Tags a rule names read as their members today: whoever is tagged now is included.
     with_tags(result)
+    candidate_policies = [p for p in result['policies'] if p['definition']['rule'].get('id') == 'companion_cover'
+                          or p['definition']['rule'].get('when_conditions')]
+    if candidate_policies:
+        from packages.domain.conditions import active_rules
+        if any(companion_role_trigger(p) for p in active_rules(candidate_policies, context=result)):
+            result['staffing_role_bindings'] = (own_publication.snapshot.get('staffing_role_bindings', {})
+                if own_publication and not current_scheduling else generation_role_bindings(db, workspace))
     return (result, department_settings, org, department_ids, own_publication, baseline,
             live_inputs, department, captured_locations)
 
@@ -1577,8 +1588,9 @@ def line_trial_snapshot(before, workspace, policy, zone):
     trial = with_tags({'tags': before.get('tags'), 'policies': [policy]})['policies'][0]
     after['policies'] = [p for p in before['policies'] if p['id'] != ident] + [trial]
     if any(p['definition']['rule']['kind'] == 'balance_goal'
+           or 'staffing_role_bindings' not in before and companion_role_trigger(p)
            for p in active_rules([*previous, trial], context=after)):
-        return None  # A changed goal can need a different history window.
+        return None  # A changed rule can need history or dated role facts.
     quota = applicable_policies(after)
     window = snapshot_window(workspace, zone)
     lo, hi = _quota_window(*window, quota, zone)
@@ -1935,6 +1947,8 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['shifts'] = with_duty_ranks(data, result['shifts'])
     if 'score_baseline' in data:
         result['score_baseline'] = json_value(data['score_baseline'])
+    if 'staffing_role_bindings' in data:
+        result['staffing_role_bindings'] = json_value(data['staffing_role_bindings'])
     from packages.domain.fairness import SEMANTICS as fairness_semantics
     result['fairness_semantics'] = data.get('fairness_semantics', fairness_semantics)
     from packages.contracts.schemas import DEFAULT_FAIR_SHARE_WINDOW

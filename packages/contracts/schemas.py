@@ -3154,11 +3154,37 @@ def _share_pair_errors(distribution, within, target_share):
     return errors
 
 
+COMPANION_TRIGGER_FIELDS = frozenset({'roles', 'category_ids', 'tags'})
+
+
+def _companion_errors(values):
+    trigger = values.get('when_conditions')
+    if trigger:
+        from packages.domain.conditions import absolute_values
+        try:
+            trigger = Conditions.model_validate(trigger)
+            only_fields(trigger, COMPANION_TRIGGER_FIELDS, 'Companion trigger')
+        except ValueError as error:
+            return [(('when_conditions',), 'value_error', str(error))]
+        for group in trigger.conditions:
+            for condition in group.conditions if isinstance(group, Conditions) else [group]:
+                if condition.field == 'roles' and set(absolute_values(condition) or []) - set(ROLE_NAMES):
+                    return [(('when_conditions',), 'value_error', 'Choose a known role')]
+    if trigger and values.get('when_person_ids'):
+        return [(('when_conditions',), 'value_error', 'Choose either conditions or the existing named trigger')]
+    if values.get('companion_count') == 'supervisor' and (not trigger or values.get('aggregation', 'assignment') != 'assignment'):
+        return [(('companion_count',), 'value_error', 'Counting per supervisor needs trigger conditions and per-session aggregation')]
+    return []
+
+
 class MinimumCover(Schema):
     kind: Literal["minimum_cover"]
     aggregation: Literal['assignment', 'service_group'] = 'assignment'
     minimum: int = Field(ge=1, le=100)
     when_person_ids: list[ID] = Field(default_factory=list, max_length=100)
+    when_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-condition-fields': sorted(COMPANION_TRIGGER_FIELDS)})
+    companion_count: Literal['session', 'supervisor'] = Field(default='session', exclude_if=lambda value: value == 'session')
     credit_conditions: Conditions | None = None
     credit_minimum_others: int = Field(default=0, ge=0, le=100, strict=True)
     selection_order: list[Conditions] = Field(default_factory=list, max_length=20)
@@ -3166,7 +3192,9 @@ class MinimumCover(Schema):
 
     @model_validator(mode='after')
     def conditional_credit(self):
-        _setting_errors(_credit_pair_errors(self.credit_conditions, self.credit_minimum_others))
+        _setting_errors(_credit_pair_errors(self.credit_conditions, self.credit_minimum_others) + _companion_errors({
+            'when_conditions': self.when_conditions, 'when_person_ids': self.when_person_ids,
+            'companion_count': self.companion_count, 'aggregation': self.aggregation}))
         only_fields(self.credit_conditions, LEAD_FIELDS, 'Conditional credit')
         if self.credit_conditions is not None:
             check_count_bucket_budget(self.credit_conditions.model_dump(), 'Conditional credit')
@@ -3725,7 +3753,8 @@ def _catalogue_pair_errors(rule, entry):
     """Check resolved pairs, allowing a line to complete or clear inherited settings."""
     from .rule_catalogue import slot_for_number
     guards = {
-        'minimum_cover': lambda values: _credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0)),
+        'minimum_cover': lambda values: (_credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0))
+                                         + _companion_errors(values)),
         'balance_goal': lambda values: _share_pair_errors(values.get('distribution', 'people'), values.get('within'), values.get('target_share', 0.5)),
     }
     errors = []

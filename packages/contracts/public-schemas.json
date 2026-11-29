@@ -5830,6 +5830,31 @@
             "title": "When Person Ids",
             "type": "array"
           },
+          "when_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "category_ids",
+              "roles",
+              "tags"
+            ]
+          },
+          "companion_count": {
+            "default": "session",
+            "enum": [
+              "session",
+              "supervisor"
+            ],
+            "title": "Companion Count",
+            "type": "string"
+          },
           "credit_conditions": {
             "anyOf": [
               {
@@ -18974,6 +18999,31 @@
             "maxItems": 100,
             "title": "When Person Ids",
             "type": "array"
+          },
+          "when_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "category_ids",
+              "roles",
+              "tags"
+            ]
+          },
+          "companion_count": {
+            "default": "session",
+            "enum": [
+              "session",
+              "supervisor"
+            ],
+            "title": "Companion Count",
+            "type": "string"
           },
           "credit_conditions": {
             "anyOf": [

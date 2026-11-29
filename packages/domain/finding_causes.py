@@ -310,7 +310,8 @@ class FindingCauses:
         return result
 
     def coverage(self, code, sid, a, b, detail, policy=None):
-        from .validation import (effective_type_definition, capabilities_for, staffing_credit, staffing_peers, matching_size, qualified,
+        from .conditions import cover_trigger_ids
+        from .validation import (effective_type_definition, capabilities_for, is_trainee, staffing_credit, staffing_peers, matching_size, qualified,
                                  qualified_supervisor, lead_qualified, participation_for, rule_coverage_people,
                                  available_for_coverage, scope_matches_throughout)
         data, shift = self.data, self.shifts[sid]
@@ -345,6 +346,9 @@ class FindingCauses:
             if detail.get('capability_id'):
                 candidates = {pid: 1 for pid in candidates if detail['capability_id'] in capabilities_for(data, pid, peer, a, b)}
             if policy and code != 'LEAD_GAP':
+                if detail.get('supervisor_shortfalls'):
+                    candidates = {pid: 1 for pid in candidates if is_trainee(data, definition['supervision'],
+                        {'person_id': pid, 'participation': self.coverage_roles[key][pid]}, a, b)}
                 candidates = staffing_credit(data, policy, peer, a, b, candidates)
             if code == 'LEAD_GAP':
                 candidates = {pid: 1 for pid in candidates if leadership.coverage_qualified(data, pid, peer, a, b)}
@@ -358,8 +362,10 @@ class FindingCauses:
                 if policy:
                     # Conditional credit is not population membership: a missing companion does not
                     # mean that a programme has no people enrolled during this session.
+                    rule = policy['definition']['rule']
+                    triggers = cover_trigger_ids(data, rule, peer, population_choices) if not detail.get('supervisor_shortfalls') else set()
                     population_choices = {pid: 1 for pid in population_choices
-                        if pid not in policy['definition']['rule'].get('when_person_ids', [])
+                        if pid not in triggers
                         and scope_matches_throughout(data, policy['definition']['scope'], pid, peer, a, b)}
                 population.update(population_choices)
                 if key not in self.qualified_pools:
