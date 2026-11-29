@@ -32,7 +32,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 49: bind finding causes and working-day quota amounts to validation results.
 # 50: bind conflict-aware supervision and its trial-cache dependencies to validation results.
 # 53: invalidate checks made without both parent capacity chains.
-ENGINE_VERSION = "manual-core-53"
+# 54: invalidate checks made without overtime permission for extra-cover placements.
+ENGINE_VERSION = "manual-core-54"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -141,6 +142,8 @@ def prepare_assignment_trials(data):
     read_quality = read_quality_for(data)
     snapshot_type = type(data) if getattr(data, 'read_quality', None) is not None else None
     data = dict(with_series_state(data, cache=True))
+    if '_overtime_originals' not in data:
+        data['_overtime_originals'] = {p['id']: p for p in data['policies']}
     policies = data.get('_active_policies')
     if policies is None:
         policies = active_rules(data['policies'], context=data, read_quality=read_quality)
@@ -1706,6 +1709,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     `trial_cache` reuses personal rule checks and quota attribution for unchanged duties. Rebuild it after any fact,
     rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
     `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison."""
+    from .generation import allocation_overtime_allowed
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
@@ -1722,6 +1726,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # check, or across the checks of one scheduling run that passes its own cache.
     # Immutable swap trials change participants only; their snapshot already projected recurring-session state.
     data = dict(data if '_active_policies' in data else with_series_state(data))
+    raw_policies = data['policies']
     person_shifts = (data.get('_partial') or {}).get('person_shifts')
     policies = data.get('_active_policies')
     if policies is None:
@@ -2078,6 +2083,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             add("DUPLICATE_PARTICIPATION", "A session cannot contain the same person twice", sid)
         typ = data["types"][shift["assignment_type_id"]]
         definition = definitions[sid]
+        extra_cover = definition.get('extra_cover', False)
+        if extra_cover and person_ids and '_overtime_originals' not in data:
+            data['_overtime_originals'] = {p['id']: p for p in raw_policies}
         if setup_cache is None:
             validate_session_setup(data, shift, shifts, definition, add)
         else:
@@ -2126,9 +2134,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 add("REQUIREMENT_OUTSIDE_SHIFT", "A configured requirement interval extends outside this session", sid)
         for participant in shift["participants"]:
             pid, a, b = participant["person_id"], aware(participant["start"]), aware(participant["end"])
-            if definition.get('extra_cover', False) and not participant['overtime']:
-                add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
-                    sid, pid, a, b, severity='warning')
+            if extra_cover:
+                if not participant['overtime']:
+                    add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
+                        sid, pid, a, b, severity='warning')
+                if not allocation_overtime_allowed(data, shift, pid):
+                    add('OVERTIME_NOT_ALLOWED', 'This person has no overtime permission covering the full duty',
+                        sid, pid, a, b, severity='warning')
             if sid in focus and (a != start or b != end):
                 add('FULL_ASSIGNMENT_REQUIRED', 'Every person must book the complete assignment; configure a shorter duty instead', sid, pid, a, b)
             lead = leadership.summary(data, shift, a, b)
