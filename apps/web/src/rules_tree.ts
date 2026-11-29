@@ -659,7 +659,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function fixWords(x:Issue,f:Fix,action=false):string{
     const e=byId.get(x.catalogue_id),L=(id:string)=>`line ${(e?linesOf(e):[]).findIndex(l=>l.id===id)+1}`;
     if(f.kind==='inherit')return `Let ${L(f.line_id!)} inherit its ${(f.numbers||[]).join(' and ')}`;
-    if(f.kind==='none')return `Give ${L(f.ops[0].line_id)} no ${(f.numbers||[]).join(' and ')} (None)`;
+    if(f.kind==='none')return `Give ${L(f.ops[0].line_id)} no ${(f.numbers||[]).join(' and ')}`;
     // The line a removal targets: its own id, else its one op's (a fix may carry only the op).
     if(f.kind==='remove')return `Remove ${L(f.line_id??f.ops[0]?.line_id??x.line_ids[0])}`+(f.recommended&&x.kind==='both'?` (${L(x.line_ids.find(i=>i!==f.line_id)!)} already covers it)`:'');
     if(f.kind==='extend')return `Extend to ${formatDate(new Date(Date.parse(f.ops[0].ends_on+'T12:00:00Z')-86400000).toISOString().slice(0,10))}`;
