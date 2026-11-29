@@ -1,10 +1,15 @@
 """Demo blockers: prepared activation, idle workers and resolved offered-overtime audiences."""
+import json
+import subprocess
+import sys
 import time
 import tracemalloc
+from contextlib import closing
 from datetime import date
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import event, insert, select
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -12,8 +17,11 @@ from apps.api import models as m
 from apps.api.auth import authenticate
 from apps.api.db import DatabaseWriteDeferred, retry_write, transaction
 from apps.api.services import policies, rule_effects, read_projection_warming
+from apps.process_memory import release_memory
 from apps.worker import main as worker, score_check
 from packages.contracts import schemas as s
+from tests.conftest import Harness
+from tests.test_draft_edit_scale import department_draft
 from tests.test_fix_list_performance import backend
 from tests.test_rule_templates import propose
 from tests.test_overtime_extra_cover import extra_type
@@ -104,6 +112,89 @@ def test_activation_receipts_reuse_currency_without_building_snapshots(backend, 
         rss_bytes = (rss_peak - rss_start) * 1024
         assert rss_bytes < int(1.5 * 1024 * 1024 * 1024), f'activation receipt peak RSS: {rss_bytes}'
     assert peak < int(1.5 * 1024 * 1024 * 1024), f'activation receipt peak allocation: {peak}'
+
+
+DRAFT_SESSIONS = 496
+
+
+@pytest.fixture
+def memory_budget_draft(pg):
+    workspace, _ = department_draft(pg, person_rules=0)
+    return workspace
+
+
+def measure_peak_memory(operation):
+    release_memory()
+    if sys.platform.startswith('linux'):
+        # The child has its own high-water mark from exec, so no kernel reset is needed.
+        baseline = _rss_kib('VmHWM')
+        result = operation()
+        peak = _rss_kib('VmHWM')
+        return result, {'baseline_peak_rss_bytes': baseline * 1024,
+                        'peak_rss_growth_bytes': (peak - baseline) * 1024}
+    tracemalloc.start()
+    try:
+        result = operation()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return result, {'peak_python_allocation_bytes': peak}
+
+
+def measure_draft_operation():
+    inputs = json.load(sys.stdin)
+    h = Harness(inputs['database_url'], {})
+    try:
+        if inputs['operation'] == 'read':
+            with closing(TestClient(h.app, base_url=h.settings.public_origin, cookies=inputs['cookies'])) as client:
+                workspace_id = inputs['workspace_id']
+                response, metrics = measure_peak_memory(lambda: client.get(f'/api/workspaces/{workspace_id}'))
+                assert response.status_code == 200, response.status_code
+                detail = response.json()
+                assert detail['workspace']['id'] == workspace_id
+                assert len(detail['shifts']) == DRAFT_SESSIONS
+                assert sum(len(shift['participants']) for shift in detail['shifts']) == 2 * DRAFT_SESSIONS
+        else:
+            assert inputs['operation'] == 'validate'
+            processed, metrics = measure_peak_memory(lambda: worker.process_one(h.app.state.engine))
+            assert processed
+    finally:
+        h.app.state.engine.dispose()
+    print(json.dumps(metrics))
+
+
+def assert_draft_memory_budget(h, request, operation, *, budget_mib, **inputs):
+    # Pass the disposable database URL and session cookies only through stdin.
+    if operation == 'read':
+        inputs['cookies'] = dict(h.client('coordinator').cookies)
+    completed = subprocess.run([sys.executable, '-m', 'tests.test_backend_stability'], text=True,
+                               input=json.dumps(dict(inputs, database_url=h.settings.database_url, operation=operation)),
+                               capture_output=True, timeout=120)
+    assert completed.returncode == 0, f'{operation} memory measurement exited {completed.returncode}'
+    metrics = json.loads(completed.stdout.splitlines()[-1])
+    field = 'peak_rss_growth_bytes' if sys.platform.startswith('linux') else 'peak_python_allocation_bytes'
+    budget_bytes = budget_mib * 1024 * 1024
+    request.node.user_properties.extend([*metrics.items(), ('memory_budget_bytes', budget_bytes)])
+    assert 0 <= metrics[field] <= budget_bytes, f'{field}={metrics[field]}, budget={budget_bytes}'
+
+
+@pytest.mark.postgres
+def test_department_draft_read_peak_memory(pg, memory_budget_draft, request):
+    assert_draft_memory_budget(pg, request, 'read', budget_mib=128, workspace_id=memory_budget_draft['id'])
+
+
+@pytest.mark.postgres
+def test_department_draft_validation_job_peak_memory(pg, memory_budget_draft, request):
+    workspace = memory_budget_draft
+    queued = pg.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'validation'},
+                        revision=workspace['revision'])['job']
+    assert queued['status'] == 'queued'
+    assert_draft_memory_budget(pg, request, 'validate', budget_mib=256)
+    with transaction(pg.app.state.engine) as db:
+        checked = db.get(m.Job, queued['id'])
+        assert checked.status == 'succeeded', checked.error_code
+        assert checked.result['checked_revision'] == workspace['revision']
+        assert len(checked.result['coverage']) == DRAFT_SESSIONS
 
 
 @pytest.mark.parametrize('change', ['inputs', 'availability', 'draft', 'proposal', 'new_draft'])
@@ -534,3 +625,7 @@ def test_completed_result_lock_wait_reports_liveness_until_writer_is_available(p
             assert alive.read_text() and calls == []
         result.result(timeout=10)
     assert calls == ['saved']
+
+
+if __name__ == '__main__':
+    measure_draft_operation()

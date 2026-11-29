@@ -2086,7 +2086,7 @@ class GenerationOptions(Schema):
     # request for the least-breaks proposal, whose mandatory findings remain
     # visible and block publication.
     on_conflict: Literal['report', 'continue_flagged'] = Field(default='report', title='If rules conflict',
-        description='Stop and show the rules that cannot all be met, or continue with the fewest broken rules. Every break is a must-fix and blocks publishing until fixed.')
+        description='Stop and show the rules that cannot all be met, or continue with the fewest broken rules. Every broken rule is a must-fix and blocks publishing until fixed.')
     # Titles and descriptions are the words every screen uses for these times (GENERATION_TIME_FIELDS, one source).
     search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
@@ -3047,6 +3047,12 @@ def quota_target_amount(metric, amount):
     return amount
 
 
+QUOTA_AMOUNT_MAX = 100_000
+OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
+QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
+DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
+
+
 class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
@@ -3056,7 +3062,7 @@ class BlockQuota(Schema):
     metric: Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns"]
     # range: at least `amount` and at most `maximum_amount` (one rule; checked as a minimum and a maximum).
     comparison: Literal["maximum", "minimum", "target", "range"]
-    amount: float = Field(ge=0, le=100000)
+    amount: float = Field(ge=0, le=QUOTA_AMOUNT_MAX)
     maximum_amount: float | None = Field(default=None, ge=0, le=100000)
     # An optional advisory aim within the limits ("at least 6, at most 8, aim for 7"): scored, never a constraint.
     target_amount: float | None = Field(default=None, ge=0, le=100000)
@@ -3071,6 +3077,8 @@ class BlockQuota(Schema):
     window_anchor_on: date | None = None
     prorate_partial_windows: bool = False
     prorate_department_days: bool = False
+    proration_basis: QuotaProrationBasis = Field(default=DEFAULT_QUOTA_PRORATION_BASIS,
+        exclude_if=lambda value: value == DEFAULT_QUOTA_PRORATION_BASIS)
     reference_days: int = Field(default=28, ge=1, le=366, strict=True)
     rounding: Literal['down', 'nearest', 'up'] = 'nearest'
 
@@ -3181,6 +3189,7 @@ class AllocationPreference(Schema):
     kind: Literal["allocation_preference"]
     priority: int = Field(ge=-100, le=MAX_SCORE_INPUT, strict=True)
     session_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
+    first_trainee_places: bool = Field(default=False, strict=True)
     overtime_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     supervisor_relationship: Literal['any', 'mentor'] = 'any'
     supervisor_ids: list[ID] = Field(default_factory=list, max_length=100)
@@ -3193,6 +3202,8 @@ class AllocationPreference(Schema):
 
     @model_validator(mode='after')
     def selected_supervisor_group(self):
+        if self.first_trainee_places and not self.session_priority:
+            raise ValueError('First trainee places require a session rank')
         if self.balance_by == 'supervisor_group' and not self.supervisor_ids:
             raise ValueError('Select supervisors for grouped exposure balancing')
         return self
@@ -4133,8 +4144,16 @@ class PolicyDefinition(Schema):
             raise ValueError(SAFETY_MANDATORY_REASON)
         if isinstance(self.rule, SHAPE_RULES) and (self.severity != 'advisory' or self.exception_allowed):
             raise ValueError('Run, days-off, weekend, succession and together/apart rules are advisory preferences')
-        if isinstance(self.rule, (AllocationPreference, AllocationOvertime)) and (self.severity != "advisory" or self.exception_allowed):
-            raise ValueError("Allocation settings are advisory and never grant safety exceptions")
+        if isinstance(self.rule, (AllocationPreference, AllocationOvertime)):
+            ordered_line = (isinstance(self.rule, AllocationPreference)
+                            and context.get('resolved_catalogue_line') and self.rule.session_priority != 0)
+            if self.exception_allowed or self.severity == 'mandatory' and not ordered_line:
+                raise ValueError('Only a ranked Allocation order line may be mandatory')
+            if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_relationship == 'mentor'):
+                raise ValueError('A mandatory Allocation order line ranks sessions independently of the supervisor')
+        if (isinstance(self.rule, AllocationPreference) and self.rule.first_trainee_places
+                and not context.get('resolved_catalogue_line')):
+            raise ValueError('Set first trainee places on an Allocation order line')
         if isinstance(self.rule, BalanceGoal):
             if self.severity != 'advisory' or self.exception_allowed:
                 raise ValueError('A balance goal is advisory, with no exceptions')
@@ -4427,6 +4446,7 @@ class QuotaProration(Schema):
     ends_on: date
     calendar_id: ID | None
     rounding: Literal['up'] = 'up'
+    basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FindingCause(Schema):
@@ -5137,6 +5157,7 @@ class WorkspaceInput(Schema):
     replaces_publication_id: ID | None = None
     urgency: Literal["routine", "urgent"] = "routine"
     urgency_reason: str = Field(default="", max_length=500)
+    context_draft_id: ID | None = None
     source_workspace_id: ID | None = None
     source_revision: int | None = Field(default=None, ge=1)
     baseline: WorkspaceBaselineScope | None = None
@@ -5493,6 +5514,10 @@ class Decision(Schema):
 
 class JobCancelInput(Decision):
     only_if_queued: bool = False
+
+
+class WorkspaceContextInput(Decision):
+    context_draft_id: ID | None
 
 
 class WorkspaceValidation(Decision):
@@ -5959,6 +5984,7 @@ class SchedulingFactInput(Decision):
     catalogue_id: Annotated[str, StringConstraints(pattern=r'^[a-z_]{1,40}$')]
     catalogue_version: Literal[1, 2] = 2
     line: RuleLine = Field(json_schema_extra={"bulk": True})
+    overtime_duty_cap: OvertimeDutyCap | None = None
     goal_ref: RuleSourceReference | None = None
     on: bool = Field(default=True, json_schema_extra={"bulk": True})
     replaces_id: ID | None = None
@@ -5984,6 +6010,20 @@ class SchedulingFactInput(Decision):
         validate_catalogue_settings(catalogue_entry(self.catalogue_id, version), self.line.settings)
         if self.catalogue_id == 'fair_share' and self.goal_ref is None:
             raise ValueError('A Fair-share personal target needs its exact source goal')
+        if self.overtime_duty_cap is not None:
+            if self.kind != 'overtime_offer' or 'apply' not in self.line.numbers:
+                raise ValueError('An overtime duty cap belongs to an overtime offer')
+            if self.line.starts_on is None or self.line.ends_on is None:
+                raise ValueError('An overtime duty cap needs a start date and a last day')
+            BlockQuota(kind='block_quota', starts_on=self.line.starts_on, ends_on=self.line.ends_on,
+                       metric='duties', comparison='maximum', amount=self.overtime_duty_cap, overtime='only')
+            nodes = [tree for tree in (self.line.who, self.line.where) if tree is not None]
+            while nodes:
+                node = nodes.pop()
+                if node.count == 'each':
+                    raise ValueError('An overtime duty cap counts all matching duties together')
+                if isinstance(node, Conditions):
+                    nodes.extend(node.conditions)
         if self.kind == 'overtime_offer' and any(n.level == 'mandatory' for n in self.line.numbers.values()):
             raise ValueError('Overtime offers are advisory and grant no safety exemption')
         if self.kind == 'protected_time' and set(self.line.numbers) != {'apply'}:
@@ -6026,6 +6066,7 @@ class SchedulingFactApproval(Schema):
     end_time: Clock | None = Field(description='Fact end time; RuleLine defaults to 24:00.')
     weekdays: list[int] = Field(description='Fact weekdays using Monday=0 through Sunday=6.')
     numbers: dict[str, LineNumber] = Field(description='Fact line numbers keyed by catalogue number.')
+    overtime_duty_cap: OvertimeDutyCap | None = None
     measure: WorkloadMeasure | None = Field(default=None, description='Resolved workload measure from the RuleLine.')
     period: WorkloadPeriod | None = Field(default=None, description='Resolved workload counting period from the RuleLine.')
     goal_measure: BalanceGoalMeasure | None = Field(default=None,
@@ -7876,13 +7917,20 @@ class GenerationContinuation(Schema):
 
 # The words for each choice and each stop reason (GenerationOptions.on_conflict, GenerationSearchStop.reason): the
 # client says them as they are written here (tests/test_contracts_generation_stop.py keeps the keys complete).
-GENERATION_CONFLICT_CHOICES = {'report': 'Stop and show me', 'continue_flagged': 'Continue with fewest breaks'}
+GENERATION_CONFLICT_CHOICES = {'report': 'Stop and show me', 'continue_flagged': 'Continue with fewest broken rules'}
 GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_limit': 'search time used up',
     'plateau': 'stopped when it stopped improving', 'gap': 'close enough to the best possible',
     'score': 'target score reached', 'clock': 'stop time reached', 'operator_stop': 'stopped with Stop and keep best',
-    'model_proven': 'search finished; checks changed the proposal', 'cancelled': 'cancelled',
+    'model_proven': 'search finished, then the checks changed the proposal', 'cancelled': 'cancelled',
     'failed': 'stopped by an error', 'no_search': 'nothing to search',
     'conflict': 'rules conflict'}
+# The name of each priority stage a run searches, in the receipt's words (cp_sat objectives rows, `name`). A fill stage
+# ('fill:<group>:<order>') takes its group's name; the engine's first tiers are those groups' own stages.
+GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
+    'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
+    'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
+GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
+    (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
 
 
 class GenerationSearchStop(Schema):
@@ -8235,6 +8283,24 @@ class WhereaboutsSettings(Schema):
 
 
 WHEREABOUTS_DEFAULTS = WhereaboutsSettings().model_dump()
+TIMES_OF_DAY_LIMIT = 12
+
+
+class TimeOfDay(Schema):
+    """A department's time of day (Configuration › Times of day): a duty belongs to the one whose start is the latest at
+    or before the duty's local start; the last runs to the first start the next day."""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+    code: Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]$")]
+    start: Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
+    colour: Literal['teal', 'blue', 'violet', 'amber', 'slate', 'coral', 'indigo', 'pink']
+
+
+TIMES_OF_DAY_DEFAULTS = [
+    {'name': 'Morning', 'code': 'M', 'start': '06:00', 'colour': 'blue'},
+    {'name': 'Afternoon', 'code': 'A', 'start': '12:00', 'colour': 'amber'},
+    {'name': 'Evening', 'code': 'E', 'start': '17:00', 'colour': 'coral'},
+    {'name': 'Night', 'code': 'N', 'start': '21:00', 'colour': 'indigo'},
+]
 
 
 class DisplaySettingsInput(Schema):
@@ -8252,6 +8318,9 @@ class DisplaySettingsInput(Schema):
     # The Rules page shows the rule catalogue (owner decision, 19 Nov 2026: the default for new departments).
     rule_catalogue: bool = True
     whereabouts: WhereaboutsSettings = Field(default_factory=WhereaboutsSettings)
+    times_of_day: list[TimeOfDay] = Field(
+        default_factory=lambda: [TimeOfDay(**row) for row in TIMES_OF_DAY_DEFAULTS],
+        min_length=1, max_length=TIMES_OF_DAY_LIMIT)
     reason: Reason
 
     @field_validator('tags')
@@ -8260,6 +8329,18 @@ class DisplaySettingsInput(Schema):
         if len({t.label for t in value}) != len(value):
             raise ValueError('Each tag needs its own short label')
         return value
+
+    @field_validator('times_of_day')
+    @classmethod
+    def distinct_times(cls, value):
+        for field in ('name', 'code', 'start'):
+            seen = {}
+            for row in value:
+                key = getattr(row, field).casefold()
+                if key in seen:
+                    raise ValueError(f'{seen[key]} already uses {getattr(row, field)}')
+                seen[key] = row.name
+        return sorted(value, key=lambda row: row.start)
 
 
 class GenerationExtension(Decision):
@@ -9423,8 +9504,12 @@ ViewSortDirection = Literal["asc", "desc"]
 VIEW_SORT_DIRECTIONS = {"asc": "Ascending", "desc": "Descending"}
 PLANNER_SORT_LABELS = {"time": "Time", "type": "Duty type", "place": "Place", "hours": "Hours, most first", "code": "Short code"}
 PLANNER_PEOPLE_SORT_LABELS = {"hours_desc": "Most hours first", "hours_asc": "Fewest hours first", "name": "Name A–Z", "name_desc": "Name Z–A"}
-PLANNER_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "role": "Rank", "person": "Person", "tag": "Tag"}
+PLANNER_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "role": "Rank", "person": "Person", "tag": "Tag",
+                         "time_of_day": "Time of day"}
 PLANNER_COLOUR_TAG_LIMIT = VIEW_CHOICE_LIMIT
+# People layout totals after the days: these measures, a time of day by its code (time:M) or a duty type (type:<id>).
+PLANNER_TOTAL_MEASURES = {"hours": "Hours", "duties": "Duties", "weekend_days": "Weekend days"}
+PLANNER_TOTALS_LIMIT = VIEW_CHOICE_LIMIT
 PLANNER_PERSON_DISPLAYS = {"person": "Matched person", "team": "Recorded supervision team", "duty": "Everyone on matching duties"}
 PLANNER_PERSON_DISPLAY_DEFAULT = "duty"
 # Week/Month: a supervision team shows this many trainee rows, then "+N more" reviewed.
@@ -9490,6 +9575,13 @@ class ViewProperty(Schema):
 
 
 
+class PlannerTotal(Schema):
+    """One People total, in the view's order; a time of day or duty type that no longer exists is not drawn."""
+    key: Annotated[str, StringConstraints(pattern=r"^(" + "|".join(PLANNER_TOTAL_MEASURES)
+                                          + r"|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")]
+    on: bool = Field(default=True, strict=True)
+
+
 class ViewTimeWindow(Schema):
     start: Annotated[str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
     end: Annotated[str, StringConstraints(pattern=r"^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$")]
@@ -9506,6 +9598,7 @@ class PlannerLayers(Schema):
     leave: bool = Field(default=True, strict=True)
     mine: bool = Field(default=False, strict=True)
     mode: Literal['edit', 'side', 'overlay'] = 'edit'
+    rotations: bool = Field(default=True, strict=True)
 
 
 PLANNER_LAYER_DEFAULTS = PlannerLayers().model_dump()
@@ -9561,6 +9654,9 @@ class PlannerViewSettings(PlannerViewDefinition):
     # Staffing numbers (places filled / needed under each day, group totals, a grid's Staffed / needed row): absent shows
     # them (older views unchanged); false hides them for this view and its exports.
     staffing: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
+    # People × Days row height: absent fits each row to its duties (older views unchanged); "same" gives every row one
+    # line, a day's further duties as "+n". Print always fits content.
+    row_height: Literal["fit", "same"] | None = Field(default=None, exclude_if=lambda value: value is None)
     # Coverage's own axes; `rows`/`columns` above are the calendar's. A view saved before this field read its Coverage
     # axes from rows/columns when its mode was coverage, and still does (the web normaliser).
     coverage: CoverageAxes | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -9570,6 +9666,8 @@ class PlannerViewSettings(PlannerViewDefinition):
     week_start: int | None = Field(default=None, ge=0, le=6)  # none: the department's week start
     time_window: ViewTimeWindow | None = None
     properties: list[ViewProperty] | None = Field(default=None, max_length=len(VIEW_PROPERTIES))
+    # People layout totals (absent: Hours alone, older views unchanged).
+    totals: list[PlannerTotal] | None = Field(default=None, max_length=PLANNER_TOTALS_LIMIT, exclude_if=lambda value: value is None)
     label: PersonLabel | None = None
     layers: PlannerLayers | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -9586,10 +9684,10 @@ class PlannerViewSettings(PlannerViewDefinition):
             raise ValueError("Unknown schedule width key")
         return self
 
-    @field_validator("weekdays", "properties", "colour_tags")
+    @field_validator("weekdays", "properties", "colour_tags", "totals")
     @classmethod
     def each_once(cls, value):
-        keys = [v.key if isinstance(v, ViewProperty) else v for v in value or []]
+        keys = [v.key if isinstance(v, (ViewProperty, PlannerTotal)) else v for v in value or []]
         if len(set(keys)) != len(keys):
             raise ValueError("Each entry once")
         return value
@@ -9794,8 +9892,11 @@ class TableViewInput(Schema):
             unknown = self.definition.conditions.fields() - allowed
             if unknown:
                 raise ValueError(f"This list cannot filter on: {', '.join(sorted(unknown))}")
-        if (self.table_key == "schedule_print") != (self.definition.print is not None):
-            raise ValueError("Print settings belong to a schedule_print view and are required there")
+        if self.table_key == "schedule_print" and self.definition.print is None:
+            raise ValueError("A print preset needs its print settings")
+        # A Schedule view keeps the print settings last used from it; no other list prints.
+        if self.definition.print is not None and self.table_key not in ("schedule_print", "planner"):
+            raise ValueError("Print settings belong to a print preset or a Schedule view")
         if self.scope == "department":
             if self.definition.search_options and self.definition.search_options.reference and self.definition.search_options.reference.kind == 'people':
                 raise ValueError("A view shared with the department cannot filter by person")
@@ -10978,6 +11079,7 @@ TEAM_PROBLEM_WORDS = {
 
 
 FINDING_MESSAGES = {
+    'QUOTA_STRUCTURAL_SHORTFALL': 'Workload minimum exceeds available work',
     'COVERAGE_GAP': 'Fewer people than the minimum — this session still needs someone',
     'COVERAGE_TARGET': 'Fewer people than the preferred number (advisory)',
     'TIME_OVERLAP': 'This person is already working at this time',

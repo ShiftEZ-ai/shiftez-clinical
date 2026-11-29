@@ -96,6 +96,12 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         expect(review).not_to_contain_text('Incomplete proposal')
         # The run's setup is one line with Change.
         expect(panel.locator('.rl-done')).to_have_count(1)
+        # The receipt's help button adds no height to its line: the receipt is a whole number of text lines.
+        receipt = panel.locator('.solver-receipt')
+        expect(receipt.locator('[data-help]')).to_have_count(1)
+        lines = receipt.evaluate('p => { const s = getComputedStyle(p); return (p.clientHeight - parseFloat(s.paddingTop)'
+                                 ' - parseFloat(s.paddingBottom)) / parseFloat(s.lineHeight); }')
+        assert abs(lines - round(lines)) < 0.05, lines
         shot(page, f'asr-partial-{_name(view, scheme)}', full_page=False)
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog', name='Auto-schedule results')

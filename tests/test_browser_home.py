@@ -506,8 +506,10 @@ def test_my_duties_personal_read_is_scoped_and_detached_lookahead_stops(browser,
             route.continue_()
 
     try:
-        # Leave the landing page before intercepting, then reload at #home without starting a hash navigation.
+        # Leave the landing page and start the app anew there, so no read of the landing Home is still on its way when
+        # the route is added; then reload at #home without starting a hash navigation.
         navigate(page, 'requests')
+        restart_app(page)
         page.route('**/api/calendar?**', hold_later)
         page.evaluate("history.replaceState(null, '', '#home')")
         last_start = (local_today() + timedelta(days=14 + 2 * 31)).isoformat()
@@ -737,7 +739,10 @@ def test_a_server_fault_on_several_cards_is_said_once(browser, live_server, h):
     populated(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        # Start the app anew away from Home: the landing Home's replies are kept for a few seconds and would answer
+        # the cards below without passing through the routes.
         navigate(page, 'requests')
+        restart_app(page)
         for path in ('**/api/home/rotas?**', '**/api/schedule/sessions?**', '**/api/calendar?**', '**/api/content?**'):
             page.route(path, lambda route: route.fulfill(status=500, json={'detail': 'Simulated failure'}))
         page.locator('#department-nav [data-route=home]').click()
@@ -745,6 +750,8 @@ def test_a_server_fault_on_several_cards_is_said_once(browser, live_server, h):
         main = page.locator('#main')
         line = main.locator('.home-offline')
         expect(line).to_contain_text('Couldn’t load parts of Home.')
+        for card in ('rota', 'today', 'away', 'notices'):  # every routed read reached its card
+            expect(main.locator(f'.home-{card} [data-offline]')).to_have_count(1)
         expect(main.get_by_role('alert')).to_have_count(1)
         expect(main.get_by_role('button', name='Report this problem')).to_have_count(1)
         page.unroute_all()
