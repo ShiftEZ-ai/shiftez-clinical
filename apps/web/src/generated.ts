@@ -1404,6 +1404,7 @@ export type DepartmentRulesExplainedResponse = {
   "conflicts"?: Array<ExplainedConflict>;
   "people_table"?: ExplainedPeopleTable | null;
   "fingerprint": string;
+  "person_exception_count": number;
 };
 
 export type DepartmentSettingsInput = {
