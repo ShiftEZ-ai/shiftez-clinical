@@ -4682,6 +4682,16 @@
             "title": "Prorate Department Days",
             "type": "boolean"
           },
+          "proration_basis": {
+            "default": "department_days",
+            "enum": [
+              "department_days",
+              "rotation_weekdays",
+              "countable_session_days"
+            ],
+            "title": "Proration Basis",
+            "type": "string"
+          },
           "reference_days": {
             "default": 28,
             "maximum": 366,
@@ -13134,6 +13144,50 @@
         "title": "TagDefinition",
         "type": "object"
       },
+      "TimeOfDay": {
+        "additionalProperties": false,
+        "description": "A department's time of day (Configuration \u203a Times of day): a duty belongs to the one whose start is the latest at\nor before the duty's local start; the last runs to the first start the next day.",
+        "properties": {
+          "name": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "code": {
+            "pattern": "^[A-Z0-9]$",
+            "title": "Code",
+            "type": "string"
+          },
+          "start": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Start",
+            "type": "string"
+          },
+          "colour": {
+            "enum": [
+              "teal",
+              "blue",
+              "violet",
+              "amber",
+              "slate",
+              "coral",
+              "indigo",
+              "pink"
+            ],
+            "title": "Colour",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "code",
+          "start",
+          "colour"
+        ],
+        "title": "TimeOfDay",
+        "type": "object"
+      },
       "ViewProperty": {
         "additionalProperties": false,
         "description": "One thing drawn on each session card, in the view's order; `form` is how it is drawn (chip, icon, text, count).",
@@ -13298,6 +13352,15 @@
       },
       "whereabouts": {
         "$ref": "#/$defs/WhereaboutsSettings"
+      },
+      "times_of_day": {
+        "items": {
+          "$ref": "#/$defs/TimeOfDay"
+        },
+        "maxItems": 12,
+        "minItems": 1,
+        "title": "Times Of Day",
+        "type": "array"
       },
       "reason": {
         "maxLength": 500,
@@ -13878,9 +13941,35 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "rotations": {
+            "default": true,
+            "title": "Rotations",
+            "type": "boolean"
           }
         },
         "title": "PlannerLayers",
+        "type": "object"
+      },
+      "PlannerTotal": {
+        "additionalProperties": false,
+        "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
+        "properties": {
+          "key": {
+            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "title": "Key",
+            "type": "string"
+          },
+          "on": {
+            "default": true,
+            "title": "On",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "PlannerTotal",
         "type": "object"
       },
       "PlannerViewSettings": {
@@ -14257,7 +14346,8 @@
               "service",
               "role",
               "person",
-              "tag"
+              "tag",
+              "time_of_day"
             ],
             "title": "Colour By",
             "type": "string"
@@ -14325,6 +14415,22 @@
             ],
             "default": null,
             "title": "Staffing"
+          },
+          "row_height": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fit",
+                  "same"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Height"
           },
           "coverage": {
             "anyOf": [
@@ -14406,6 +14512,22 @@
             ],
             "default": null,
             "title": "Properties"
+          },
+          "totals": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/PlannerTotal"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totals"
           },
           "label": {
             "anyOf": [
@@ -14833,9 +14955,35 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "rotations": {
+            "default": true,
+            "title": "Rotations",
+            "type": "boolean"
           }
         },
         "title": "PlannerLayers",
+        "type": "object"
+      },
+      "PlannerTotal": {
+        "additionalProperties": false,
+        "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
+        "properties": {
+          "key": {
+            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "title": "Key",
+            "type": "string"
+          },
+          "on": {
+            "default": true,
+            "title": "On",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "PlannerTotal",
         "type": "object"
       },
       "SearchOptions": {
@@ -15367,7 +15515,8 @@
           "service",
           "role",
           "person",
-          "tag"
+          "tag",
+          "time_of_day"
         ],
         "title": "Colour By",
         "type": "string"
@@ -15435,6 +15584,22 @@
         ],
         "default": null,
         "title": "Staffing"
+      },
+      "row_height": {
+        "anyOf": [
+          {
+            "enum": [
+              "fit",
+              "same"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Row Height"
       },
       "coverage": {
         "anyOf": [
@@ -15516,6 +15681,22 @@
         ],
         "default": null,
         "title": "Properties"
+      },
+      "totals": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/PlannerTotal"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Totals"
       },
       "label": {
         "anyOf": [
@@ -17895,6 +18076,16 @@
             "default": false,
             "title": "Prorate Department Days",
             "type": "boolean"
+          },
+          "proration_basis": {
+            "default": "department_days",
+            "enum": [
+              "department_days",
+              "rotation_weekdays",
+              "countable_session_days"
+            ],
+            "title": "Proration Basis",
+            "type": "string"
           },
           "reference_days": {
             "default": 28,
@@ -23834,6 +24025,19 @@
         "title": "Urgency Reason",
         "type": "string"
       },
+      "context_draft_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Context Draft Id"
+      },
       "source_workspace_id": {
         "anyOf": [
           {
@@ -25326,6 +25530,23 @@
             "default": "up",
             "title": "Rounding",
             "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "department_days",
+                  "rotation_weekdays",
+                  "countable_session_days"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
           }
         },
         "required": [
@@ -33642,6 +33863,20 @@
         "$ref": "#/$defs/RuleLine",
         "bulk": true
       },
+      "overtime_duty_cap": {
+        "anyOf": [
+          {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Overtime Duty Cap"
+      },
       "goal_ref": {
         "anyOf": [
           {
@@ -34189,6 +34424,20 @@
         "description": "Fact line numbers keyed by catalogue number.",
         "title": "Numbers",
         "type": "object"
+      },
+      "overtime_duty_cap": {
+        "anyOf": [
+          {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Overtime Duty Cap"
       },
       "measure": {
         "anyOf": [
@@ -59265,9 +59514,35 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "rotations": {
+            "default": true,
+            "title": "Rotations",
+            "type": "boolean"
           }
         },
         "title": "PlannerLayers",
+        "type": "object"
+      },
+      "PlannerTotal": {
+        "additionalProperties": false,
+        "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
+        "properties": {
+          "key": {
+            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "title": "Key",
+            "type": "string"
+          },
+          "on": {
+            "default": true,
+            "title": "On",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "PlannerTotal",
         "type": "object"
       },
       "PlannerViewSettings": {
@@ -59644,7 +59919,8 @@
               "service",
               "role",
               "person",
-              "tag"
+              "tag",
+              "time_of_day"
             ],
             "title": "Colour By",
             "type": "string"
@@ -59712,6 +59988,22 @@
             ],
             "default": null,
             "title": "Staffing"
+          },
+          "row_height": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fit",
+                  "same"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Height"
           },
           "coverage": {
             "anyOf": [
@@ -59793,6 +60085,22 @@
             ],
             "default": null,
             "title": "Properties"
+          },
+          "totals": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/PlannerTotal"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totals"
           },
           "label": {
             "anyOf": [
@@ -61523,9 +61831,35 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "rotations": {
+            "default": true,
+            "title": "Rotations",
+            "type": "boolean"
           }
         },
         "title": "PlannerLayers",
+        "type": "object"
+      },
+      "PlannerTotal": {
+        "additionalProperties": false,
+        "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
+        "properties": {
+          "key": {
+            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "title": "Key",
+            "type": "string"
+          },
+          "on": {
+            "default": true,
+            "title": "On",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "PlannerTotal",
         "type": "object"
       },
       "PlannerViewSettings": {
@@ -61902,7 +62236,8 @@
               "service",
               "role",
               "person",
-              "tag"
+              "tag",
+              "time_of_day"
             ],
             "title": "Colour By",
             "type": "string"
@@ -61970,6 +62305,22 @@
             ],
             "default": null,
             "title": "Staffing"
+          },
+          "row_height": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fit",
+                  "same"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Height"
           },
           "coverage": {
             "anyOf": [
@@ -62051,6 +62402,22 @@
             ],
             "default": null,
             "title": "Properties"
+          },
+          "totals": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/PlannerTotal"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totals"
           },
           "label": {
             "anyOf": [
@@ -71870,6 +72237,23 @@
             "default": "up",
             "title": "Rounding",
             "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "department_days",
+                  "rotation_weekdays",
+                  "countable_session_days"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
           }
         },
         "required": [
@@ -72850,6 +73234,23 @@
             "default": "up",
             "title": "Rounding",
             "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "department_days",
+                  "rotation_weekdays",
+                  "countable_session_days"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
           }
         },
         "required": [
@@ -74321,6 +74722,23 @@
             "default": "up",
             "title": "Rounding",
             "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "department_days",
+                  "rotation_weekdays",
+                  "countable_session_days"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
           }
         },
         "required": [
@@ -75034,6 +75452,23 @@
             "default": "up",
             "title": "Rounding",
             "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "department_days",
+                  "rotation_weekdays",
+                  "countable_session_days"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
           }
         },
         "required": [

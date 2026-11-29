@@ -82,11 +82,11 @@ pushed = lambda page: page.evaluate("JSON.parse(localStorage.getItem('test.push'
 
 
 def _notifications(page, count):
-    """The alerts this app shows, once there are `count` (the worker shows them asynchronously)."""
-    return page.evaluate('''async count => { const reg = await navigator.serviceWorker.ready, until = performance.now() + 30000;
-        for (;;) { const shown = await reg.getNotifications();
-          if (shown.length >= count || performance.now() > until) return shown.map(n => ({title: n.title, body: n.body, url: n.data.url}));
-          await new Promise(next => setTimeout(next, 50)); } }''', count)
+    """The alerts the worker showed, once there are `count`. showNotification resolves once its alert is shown
+    (WHATWG Notifications), while getNotifications lists only alerts the platform still displays, and the platform
+    may close one at any moment: Chromium without a desktop notification service drops a popup once it is shown."""
+    page.wait_for_function('count => window.pushShowOutcomes.filter(o => o.outcome === "resolved").length >= count', arg=count)
+    return page.evaluate('() => window.pushShowOutcomes.filter(o => o.outcome === "resolved")')
 
 
 def _account(page, item):
@@ -152,21 +152,22 @@ def test_worker_registers_under_csp_and_shows_a_visible_alert_for_every_push(bro
             });
             return [Notification.permission, navigator.serviceWorker.controller.scriptURL];
         }''')
-        worker = next((w for w in context.service_workers if w.url == script), None)
+        worker = next((w for w in context.service_workers if w.url == script), None) or context.wait_for_event(
+            'serviceworker', predicate=lambda w: w.url == script)
         probe = 'worker target unavailable'
         if worker is not None:
             try:
                 worker.evaluate('''async () => {
                     const clients = await self.clients.matchAll({type: 'window'});
                     const proto = ServiceWorkerRegistration.prototype, show = proto.showNotification;
-                    const record = (title, outcome, error) => {
-                        for (const client of clients) client.postMessage({type: 'test-push-show', title, outcome, error});
+                    const record = (title, outcome, extra) => {
+                        for (const client of clients) client.postMessage({type: 'test-push-show', title, outcome, ...extra});
                     };
                     proto.showNotification = async function (title, options) {
                         record(title, 'started');
                         try { await show.call(this, title, options); }
-                        catch (error) { record(title, 'rejected', String(error)); throw error; }
-                        record(title, 'resolved');
+                        catch (error) { record(title, 'rejected', {error: String(error)}); throw error; }
+                        record(title, 'resolved', {body: options.body, url: options.data.url});
                     };
                 }''')
                 probe = 'installed on the controlling worker'
@@ -178,6 +179,9 @@ def test_worker_registers_under_csp_and_shows_a_visible_alert_for_every_push(bro
         try:
             for data in (json.dumps({'v': 1, 'title': 'Duty changed', 'body': 'Open Rota to see it', 'url': '/#inbox', 'unread': 3}), 'not json'):
                 cdp.send('ServiceWorker.deliverPushMessage', {'origin': live_server, 'registrationId': registration['registrationId'], 'data': data})
+            _notifications(page, 2)
+            # Issue 1631: the platform closes shown alerts on its own; an alert it has closed was still shown.
+            page.evaluate('async () => (await (await navigator.serviceWorker.ready).getNotifications()).forEach(n => n.close())')
             shown = _notifications(page, 2)
             assert {(n['title'], n['body']) for n in shown} == {('Duty changed', 'Open Rota to see it'), (s.BRANDING_DEFAULTS['short_name'], 'You have a rota update')}
             assert {n['url'] for n in shown} == {live_server + '/#inbox'}
