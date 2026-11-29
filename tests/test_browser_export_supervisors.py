@@ -20,6 +20,7 @@ pytestmark = pytest.mark.browser
 START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
 # One word wider than a day column: it widens its day rather than break or end in "…".
 LONG_WORD = 'Fictionalsupervisingconsultantnorthumberland'
+PAGER = '4471'  # a contact part: rows show it, a supervisor's line never does
 # What is really cut in a duty: an ellipsis on an element that holds more than it shows.
 REALLY_CUT = '''p=>[...p.querySelectorAll('.export-body .pg-chip, .export-body .pg-chip *')].filter(n=>{const s=getComputedStyle(n);
   return s.textOverflow==='ellipsis'&&s.overflowX!=='visible'&&n.scrollWidth>n.clientWidth+1;}).map(n=>n.className)'''
@@ -34,11 +35,17 @@ def test_people_image_names_each_supervisor_whole_and_supervision_teams_switches
     trainee, supervisor = h.seed['people'][:2]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Person, supervisor).display_name = LONG_WORD
+        db.get(m.Person, supervisor).pager = PAGER
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}); errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
         navigate(page, f"schedule/people/2026-10-04?edit={w['id']}"); settled(page)
         show_names(page, 'full')
+        panel = view_settings(page.locator('.planner-toolbar'), 'Properties')
+        panel.locator('.vs-row', has_text='Person label').click()
+        panel.get_by_label('Add to the name', exact=True).select_option('pager')
+        expect(panel.locator('.vs-prop[data-part="pager"]')).to_have_count(1)
+        close_popover(page)
         grid = page.get_by_role('grid', name='Duties by person and day')
         # On screen the chip keeps the supervisor's code beside ↳; its name and card say who in full.
         with_lead = grid.get_by_role('button', name=re.compile(r'Paired teaching clinic · .*4 Oct 2026 .* · with ' + LONG_WORD))
@@ -47,9 +54,12 @@ def test_people_image_names_each_supervisor_whole_and_supervision_teams_switches
         dialog, preview = open_export(page)
         mark = preview.locator('.export-page .pg-chip .pr')
         expect(mark).to_have_count(1)
-        # On paper: the supervisor's name as their own row reads it, on a line of its own under the code, whole.
+        # On paper: the supervisor's name as their own row reads it, without the label's contact parts, on a line of its own
+        # under the code, whole; the row keeps the whole label (issue 2174).
         row_name = preview.locator('.export-page .pg-name strong', has_text=LONG_WORD).first.inner_text().strip()
-        expect(mark).to_have_text('↳ ' + row_name)
+        assert row_name.startswith(LONG_WORD) and PAGER in row_name, row_name
+        expect(mark).to_have_text('↳ ' + LONG_WORD)
+        expect(preview.locator(f'.export-page .pg-chip[aria-label*="{PAGER}"]')).to_have_count(0)
         assert mark.evaluate('n=>getComputedStyle(n).display') == 'block'
         assert preview.evaluate(REALLY_CUT) == []
         assert mark.evaluate('n=>n.scrollWidth<=n.clientWidth+1'), 'the name is clipped'
