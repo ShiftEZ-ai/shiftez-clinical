@@ -407,9 +407,16 @@ def test_export_list_columns_wrap_and_order_restore_exact_screen_and_device(brow
             expect(preview.locator('th[data-col=service]')).to_have_count(1)
             assert screen_state(page) == before
         elif exit_path == 'what':
-            dialog.get_by_label('What', exact=True).select_option(other['id'])
+            # What is the one picker (several views allowed): swap Current view for the other view, then back.
+            def what(add, drop):
+                dialog.get_by_role('button', name=re.compile('^What:')).click()
+                choices = page.locator('.picker')
+                choices.get_by_role('option', name=add, exact=True).check()
+                choices.get_by_role('option', name=drop, exact=True).uncheck()
+                page.keyboard.press('Escape')
+            what(other['name'], 'Current view')
             expect(preview.locator('th[data-col=service]')).to_have_count(1)
-            dialog.get_by_label('What', exact=True).select_option('')
+            what('Current view', other['name'])
             expect(preview.locator('th[data-col=service]')).to_have_count(1)
             assert screen_state(page) == before
         if exit_path in ('reset', 'what', 'cancel-close'):

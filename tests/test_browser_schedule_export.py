@@ -1,9 +1,12 @@
 """Schedule › Print or export: one dialog with a live paged preview (the pages that print), presets (built-in and saved,
 shared, defaults) and page settings; PDF through the print window on the chosen paper, PNG and CSV. Light colours in
 either theme. See docs/design/schedule-views.md (Export) and docs/design/view-defaults-and-print-presets.md."""
+import csv
+import io
 import os
 from pathlib import Path
 import re
+import zipfile
 
 import pypdfium2
 import pytest
@@ -236,5 +239,71 @@ def test_range_page_breaks_and_csv(browser, live_server, h):
         head = text.splitlines()[0]
         assert head.startswith('When,') and 'Actions' not in head
         assert 'Staff 01(test)' in text and 'Staff 02(test)' in text
+    finally:
+        context.close()
+
+
+def test_several_views_and_date_ranges_save_one_zip_with_its_contents(browser, live_server, h):
+    checked_rota(h)
+    for name, extra in (('Every day', {}), ('Weekdays only', {'weekdays': [0, 1, 2, 3, 4]})):
+        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name,
+            'definition': {'planner': {'mode': 'week', 'range': 'week', 'week_start': 0, **extra}}})
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        # What: two saved views, in the order picked; Range › Choose dates: two weeks.
+        dialog.get_by_role('button', name=re.compile('^What:')).click()
+        choices = page.locator('.picker')
+        choices.get_by_role('option', name='Every day', exact=True).check()
+        choices.get_by_role('option', name='Weekdays only', exact=True).check()
+        choices.get_by_role('option', name='Current view', exact=True).uncheck()
+        page.keyboard.press('Escape')
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+
+        def dates(label, first, last):
+            group = dialog.get_by_role('group', name=label, exact=True)
+            for field, day in (('First day', first), ('Last day', last)):
+                group.get_by_label(field, exact=True).fill(day)
+                group.get_by_label(field, exact=True).press('Tab')
+        dates('Dates', '2026-10-05', '2026-10-11')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates('Dates 2', '2026-10-12', '2026-10-18')
+        # A row per set (view × dates), each with every day asked for and those the view hides.
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(4)
+        expect(sets.nth(0)).to_contain_text('Every day')
+        expect(sets.nth(0)).to_contain_text('7 days')
+        expect(sets.nth(2)).to_contain_text('Weekdays only')
+        expect(sets.nth(2)).to_contain_text('5 of 7 days')
+        expect(sets.nth(2)).to_contain_text('Saturdays and Sundays hidden by this view')
+        expect(dialog.get_by_role('status')).to_contain_text('4 sets · 2 views × 2 date ranges')
+        # The selected row is the one previewed.
+        sets.nth(3).click()
+        expect(sets.nth(3)).to_have_attribute('aria-selected', 'true')
+        expect(preview.locator('.export-page').first).to_be_visible()
+        with page.expect_download() as download:
+            dialog.get_by_role('button', name='Save images (.zip)', exact=True).click()
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            names = bundle.namelist()
+            assert names[0] == '00 Contents.csv'
+            rows = list(csv.DictReader(io.StringIO(bundle.read(names[0]).decode('utf-8-sig'))))
+            assert [r['File'] for r in rows] == names[1:]
+            # A draft says so in its file's name and status, and in the ZIP's name.
+            draft = any(r['Status'] == 'Draft, not published' for r in rows)
+            assert download.value.suggested_filename.endswith('5–18 Oct 2026' + (' (includes draft)' if draft else '') + '.zip')
+            for n, (name, row) in enumerate(zip(names[1:], rows), 1):
+                assert name.startswith(f'{n:02d} {row["View"]} · ') and name.endswith('.png')
+                assert name.endswith(' (draft, not published).png') == (row['Status'] == 'Draft, not published')
+                assert bundle.read(name)[:8] == b'\x89PNG\r\n\x1a\n'
+        # Every day of both weeks is accounted for in each view, in the order chosen; the weekend the view hides is said so.
+        assert sorted({(r['View'], r['First day'], r['Last day'], r['Days not shown']) for r in rows}) == [
+            ('Every day', '2026-10-05', '2026-10-11', ''), ('Every day', '2026-10-12', '2026-10-18', ''),
+            ('Weekdays only', '2026-10-05', '2026-10-11', '2026-10-10 2026-10-11 hidden by the view'),
+            ('Weekdays only', '2026-10-12', '2026-10-18', '2026-10-17 2026-10-18 hidden by the view')]
+        assert [r['View'] for r in rows] == sorted((r['View'] for r in rows), key=['Every day', 'Weekdays only'].index)
+        assert {r['Group'] for r in rows} == {''}
+        expect(dialog).to_have_count(0)
     finally:
         context.close()
