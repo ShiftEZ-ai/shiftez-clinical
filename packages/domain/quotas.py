@@ -336,13 +336,17 @@ def rotation_working_days(data, pid, present, first, last, department_days, cach
 
 def countable_session_days(data, policy, pid, present, first, last, cache, budget):
     from .finding_causes import session_prefill_scope
+    from .recurrence import usual_assignee_ids
+    from .validation import _supervision_scope, effective_type_definition
 
     rule = policy['definition']['rule']
     full = dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum')
-    selector = {**full, 'definition': {**full['definition'], 'scope': session_prefill_scope(full['definition']['scope'])}}
+    scope = full['definition']['scope']
+    session_scope = session_prefill_scope(scope)
+    selector = {**full, 'definition': {**full['definition'], 'scope': session_scope}}
     day_policy = full['definition']['rule']
     key = ('proration_sessions', first, last, json.dumps([
-        selector['definition']['scope'], policy.get('starts_on'), policy.get('ends_on'),
+        session_scope, policy.get('starts_on'), policy.get('ends_on'), bool(policy.get('_live_zero')),
         {f: day_policy[f] for f in ('metric', 'assignment_type_ids', 'participation', 'overtime')}],
         sort_keys=True))
     zone = ZoneInfo(data['organisation']['timezone'])
@@ -366,18 +370,26 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
         return bool(credit['intervals'])
 
     if key not in cache:
-        days = defaultdict(list)
+        days = defaultdict(dict)
         for shift in data['shifts']:
             if inactive(shift) or data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
                 continue
             day = aware(shift['start']).astimezone(zone).date()
             if first <= day < last and can_count(selector, None, shift):
-                days[day].append(shift)
+                # Anonymous matching already proves credit. Keep one representative for each scope and role context.
+                supervision = effective_type_definition(data, shift).get('supervision') if day_policy['participation'] else None
+                context = (shift['start'], shift['end'], shift['assignment_type_id'], tuple(shift['service_ids']),
+                           shift.get('location_id'), usual_assignee_ids(shift), shift.get('_date_projection', False),
+                           shift.get('_quota_subject_context', False), _supervision_scope(supervision) if supervision else None)
+                days[day].setdefault(context, shift)
         cache[key] = days
     days = cache[key]
-    # The full-window session pattern is shared. The person still has to match the rule where they can work.
     personal = dated(full, starts_on=rule['starts_on'], ends_on=rule['ends_on'])
-    return (sum(any(can_count(personal, pid, shift) for shift in days.get(day, ())) for day in present), len(days))
+    person_key = ('proration_person_session_days', key, pid, json.dumps(scope, sort_keys=True), present)
+    if person_key not in cache:
+        cache[person_key] = frozenset(day for day in present if any(can_count(personal, pid, shift)
+                                      for shift in days.get(day, {}).values()))
+    return len(cache[person_key]), len(days)
 
 
 def window_proration(data, policy, pid, amount, cache, budget):
