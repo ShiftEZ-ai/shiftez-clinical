@@ -154,7 +154,8 @@ RESOLVE = """async ([findingCount, inspect]) => {
       const {shift_id} = finding;
       Object.defineProperty(finding, 'shift_id', {get: () => { sessionReads++; return shift_id; }});
     }
-    return {sessionReads, issues: m.resolveQueue(data, null).length};
+    const issues = m.resolveQueue(data, null).length;  // before the return: its literal reads sessionReads first
+    return {sessionReads, issues};
   }
   m.resolveQueue(data, null);  // warm up
   const t = performance.now();
