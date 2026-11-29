@@ -808,6 +808,8 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .run-metrics>div{min-width:80px}
 .run-phases{font-size:12px;margin:-6px 0 12px}
 .quota-head{display:inline-block;margin-right:2px;vertical-align:middle}.quota-head+.icon-button{vertical-align:middle}
+/* A help button inside running text keeps its full target but adds no height to its line. */
+p>.icon-button[data-help]{vertical-align:middle;margin-block:-12px}
 .run-metrics strong{display:block;color:var(--ink);font-size:16px;font-weight:600;margin-top:2px}
 .scheduling-history .actions{padding:10px 0;border-top:1px solid var(--line);justify-content:space-between;gap:12px;font-size:13px}
 .scheduling-history .actions>span{flex:1;min-width:160px}
