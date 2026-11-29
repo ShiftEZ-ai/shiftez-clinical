@@ -14,8 +14,10 @@ from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import expect
 
+from packages.contracts.schemas import FINDING_MESSAGES
 from packages.domain.time import now as clock_now
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .governance_support import identity
+from .test_browser import browser, live_server, route_fetch, sign_in  # noqa: F401
 from .test_browser_schedule import show
 
 pytestmark = pytest.mark.browser
@@ -254,6 +256,39 @@ def test_cancel_session_needs_a_reason_and_the_armed_confirm(browser, live_serve
         expect(page.locator('.toast').filter(has_text='Closing added to the changes')).to_be_visible()
         assert [(k, p['kind'], p['reason']) for k, p, _ in fake.sent] == [('publication.change', 'cancel', 'Clinic closed for an inspection')]
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')
+    finally:
+        context.close()
+
+
+def test_an_admin_who_is_also_staff_sees_a_published_duty_must_fix_in_its_panel(browser, live_server, h):
+    """Issue 2091: an admin reads the team's stored check, as the day header does. The live re-check answers an account
+    without publications.read_team as a staff member (own duties, no findings): it never stands in for that check."""
+    tomorrow, _ = published(h)
+    person = h.seed['people'][0]
+    identity(h, 'admin_staff', ['admin', 'staff'], person=person)
+    words = FINDING_MESSAGES['NOT_ELIGIBLE']
+    context, page = sign_in(browser, live_server, 'admin_staff', DESKTOP)
+    try:
+        def stored_finding(route):  # the issued check holds a Must fix on the person's published duty
+            response = route_fetch(route)
+            body = response.json()
+            body['findings'] = [*body['findings'], *({'shift_id': s['id'], 'person_id': person, 'severity': 'error', 'code': 'NOT_ELIGIBLE',
+                                                      'message': words} for s in body['shifts'] if any(p['person_id'] == person for p in s['participants']))]
+            route.fulfill(response=response, json=body)
+        live = []
+
+        def live_check(route):
+            live.append(route.request.url)
+            route.fallback()
+        page.route('**/api/schedule/sessions?**', stored_finding)
+        page.route('**/api/publications/*/coverage', live_check)
+        panel = open_session(page, h, tomorrow)
+        expect(panel.get_by_role('heading', level=3, name='Checks')).to_be_visible()
+        expect(panel).to_contain_text(words)
+        expect(panel).not_to_contain_text('Passes every check')
+        # On main the schedule asked for the staff-shaped re-check while drawing (before its chips), and the panel then
+        # took its empty findings: the admin never asks for it.
+        assert live == []
     finally:
         context.close()
 
