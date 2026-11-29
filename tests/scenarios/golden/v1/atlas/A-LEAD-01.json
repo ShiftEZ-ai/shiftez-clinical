@@ -1,5 +1,6 @@
 {
   "id": "A-LEAD-01",
+  "check": "check_leadership",
   "revision": 3,
   "title": "Named leadership minimum, maximum and continuity",
   "intent": "One qualified whole-duty leader, including a fixed usual assignee, with continuous handover as a separate obligation",
