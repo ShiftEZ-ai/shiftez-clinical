@@ -51,9 +51,10 @@ def check_quota_proration(data, ids, spec):
     [policy] = [p for p in weekend_work['policies'] if p['id'] == rule]
     [line] = policy['definition']['rule']['lines']
     line.update(measure='weekends', ends_on=weekend['line_ends_on'])
-    line['settings']['block_quota'].update(weekend_start=weekend['weekend_start'], weekend_days=1)
+    line['settings']['block_quota'].update(metric='weekends', weekend_start=weekend['weekend_start'], weekend_days=1)
     line['numbers']['min']['value'] = weekend['amount']
     row = observed(weekend_work)
+    assert row['metric'] == 'weekends', row
     assert row['amount'] == weekend['amount'] and not row.get('proration'), row
     result = generate(weekend_work, 5, workers=1, feasibility_only=True)
     assert result['status'] == expected['counterfactual']['on'], result
