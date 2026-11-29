@@ -2701,7 +2701,7 @@ def requirement_key(row: dict) -> tuple:
 class Supervision(Schema):
     trainee_category_ids: list[ID] = Field(min_length=1, max_length=100)
     capability_id: ID
-    trainees_per_supervisor: int = Field(ge=1, le=20)
+    trainees_per_supervisor: int | None = Field(ge=1, le=20)  # None = no cap; still required, so never omitted by accident
     require_pairing: bool = False
 
 

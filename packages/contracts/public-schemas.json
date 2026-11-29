@@ -17018,10 +17018,17 @@
             "type": "string"
           },
           "trainees_per_supervisor": {
-            "maximum": 20,
-            "minimum": 1,
-            "title": "Trainees Per Supervisor",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trainees Per Supervisor"
           },
           "require_pairing": {
             "default": false,
