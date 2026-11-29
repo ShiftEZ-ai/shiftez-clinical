@@ -4,7 +4,7 @@
   "revision": 1,
   "title": "Keep chosen sessions strict with a rank-specific supervision cap",
   "intent": "A supervision cap in the spread proof preserves the chosen sessions and their checkpoint assignments.",
-  "pressure": "Pairing all trainees with one supervisor exceeds the cap and spread gap. A later chosen duty without candidates must still meet its staffing minimum.",
+  "pressure": "Pairing all trainees with one supervisor exceeds the cap and spread gap. A chosen duty emptied of candidates must still meet its staffing minimum.",
   "covers": {
     "kind.spread_evenly": ["staffing", "validator", "strict_staffing", "checkpoint_assignments"],
     "kind.supervision_limit.trainee_category_ids": ["staffing", "validator", "strict_staffing", "checkpoint_assignments"]
@@ -87,6 +87,10 @@
       "trainees": ["p2", "p3", "p4"],
       "loads": [1, 2]
     },
+    "checkpoint_assignments": [
+      ["one", "p0"], ["one", "p1"], ["one", "p2"], ["one", "p3"], ["one", "p4"],
+      ["two", "p0"], ["two", "p1"], ["two", "p2"], ["two", "p3"], ["two", "p4"]
+    ],
     "validator": {
       "spread": "SUPERVISION_LEVEL",
       "capacity": "SUPERVISOR_SCOPED_CAPACITY"

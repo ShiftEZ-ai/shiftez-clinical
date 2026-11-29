@@ -295,27 +295,27 @@ def check_allocation_cover(data, ids, spec):
 def check_supervision_capacity_scope(data, ids, spec):
     expected = spec['expect']
     staffing = expected['staffing']
-    first, later = sorted(ids[key] for key in staffing['duties'])
+    capped, emptied = sorted(ids[key] for key in staffing['duties'])
     supervisors = [ids[key] for key in staffing['supervisors']]
     trainees = [ids[key] for key in staffing['trainees']]
     people = set(supervisors + trainees)
-    pairs = [[sid, person] for sid in (first, later) for person in sorted(people)]
+    pairs = sorted([ids[duty], ids[person]] for duty, person in expected['checkpoint_assignments'])
 
     overloaded = copy.deepcopy(data)
-    place(overloaded, first, [{'person_id': person, 'participation': 'supervisor'} for person in supervisors] +
+    place(overloaded, capped, [{'person_id': person, 'participation': 'supervisor'} for person in supervisors] +
           [{'person_id': person, 'participation': 'trainee', 'supervisor_person_id': supervisors[0]}
            for person in trainees])
     errors = {(row['rule_id'], row['code']) for row in finding_observations(evaluate(overloaded))
-              if row['shift_id'] == first and row['severity'] == 'error'}
+              if row['shift_id'] == capped and row['severity'] == 'error'}
     bindings = {rule: int((ids[rule], code) in errors) for rule, code in expected['validator'].items()}
 
-    # Remove candidates from the second duty in model order while leaving both duties chosen.
-    blocked = {**data, 'planning_population': {first: sorted(people), later: []}}
+    # Empty the duty after the capped one in model order while leaving both duties chosen.
+    blocked = {**data, 'planning_population': {capped: sorted(people), emptied: []}}
     for seed in expected['seed_robustness']['seeds']:
         checkpoints = []
         result = solve(data, seed, checkpoint=checkpoints.append)
         draft = feasible(data, result)
-        for sid in (first, later):
+        for sid in (capped, emptied):
             assigned = {row['person_id']: row for row in shift(draft, sid)['participants']}
             assert assigned.keys() == people
             pairings = [assigned[person]['supervisor_person_id'] for person in trainees]
