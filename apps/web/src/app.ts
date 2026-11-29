@@ -18,7 +18,7 @@ import {peopleToSchedule,peoplePopoverKey} from './schedule_group.js';
 import {rememberedAccount,rememberAccount,forgetAccount,signingInAs,forgetDeviceMemory} from './account_memory.js';
 import {applyTheme,setTheme,theme,isDark,motionStill,setMotionStill,navPinned,setNavPinned,clearPrefs,nameMode,setNameMode,type Theme,type NameMode,setDepartmentNames,ownNameMode} from './theme.js';
 import {openPalette,compactSearch,type PaletteItem} from './palette.js';
-import {exportDialog,type ExportSource} from './schedule_export.js';
+import {exportDialog,awayMap,type ExportSource,type ExportGroups} from './schedule_export.js';
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
@@ -83,7 +83,7 @@ import {bulkImpactDialog,comparePanel,scheduleView} from './planner_tools.js';
 import {mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
-import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runError} from './findings.js';
+import {publishedAbsenceLabel,leaveShown,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runError} from './findings.js';
 import {issuesPage,issueKey,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
@@ -213,6 +213,8 @@ window.addEventListener('rota-auto-schedule',e=>{const id=String((e as CustomEve
 // a two-minute age limit here re-read the rota list, the draft, its jobs and windows on a filter change (maintenance, maintenance).
 // The newest render decides (reuseFor = its serial): two redraws asked at once (a control announcing one change twice)
 // both draw from memory; the flag left for the second was consumed by the first, which then read everything (maintenance, 444ac3e).
+/** The sessions the Schedule last drew, before its filters (Print or export › Each group reads them). */
+let exportSessions:PlannerSession[]=[];
 let plannerMemo:{id:string;offset:number;page:{workspaces:Row[];total:number;has_more:boolean};views:SavedView<PlannerSaved>[];window?:WorkspaceData}|null=null,reusePlanner=false,reuseFor=0;
 function redraw(){reusePlanner=view==='schedule';return renderPage();}
 /** The rota and revision your own Undo left (its reply): Redo is offered there until the rota changes again (H-11). */
@@ -3105,7 +3107,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // Mine only (staff, or anyone with My duties on): the sessions they work; person facts still read the whole rota.
   // shortcut: the List view with a draft lists the draft's sessions only (rows are selectable for bulk draft actions).
   const {rota,unfiltered}=plannerSessions(shown.shifts,mineOnly&&me!.person_id||null,schedView==='list'&&!!draftData);
-  const visibleData:WorkspaceData={...shown,shifts:searchSessions(filterSessions(unfiltered))};
+  const visibleData:WorkspaceData={...shown,shifts:searchSessions(filterSessions(unfiltered))};exportSessions=unfiltered;
   // Search › Show narrows only which people the renderers draw (weekView.personView); every shift keeps its whole
   // roster, so panels, checks, proposals and every command (remove, edit, assign, lead) read and write all of it.
   const about=pickedPeople(schedSearch,schedFilters,schedConditions);
@@ -3390,6 +3392,12 @@ function filtersOf(p:Partial<PlannerSettings>|undefined):Record<string,string[]>
  *  person facts (rank, programme, tag) are someone on the session's, on that day). */
 function filterSessions(list:PlannerSession[]){
   const tree=joinFilter(schedFilters,schedConditions);if(!tree)return list;
+  return list.filter(sessionTest(tree).keeps);
+}
+/** A Filter tree read on sessions (the one reader: the Schedule's filter, and a group's members in Print or export):
+ *  `keeps` a session when it holds for someone on it, `keepsFor` one participant alone, `holdsOn` a person's own facts
+ *  on a day (rank, programme, tag, person). */
+function sessionTest(tree:Conditions){
   // A place holds its own id and every place it is inside ("Clinic A" keeps the rooms in it).
   const parents=new Map(rows('locations').map(l=>[l.id,l.parent_id as string|undefined]));
   const within=(id:string)=>{const out:string[]=[];for(let at:string|undefined=id;at&&!out.includes(at);at=parents.get(at))out.push(at);return out;};
@@ -3398,13 +3406,47 @@ function filterSessions(list:PlannerSession[]){
   const facts=(kind:string,key:string)=>{const by=new Map<string,Row[]>();for(const m of rows(kind)){const own=by.get(m.person_id)||[];own.push(m);by.set(m.person_id,own);}
     return (person:string,day:string)=>(by.get(person)||[]).filter(m=>activeOn(m,day)).map(m=>m[key]);};
   const ranks=facts('memberships','category_id'),programmes=facts('programme_memberships','programme_id');
-  return list.filter(s=>{const day=toLocal(s.start,zone()).slice(0,10),ids=s.participants.map(p=>p.person_id);
-    // The same facts the server reads (schedule_view._schedule_holds); person facts are the person's on that day.
-    const person=(field:string,id:string):unknown[]=>field==='person_ids'?[id]:field==='category_ids'?ranks(id,day):field==='programme_ids'?programmes(id,day):field==='tags'?tags.get(id)||[]:[];
-    const own=(field:string):unknown[]=>field==='service_ids'?s.service_ids:field==='location_ids'?within(s.location_id):field==='assignment_type_ids'?[s.assignment_type_id]
-      :field==='consultation_mode'?(s.service_ids as string[]).map(id=>modes.get(id)||'unspecified'):field==='weekday'?[String((new Date(day+'T12:00:00Z').getUTCDay()+6)%7)]:[];
-    const session=(field:string)=>[...own(field),...ids.flatMap(id=>person(field,id))];
-    return holdsForSomeone(tree,session,ids.map(id=>(field:string)=>[...own(field),...person(field,id)]));});
+  // The same facts the server reads (schedule_view._schedule_holds); person facts are the person's on that day.
+  const person=(id:string,day:string)=>(field:string):unknown[]=>field==='person_ids'?[id]:field==='category_ids'?ranks(id,day):field==='programme_ids'?programmes(id,day):field==='tags'?tags.get(id)||[]:[];
+  const own=(s:PlannerSession,day:string)=>(field:string):unknown[]=>field==='service_ids'?s.service_ids:field==='location_ids'?within(s.location_id):field==='assignment_type_ids'?[s.assignment_type_id]
+    :field==='consultation_mode'?(s.service_ids as string[]).map(id=>modes.get(id)||'unspecified'):field==='weekday'?[String((new Date(day+'T12:00:00Z').getUTCDay()+6)%7)]:[];
+  const dayOf=(s:PlannerSession)=>toLocal(s.start,zone()).slice(0,10),alone=(o:(f:string)=>unknown[],p:(f:string)=>unknown[])=>(f:string)=>[...o(f),...p(f)];
+  return {
+    keeps:(s:PlannerSession)=>{const day=dayOf(s),o=own(s,day),ids=s.participants.map(p=>p.person_id);
+      return holdsForSomeone(tree,f=>[...o(f),...ids.flatMap(id=>person(id,day)(f))],ids.map(id=>alone(o,person(id,day))));},
+    keepsFor:(s:PlannerSession,id:string)=>{const day=dayOf(s),w=alone(own(s,day),person(id,day));return holdsForSomeone(tree,w,[w]);},
+    holdsOn:(id:string,day:string)=>{const w=person(id,day);return holdsForSomeone(tree,w,[w]);},
+  };
+}
+/** The fields `holdsOn` reads: a filter of these alone is about people, so it also takes members without a duty.
+ *  shortcut: "can work at" (eligibility) is not read in the browser, so a filter naming it is read on duties only; add it here when sessionTest reads eligibility. */
+const PEOPLE_ONLY=new Set(['person_ids','category_ids','programme_ids','tags']);
+const leavesOf=(n:Conditions|Condition):Condition[]=>'conditions' in n?n.conditions.flatMap(leavesOf):[n];
+/** Print or export › Each group: a saved Schedule view is a group of people over the published sessions of the range
+ *  (schedule_export.ts groupPage draws it). A person is in it when its filter holds for them alone on one of their
+ *  duties; a filter about people only also takes the active people it holds for on a day of the range. Nothing
+ *  published: every group is empty. */
+function exportGroups(list:PlannerSession[],days:string[]):ExportGroups{
+  const live=list.filter(s=>!s.cancelled),memo=new Map<string,ReturnType<ExportGroups['of']>>();
+  const active=catalogues.people.filter(p=>p.active!==false).map(p=>p.id);
+  const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))]:[]);
+  return {everyone,of:id=>{
+    if(!memo.has(id)){const v=plannerMemo?.views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
+      const members=new Set<string>(),kept=new Set<string>();
+      if(v&&live.length&&!tree)for(const p of everyone)members.add(p);
+      else if(v&&tree){const t=sessionTest(tree);
+        for(const s of live)for(const p of s.participants)if(t.keepsFor(s,p.person_id)){members.add(p.person_id);kept.add(s.id+'|'+p.person_id);}
+        if(live.length&&leavesOf(tree).every(c=>PEOPLE_ONLY.has(c.field)))for(const p of active)if(!members.has(p)&&days.some(d=>t.holdsOn(p,d)))members.add(p);}
+      memo.set(id,{members,keeps:(s,p)=>!tree||kept.has(s+'|'+p)});}
+    return memo.get(id)!;}};
+}
+/** Blocking leave for Each group, as the server words it for the exporter: the dates only, and the type only where the
+ *  department's leave display words it for colleagues (no exception for the exporter's own). Reasons and notes are never read. */
+async function exportAway(days:string[]):Promise<Map<string,Map<string,string>>>{
+  const r=await get<{availability:Row[]}>('/api/availability'),z=zone(),typed=leaveShown()!=='none';
+  return awayMap(r.availability.filter(a=>!a.retracted&&a.counts_as_unavailable!==false).map(a=>({person_id:String(a.person_id),
+    first:toLocal(a.start,z).slice(0,10),last:toLocal(new Date(Date.parse(a.end)-1).toISOString(),z).slice(0,10),
+    type:typed&&a.leave_type_id&&a.leave_type_name?String(a.leave_type_name):''})),days);
 }
 /** The search, for the renderers that do not filter by themselves (Timeline, Day). */
 function applyFilters(list:PlannerSession[]){
@@ -3465,10 +3507,12 @@ function loadLiveCoverage(layer:ScheduleWindow){
  *  month when pages break so) and copied; closing the dialog puts the Schedule back as it was. */
 function exportView(){
   if(!scheduleExport)return;
-  const before={definition:plannerDefinition(),id:plannerViewId,day:planDay,days:viewDays.days,draft:{workspaceId,draftNone,compareId}},ws=me!.organisation.week_start;
+  const before={definition:plannerDefinition(),id:plannerViewId,day:planDay,days:viewDays.days,draft:{workspaceId,draftNone,compareId,sourcePublication},
+    people:{group:peopleView.group,collapsed:[...peopleView.collapsed],find:peopleView.find},onPeople:schedView==='people'},ws=me!.organisation.week_start;
   // `open` ends when the dialog closes: a draw still running then stops changing the Schedule it put back.
   let moved=false,open=true;
-  const back=()=>{applyPlannerView(before.definition.planner,before.definition.conditions);plannerViewId=before.id;planDay=before.day;viewDays.days=before.days;exportSpan=null;({workspaceId,draftNone,compareId}=before.draft);};
+  const back=()=>{applyPlannerView(before.definition.planner,before.definition.conditions);plannerViewId=before.id;planDay=before.day;viewDays.days=before.days;exportSpan=null;({workspaceId,draftNone,compareId,sourcePublication}=before.draft);
+    peopleView.group=before.people.group;peopleView.find=before.people.find;peopleView.collapsed.clear();for(const g of before.people.collapsed)peopleView.collapsed.add(g);};
   // The List's own columns (shown, order, wrap, widths) as they are: Adjust › Columns changes them for this export alone.
   const list=holdTableState('planner-list');
   // The days asked for (the range, within the chosen dates) and those drawn (without the weekdays the view hides).
@@ -3517,6 +3561,11 @@ function exportView(){
     }:undefined,
     // A picked person (Search or Filter): who each duty lists in this export, the same three choices as Show.
     people:personPicked(schedSearch)?{options:Object.entries(PLANNER_PERSON_DISPLAYS) as [string,string][],value:()=>personDisplay,set:k=>{over.people=k as typeof personDisplay;}}:undefined,
+    // Each group: only for those who can save a People image of the whole team (schedule.read_team; staff see their own).
+    groups:may('schedule.read_team')?{views:[...(plannerMemo?.views||[])].sort((a,b)=>Number(a.scope==='personal')-Number(b.scope==='personal'))
+        .map(v=>({id:v.id,name:v.name,filtered:!!joinFilter(filtersOf(v.definition.planner),v.definition.conditions)})),
+      people:id=>id?plannerMemo?.views.find(v=>v.id===id)?.definition.planner?.mode==='person':before.onPeople,
+      leave:permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)}:undefined,
     restore:()=>{open=false;weekView.forPrint=false;back();list();if(moved){moved=false;void redraw();}},
     draw:async o=>{
       if(!open)return [];
@@ -3527,6 +3576,11 @@ function exportView(){
       // Another view chosen in What starts from its own settings (People stays: it is about the picked person).
       if(o.view_id!==drawnView){drawnView=o.view_id;forget();}
       lay();
+      // Each group: the published schedule, whole (each group's own filter takes the view's place), every group open,
+      // only the layers groupPage draws (schedule_export.ts).
+      const groups=!!o.groups&&may('schedule.read_team');
+      if(groups){schedFilters={};schedConditions=null;searchText='';schedSearch=undefined;mineOnly=false;workspaceId='';draftNone=true;compareId='';sourcePublication='';
+        if(peopleView.group==='team')peopleView.group='rank';peopleView.collapsed.clear();peopleView.find='';peopleView.leave=false;peopleView.rotations=false;weekView.onlyOpen=false;weekView.onlyIssues=false;}
       // CSV is data: a view without a table (Calendar, Day, Timeline, Year) is drawn as the List of the same days and filters;
       // People is its own grid (a line per person, the days, its totals: schedule_export.ts csvOf).
       if(o.table&&schedView!=='list'&&schedView!=='coverage'&&schedView!=='people')setLayoutRange('list',rangeNow());
@@ -3538,10 +3592,15 @@ function exportView(){
       // Pages per week or month keep the view's layout, one draw per chunk; a month already pages by week (its week bands); a year is one sheet.
       // Chosen dates draw a Month or Year view's days as a custom range, so they page per chunk too.
       const drawn=o.from&&o.to?schedView:shown,chunk=drawn==='year'||drawn==='month'&&o.chunk==='week'?null:o.chunk;
-      if(!chunk)return [await paper()];
+      // Each group's members and leave are of the whole range, every chunk's sessions together.
+      const seen=new Map<string,PlannerSession>(),take=async()=>{const x=await paper();if(groups)for(const s of exportSessions)seen.set(s.id,s);return x;};
+      const out:ExportSource[]=[];
+      if(!chunk)out.push(await take());
       // Each week or month holding a day drawn (one whose days the view all hides has nothing to draw), clipped to the dates.
-      const starts=chunkStarts(periodNow(planDay,ws).days,chunk,viewDays.week_start??ws),out:ExportSource[]=[];
-      for(const start of starts){if(!open)return [];planDay=start;setLayoutRange(layout,chunk);out.push(await paper());}
+      else for(const start of chunkStarts(periodNow(planDay,ws).days,chunk,viewDays.week_start??ws)){if(!open)return [];planDay=start;setLayoutRange(layout,chunk);out.push(await take());}
+      if(groups&&open){const days=out.flatMap(x=>x.days?.asked||[]),group=exportGroups([...seen.values()],days);
+        const away=may('schedule.read_team')&&permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?await exportAway(days):undefined;
+        for(const x of out){x.group=group;x.away=away;}}
       return out;
     }});
 }

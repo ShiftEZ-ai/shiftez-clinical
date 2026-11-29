@@ -3849,6 +3849,11 @@ export type PolicyVersionApproval = {
   "reason": string | null;
 };
 
+export type PrintGroups = {
+  "view_ids"?: Array<string>;
+  "everyone_else"?: boolean;
+};
+
 export type PrintSettings = {
   "schema_version"?: 1;
   "paper"?: "a4" | "a3" | "letter" | "legal";
@@ -3866,6 +3871,7 @@ export type PrintSettings = {
   "format"?: "print" | "png" | "csv";
   "image_dpi"?: 96 | 150 | 200 | 300 | null;
   "wrap"?: boolean | null;
+  "groups"?: PrintGroups | null;
 };
 
 export type ProgrammeCalendarInput = {
@@ -6654,6 +6660,7 @@ export const PLANNER_TOTALS_LIMIT = 50 as const;
 export const PRINT_IMAGE_DPI = {"96": "Screen", "150": "Medium", "200": "High", "300": "Print"} as const;
 export const PRINT_IMAGE_DPI_DEFAULT = 200 as const;
 export const PRINT_WRAP_DEFAULT = true as const;
+export const PRINT_SETS_LIMIT = 24 as const;
 export const WHEREABOUTS_DEFAULTS = {"area_share": 25, "max_areas": 2} as const;
 export const WHEREABOUTS_LIMITS = {"area_share": [1, 100], "max_areas": [1, 5]} as const;
 export const TIMES_OF_DAY_DEFAULTS = [{"name": "Morning", "code": "M", "start": "06:00", "colour": "blue"}, {"name": "Afternoon", "code": "A", "start": "12:00", "colour": "amber"}, {"name": "Evening", "code": "E", "start": "17:00", "colour": "coral"}, {"name": "Night", "code": "N", "start": "21:00", "colour": "indigo"}] as const;

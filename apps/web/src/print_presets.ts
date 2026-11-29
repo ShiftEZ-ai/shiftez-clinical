@@ -1,7 +1,7 @@
 /** Print presets: built-in ones defined here, and saved ones (personal or shared with the department) kept as saved views
  *  of the collection "schedule_print" with `definition.print`. The one
  *  place that reads, saves and resolves them; schedule_export.ts draws the dialog and the pages. */
-import {PRINT_IMAGE_DPI,PRINT_IMAGE_DPI_DEFAULT,type PrintSettings,type TableViewDefaults} from './generated.js';
+import {PRINT_IMAGE_DPI,PRINT_IMAGE_DPI_DEFAULT,PRINT_SETS_LIMIT,type PrintGroups,type PrintSettings,type TableViewDefaults} from './generated.js';
 import {get} from './api.js';
 
 /** `wrap` (the retired Long names choice, DL-014) may still be stored: it is read and ignored, and never written. */
@@ -16,7 +16,7 @@ export const INCLUDES:[Include,string][]=[['title','Title'],['period','Period'],
 
 export const STANDARD:Print={schema_version:1,paper:'a4',orientation:'landscape',scale:'fit_width',scale_percent:null,margins:'normal',colour:'colour',
   text_size:'normal',include:['title','period','status','key','page_numbers','printed_by'],repeat_headers:true,page_break:'none',range:'view',view_id:null,format:'print',
-  image_dpi:null};
+  image_dpi:null,groups:null};
 /** The image quality a setting means: absent or null is the generated default. */
 export const dpiOf=(s:Pick<PrintSettings,'image_dpi'>):number=>s.image_dpi??PRINT_IMAGE_DPI_DEFAULT;
 /** Built-in presets. The first is the built-in default (the one a `null` default chooses). */
@@ -32,20 +32,27 @@ const one=<T extends string>(value:unknown,allowed:readonly T[],fallback:T):T=>a
 export function normalise(p?:PrintSettings|null):Print{
   const s=p||{},scale=one(s.scale,['fit_width','fit_page','actual','custom'],STANDARD.scale);
   const pct=Math.round(Number(s.scale_percent));
-  const known=INCLUDES.map(i=>i[0]),dpi=Number(s.image_dpi);
+  const known=INCLUDES.map(i=>i[0]),dpi=Number(s.image_dpi),format=one(s.format,['print','png','csv'],STANDARD.format);
   return {schema_version:1,paper:one(s.paper,['a4','a3','letter','legal'],STANDARD.paper),orientation:one(s.orientation,['landscape','portrait'],STANDARD.orientation),
     scale,scale_percent:scale==='custom'?(Number.isFinite(pct)?Math.min(200,Math.max(25,pct)):100):null,margins:one(s.margins,['narrow','normal','wide'],STANDARD.margins),
     colour:one(s.colour,['colour','greyscale'],STANDARD.colour),text_size:one(s.text_size,['small','normal','large'],STANDARD.text_size),
     include:Array.isArray(s.include)?known.filter(k=>s.include!.includes(k)):[...STANDARD.include],
     repeat_headers:s.repeat_headers??STANDARD.repeat_headers,page_break:one(s.page_break,['none','group','week','month'],STANDARD.page_break),
     range:one(s.range,['view','week','2weeks','month','rota'],STANDARD.range),view_id:typeof s.view_id==='string'&&s.view_id?s.view_id:null,
-    format:one(s.format,['print','png','csv'],STANDARD.format),
+    format,
     // The default is stored as absent (null), so older presets and an explicit default read and compare the same.
-    image_dpi:Object.hasOwn(PRINT_IMAGE_DPI,String(dpi))&&dpi!==PRINT_IMAGE_DPI_DEFAULT?dpi as Print['image_dpi']:null};
+    image_dpi:Object.hasOwn(PRINT_IMAGE_DPI,String(dpi))&&dpi!==PRINT_IMAGE_DPI_DEFAULT?dpi as Print['image_dpi']:null,
+    groups:format==='png'?groupsOf(s.groups):null};
+}
+/** Stored groups as the API accepts them (images only): unique view ids in order, within the set limit; else none. */
+function groupsOf(g:PrintGroups|null|undefined):PrintGroups|null{
+  if(!g||typeof g!=='object')return null;
+  const ids=Array.isArray(g.view_ids)?[...new Set(g.view_ids.filter((x):x is string=>typeof x==='string'&&!!x))]:[],rest=g.everyone_else===true;
+  return ids.length+(rest?1:0)>PRINT_SETS_LIMIT?null:{view_ids:ids,everyone_else:rest};
 }
 /** Two settings print the same (key order and include order aside). */
 export const samePrint=(a:PrintSettings,b:PrintSettings)=>{const x=normalise(a),y=normalise(b);
-  return (Object.keys(x) as (keyof Print)[]).every(k=>k==='include'?x.include.join()===y.include.join():x[k]===y[k]);};
+  return (Object.keys(x) as (keyof Print)[]).every(k=>k==='include'?x.include.join()===y.include.join():k==='groups'?JSON.stringify(x.groups)===JSON.stringify(y.groups):x[k]===y[k]);};
 
 /** The preset a dialog opens with: this session's last settings, else the personal default, else the department's,
  *  else the built-in Standard. A default set to `null` (`*_set` true) explicitly chooses Standard. */

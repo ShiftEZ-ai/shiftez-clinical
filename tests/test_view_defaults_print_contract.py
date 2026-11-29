@@ -46,6 +46,24 @@ def test_invalid_print_settings_are_rejected(settings):
         s.PrintSettings.model_validate(settings)
 
 
+def test_print_groups_are_images_only_unique_and_within_the_set_limit():
+    ids = [str(uuid.uuid4()) for _ in range(s.PRINT_SETS_LIMIT + 1)]
+    kept = s.PrintSettings(format='png', groups={'view_ids': ids[:2], 'everyone_else': True})
+    assert kept.model_dump(mode='json')['groups'] == {'view_ids': ids[:2], 'everyone_else': True}
+    assert s.PrintSettings(format='png', groups={'view_ids': ids[:-1]}).groups.everyone_else is False
+    assert s.PrintSettings(format='png', groups={'everyone_else': True}).groups.view_ids == []
+    assert 'groups' not in s.PrintSettings(format='png', groups=None).model_dump(mode='json')
+    for bad in ({'format': 'print', 'groups': {}}, {'format': 'csv', 'groups': {'view_ids': ids[:1]}},
+                {'format': 'png', 'groups': {'view_ids': [ids[0], ids[0]]}},
+                {'format': 'png', 'groups': {'view_ids': ids[:-1], 'everyone_else': True}},
+                {'format': 'png', 'groups': {'view_ids': ids}}, {'format': 'png', 'groups': {'everyone_else': 'yes'}},
+                {'format': 'png', 'groups': {'view_ids': ['invalid']}}, {'format': 'png', 'groups': {'unknown': True}}):
+        with pytest.raises(ValidationError):
+            s.PrintSettings.model_validate(bad)
+    source, _ = render()
+    assert f'export const PRINT_SETS_LIMIT = {s.PRINT_SETS_LIMIT} as const;' in source
+
+
 def test_print_bounds_and_all_inclusions():
     for percent in (25, 200):
         assert s.PrintSettings(scale='custom', scale_percent=percent).scale_percent == percent
