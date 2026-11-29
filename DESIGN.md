@@ -374,6 +374,10 @@ and a desktop window narrowed below it gets the same rule at once.
   scope in its tip and the run's Review; a run still going is a Recent runs row with its stage and time, not Review. The result leads with one sentence, then four numbers (Must fix, Could improve, Open
   places, Score), then the one next step (the top must-fix cause, the rest counted with a link to the Fix list), then
   Discard and Apply. A rota check never takes the card: it is the footer's working item with its Cancel.
+  The run's receipt (`solverReceipt`) badges the status as CP-SAT names it (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN),
+  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
+  `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no
+  worker count.
   Stop when (`stopFields` in `generation_options.ts`, the same component in Configuration › Timing) sits in
   Setup › Change: one line ("After 5 min, or 10 s without improvement") while every stop condition is the department's,
   the conditions under it (no improvement, within % of the best possible, a target score, Stop by — a time today, per
@@ -1009,6 +1013,10 @@ and a desktop window narrowed below it gets the same rule at once.
   additions and published-change joiners are the same pill with a modifier class, never a hand-drawn name; published
   chips carry the person (data-person), so a person's highlight rings them too
   (`tests/test_web_ssot_guards.py`).
+- Clashing labels (People × Days, the Timeline, print): when people shown in one view would carry the same label,
+  only they widen its short part, first to given and family name, then to the full name where that still clashes
+  (`distinctNames` in `person_label.ts`, one rule for the grids and print); everyone else keeps the view's label, and
+  each row's tip keeps the full name.
 - Tags (Configuration › Tags): one chip per tag everywhere (`tagRef` in `tags.ts`): "#Name" in the tag's palette hue
   with its member count; hover lists the members, click opens them with "Open tag". Pickers that choose people,
   clinics, places, duty types or programmes offer the tags labelling that kind under "Tags".

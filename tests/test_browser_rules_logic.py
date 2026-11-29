@@ -193,7 +193,7 @@ def test_attention_fix_preserves_other_unsent_numbers(browser, live_server, h):
         stage_max(page, 2, 'Staff 01 on leave')
         page.get_by_role('button', name='← Rules').click()
         view(page, 'Needs attention')
-        page.get_by_role('button', name='Give line 2 no min (None)', exact=True).click()
+        page.get_by_role('button', name='Give line 2 no min', exact=True).click()
         propose_all(page, 'Keep the unsent maximum and remove inherited minimum')
         numbers = entry(h, 'duties_per_month')['proposed']['definition']['rule']['lines'][1]['numbers']
         assert numbers == {'max': {'value': 2, 'level': 'mandatory'}, 'min': {'value': None, 'level': 'mandatory'}}
@@ -289,7 +289,7 @@ def test_attention_counts_and_empty_copy_track_local_fix_undo_and_discard(browse
 
         expect(saved).to_have_attribute('aria-label', 'Saved views: Needs attention')
         attention(2)  # RU-02 counts lines: the one inherited conflict names Staff 01's line and the Everyone line
-        apply = page.get_by_role('button', name='Give line 2 no min (None)', exact=True)
+        apply = page.get_by_role('button', name='Give line 2 no min', exact=True)
         apply.click()
         attention(0)
         expect(page.locator('#main')).to_contain_text('the rules in force have not changed')
