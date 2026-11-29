@@ -40,7 +40,7 @@ from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
 from .cp_sat_score import ScorePrecisionError
 from .recurrence import inactive, with_series_state, series_candidate_allowed, series_definition
 from .fill_priority import STAGE_ORDER, stage_label
-from .rule_lines import protected_transition_side
+from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
 CHECKPOINT_INTERVAL_SECONDS = 60
 
@@ -591,7 +591,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         kept_sessions.update(s['id'] for s in shifts if s['id'] in selected
             and series_definition(s).get('usual_assignees_fixed') and s.get('usual_assignee_unavailability'))
     retained_gap_codes = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'LEAD_GAP'}
-    original_validation = evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False) if kept_sessions else None
+    transition_sides = {} if feasibility_only else protected_transition_sides(data['policies'])
+    original_validation = (evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False)
+                           if kept_sessions or transition_sides else None)
+    transition_conflicts = (protected_transition_conflicts(transition_sides, original_validation)
+                            if transition_sides else {})
     retained_gaps = [f for f in coverage_findings(original_validation or {}) if f['severity'] == 'error'
         and f['code'] in retained_gap_codes and f.get('shift_id') in kept_sessions] if kept_sessions else []
     retained_gap_sessions = {f['shift_id'] for f in retained_gaps}
@@ -754,7 +758,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # one constraint per pair. A pair with a row outside the focus (fixed work) stays a pair: two such rows are never
     # exclusive of each other. Same-duty regular/overtime forms are exclusive already, so a clique may hold both.
     exclusive_rest, exclusive_transition = set(), set()
-    transition_costs = defaultdict(dict)
+    transition_costs = {}
     for _, entries in sorted(by_person.items()):
         control.check()
         entries.sort(key=lambda row: (row[2], row[3]))
@@ -828,7 +832,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             rows = timeline[pid]
             if rule['kind'] == 'forbidden_transition':
                 local = ZoneInfo(data['organisation']['timezone'])
-                protected_side = protected_transition_side(rule)
                 for i, j in forbidden_transition_pairs(rule, rows, local, focal):
                     s, _, a, b, x = rows[i]
                     t, _, c, d, y = rows[j]
@@ -839,9 +842,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if mandatory:
                         model.add(x + y <= 1).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[s['id'], t['id']], start=a, end=d))
                         exclusive_transition.add(pair)
-                        if (not feasibility_only and protected_side is not None
-                                and (s['id'], pid) in decisions and (t['id'], pid) in decisions):
-                            transition_costs[pair][protected_side] = (y, x)[protected_side]
+                        protected_side = transition_conflicts.get((pid, s['id'], t['id']))
+                        if protected_side is not None and (s['id'], pid) in decisions and (t['id'], pid) in decisions:
+                            other = t['id'] if s['id'] == protected_side else s['id']
+                            transition_costs[other, pid] = choices[other, pid]
                     elif pair not in exclusive_transition:
                         violation = model.new_bool_var('transition_preference')
                         model.add(x + y <= 1 + violation)
@@ -1737,9 +1741,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # Independent requests may require extra places. Find the smallest roster
         # that meets those requests before sharing the work by weighted score.
         tier_list.append(('staffing', staffing_choices, 0))
-    # A cost for choosing the other side cannot reward adding surplus work.
-    # If applicable lines protect both sides, neither side wins the tie.
-    protection = [next(iter(costs.values())) for costs in transition_costs.values() if len(costs) == 1]
+    # Cost each movable placement once, even if it conflicts with more than one protected duty.
+    protection = list(transition_costs.values())
     if protection:
         tier_list.append(('transition_protection', protection, 0))
     tier_list.extend(weighted_prefix)
