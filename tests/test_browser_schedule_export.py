@@ -2,10 +2,12 @@
 shared, defaults) and page settings; PDF through the print window on the chosen paper, PNG and CSV. Light colours in
 either theme. See docs/design/schedule-views.md (Export) and docs/design/view-defaults-and-print-presets.md."""
 import csv
+from datetime import date, timedelta
 import io
 import os
 from pathlib import Path
 import re
+from urllib.parse import parse_qs, urlparse
 import zipfile
 
 import pypdfium2
@@ -14,7 +16,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, planner_tool, pick_view  # noqa: F401
 from packages.contracts import schemas as s
-from .test_browser_qa_planner import checked_rota, settled
+from .test_browser_qa_planner import checked_rota, clinic, settled
 
 pytestmark = pytest.mark.browser
 
@@ -32,6 +34,26 @@ def dates(dialog, label, first, last):
     for field, day in (('First day', first), ('Last day', last)):
         group.get_by_label(field, exact=True).fill(day)
         group.get_by_label(field, exact=True).press('Tab')
+
+
+def sessions_reads(page):
+    """The [start, end) of every published sessions read the page makes from now on."""
+    spans = []
+
+    def seen(request):
+        if '/api/schedule/sessions?' in request.url:
+            q = parse_qs(urlparse(request.url).query)
+            spans.append((q['start'][0], q['end'][0]))
+    page.on('request', seen)
+    return spans
+
+
+def later(day, days):
+    return (date.fromisoformat(day) + timedelta(days=days)).isoformat()
+
+
+def within_one_read(spans):
+    assert spans and all((date.fromisoformat(b) - date.fromisoformat(a)).days <= s.SCHEDULE_SESSIONS_MAX_DAYS for a, b in spans)
 
 
 def preset(page, dialog, name):
@@ -311,13 +333,13 @@ def test_several_views_and_date_ranges_save_one_zip_with_its_contents(browser, l
         context.close()
 
 
-# One draw per set when pages do not break by week or month: CSV always, images with Page break None.
+# One draw per set when pages do not break by week or month (CSV always, images with Page break None): a set longer than
+# one read of the sessions is read in pieces within the limit, and saved.
 @pytest.mark.parametrize('format_label,save,page_break', [('Data (CSV)', 'Save CSV (.zip)', None), ('Image (PNG)', 'Save images (.zip)', 'none')])
-def test_a_set_longer_than_one_read_is_not_drawn_and_nothing_is_saved(browser, live_server, h, format_label, save, page_break):
+def test_a_set_longer_than_one_read_is_read_in_pieces_and_saved(browser, live_server, h, format_label, save, page_break):
     checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
-    downloads = []
-    page.on('download', downloads.append)
+    reads = sessions_reads(page)
     try:
         navigate(page, 'planner'); settled(page)
         dialog, _ = open_export(page)
@@ -331,16 +353,60 @@ def test_a_set_longer_than_one_read_is_not_drawn_and_nothing_is_saved(browser, l
         sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
         expect(sets).to_have_count(2)
         expect(sets.nth(1)).to_contain_text('120 days')
-        sets.nth(0).click()
-        expect(dialog.get_by_role('button', name=save, exact=True)).to_be_enabled()
-        dialog.get_by_role('button', name=save, exact=True).click()
-        expect(dialog.get_by_role('status')).to_contain_text('Nothing saved · set 2 of 2 could not be drawn')
-        expect(sets.nth(0)).to_contain_text('Ready')
-        expect(sets.nth(1)).to_contain_text('Not drawn')
-        expect(sets.nth(1)).to_contain_text(f'Choose up to {s.SCHEDULE_SESSIONS_MAX_DAYS} days')
-        # The preview of that set says the same, and Save waits for a set that can be drawn.
-        expect(dialog.get_by_role('img', name='Preview of the pages', exact=True)).to_contain_text(f'Choose up to {s.SCHEDULE_SESSIONS_MAX_DAYS} days')
-        expect(dialog.get_by_role('button', name=save, exact=True)).to_be_disabled()
+        with page.expect_download() as download:
+            dialog.get_by_role('button', name=save, exact=True).click()
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            rows = list(csv.DictReader(io.StringIO(bundle.read('00 Contents.csv').decode('utf-8-sig'))))
+        assert {(r['First day'], r['Last day']) for r in rows} == {('2026-10-05', '2026-10-11'), ('2026-10-05', '2027-02-01')}
+        cut = later('2026-10-05', s.SCHEDULE_SESSIONS_MAX_DAYS)
+        assert {('2026-10-05', cut), (cut, '2027-02-02')} <= set(reads)
+        within_one_read(reads)
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
+# This rota is the rota's own days, not from its week start: here the longest rota (93 days) from a Wednesday, more
+# than one read of the sessions, read in pieces and saved.
+def test_this_rota_is_its_own_days_read_in_pieces(browser, live_server, h):
+    typ = clinic(h)
+    w = h.workspace('Long rota', '2026-10-07', '2027-01-08')
+    for day, person in (('2026-10-07', 0), ('2027-01-07', 1)):
+        w = h.shift(w, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[h.seed['people'][person]], typ=typ)['workspace']
+    h.lifecycle(w, 'validate')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    reads = sessions_reads(page)
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, _ = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('rota')
+        expect(dialog.get_by_role('status')).to_contain_text(re.compile(r'\d+ rows? · columns as in the List'))
+        cut = later('2026-10-07', s.SCHEDULE_SESSIONS_MAX_DAYS)
+        assert {('2026-10-07', cut), (cut, '2027-01-08')} <= set(reads)
+        within_one_read(reads)
+        with page.expect_download() as download:
+            dialog.get_by_role('button', name='Save CSV', exact=True).click()
+        assert download.value.suggested_filename.endswith('.csv')
+    finally:
+        context.close()
+
+
+# A failed read inside an export draw (here the rota's own read, with no connection) fails the set with that read's
+# words: never the page kept on screen, the failure note or a programming error.
+def test_a_draw_whose_rota_read_fails_is_not_drawn_and_says_why(browser, live_server, h):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    downloads = []
+    page.on('download', downloads.append)
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        page.route(re.compile(r'/api/workspaces/[^/?]+\?view=schedule'), lambda route: route.abort())
+        # CSV draws the List, which reads the rota whole again.
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
+        expect(preview).to_contain_text('Couldn’t load the schedule')
+        expect(dialog.get_by_role('button', name='Save CSV', exact=True)).to_be_disabled()
         assert downloads == []
     finally:
         context.close()
