@@ -327,6 +327,7 @@ class WorkspaceCompactDetail(Schema):
     can_redo: bool
     swap_id: ID | None
     approvals: list[dict[str, Any]]
+    planning_context: dict[str, Any] | None = None
 
 
 class WorkspacePartQuery(Schema):
@@ -361,6 +362,7 @@ class WorkspacePartPage(Schema):
     coverage: list[dict[str, Any]]
     coverage_total: int
     coverage_has_more: bool
+    wishes: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class DraftEditScope(Schema):
@@ -2084,7 +2086,7 @@ class GenerationOptions(Schema):
     # request for the least-breaks proposal, whose mandatory findings remain
     # visible and block publication.
     on_conflict: Literal['report', 'continue_flagged'] = Field(default='report', title='If rules conflict',
-        description='Stop and show the rules that cannot all be met, or continue with the fewest broken rules. Every break is a must-fix and blocks publishing until fixed.')
+        description='Stop and show the rules that cannot all be met, or continue with the fewest broken rules. Every broken rule is a must-fix and blocks publishing until fixed.')
     # Titles and descriptions are the words every screen uses for these times (GENERATION_TIME_FIELDS, one source).
     search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
@@ -3045,6 +3047,10 @@ def quota_target_amount(metric, amount):
     return amount
 
 
+QUOTA_AMOUNT_MAX = 100_000
+OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
+
+
 class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
@@ -3054,7 +3060,7 @@ class BlockQuota(Schema):
     metric: Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns"]
     # range: at least `amount` and at most `maximum_amount` (one rule; checked as a minimum and a maximum).
     comparison: Literal["maximum", "minimum", "target", "range"]
-    amount: float = Field(ge=0, le=100000)
+    amount: float = Field(ge=0, le=QUOTA_AMOUNT_MAX)
     maximum_amount: float | None = Field(default=None, ge=0, le=100000)
     # An optional advisory aim within the limits ("at least 6, at most 8, aim for 7"): scored, never a constraint.
     target_amount: float | None = Field(default=None, ge=0, le=100000)
@@ -5957,6 +5963,7 @@ class SchedulingFactInput(Decision):
     catalogue_id: Annotated[str, StringConstraints(pattern=r'^[a-z_]{1,40}$')]
     catalogue_version: Literal[1, 2] = 2
     line: RuleLine = Field(json_schema_extra={"bulk": True})
+    overtime_duty_cap: OvertimeDutyCap | None = None
     goal_ref: RuleSourceReference | None = None
     on: bool = Field(default=True, json_schema_extra={"bulk": True})
     replaces_id: ID | None = None
@@ -5982,6 +5989,20 @@ class SchedulingFactInput(Decision):
         validate_catalogue_settings(catalogue_entry(self.catalogue_id, version), self.line.settings)
         if self.catalogue_id == 'fair_share' and self.goal_ref is None:
             raise ValueError('A Fair-share personal target needs its exact source goal')
+        if self.overtime_duty_cap is not None:
+            if self.kind != 'overtime_offer' or 'apply' not in self.line.numbers:
+                raise ValueError('An overtime duty cap belongs to an overtime offer')
+            if self.line.starts_on is None or self.line.ends_on is None:
+                raise ValueError('An overtime duty cap needs a start date and a last day')
+            BlockQuota(kind='block_quota', starts_on=self.line.starts_on, ends_on=self.line.ends_on,
+                       metric='duties', comparison='maximum', amount=self.overtime_duty_cap, overtime='only')
+            nodes = [tree for tree in (self.line.who, self.line.where) if tree is not None]
+            while nodes:
+                node = nodes.pop()
+                if node.count == 'each':
+                    raise ValueError('An overtime duty cap counts all matching duties together')
+                if isinstance(node, Conditions):
+                    nodes.extend(node.conditions)
         if self.kind == 'overtime_offer' and any(n.level == 'mandatory' for n in self.line.numbers.values()):
             raise ValueError('Overtime offers are advisory and grant no safety exemption')
         if self.kind == 'protected_time' and set(self.line.numbers) != {'apply'}:
@@ -6024,6 +6045,7 @@ class SchedulingFactApproval(Schema):
     end_time: Clock | None = Field(description='Fact end time; RuleLine defaults to 24:00.')
     weekdays: list[int] = Field(description='Fact weekdays using Monday=0 through Sunday=6.')
     numbers: dict[str, LineNumber] = Field(description='Fact line numbers keyed by catalogue number.')
+    overtime_duty_cap: OvertimeDutyCap | None = None
     measure: WorkloadMeasure | None = Field(default=None, description='Resolved workload measure from the RuleLine.')
     period: WorkloadPeriod | None = Field(default=None, description='Resolved workload counting period from the RuleLine.')
     goal_measure: BalanceGoalMeasure | None = Field(default=None,
@@ -7874,13 +7896,20 @@ class GenerationContinuation(Schema):
 
 # The words for each choice and each stop reason (GenerationOptions.on_conflict, GenerationSearchStop.reason): the
 # client says them as they are written here (tests/test_contracts_generation_stop.py keeps the keys complete).
-GENERATION_CONFLICT_CHOICES = {'report': 'Stop and show me', 'continue_flagged': 'Continue with fewest breaks'}
+GENERATION_CONFLICT_CHOICES = {'report': 'Stop and show me', 'continue_flagged': 'Continue with fewest broken rules'}
 GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_limit': 'search time used up',
     'plateau': 'stopped when it stopped improving', 'gap': 'close enough to the best possible',
     'score': 'target score reached', 'clock': 'stop time reached', 'operator_stop': 'stopped with Stop and keep best',
-    'model_proven': 'search finished; checks changed the proposal', 'cancelled': 'cancelled',
+    'model_proven': 'search finished, then the checks changed the proposal', 'cancelled': 'cancelled',
     'failed': 'stopped by an error', 'no_search': 'nothing to search',
     'conflict': 'rules conflict'}
+# The name of each priority stage a run searches, in the receipt's words (cp_sat objectives rows, `name`). A fill stage
+# ('fill:<group>:<order>') takes its group's name; the engine's first tiers are those groups' own stages.
+GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
+    'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
+    'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
+GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
+    (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
 
 
 class GenerationSearchStop(Schema):
@@ -9792,8 +9821,11 @@ class TableViewInput(Schema):
             unknown = self.definition.conditions.fields() - allowed
             if unknown:
                 raise ValueError(f"This list cannot filter on: {', '.join(sorted(unknown))}")
-        if (self.table_key == "schedule_print") != (self.definition.print is not None):
-            raise ValueError("Print settings belong to a schedule_print view and are required there")
+        if self.table_key == "schedule_print" and self.definition.print is None:
+            raise ValueError("A print preset needs its print settings")
+        # A Schedule view keeps the print settings last used from it; no other list prints.
+        if self.definition.print is not None and self.table_key not in ("schedule_print", "planner"):
+            raise ValueError("Print settings belong to a print preset or a Schedule view")
         if self.scope == "department":
             if self.definition.search_options and self.definition.search_options.reference and self.definition.search_options.reference.kind == 'people':
                 raise ValueError("A view shared with the department cannot filter by person")
