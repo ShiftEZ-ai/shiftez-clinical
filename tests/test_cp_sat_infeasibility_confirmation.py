@@ -150,6 +150,7 @@ def test_deterministic_confirmation_uses_only_remaining_work_units(clock, tier, 
     solver.solve = slow_solve
     control = SolverControl()
     assert control.solve(solver, None, tier) == cp_model.INFEASIBLE
+    assert control.stop_reason is None
     assert solver.calls[1]['max_time_in_seconds'] == float('inf')
     assert solver.calls[1]['max_deterministic_time'] == 9
     assert control.last_solve_deterministic_time == 3

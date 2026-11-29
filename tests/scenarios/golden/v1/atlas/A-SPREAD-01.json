@@ -1,5 +1,6 @@
 {
   "id": "A-SPREAD-01",
+  "check": "check_spread",
   "revision": 3,
   "title": "Spread trainee pairings across session supervisors",
   "intent": "Session imbalances cannot cancel each other, and level sessions can still produce an uneven week.",
