@@ -318,13 +318,16 @@ def test_name_cards_omit_rota_totals_on_a_window_and_show_them_once_whole(browse
         chip = page.locator(CHIP).first
 
         def show_card():
+            # The pointer rests off the grid in both cases: left where Close panel was, it is over a day header once the
+            # grid widens, and the browser's hover update a frame later would replace the focused chip's card with that day's.
+            page.locator('.planner-toolbar').hover()
             if open_card == 'focus':
                 page.keyboard.press('Tab')
                 chip.focus()
                 expect(chip).to_be_focused()
             else:
-                page.locator('.planner-toolbar').hover()
                 chip.hover()
+            expect(chip).to_have_attribute('aria-describedby', re.compile(r'\bhover-help-\d+'))
 
         show_card()
         card = page.locator('.hovercard')
