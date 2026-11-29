@@ -26,7 +26,7 @@ const scenario=JSON.parse(process.argv[1]);
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const account=deferred(),lists=deferred(),calls=[];
 const flush=()=>new Promise(r=>setImmediate(r));  // every pending continuation runs (no time passes)
-let generation=0,me={roles:['coordinator']},accessRead={},inPlace=scenario==='local',
+let generation=0,drops=0,me={roles:['coordinator']},accessRead={},inPlace=scenario==='local',
     view=scenario==='local'?'schedule':'people',routeParts=[],plannerMemo={},refreshForeground=scenario!=='quiet'?'people/':null,
     refreshFailed=false,pageFailed=false,refreshSkipped=false,redrawOwed=false,readCount=0,
     refreshScopes=scenario==='scoped-lists'?new Set(['rules']):undefined;
