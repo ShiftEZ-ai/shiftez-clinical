@@ -547,6 +547,9 @@ function drawPanel(focus=false){
   panelOf.set(aside,state);
   if(!ready()){
     body.append(working('Working out which rules apply…'));
+    // Its title holds the keyboard while the rules load, so Esc closes the panel rather than reaching the page behind.
+    const h=aside.querySelector<HTMLElement>('h2');
+    if((focus||had)&&h&&!aside.contains(document.activeElement)){h.tabIndex=-1;h.focus({preventScroll:true});}
     drawWhenReady(state,focus);
     return;
   }
@@ -1014,7 +1017,9 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // A rota whose check changed (a check landing) shows its panel's rows only once its rule map is read again: an open
   // row menu waits for its row's new button (awaitAdoption) instead of closing when the page swaps in.
   const adopt=!keep&&pinned&&!ready()?awaitAdoption(RULE_MORE):()=>{};
-  if(keep){host.append(keep);if(focused)requestAnimationFrame(()=>{if(keep.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});});}
+  // Moving the panel drops its focus: it comes back now (an Esc before the next frame closes the panel, not the
+  // selection behind it) and again on that frame, after the rest of the render.
+  if(keep){host.append(keep);if(focused){const back=()=>{if(keep.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});};back();requestAnimationFrame(back);}}
   else drawPanel();
   // The map is read when it is first needed (a highlight to show, a pinned panel, or the first hover or focus on the
   // schedule), not on every open: opening a view does not wait for it.
