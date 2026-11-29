@@ -79,7 +79,7 @@ def test_draft_dialogs_use_the_shared_controls():
         assert not re.search(r"class:'[^']*\b(choice|baseline-)", part)  # design-system helpers only
         assert "el('select'" not in part and "type:'radio'" not in part
     # Routine fields first; the baseline is the last, quiet section, its custom scope behind Advanced.
-    assert new_rota.index('form.append(baseline)') > new_rota.index('automate.wrap);')
+    assert new_rota.index('form.append(baseline)') > new_rota.index('automate.wrap,context!.wrap);')
     assert "el('summary',{},'Advanced')" in new_rota
     assert "nearestGaps(" in new_rota and 'GAPS_SHOWN' in new_rota
     # Refresh: no boilerplate description, no hash shown, an empty required reason and the shared select.
