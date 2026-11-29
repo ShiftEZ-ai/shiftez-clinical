@@ -20,6 +20,25 @@ def check_mandatory_order(data, ids, spec):
         order = next(p for p in rota['policies'] if p['id'] == ids['order'])
         order['definition']['rule']['lines'] = order['definition']['rule']['lines'][:2]
 
+    fixed_cover = expected['fixed_cover']
+    overlap = expected['overlapping_cover']
+    overlap_ids = {ids[overlap['earlier']], ids[overlap['later']]}
+    overlapping_cover = disabled(disabled(data, ids['coverage']), ids['skill_cover'])
+    overlapping_cover['shifts'] = [s for s in overlapping_cover['shifts'] if s['id'] in overlap_ids]
+    overlapping_cover['focus_ids'] = [sid for sid in overlapping_cover['focus_ids'] if sid in overlap_ids]
+    overlapping_cover['availability'] = [r for r in overlapping_cover['availability'] if r['id'] != ids['leave']]
+    strict_order(overlapping_cover)
+
+    data = disabled(data, ids['broad_cover'])
+    data['shifts'] = [s for s in data['shifts'] if s['id'] != ids[overlap['earlier']]]
+    data['focus_ids'] = [sid for sid in data['focus_ids'] if sid != ids[overlap['earlier']]]
+    fixed_duty = ids[fixed_cover['duty']]
+    kept = disabled(data, ids['coverage'])
+    reserve(kept)
+    strict_order(kept)
+    place(kept, fixed_duty, [{'person_id': ids[fixed_cover['fixed']], 'fixed': True}])
+    data = disabled(data, ids['skill_cover'])
+
     unqualified = disabled(data, ids['coverage'])
     strict_order(unqualified)
     no_available_earlier = copy.deepcopy(unqualified)
@@ -48,6 +67,10 @@ def check_mandatory_order(data, ids, spec):
     place(assigned_later, early, [ids['person']])
     assert not order_findings(assigned_later)
 
+    optional = copy.deepcopy(kept)
+    place(optional, fixed_duty, [{'person_id': ids[fixed_cover['added']], 'fixed': True}, ids[fixed_cover['fixed']]])
+    assert [f['shift_id'] for f in order_findings(optional)] == [fixed_duty]
+
     observed = {}
     seeds = expected['seed_robustness']['seeds']
     for key, rota in (('strict', strict), ('with_exception', with_exception),
@@ -70,6 +93,18 @@ def check_mandatory_order(data, ids, spec):
         candidate = feasible(unqualified, engine(unqualified))
         assert not shift(candidate, ids[qualification['empty']])['participants']
         assert shift(candidate, ids[qualification['filled']])['participants']
+        result = engine(kept)
+        assert 'required_cover_repair' not in result
+        candidate = feasible(kept, result)
+        assert {p['person_id'] for p in shift(candidate, fixed_duty)['participants']} == {
+            ids[fixed_cover['fixed']], ids[fixed_cover['added']]}
+        assert not shift(candidate, early)['participants'] and not shift(candidate, late)['participants']
+        result = engine(overlapping_cover)
+        assert 'required_cover_repair' not in result
+        candidate = feasible(overlapping_cover, result)
+        assert [p['person_id'] for p in shift(candidate, ids[overlap['earlier']])['participants']] == [
+            ids[overlap['qualified']]]
+        assert len(shift(candidate, ids[overlap['later']])['participants']) == 1
 
     # The earlier rota is outside the editable focus but keeps its existing late assignment.
     boundary = copy.deepcopy(strict)
@@ -82,5 +117,6 @@ def check_mandatory_order(data, ids, spec):
     result = solve(boundary, seeds[0])
     feasible(boundary, result)
     assert result['additions'] == result['removals'] == []
-    return {'assertions': {'validator', 'counterfactual', 'required_cover', 'unqualified_earlier', 'seed_robustness'},
+    return {'assertions': {'validator', 'counterfactual', 'required_cover', 'unqualified_earlier',
+                           'fixed_cover', 'overlapping_cover', 'seed_robustness'},
             'bindings': {'order': len(observed['with_exception'] - observed['strict'])}}

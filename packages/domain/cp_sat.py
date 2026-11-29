@@ -41,7 +41,7 @@ from .generation_scope import pooled_anchor, population_allows, protects_existin
 from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
 from .cp_sat_score import ScorePrecisionError
 from .recurrence import inactive, with_series_state, series_candidate_allowed, series_definition
-from .fill_priority import STAGE_ORDER, stage_label
+from .fill_priority import STAGE_ORDER, allocation_order_rules, stage_label
 
 CHECKPOINT_INTERVAL_SECONDS = 60
 OBJECTIVE_BOUNDARY = 'Coverage first, then the score-weighted'
@@ -486,6 +486,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             data['_scope_membership_index'][field, row['person_id'], row.get(field)].append(row)
     from .conditions import resolved_rule_context
     data = resolved_rule_context(data)
+    order_rules = allocation_order_rules(data['policies'])
     relative_fair_share = not feasibility_only and options.scoring.weights.fairness > 0 and any(
         p['definition']['rule']['kind'] == 'balance_goal'
         and p['definition']['rule'].get('aim', 'equal_share') in {'equal_share', 'max_min'}
@@ -526,6 +527,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # (feasibility only) keep reporting a rule that contradicts protected work as a requirements conflict.
     protected = {**data, 'shifts': [{**s, 'participants': [p for p in s['participants'] if s['id'] not in editable
                  or keep_assignment(data, s, p)]} for s in data['shifts']]}
+    if any(p['definition']['severity'] == 'mandatory' for p in order_rules):
+        data['_order_kept_assignments'] = protected['_order_kept_assignments'] = {
+            (s['id'], p['person_id']) for s in protected['shifts'] for p in s['participants']}
     keep_all = all(s['participants'] == kept['participants'] for s, kept in zip(data['shifts'], protected['shifts']))
     fillable = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM',
                 'SUPERVISION_PAIRING', 'SUPERVISION_GAP', 'LEAD_GAP', 'ALLOCATION_ORDER'}
@@ -967,9 +971,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if complete is not None:
                     movable = [choices[key] for key in occupants if key in decisions]
                     if movable:
-                        fixed = len(occupants) - len(movable)
+                        fixed = {pid for sid, pid in occupants if (sid, pid) not in decisions}
                         name = policy_name(row.policy, data=data, session_ids=[row.shift_id], start=row.start, end=row.end)
-                        constraint = model.add(sum(movable) <= max(0, row.minimum - fixed))
+                        constraint = model.add(sum(movable) <= row.cover_allowance(fixed))
                         constraint.only_enforce_if(complete.Not()).with_name(name)
                         strict_constraints.add(constraint.index)
                 if index + 1 < len(tiers):
@@ -1225,10 +1229,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             caps, named = interval_caps, named or interval_named
         return trainees, caps or {}, named
 
-    from .fill_priority import FillPriority, allocation_order_rules, allocation_tier, first_trainee_place_objectives
-    order_rules = allocation_order_rules(data['policies']) if generating else []
+    from .fill_priority import FillPriority, allocation_tier, first_trainee_place_objectives
     ranks = {}
-    if order_rules:
+    if generating and order_rules:
         shifts_by_id = {s['id']: s for s in shifts}
         for sid, pid in sorted(choices):
             control.check()
