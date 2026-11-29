@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
-from packages.contracts.schemas import NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
 from .conditions import INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -1016,7 +1016,7 @@ def _kinds(rule, line):
     return sorted({_slot(entry, k, rule, line, keys)['kind'] for k in keys})
 
 
-def _measure_settings(entry, kind, settings, *, block=False):
+def _measure_settings(entry, kind, settings, *, block=False, maximum=False):
     fields = entry['line_settings'][kind]
     if kind == 'balance_goal':
         fields = [f for f in fields if f not in FAIR_SHARE_DIALS]
@@ -1024,6 +1024,8 @@ def _measure_settings(entry, kind, settings, *, block=False):
         omitted = set() if block else {'starts_on', 'ends_on'}
         if settings.get('metric') != 'weekends':
             omitted.update(('weekend_start', 'weekend_days'))
+        if maximum or settings.get('proration_basis') == DEFAULT_QUOTA_PRORATION_BASIS:
+            omitted.add('proration_basis')
         fields = [f for f in fields if f not in omitted]
     return {f: settings.get(f) for f in fields}
 
@@ -1092,7 +1094,9 @@ def _weekly_workload(kind, settings):
         metric = settings.get('metric')
         if (metric in ('duties', 'scheduled_hours') and not settings['assignment_type_ids']
                 and not settings['participation'] and not settings['prorate_partial_windows']
-                and not settings['prorate_department_days']):
+                and not settings['prorate_department_days']
+                and (settings.get('comparison') == 'maximum'
+                     or settings.get('proration_basis') == DEFAULT_QUOTA_PRORATION_BASIS)):
             return metric, settings['overtime']
     return None
 
@@ -1105,7 +1109,7 @@ def _group(rule, line, k, keys, *, default_partition=None):
     kind = slot['kind']
     settings = _settings(rule, line)
     given = resolved_settings(kind, settings.get(kind, {}))
-    counts = _measure_settings(entry, kind, given)
+    counts = _measure_settings(entry, kind, given, maximum=k == 'max')
     if kind == 'allocation_overtime':
         counts.pop('volunteer_required', None)  # Volunteering changes permission, not the duty a line applies to.
     bindings = line.get('source_bindings') or {}
