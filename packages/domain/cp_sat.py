@@ -22,10 +22,12 @@ from .candidate_evidence import candidate_evidence, direct_coverage_shortages, f
 from . import leadership
 from .validation import effective_type_definition, is_open_extra_cover
 from .participation import presence_intervals
-from .generation import allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment, replacement_summary, citation_finding_key, coverage_findings, repair_minima
+from .generation import (allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
+                         replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
+                         repair_minima)
 from .time import aware, duration_hours, local_midnight, overlaps
 from .conditions import active_rules, counting_key, counting_views, scope_matches_throughout
-from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified
+from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments
 from .supervision_levelling import levelled_pairing, session_spread_policies, spread_gap, spread_policy_key
@@ -524,7 +526,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                  or keep_assignment(data, s, p)]} for s in data['shifts']]}
     keep_all = all(s['participants'] == kept['participants'] for s, kept in zip(data['shifts'], protected['shifts']))
     fillable = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM',
-                'SUPERVISION_PAIRING', 'SUPERVISION_GAP', 'LEAD_GAP'}
+                'SUPERVISION_PAIRING', 'SUPERVISION_GAP', 'LEAD_GAP', 'ALLOCATION_ORDER'}
     tolerated, gap_before = set(), {}
     in_scope, issues_where, kept_finding = _proposal_checks(data, selected, tolerated, gap_before, editable=editable)
     validation_started = time.monotonic()
@@ -930,10 +932,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                   for lo, hi in presence(sid, pid))]
         if available:
             # New choices already passed canonical whole-duty evidence; only kept work needs another check.
-            people = [pid for pid in people if (sid, pid) in decisions or (qualified(data, pid, shift, shift['type_snapshot']['definition'], a, b)
-                and not rotation_blocks(data, pid, a, b) and not restriction_blocks(data, pid, shift, a, b)
-                and not any(r['person_id'] == pid and overlaps(a, b, aware(r['start']), aware(r['end']))
-                            for r in person_rows(data, 'availability', pid)))]
+            people = [pid for pid in people if (sid, pid) in decisions or coverage_eligible(
+                data, shift, shift['type_snapshot']['definition'], pid, a, b)]
         return people
 
     def distinct(terms):
@@ -950,6 +950,31 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         return counts
 
     strict_constraints = set()
+    from .fill_priority import mandatory_order_groups
+    for tiers in mandatory_order_groups({**data, '_check_budget': control.check}, shifts, focus):
+        complete = None
+        for index, rows in enumerate(tiers):
+            tier_complete = [] if complete is None else [complete]
+            for row in rows:
+                occupants = [(row.shift_id, pid) for pid in present_at(
+                    shift_lookup[row.shift_id], row.start, row.end) if pid in row.eligible]
+                if complete is not None:
+                    movable = [choices[key] for key in occupants if key in decisions]
+                    if movable:
+                        fixed = len(occupants) - len(movable)
+                        name = policy_name(row.policy, data=data, session_ids=[row.shift_id], start=row.start, end=row.end)
+                        constraint = model.add(sum(movable) <= max(0, row.minimum - fixed))
+                        constraint.only_enforce_if(complete.Not()).with_name(name)
+                        strict_constraints.add(constraint.index)
+                if index + 1 < len(tiers):
+                    total = sum(choices[key] for key in occupants)
+                    filled = model.new_bool_var('ordered_place_filled')
+                    model.add(total >= row.required).only_enforce_if(filled)
+                    model.add(total < row.required).only_enforce_if(filled.Not())
+                    tier_complete.append(filled)
+            if index + 1 < len(tiers):
+                complete = model.new_bool_var('earlier_places_filled')
+                model.add_min_equality(complete, tier_complete)
 
     def limit(expression, bound, policy, capacity, minutes, kept_gap=False, editable_cover=False, subject=None,
               people=(), sessions=(), start=None, end=None, record_objective=True):
@@ -1019,8 +1044,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                         'start': start.isoformat(), 'end': end.isoformat(), 'rule_id': rule_id})
 
     # Team lead: a variable only for people allowed to lead throughout the duty. Existing leads are hints
-    # (or constants when kept as they are); fixed people and fixed leads never change; without a lead
-    # setting the existing flag rides along with the person.
+    # (or constants when kept as they are). A fixed usual assignee can gain the flag while keeping the
+    # same booking. Without a lead setting the existing flag rides along with the person.
     lead_terms, lead_vars, lead_demand = {}, {}, set()
     for shift in shifts:
         sid, lead = shift['id'], leadership.summary(data, shift)
@@ -1034,13 +1059,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             may_lead = (lead and sid in editable and leadership.qualified(data, pid, shift, aware(p['start']), aware(p['end']))
                         and (lead['continuity'] != 'whole_duty' or leadership.covers_required(data, p, shift)
                              and leadership.qualified(data, pid, shift, start, end)))
-            if not decided and not (may_lead and not was_lead and not (assignment_fixed(shift, p) or protects_existing(data, shift, p))):
+            can_promote = may_lead and not was_lead and (can_promote_usual_assignee(data, shift, p)
+                or not assignment_fixed(shift, p) and not protects_existing(data, shift, p))
+            if not decided and not can_promote:
                 lead_terms[sid, pid] = int(was_lead)  # kept exactly (fixed, locked, or fill-gaps with its lead)
             elif not lead:
                 lead_terms[sid, pid] = choices[sid, pid] if was_lead else 0
             elif may_lead:
                 if not decided:
-                    participants[sid, pid] = dict(p)  # fill-gaps may name a kept person as lead: a changed copy
+                    participants[sid, pid] = dict(p)  # A kept person's lead flag can still change.
                 var = lead_terms[sid, pid] = lead_vars[sid, pid] = model.new_bool_var(f'lead:{sid}:{pid}')
                 model.add(var <= choices[sid, pid])
                 model.add_hint(var, int(was_lead))
@@ -1191,8 +1218,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             caps, named = interval_caps, named or interval_named
         return trainees, caps or {}, named
 
-    from .fill_priority import FillPriority
-    fill_priority = FillPriority(model, data, choices, {s['id']: s for s in shifts}, options.allocation_order == 'tiered')
+    from .fill_priority import FillPriority, allocation_order_rules, allocation_tier
+    order_rules = allocation_order_rules(data['policies']) if generating else []
+    ranks = {}
+    if order_rules:
+        shifts_by_id = {s['id']: s for s in shifts}
+        for sid, pid in sorted(choices):
+            control.check()
+            ranks[sid, pid] = allocation_tier(data, shifts_by_id[sid], pid, rules=order_rules)
+    fill_priority = FillPriority(model, ranks, include_unranked=options.allocation_order == 'tiered')
     cover_triggers = {}
     pooled_cover_cells = {}
 
@@ -1595,12 +1629,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     control.check()
     from .cp_sat_quotas import add_quotas
     quota_demand = set()
+    quota_shortfalls = []
     issues = add_quotas(model, data, by_person, penalise, diagnostic_proposal=diagnostic_proposal, leads=lead_terms,
                         score_items=None if feasibility_only else quota_items,
                         score_strengths=quota_strengths, target_group=fill_priority.target if fill_priority.enabled else None, strict_minima=strict_constraints,
                         diagnostic_domains=diagnostic_domains if not feasibility_only else None,
                         staffing_targets=staffing_targets if options.scoring.weights.rules else None,
-                        staffing_demand=quota_demand if staffing_limits else None)
+                        staffing_demand=quota_demand if staffing_limits else None,
+                        structural_shortfalls=quota_shortfalls)
+    if quota_shortfalls:
+        shortages.extend(quota_shortfalls)
+        publish_issues(quota_shortfalls, 'unresolved', 'preparing')
+        result.update(diagnostics=shortages, diagnostics_complete=False)
     if issues:
         return {**result, 'status': 'invalid_inputs', 'issues': issues}
     # A quota's actual candidate contributions decide where it can need an extra place.

@@ -315,17 +315,64 @@ TestReport.__init__ = conceal
             self.assertEqual(policy.tier('packages/unusual.py',b'x=1\n',attack,self.inventory)[0],1)
 
     def test_in_file_node_disappearance_is_refused(self):
-        before={'tests/test_a.py::test_old','tests/test_a.py::test_keep'}
-        after={'tests/test_a.py::test_renamed','tests/test_a.py::test_keep'}
-        with self.assertRaisesRegex(ValueError,'Unlisted disappeared'):node_census.compare(before,after,set())
+        old={'tests/test_a.py::test_old[x]','tests/test_a.py::test_old[y]'}
+        new={'tests/test_a.py::test_new[x]'}
+        for before,after in ((old,new),(new,old)):
+            with self.subTest(before=before):
+                with self.assertRaisesRegex(ValueError,'Unlisted disappeared'):
+                    node_census.compare(before,after,set())
+                self.assertEqual(node_census.compare(before,after,before)['removed'],sorted(before))
+
+    def test_census_does_not_pair_cases_of_surviving_functions(self):
+        before={'tests/test_a.py::test_old[x]'}
+        after={'tests/test_a.py::test_old[y]','tests/test_a.py::test_new[x]'}
+        for old,new in ((before,after),(after,before)):
+            with self.subTest(before=old),self.assertRaisesRegex(ValueError,'Unlisted disappeared'):
+                node_census.compare(old,new,set())
+
+    def test_parameterized_rename_is_reported_in_census_and_summary(self):
+        old='tests/test_a.py::test_old'
+        new='tests/test_a.py::test_new'
+        result=node_census.compare({old+'[y]',old+'[x]'},{new+'[x]',new+'[y]'},set())
+        self.assertEqual(result,{'added':[],'removed':[],'renamed':[new+'[x]',new+'[y]'],
+                                 'tier2':[],'summary':'collect=+0/-0 (renamed=2)','label_request':None})
+        summary=self.folder/'summary.md'
+        with patch.dict(os.environ,{'GITHUB_STEP_SUMMARY':str(summary)}),patch('builtins.print') as printed:
+            node_census.emit(result,self.folder)
+        printed.assert_called_once_with(result['summary'])
+        self.assertEqual(json.loads((self.folder/'node-census.json').read_text(encoding='utf-8')),result)
+        self.assertEqual(summary.read_text(encoding='utf-8').splitlines(),
+                         [result['summary'],*('- renamed: '+json.dumps(node) for node in result['renamed'])])
+
+    def test_unparametrized_rename_has_no_removal_or_label(self):
+        old='tests/test_a.py::test_old'
+        new='tests/test_a.py::test_new'
+        result=node_census.compare({old},{new},set())
+        self.assertEqual(result['renamed'],[new])
+        self.assertEqual(result['removed'],[])
+        self.assertEqual(result['tier2'],[])
+        self.assertIsNone(result['label_request'])
+
+    def test_ambiguous_census_renames_are_refused_in_both_directions(self):
+        single={'tests/test_a.py::test_old[x]'}
+        multiple={'tests/test_a.py::test_new[x]','tests/test_a.py::test_other[x]'}
+        for before,after in ((single,multiple),(multiple,single)):
+            with self.subTest(before=before):
+                with self.assertRaisesRegex(ValueError,'Unlisted disappeared'):
+                    node_census.compare(before,after,set())
+                self.assertEqual(node_census.compare(before,after,before)['removed'],sorted(before))
 
     def test_approved_node_removal_is_tier2_and_prints_delta(self):
         raw=json.dumps({'schema':2,'removed':[],'removed_nodes':[{'node':'tests/test_a.py::test_old','owner':'test-owner','reason':'Reviewed replacement'}]})
         allowed=node_census.removed_nodes(raw,maker.SAFE_NODE.fullmatch)
-        result=node_census.compare({'tests/test_a.py::test_old','tests/test_a.py::test_keep'},
-            {'tests/test_a.py::test_new','tests/test_a.py::test_keep'},allowed)
+        before={'tests/test_a.py::test_old','tests/test_a.py::test_keep'}
+        after={'tests/test_b.py::test_old','tests/test_a.py::test_keep'}
+        with self.assertRaisesRegex(ValueError,'Unlisted disappeared'):
+            node_census.compare(before,after,set())
+        result=node_census.compare(before,after,allowed)
         self.assertEqual(result['summary'],'collect=+1/-1')
         self.assertEqual(result['tier2'],['tests/test_a.py::test_old'])
+        self.assertEqual(result['renamed'],[])
 
     def test_base_census_requires_complete_source_bound_artifacts(self):
         self.write_reports();expected={'tests/test_unit.py','tests/test_browser_x.py'}
@@ -373,6 +420,16 @@ TestReport.__init__ = conceal
 
 
 from hardening_profiles import apply_profile
-apply_profile(globals(),{'test_seat_b_reporter_constructor_forgery_is_tier1': ['content_classifier'], 'test_reporter_alias_junit_terminal_mutations_are_tier1': ['content_classifier'], 'test_in_file_node_disappearance_is_refused': ['node_census'], 'test_approved_node_removal_is_tier2_and_prints_delta': ['node_census'], 'test_base_census_requires_complete_source_bound_artifacts': ['node_census']})
+apply_profile(globals(),{
+    'test_seat_b_reporter_constructor_forgery_is_tier1': ['content_classifier'],
+    'test_reporter_alias_junit_terminal_mutations_are_tier1': ['content_classifier'],
+    'test_in_file_node_disappearance_is_refused': ['node_census'],
+    'test_census_does_not_pair_cases_of_surviving_functions': ['node_census'],
+    'test_parameterized_rename_is_reported_in_census_and_summary': ['node_census'],
+    'test_unparametrized_rename_has_no_removal_or_label': ['node_census'],
+    'test_ambiguous_census_renames_are_refused_in_both_directions': ['node_census'],
+    'test_approved_node_removal_is_tier2_and_prints_delta': ['node_census'],
+    'test_base_census_requires_complete_source_bound_artifacts': ['node_census'],
+})
 
 if __name__=="__main__":unittest.main()

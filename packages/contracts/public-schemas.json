@@ -4682,6 +4682,16 @@
             "title": "Prorate Department Days",
             "type": "boolean"
           },
+          "proration_basis": {
+            "default": "department_days",
+            "enum": [
+              "department_days",
+              "rotation_weekdays",
+              "countable_session_days"
+            ],
+            "title": "Proration Basis",
+            "type": "string"
+          },
           "reference_days": {
             "default": 28,
             "maximum": 366,
@@ -14401,6 +14411,22 @@
             "default": null,
             "title": "Staffing"
           },
+          "row_height": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fit",
+                  "same"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Height"
+          },
           "coverage": {
             "anyOf": [
               {
@@ -15548,6 +15574,22 @@
         ],
         "default": null,
         "title": "Staffing"
+      },
+      "row_height": {
+        "anyOf": [
+          {
+            "enum": [
+              "fit",
+              "same"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Row Height"
       },
       "coverage": {
         "anyOf": [
@@ -18024,6 +18066,16 @@
             "default": false,
             "title": "Prorate Department Days",
             "type": "boolean"
+          },
+          "proration_basis": {
+            "default": "department_days",
+            "enum": [
+              "department_days",
+              "rotation_weekdays",
+              "countable_session_days"
+            ],
+            "title": "Proration Basis",
+            "type": "string"
           },
           "reference_days": {
             "default": 28,
@@ -23963,6 +24015,19 @@
         "title": "Urgency Reason",
         "type": "string"
       },
+      "context_draft_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Context Draft Id"
+      },
       "source_workspace_id": {
         "anyOf": [
           {
@@ -25455,6 +25520,23 @@
             "default": "up",
             "title": "Rounding",
             "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "department_days",
+                  "rotation_weekdays",
+                  "countable_session_days"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
           }
         },
         "required": [
@@ -59892,6 +59974,22 @@
             "default": null,
             "title": "Staffing"
           },
+          "row_height": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fit",
+                  "same"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Height"
+          },
           "coverage": {
             "anyOf": [
               {
@@ -62187,6 +62285,22 @@
             ],
             "default": null,
             "title": "Staffing"
+          },
+          "row_height": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fit",
+                  "same"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Height"
           },
           "coverage": {
             "anyOf": [
@@ -72103,6 +72217,23 @@
             "default": "up",
             "title": "Rounding",
             "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "department_days",
+                  "rotation_weekdays",
+                  "countable_session_days"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
           }
         },
         "required": [
@@ -73083,6 +73214,23 @@
             "default": "up",
             "title": "Rounding",
             "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "department_days",
+                  "rotation_weekdays",
+                  "countable_session_days"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
           }
         },
         "required": [
@@ -74554,6 +74702,23 @@
             "default": "up",
             "title": "Rounding",
             "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "department_days",
+                  "rotation_weekdays",
+                  "countable_session_days"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
           }
         },
         "required": [
@@ -75267,6 +75432,23 @@
             "default": "up",
             "title": "Rounding",
             "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "department_days",
+                  "rotation_weekdays",
+                  "countable_session_days"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
           }
         },
         "required": [

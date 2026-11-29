@@ -3049,6 +3049,8 @@ def quota_target_amount(metric, amount):
 
 QUOTA_AMOUNT_MAX = 100_000
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
+QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
+DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
 
 
 class BlockQuota(Schema):
@@ -3075,6 +3077,8 @@ class BlockQuota(Schema):
     window_anchor_on: date | None = None
     prorate_partial_windows: bool = False
     prorate_department_days: bool = False
+    proration_basis: QuotaProrationBasis = Field(default=DEFAULT_QUOTA_PRORATION_BASIS,
+        exclude_if=lambda value: value == DEFAULT_QUOTA_PRORATION_BASIS)
     reference_days: int = Field(default=28, ge=1, le=366, strict=True)
     rounding: Literal['down', 'nearest', 'up'] = 'nearest'
 
@@ -4137,8 +4141,13 @@ class PolicyDefinition(Schema):
             raise ValueError(SAFETY_MANDATORY_REASON)
         if isinstance(self.rule, SHAPE_RULES) and (self.severity != 'advisory' or self.exception_allowed):
             raise ValueError('Run, days-off, weekend, succession and together/apart rules are advisory preferences')
-        if isinstance(self.rule, (AllocationPreference, AllocationOvertime)) and (self.severity != "advisory" or self.exception_allowed):
-            raise ValueError("Allocation settings are advisory and never grant safety exceptions")
+        if isinstance(self.rule, (AllocationPreference, AllocationOvertime)):
+            ordered_line = (isinstance(self.rule, AllocationPreference)
+                            and context.get('resolved_catalogue_line') and self.rule.session_priority != 0)
+            if self.exception_allowed or self.severity == 'mandatory' and not ordered_line:
+                raise ValueError('Only a ranked Allocation order line may be mandatory')
+            if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_relationship == 'mentor'):
+                raise ValueError('A mandatory Allocation order line ranks sessions independently of the supervisor')
         if isinstance(self.rule, BalanceGoal):
             if self.severity != 'advisory' or self.exception_allowed:
                 raise ValueError('A balance goal is advisory, with no exceptions')
@@ -4431,6 +4440,7 @@ class QuotaProration(Schema):
     ends_on: date
     calendar_id: ID | None
     rounding: Literal['up'] = 'up'
+    basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FindingCause(Schema):
@@ -5141,6 +5151,7 @@ class WorkspaceInput(Schema):
     replaces_publication_id: ID | None = None
     urgency: Literal["routine", "urgent"] = "routine"
     urgency_reason: str = Field(default="", max_length=500)
+    context_draft_id: ID | None = None
     source_workspace_id: ID | None = None
     source_revision: int | None = Field(default=None, ge=1)
     baseline: WorkspaceBaselineScope | None = None
@@ -5497,6 +5508,10 @@ class Decision(Schema):
 
 class JobCancelInput(Decision):
     only_if_queued: bool = False
+
+
+class WorkspaceContextInput(Decision):
+    context_draft_id: ID | None
 
 
 class WorkspaceValidation(Decision):
@@ -9632,6 +9647,9 @@ class PlannerViewSettings(PlannerViewDefinition):
     # Staffing numbers (places filled / needed under each day, group totals, a grid's Staffed / needed row): absent shows
     # them (older views unchanged); false hides them for this view and its exports.
     staffing: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
+    # People × Days row height: absent fits each row to its duties (older views unchanged); "same" gives every row one
+    # line, a day's further duties as "+n". Print always fits content.
+    row_height: Literal["fit", "same"] | None = Field(default=None, exclude_if=lambda value: value is None)
     # Coverage's own axes; `rows`/`columns` above are the calendar's. A view saved before this field read its Coverage
     # axes from rows/columns when its mode was coverage, and still does (the web normaliser).
     coverage: CoverageAxes | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -11054,6 +11072,7 @@ TEAM_PROBLEM_WORDS = {
 
 
 FINDING_MESSAGES = {
+    'QUOTA_STRUCTURAL_SHORTFALL': 'Workload minimum exceeds available work',
     'COVERAGE_GAP': 'Fewer people than the minimum — this session still needs someone',
     'COVERAGE_TARGET': 'Fewer people than the preferred number (advisory)',
     'TIME_OVERLAP': 'This person is already working at this time',
