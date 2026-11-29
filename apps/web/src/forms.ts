@@ -454,8 +454,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         // These times are the duty's set hours: every session of it must book the whole span (not just a suggestion).
         const defaultStart=field('Session starts','text',d.default_timing?.start_time||'',{pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'HH:mm'}),defaultEnd=field('Session ends','text',d.default_timing?.end_time||'',{pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00',placeholder:'HH:mm, including 24:00'});
         defaultEnd.wrap.append(el('small',{class:'hint'},'Set hours: every session of this duty books this whole span. Changing them is checked against existing sessions before saving.'));
-        const allowedCategories=multi('Permitted ranks · empty means any eligible rank',rankOptions(ctx),d.allowed_category_ids||[]);
-        const allowedLocations=multi('Permitted location types · empty means any',options(all(ctx,'location_types')),d.allowed_location_type_ids||[]);
+        const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank');
+        const allowedLocations=multi('Permitted location types',options(all(ctx,'location_types')),d.allowed_location_type_ids||[],'Any location type');
         const shared=check('Support several services as one reviewed common duty',d.allow_shared_services||false);
         const sharedReason=area('Common-duty explanation',d.shared_duty_reason||'',2);
         // Extra cover: auto-schedule fills these sessions with overtime only; the second choice says what an unfilled place is.
@@ -473,12 +473,12 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const supervise=check('Require continuous supervision for selected trainee groups',Boolean(d.supervision));
         const traineeCategories=multi('Trainee ranks · labels never imply seniority',rankOptions(ctx),d.supervision?.trainee_category_ids||[]);
         const supervisorCap=select('Verified supervisor capability',options(all(ctx,'capabilities')),d.supervision?.capability_id||'');
-        const ratio=field('Maximum trainees per qualified supervisor · empty means no limit','number',d.supervision?d.supervision.trainees_per_supervisor??'':1,{min:1,max:20});
+        const ratio=field('Maximum trainees per qualified supervisor','number',d.supervision?d.supervision.trainees_per_supervisor??'':1,{min:1,max:20,placeholder:'No limit'});
         const pairing=check('Require a named supervisor for each trainee',d.supervision?.require_pairing||false);
         const needsLead=check('This duty needs a team lead',Boolean(d.lead));
         const leadCount=select('How many team leads',[{value:'one',label:'Exactly one'},{value:'range',label:'A range'}],d.lead&&(d.lead.minimum!==1||d.lead.maximum!==1)?'range':'one');
         const leadMin=field('Fewest team leads','number',d.lead?.minimum??1,{min:0,max:20});
-        const leadMax=field('Most team leads · empty means no limit','number',d.lead?d.lead.maximum??'':1,{min:1,max:20});
+        const leadMax=field('Most team leads','number',d.lead?d.lead.maximum??'':1,{min:1,max:20,placeholder:'No limit'});
         // Who may lead: the shared condition builder over person fields (older skill / rank lists open as lines).
         const leadWho=conditionBuilder(leadConditionFields(ctx),scopeAsConditions({capability_ids:d.lead?.capability_ids,category_ids:d.lead?.category_ids,conditions:d.lead?.conditions}));
         const leadWhoWrap=el('div',{class:'span-2 audience-conditions'},el('p',{class:'hint'},'Who may lead · checked at the time of each session; no conditions means anyone on the session.'),leadWho.root);

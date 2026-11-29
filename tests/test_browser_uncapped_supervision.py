@@ -6,7 +6,7 @@ from .test_browser import browser, live_server, navigate, save_dialog, sign_in  
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
-CAP = 'Maximum trainees per qualified supervisor · empty means no limit'
+CAP = 'Maximum trainees per qualified supervisor'
 
 
 @pytest.mark.parametrize('viewport', [None, PHONE], ids=['desktop', 'phone'])
@@ -30,6 +30,7 @@ def test_admin_clears_the_trainee_cap_and_it_reads_back_empty(browser, live_serv
         navigate(page, f"configuration/assignment_types?open={duty['id']}")
         reopened = page.get_by_role('dialog', name='Edit duty type', exact=True)
         expect(reopened.get_by_label(CAP, exact=True)).to_have_value('')
+        expect(reopened.get_by_label(CAP, exact=True)).to_have_attribute('placeholder', 'No limit')
         expect(reopened.get_by_label('Require a named supervisor for each trainee', exact=True)).to_be_checked()
     finally:
         context.close()
