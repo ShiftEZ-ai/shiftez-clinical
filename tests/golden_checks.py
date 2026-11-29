@@ -308,17 +308,22 @@ def check_weekly_limit(data, ids, spec):
     assert any(row.get('rule_id') == rid and row['code'] == expected['validator']['missing'] and row['person_id'] == first
                for row in finding_observations(evaluate(missing_minimum)))
 
-    assert not [row for row in quota_shortfalls(prepare_assignment_trials(data)) if rid in row['rule_ids']]
+    shortfalls = quota_shortfalls(prepare_assignment_trials(data))
+    assert not any(rid in row['rule_ids'] for row in shortfalls), shortfalls
     raised = copy.deepcopy(data)
     readiness = expected['readiness']
     policy = next(p for p in raised['policies'] if p['id'] == rid)
     # Remove the ceilings in this counterfactual so the raised minimum is the only changed obligation.
     policy['definition']['rule']['lines'] = policy['definition']['rule']['lines'][:1]
+    # The three-day rota prorates the configured weekly minimum before checking readiness.
     policy['definition']['rule']['lines'][0]['numbers'] = {
         'min': {'value': readiness['raised_minimum'], 'level': 'mandatory'}}
-    shortfalls = [row for row in quota_shortfalls(prepare_assignment_trials(raised)) if rid in row['rule_ids']]
-    assert {(row['code'], tuple(row['person_ids']), row['required'], row['possible']) for row in shortfalls} == {
-        (readiness['code'], (person,), readiness['raised_minimum'], readiness['possible']) for person in (first, second)}
+    shortfalls = quota_shortfalls(prepare_assignment_trials(raised))
+    observed = {(row['code'], tuple(row['person_ids']), row['required'], row['possible'])
+                for row in shortfalls if rid in row['rule_ids']}
+    assert observed == {
+        (readiness['code'], (person,), readiness['required'], readiness['possible'])
+        for person in (first, second)}, shortfalls
 
     broad_only = copy.deepcopy(data)
     for policy in broad_only['policies']:

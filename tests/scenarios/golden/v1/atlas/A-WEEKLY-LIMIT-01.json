@@ -1,7 +1,7 @@
 {
   "id": "A-WEEKLY-LIMIT-01",
   "check": "check_weekly_limit",
-  "revision": 4,
+  "revision": 5,
   "title": "Weekly maximum with an inherited minimum",
   "intent": "A more specific weekly maximum replaces only the broad maximum.",
   "pressure": "Two fixed duties use the individual maximum. The shared minimum still requires one duty for the other person.",
@@ -327,7 +327,8 @@
       "without_person_line": "requirements_conflict"
     },
     "readiness": {
-      "raised_minimum": 4,
+      "raised_minimum": 6,
+      "required": 4,
       "code": "PERSON_MINIMUM_SHORTFALL",
       "possible": 3
     },
