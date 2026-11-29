@@ -257,6 +257,46 @@ def test_shortlist_preserves_mode_specific_budgets_and_full_candidate_fallback(h
     assert not result['optimality_proven']
 
 
+@pytest.mark.parametrize('search_seconds', [0.5, 12])
+def test_strict_probe_charges_native_attempts_only(h, clock, monkeypatch, search_seconds):
+    data, _ = department(h, 7, people=10, days=7, rules='full', leave_rate=.05)
+    data['generation_options'] = {'shortlist_width': 1, 'diagnostic_seconds': 1}
+    shortlist_done_at, attempts = clock[0] + 2, []
+    crc32 = cp_sat.zlib.crc32
+
+    def shortlist_key(key):
+        clock[0] = max(clock[0], shortlist_done_at)
+        return crc32(key)
+
+    def progress(update):
+        if (update['stage'] == 'finding' and update.get('candidates') == 'all'
+                and attempts and attempts[-1][0] == 'shortlist'):
+            clock[0] += 2  # Full-pass setup also occurs between native calls.
+
+    def solve(control, solver, model, tier):
+        budget = solver.parameters.max_time_in_seconds
+        attempts.append((control.context['candidates'], 'core' in solver.parameters.subsolvers, budget))
+        control.search_spent += budget
+        clock[0] += budget
+        return cp_model.UNKNOWN
+
+    monkeypatch.setattr(cp_sat, 'zlib', SimpleNamespace(crc32=shortlist_key))
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = cp_sat.generate(data, search_seconds, progress=progress)
+
+    allowance = min(search_seconds, 1)
+    expected = [('shortlist', True, allowance / 2), ('all', True, allowance / 4), ('all', False, allowance / 4)]
+    assert attempts == expected
+    assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+    timings = result['phase_timings']
+    assert timings['shortlist_preparation_seconds'] == 2
+    assert timings['search_seconds'] == allowance
+    assert timings['first_solution_seconds'] is None and timings['score_completion_seconds'] == 0
+    assert timings['strict_probe_attempts'] == [
+        {'candidates': candidates, 'core': core, 'seconds': budget, 'status': 'UNKNOWN'}
+        for candidates, core, budget in expected]
+
+
 def test_shortlist_infeasibility_still_searches_every_candidate(h, clock, monkeypatch):
     data, _ = department(h, 7, people=10, days=7, rules='full', leave_rate=.05)
     data['generation_options'] = {'shortlist_width': 1}
