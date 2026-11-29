@@ -738,7 +738,8 @@ def test_a_queued_run_found_before_the_page_is_shown_opens_the_panel(browser, cp
             page.clock.resume()
             expect(panel).to_be_visible()  # the queued run opens the panel on the page now shown
             expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
-            expect(panel.locator('.run-list li').first.locator('.badge')).to_have_text('Queued')
+            # The rota's only run, not applied: Recent runs shows only beside a second run, so the head says its state.
+            expect(panel.locator('.auto-head small')).to_have_text('Run found early · queued')
     finally:
         context.close()
         for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']:
