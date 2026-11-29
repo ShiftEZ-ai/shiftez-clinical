@@ -18,12 +18,12 @@ PACK = Path(__file__).resolve().parents[1] / 'tests/scenarios/golden/v1'
 
 def load_pack():
     manifest = json.loads((PACK / 'manifest.json').read_text(encoding='utf-8'))
-    if manifest['version'] != 1 or len(set(manifest['scenarios'])) != len(manifest['scenarios']):
+    if manifest['version'] != 1:
         raise ValueError('Invalid golden manifest')
     scenarios = []
-    for name in manifest['scenarios']:
-        path = (PACK / name).resolve()
-        if not path.is_relative_to(PACK.resolve()):
+    root = PACK.resolve()
+    for path in sorted(root.glob('*/**/*.json')):
+        if not path.resolve().is_relative_to(root):
             raise ValueError('Golden entry must stay inside its pack')
         spec = json.loads(path.read_text(encoding='utf-8'))
         if not spec['pressure'] or not spec['expect']['binding_rules']:
@@ -160,7 +160,8 @@ def compile_scenario(command, spec, *, read, committed, work=None):
         if 'workspace' in reply:
             workspace = reply['workspace']
             records['workspace'] = workspace
-        record = (reply.get('record') or
+        decided_record = reply.get('record') or reply.get('fact')
+        record = (decided_record or
                   ({'id': reply['shift_id']} if 'shift_id' in reply else None) or
                   reply.get('workspace'))
         if record:
@@ -176,9 +177,11 @@ def compile_scenario(command, spec, *, read, committed, work=None):
                 saved = item['results'][0]['record']
                 records[name] = saved
                 ids[name] = saved['id']
-        if row.get('target') and 'record' in reply:
-            records[row['target'][1:]] = reply['record']
-    digest = hashlib.sha256(json.dumps(spec, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        if row.get('target') and decided_record:
+            records[row['target'][1:]] = decided_record
+    # Check registration is separate from the seed receipt.
+    seed_spec = {key: value for key, value in spec.items() if key != 'check'}
+    digest = hashlib.sha256(json.dumps(seed_spec, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return {'workspace': workspace, 'ids': ids, 'records': records, 'input_sha256': digest,
             'scenario_id': spec['id'], 'revision': spec['revision'],
             'generation_options': GenerationOptions.model_validate(

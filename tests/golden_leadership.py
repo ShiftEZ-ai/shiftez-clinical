@@ -2,9 +2,10 @@
 import copy
 
 from packages.domain.validation import evaluate, finding_observations
-from tests.golden_checks import disabled, feasible, place, shift, solve
+from tests.golden_checks import disabled, feasible, place, register_check, shift, solve
 
 
+@register_check
 def check_leadership(data, ids, spec):
     expected = spec['expect']
     sid, rid = ids['lead_shift'], ids['lead']

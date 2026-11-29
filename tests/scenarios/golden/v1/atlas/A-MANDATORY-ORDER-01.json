@@ -1,5 +1,6 @@
 {
   "id": "A-MANDATORY-ORDER-01",
+  "check": "check_mandatory_order",
   "revision": 4,
   "title": "Mandatory order resets by week and place",
   "intent": "Within a week and room, fill available earlier places before later places above their minimum.",

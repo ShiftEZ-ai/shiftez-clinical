@@ -424,6 +424,15 @@ def test_a_schedule_redraw_keeps_focus_on_the_same_control(browser, live_server,
             page.wait_for_function('node => !node.isConnected', arg=old)
             expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
             expect(control).to_be_focused()
+        # A refresh that starts while the grid is off screen (another redraw still loading) rebuilds the frame (issue 2113).
+        help_button = page.get_by_role('button', name='How to read this schedule', exact=True)
+        help_button.focus()
+        old = help_button.element_handle()
+        page.evaluate("document.querySelector('#main .planner-main').remove()")
+        reconnect(page)
+        page.wait_for_function('node => !node.isConnected', arg=old)
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+        expect(help_button).to_be_focused()
     finally:
         context.close()
 
