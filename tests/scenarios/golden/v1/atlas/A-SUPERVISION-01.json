@@ -1,5 +1,6 @@
 {
   "id": "A-SUPERVISION-01",
+  "check": "check_safety",
   "revision": 1,
   "title": "Named supervision with rank-specific overflow",
   "intent": "Named supervision with rank-specific overflow",

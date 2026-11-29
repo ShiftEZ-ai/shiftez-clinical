@@ -1,5 +1,6 @@
 {
   "id": "A-DIAGNOSTIC-MINIMA-01",
+  "check": "check_diagnostic_minima",
   "revision": 2,
   "title": "Best effort meets more minimums before reducing their depth",
   "intent": "Meet as many mandatory duty minimums as possible, then reduce the remaining shortfall.",
