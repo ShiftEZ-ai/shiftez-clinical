@@ -1561,9 +1561,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             if rule.get('mode') == 'capacity' and policy_applies(data, policy, candidate, shift, a, b):
                                 if rule.get('overflow_maximum', 0):
                                     variable_capacity = True
-                                selected = set(rule.get('trainee_category_ids') or ())
-                                if not selected or all(selected.intersection(categories_for(data, trainee, a, b))
-                                                       for trainee in members):
+                                limit_ranks = set(rule.get('trainee_category_ids') or ())
+                                if not limit_ranks or all(limit_ranks.intersection(categories_for(data, trainee, a, b))
+                                                          for trainee in members):
                                     values.append(rule['maximum'])
                         effective_caps[candidate] = min(values)
                     uniform = uniform and not variable_capacity and len(set(effective_caps.values())) == 1

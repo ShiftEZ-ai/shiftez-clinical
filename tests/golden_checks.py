@@ -37,7 +37,7 @@ def scenario_checks():
     return _checks
 
 
-def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False):
+def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, checkpoint=None):
     """Vary both input order and the actual CP-SAT seed, with one worker."""
     data = copy.deepcopy(data)
     rng = Random(seed)
@@ -55,7 +55,8 @@ def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False):
 
     # Test-only injection: the production API does not expose a random-seed setting.
     with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
-        return generate(data, 5, workers=1, feasibility_only=feasibility_only, diagnostic_proposal=diagnostic_proposal)
+        return generate(data, 5, workers=1, feasibility_only=feasibility_only, diagnostic_proposal=diagnostic_proposal,
+                        checkpoint=checkpoint)
 
 
 def shift(data, id_):
@@ -288,6 +289,43 @@ def check_allocation_cover(data, ids, spec):
         assert supervised[trainee]['supervisor_person_id'] == supervisor
     return {'assertions': {'staffing', 'pressure', 'seed_robustness', 'staffing_with_supervision'},
             'bindings': {'balance': len(bound)}}
+
+
+@register_check
+def check_supervision_capacity_scope(data, ids, spec):
+    expected = spec['expect']
+    staffing = expected['staffing']
+    first, later = sorted(ids[key] for key in staffing['duties'])
+    supervisors = [ids[key] for key in staffing['supervisors']]
+    trainees = [ids[key] for key in staffing['trainees']]
+    people = set(supervisors + trainees)
+    pairs = [[sid, person] for sid in (first, later) for person in sorted(people)]
+
+    overloaded = copy.deepcopy(data)
+    place(overloaded, first, [{'person_id': person, 'participation': 'supervisor'} for person in supervisors] +
+          [{'person_id': person, 'participation': 'trainee', 'supervisor_person_id': supervisors[0]}
+           for person in trainees])
+    errors = {(row['rule_id'], row['code']) for row in finding_observations(evaluate(overloaded))
+              if row['shift_id'] == first and row['severity'] == 'error'}
+    bindings = {rule: int((ids[rule], code) in errors) for rule, code in expected['validator'].items()}
+
+    # Remove candidates from the second duty in model order while leaving both duties chosen.
+    blocked = {**data, 'planning_population': {first: sorted(people), later: []}}
+    for seed in expected['seed_robustness']['seeds']:
+        checkpoints = []
+        result = solve(data, seed, checkpoint=checkpoints.append)
+        draft = feasible(data, result)
+        for sid in (first, later):
+            assigned = {row['person_id']: row for row in shift(draft, sid)['participants']}
+            assert assigned.keys() == people
+            pairings = [assigned[person]['supervisor_person_id'] for person in trainees]
+            assert set(pairings) <= set(supervisors)
+            assert sorted(pairings.count(person) for person in supervisors) == staffing['loads']
+        assert checkpoints and checkpoints[-1]['checkpoint_assignments'] == pairs
+        conflict = solve(blocked, seed)
+        assert conflict['status'] == expected['strict_staffing'], conflict
+    return {'assertions': {'staffing', 'validator', 'checkpoint_assignments', 'strict_staffing', 'seed_robustness'},
+            'bindings': bindings}
 
 
 @register_check
