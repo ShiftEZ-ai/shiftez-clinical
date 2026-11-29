@@ -709,7 +709,8 @@ export function exportDialog(host:ExportHost){
       const f=select('Page to save',[...Array.from({length:pages},(_,i)=>({value:String(i+1),label:`Page ${i+1} of ${pages}`})),{value:'all',label:'All pages (.zip)'}],String(pick));
       f.input.addEventListener('change',()=>{pick=f.input.value==='all'?'all':Number(f.input.value);sync();});pageSlot.replaceChildren(f.wrap);};
     // Save is offered when the preview is drawn and no save is running (a preview finishing mid-save never re-offers it).
-    let ready=false,saving=false;const able=()=>{const none=grouped()&&(nobody||!sets.some(x=>x.group));
+    // bundling: a save of several sets draws each set itself, so the preview does not draw meanwhile.
+    let ready=false,saving=false,bundling=false;const able=()=>{const none=grouped()&&(nobody||!sets.some(x=>x.group));
       go.disabled=saving||!ready||sets.length>MAX_SETS||none;if(none)go.setAttribute('aria-describedby',summary.id);else go.removeAttribute('aria-describedby');};
     // Each group: one page at a time, chosen by group and page ("Group · page 1 of 2").
     const groupSlot=el('div',{class:'export-page-pick export-group-pick'});groupSlot.hidden=true;
@@ -729,7 +730,7 @@ export function exportDialog(host:ExportHost){
       doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/doc.offsetWidth)));};
     const daysIn=(from:ExportSource[])=>({asked:from.flatMap(x=>x.days?.asked||[]),shown:from.flatMap(x=>x.days?.shown||[])});
     async function draw(){
-      if(closed||saving)return;
+      if(closed||bundling)return;
       const i=at,x=sets[i],table=s.format==='csv',mine=++serial,chunk=!table&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null;
       const want=wantOf(x,s);
       if(x.group===''){groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
@@ -776,7 +777,7 @@ export function exportDialog(host:ExportHost){
       const timer=each?setInterval(tick,1000):0;
       // Settings are disabled while saving (the disabled tokens); the same controls come back after.
       const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
-      serial++;host.keep?.(print);for(const c of locked)c.disabled=true;info=sets.map((_,k)=>({...info[k],state:'waiting' as const}));
+      serial++;bundling=true;host.keep?.(print);for(const c of locked)c.disabled=true;info=sets.map((_,k)=>({...info[k],state:'waiting' as const}));
       const say=(images:number,page='')=>{
         if(each){go.lastChild!.textContent='Save images';const words=`${page||'Saving'} · ${sets[i].group_name}`;
           if(line.textContent!==words)line.textContent=words;tick();if(!summary.contains(line))summary.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),line,clock);return;}
@@ -823,7 +824,7 @@ export function exportDialog(host:ExportHost){
         failed=each?`Nothing saved · ${sets[i]?.group_name}: ${(error as Error).message}`:`Nothing saved · set ${i+1} of ${n} could not be drawn`;
       }finally{
         clearInterval(timer);
-        if(!closed){saving=false;for(const c of locked)c.disabled=false;build();paintSets();drawn='';void draw();}
+        bundling=false;if(!closed){saving=false;for(const c of locked)c.disabled=false;build();paintSets();drawn='';void draw();}
       }
     };
     const run=async()=>{
