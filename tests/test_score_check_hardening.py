@@ -71,6 +71,7 @@ def test_child_environment_is_allowlisted_and_contains_no_worker_secrets(monkeyp
 @pytest.mark.skipif(sys.platform != 'linux', reason='Linux prctl and POSIX subprocess credentials; Windows has no restricted token')
 @pytest.mark.parametrize('separate', [False, True])
 def test_linux_child_cannot_read_parent_environ_and_has_expected_credentials(separate):
+    """Needs root or password-free sudo, so it fails rather than skips on a Linux machine without either; CI has both."""
     dockerfile = (isolation.ROOT / 'infra/Dockerfile').read_text(encoding='utf-8')
     [worker_user] = [line.split()[1] for line in dockerfile.splitlines() if line.startswith('USER ')]
     worker_uid, worker_gid = map(int, worker_user.split(':'))

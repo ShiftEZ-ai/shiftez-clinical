@@ -118,6 +118,7 @@ jobs:
         if [ "$SUITE" = unit ]; then
           python_temp=$(mktemp -d /tmp/ci-unit-python.XXXXXXXX)
           chmod 755 "$python_temp"
+          cp -R -- "$RUNNER_TEMP/runtime-archives" "$python_temp/"  # the shared verified archive, not a download per shard
         fi
         RUNNER_TEMP="$python_temp" python3 .github/scripts/hosted_ci.py runtime --tool python
         python3 .github/scripts/hosted_ci.py runtime --tool node
