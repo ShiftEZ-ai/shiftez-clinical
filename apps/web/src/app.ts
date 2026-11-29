@@ -3440,6 +3440,8 @@ function exportGroups(list:PlannerSession[],days:string[]):ExportGroups{
       memo.set(id,{members,keeps:(s,p)=>!tree||kept.has(s+'|'+p)});}
     return memo.get(id)!;}};
 }
+/** Whether /api/availability gives this reader colleagues' leave: the server's rule (anyone else gets only their own). */
+const readsTeamLeave=()=>permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
 /** Blocking leave for Each group, as the server words it for the exporter: the dates only, and the type only where the
  *  department's leave display words it for colleagues (no exception for the exporter's own). Reasons and notes are never read. */
 async function exportAway(days:string[]):Promise<Map<string,Map<string,string>>>{
@@ -3565,7 +3567,7 @@ function exportView(){
     groups:may('schedule.read_team')?{views:[...(plannerMemo?.views||[])].sort((a,b)=>Number(a.scope==='personal')-Number(b.scope==='personal'))
         .map(v=>({id:v.id,name:v.name,filtered:!!joinFilter(filtersOf(v.definition.planner),v.definition.conditions)})),
       people:id=>id?plannerMemo?.views.find(v=>v.id===id)?.definition.planner?.mode==='person':before.onPeople,
-      leave:permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)}:undefined,
+      leave:readsTeamLeave()}:undefined,
     restore:()=>{open=false;weekView.forPrint=false;back();list();if(moved){moved=false;void redraw();}},
     draw:async o=>{
       if(!open)return [];
@@ -3599,7 +3601,7 @@ function exportView(){
       // Each week or month holding a day drawn (one whose days the view all hides has nothing to draw), clipped to the dates.
       else for(const start of chunkStarts(periodNow(planDay,ws).days,chunk,viewDays.week_start??ws)){if(!open)return [];planDay=start;setLayoutRange(layout,chunk);out.push(await take());}
       if(groups&&open){const days=out.flatMap(x=>x.days?.asked||[]),group=exportGroups([...seen.values()],days);
-        const away=may('schedule.read_team')&&permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?await exportAway(days):undefined;
+        const away=may('schedule.read_team')&&readsTeamLeave()?await exportAway(days):undefined;
         for(const x of out){x.group=group;x.away=away;}}
       return out;
     }});

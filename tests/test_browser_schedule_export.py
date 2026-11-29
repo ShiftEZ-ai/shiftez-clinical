@@ -14,6 +14,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, planner_tool, pick_view  # noqa: F401
 from .test_browser_qa_planner import checked_rota, settled
+from .governance_support import identity
 
 pytestmark = pytest.mark.browser
 
@@ -365,9 +366,13 @@ def test_each_group_saves_one_zip_of_people_images_by_group(browser, live_server
         context.close()
 
 
-@pytest.mark.parametrize('role,offered', [('staff', False), ('admin', True)])
-def test_each_group_is_for_team_readers_and_says_when_leave_is_not_drawn(browser, live_server, h, role, offered):
+# Staff on top of a team-reading role still reads only its own leave: the images say they are without leave.
+@pytest.mark.parametrize('roles,offered', [(['staff'], False), (['admin'], True), (['admin', 'staff'], True)])
+def test_each_group_is_for_team_readers_and_says_when_leave_is_not_drawn(browser, live_server, h, roles, offered):
     group_rota(h)
+    role = '_'.join(roles)
+    if len(roles) > 1:
+        identity(h, role, roles, h.seed['people'][0])
     context, page, dialog, _ = people_export(browser, live_server, role)
     try:
         images_for = dialog.get_by_role('radiogroup', name='Images for')
