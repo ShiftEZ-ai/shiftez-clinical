@@ -1747,6 +1747,9 @@ function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement){
  *  by kind and name and, where the name repeats, its row (focus_key.ts sameControl), instead of dropping it to the page.
  *  A text field keeps its caret. Nothing focused there: focus is left alone. */
 const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
+/** A Schedule redraw that found its grid off screen (another redraw's or the load's skeleton) rebuilds the frame, which
+ *  drops a focused top bar or toolbar control: the newest drawn page gives focus back to the same control. */
+let lostFocus:ControlKey|null=null;
 /** The stable ids a repeated row carries (a session in the grid, a table row, a rule, an issue). */
 const ROW_KEYS=['data-shift','data-row','data-rule','data-issue'];
 const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n instanceof HTMLInputElement?':'+n.type:''),
@@ -1832,7 +1835,7 @@ async function drawPage(live=false){
   const shownBefore=!changedPage&&!keep&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
   const sk=keep||previous.length?null:pageSkeleton();
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
-  dragWorkspace=null;if(!keep){dropHoverCard();shell();}const main=document.querySelector<HTMLElement>('#main')!;
+  dragWorkspace=null;if(!keep){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
   main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights'].includes(view));
   // SW3-C-12: a planning address (a draft to edit, the Fix list) is restricted for a reader who plans nothing, on any
@@ -1913,7 +1916,9 @@ async function drawPage(live=false){
       // `keep`: a redraw of the page on screen (a save, a live update), which the PC measures read (PC-STEPS).
       performance.measure?.(`render:${view}${keep?':redraw':''}`,{start:renderStarted});
       // The banner speaks for data this page showed before; a page just opened has none of its own to be stale (N-10).
-      if(!changedPage||readsDone()>readsAtStart)showStale(stale&&readsDone()===readsAtStart);main.setAttribute('data-loaded-tab',routeParts[0]||'');orient();restoreTableScroll(main);restoreRulesScroll(main);trackWidths(main);markOpen(main);openCatalogueSource(content);
+      if(!changedPage||readsDone()>readsAtStart)showStale(stale&&readsDone()===readsAtStart);main.setAttribute('data-loaded-tab',routeParts[0]||'');
+      if(lostFocus&&!changedPage&&document.activeElement===document.body){const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];found[sameControl(lostFocus,found.map(controlKey))]?.focus({preventScroll:true});}lostFocus=null;
+      orient();restoreTableScroll(main);restoreRulesScroll(main);trackWidths(main);markOpen(main);openCatalogueSource(content);
       if(view==='home')seeNotices(content);
       if(view==='schedule')drawCauseFocus(main);
       if(view==='schedule'&&!schedSubPage()&&fixPanelRota)void drawFixPanel();
