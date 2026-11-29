@@ -7903,6 +7903,13 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
     'model_proven': 'search finished, then the checks changed the proposal', 'cancelled': 'cancelled',
     'failed': 'stopped by an error', 'no_search': 'nothing to search',
     'conflict': 'rules conflict'}
+# The name of each priority stage a run searches, in the receipt's words (cp_sat objectives rows, `name`). A fill stage
+# ('fill:<group>:<order>') takes its group's name; the engine's first tiers are those groups' own stages.
+GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
+    'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
+    'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
+GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
+    (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
 
 
 class GenerationSearchStop(Schema):
@@ -9814,8 +9821,11 @@ class TableViewInput(Schema):
             unknown = self.definition.conditions.fields() - allowed
             if unknown:
                 raise ValueError(f"This list cannot filter on: {', '.join(sorted(unknown))}")
-        if (self.table_key == "schedule_print") != (self.definition.print is not None):
-            raise ValueError("Print settings belong to a schedule_print view and are required there")
+        if self.table_key == "schedule_print" and self.definition.print is None:
+            raise ValueError("A print preset needs its print settings")
+        # A Schedule view keeps the print settings last used from it; no other list prints.
+        if self.definition.print is not None and self.table_key not in ("schedule_print", "planner"):
+            raise ValueError("Print settings belong to a print preset or a Schedule view")
         if self.scope == "department":
             if self.definition.search_options and self.definition.search_options.reference and self.definition.search_options.reference.kind == 'people':
                 raise ValueError("A view shared with the department cannot filter by person")
