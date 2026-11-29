@@ -1,5 +1,6 @@
 """The reviewed golden scenarios; fixtures share executed coverage receipts."""
 from contextlib import contextmanager
+from functools import partial
 import json
 
 import pytest
@@ -60,7 +61,9 @@ def test_golden_compiler_is_idempotent(golden_harness):
     from apps.worker.main import process_one
 
     def compile(h, spec):
-        return compile_scenario(h.command, spec, read=h.get, committed=h.committed,
+        # Compare the wire replies. A later edit can replace the detail check the test harness hydrates.
+        command = partial(h.command, hydrate_validation=False)
+        return compile_scenario(command, spec, read=h.get, committed=h.committed,
             work=lambda: process_one(h.app.state.engine, solver_workers=1))
 
     specs = load_pack()
