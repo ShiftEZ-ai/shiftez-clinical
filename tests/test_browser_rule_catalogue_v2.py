@@ -120,6 +120,36 @@ def reason(page, text, label):
         confirm.click()
 
 
+def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, live_server, h):
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}})])
+    first = rule['definition']['rule']['lines'][0]['id']
+    context, page = themed(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f'rules/allocation_order/{first}')
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        settings = page.get_by_role('dialog', name='Allocation order settings', exact=True)
+        control = settings.locator('.rc-line-setting').filter(has_text='Fill first trainee places')
+        control.get_by_role('radio', name='Own value', exact=True).click()
+        control.get_by_role('checkbox', name='Fill first trainee places', exact=True).check()
+        settings.get_by_role('button', name='Keep', exact=True).click()
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('Fill first trainee places')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
+        reason(page, 'Spread the supervised places', 'Propose')
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        page.reload()
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        proposals = h.get('coordinator', '/api/policies?status=proposed')['policies']
+        [saved] = [row for proposal in proposals for row in proposal['definition']['rule'].get('lines', [])
+                   if row['id'] == first]
+        assert saved['settings']['allocation_preference']['first_trainee_places'] is True
+    finally:
+        context.close()
+
+
 def choose(page, scope, label, option):
     """Use the app's shared picker's keyboard entry point rather than select_option."""
     control = scope.get_by_label(label, exact=True)
@@ -129,6 +159,28 @@ def choose(page, scope, label, option):
     expect(picker.get_by_role('combobox')).to_be_focused()
     picker.get_by_role('option', name=option, exact=True).click()
     expect(picker).to_have_count(0)
+
+
+def test_spread_settings_offer_the_additive_calendar_week_scope(browser, live_server, h):
+    flag(h, legacy=False)
+    v2_rule(h, 'spread_evenly', [line({'max': {'value': 1, 'level': 'mandatory'}})],
+            settings={'spread_evenly': {'within': 'session'}})
+    context, page = themed(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules/spread_evenly')
+        page.get_by_role('button', name='Settings', exact=True).click()
+        settings = page.locator('.rc-settings')
+        within = settings.get_by_label('Within', exact=True)
+        expect(within).to_have_value('session')
+        choose(page, settings, 'Within', 'Each session and calendar week')
+        with page.expect_response(lambda response: response.request.method == 'POST'
+                                  and response.url.endswith('/api/rules/catalogue/spread_evenly/check')) as checked:
+            settings.get_by_role('button', name='Keep', exact=True).click()
+        assert checked.value.ok
+        assert checked.value.request.post_data_json['settings']['spread_evenly']['within'] == 'calendar_week'
+        expect(settings).to_have_count(0)
+    finally:
+        context.close()
 
 
 def collection_filter(page, main, field, value):
