@@ -150,7 +150,12 @@ def test_preparation_validation_and_summary_do_not_spend_search_budget(h, monkey
 
     assert result['status'] == 'candidate_feasible', result
     assert result['validation']['valid']
-    assert result['phase_timings'] == pytest.approx(advances)
+    timings = dict(result['phase_timings'])
+    assert timings.pop('shortlist_preparation_seconds') == 0
+    assert timings.pop('first_solution_seconds') == advances['preparation_seconds']
+    assert timings.pop('score_completion_seconds') == 0
+    assert timings.pop('strict_probe_attempts')
+    assert timings == pytest.approx(advances)
     assert result['elapsed_seconds'] == pytest.approx(sum(advances.values()))
     assert any(row['stage'] == 'summarizing' and 'phase_timings' in row for row in stages)
 
