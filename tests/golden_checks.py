@@ -37,7 +37,7 @@ def scenario_checks():
     return _checks
 
 
-def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False):
+def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, checkpoint=None):
     """Vary both input order and the actual CP-SAT seed, with one worker."""
     data = copy.deepcopy(data)
     rng = Random(seed)
@@ -55,7 +55,8 @@ def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False):
 
     # Test-only injection: the production API does not expose a random-seed setting.
     with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
-        return generate(data, 5, workers=1, feasibility_only=feasibility_only, diagnostic_proposal=diagnostic_proposal)
+        return generate(data, 5, workers=1, feasibility_only=feasibility_only, diagnostic_proposal=diagnostic_proposal,
+                        checkpoint=checkpoint)
 
 
 def shift(data, id_):
@@ -291,6 +292,43 @@ def check_allocation_cover(data, ids, spec):
 
 
 @register_check
+def check_supervision_capacity_scope(data, ids, spec):
+    expected = spec['expect']
+    staffing = expected['staffing']
+    capped, emptied = sorted(ids[key] for key in staffing['duties'])
+    supervisors = [ids[key] for key in staffing['supervisors']]
+    trainees = [ids[key] for key in staffing['trainees']]
+    people = set(supervisors + trainees)
+    pairs = sorted([ids[duty], ids[person]] for duty, person in expected['checkpoint_assignments'])
+
+    overloaded = copy.deepcopy(data)
+    place(overloaded, capped, [{'person_id': person, 'participation': 'supervisor'} for person in supervisors] +
+          [{'person_id': person, 'participation': 'trainee', 'supervisor_person_id': supervisors[0]}
+           for person in trainees])
+    errors = {(row['rule_id'], row['code']) for row in finding_observations(evaluate(overloaded))
+              if row['shift_id'] == capped and row['severity'] == 'error'}
+    bindings = {rule: int((ids[rule], code) in errors) for rule, code in expected['validator'].items()}
+
+    # Empty the duty after the capped one in model order while leaving both duties chosen.
+    blocked = {**data, 'planning_population': {capped: sorted(people), emptied: []}}
+    for seed in expected['seed_robustness']['seeds']:
+        checkpoints = []
+        result = solve(data, seed, checkpoint=checkpoints.append)
+        draft = feasible(data, result)
+        for sid in (capped, emptied):
+            assigned = {row['person_id']: row for row in shift(draft, sid)['participants']}
+            assert assigned.keys() == people
+            pairings = [assigned[person]['supervisor_person_id'] for person in trainees]
+            assert set(pairings) <= set(supervisors)
+            assert sorted(pairings.count(person) for person in supervisors) == staffing['loads']
+        assert checkpoints and checkpoints[-1]['checkpoint_assignments'] == pairs
+        conflict = solve(blocked, seed)
+        assert conflict['status'] == expected['strict_staffing'], conflict
+    return {'assertions': {'staffing', 'validator', 'checkpoint_assignments', 'strict_staffing', 'seed_robustness'},
+            'bindings': bindings}
+
+
+@register_check
 def check_weekly_limit(data, ids, spec):
     expected = spec['expect']
     sid, first, second, rid = ids['s2'], ids['p0'], ids['p1'], ids['workload']
@@ -341,6 +379,28 @@ def check_overtime_cap(data, ids, spec):
         assert solve(excess, seed, feasibility_only=True)['status'] == expected['counterfactual']
         feasible(uncapped, solve(uncapped, seed, feasibility_only=True))
     return {'assertions': {'validator', 'counterfactual', 'seed_robustness'}, 'bindings': {'offer': len(findings)}}
+
+
+@register_check
+def check_archived_history(data, ids, spec):
+    expected = spec['expect']
+    harness = spec['_harness']
+    past = harness.detail(ids[expected['staleness']['publication_rota']])['workspace']
+    harness.lifecycle(past, 'restore')
+    restored = harness.snapshot(data['workspace'])
+    assert data['fingerprint'] != restored['fingerprint']
+
+    for state, snapshot in (('archived', data), ('restored', restored)):
+        report = evaluate(snapshot)
+        [goal] = [row for row in report['goals'] if row['policy_id'] == ids['share'] and row['metric'] == 'duties']
+        assert {row['person_id']: row['prior'] for row in goal['people']} == {
+            ids[person]: count for person, count in expected['history'][state].items()}
+        assert len(expected_findings(snapshot, ids, expected['rest'], 'rest')) == int(state == 'restored')
+        for seed in expected['seed_robustness']['seeds']:
+            candidate = feasible(snapshot, solve(snapshot, seed))
+            assert [row['person_id'] for row in shift(candidate, ids['early'])['participants']] == [
+                ids[expected['assignment'][state]]]
+    return {'assertions': {'history', 'rest', 'staleness', 'seed_robustness'}, 'bindings': {'rest': 1, 'share': 1}}
 
 
 def check_scenario(data, ids, spec):
