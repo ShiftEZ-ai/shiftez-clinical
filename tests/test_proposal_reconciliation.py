@@ -4,8 +4,29 @@ import copy
 import pytest
 from ortools.sat.python import cp_model
 
-from packages.domain.proposal_reconciliation import retain_bundles
+from packages.domain.proposal_reconciliation import overlay, retain_bundles
 from packages.domain.solver_control import SolverControl, TimeLimit
+
+
+def test_transient_overlay_keeps_promoted_assignment_revision(h):
+    data = h.snapshot(h.shift(h.workspace())['workspace'])
+    [shift] = data['shifts']
+    [original] = shift['participants']
+    original.update(fixed=True, team_lead=False, revision=3)
+    proposal = {
+        'additions': [{'shift_id': shift['id'], 'participant': {**original, 'team_lead': True}}],
+        'removals': [{'shift_id': shift['id'], 'assignment_id': original['id'], 'person_id': original['person_id']}],
+    }
+
+    repair = overlay(data, proposal, [0], [0], transient=True)
+
+    [repaired_shift] = repair['shifts']
+    [promoted] = repaired_shift['participants']
+    assert (promoted['id'], promoted['team_lead'], promoted['revision']) == (original['id'], True, 3)
+    assert repaired_shift['revision'] == shift['revision']
+    assert repair['workspace']['content_revision'] == data['workspace']['content_revision']
+    assert repair['fingerprint'] == data['fingerprint']
+    assert not original['team_lead']
 
 
 @pytest.fixture

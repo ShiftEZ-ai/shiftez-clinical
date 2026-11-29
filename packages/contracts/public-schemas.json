@@ -4081,6 +4081,11 @@
             "title": "Session Priority",
             "type": "integer"
           },
+          "first_trainee_places": {
+            "default": false,
+            "title": "First Trainee Places",
+            "type": "boolean"
+          },
           "overtime_priority": {
             "default": 0,
             "maximum": 1000000,
@@ -13941,6 +13946,11 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "rotations": {
+            "default": true,
+            "title": "Rotations",
+            "type": "boolean"
           }
         },
         "title": "PlannerLayers",
@@ -14950,6 +14960,11 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "rotations": {
+            "default": true,
+            "title": "Rotations",
+            "type": "boolean"
           }
         },
         "title": "PlannerLayers",
@@ -17465,6 +17480,11 @@
             "minimum": -100,
             "title": "Session Priority",
             "type": "integer"
+          },
+          "first_trainee_places": {
+            "default": false,
+            "title": "First Trainee Places",
+            "type": "boolean"
           },
           "overtime_priority": {
             "default": 0,
@@ -24014,6 +24034,19 @@
         "maxLength": 500,
         "title": "Urgency Reason",
         "type": "string"
+      },
+      "context_draft_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Context Draft Id"
       },
       "source_workspace_id": {
         "anyOf": [
@@ -59491,6 +59524,11 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "rotations": {
+            "default": true,
+            "title": "Rotations",
+            "type": "boolean"
           }
         },
         "title": "PlannerLayers",
@@ -61803,6 +61841,11 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "rotations": {
+            "default": true,
+            "title": "Rotations",
+            "type": "boolean"
           }
         },
         "title": "PlannerLayers",
