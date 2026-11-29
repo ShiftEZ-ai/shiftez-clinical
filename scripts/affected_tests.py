@@ -373,7 +373,8 @@ def direct_test_owners(changed, candidate_tests):
     """Resolve paths through protected imports, file reads and shared API fixtures."""
     reverse, texts, _ = graph(ROOT)
     files = {test: texts[test] for test in test_files()}
-    selected = set()
+    # Unit tests that read a compiled module (app.js) never name the TypeScript sources behind it.
+    selected = compiled_web_tests(changed) & files.keys()
     for path in changed:
         owners = reverse.get(path, set()) & files.keys()
         owners |= doc_tests([path], files)
