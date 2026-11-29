@@ -4141,8 +4141,13 @@ class PolicyDefinition(Schema):
             raise ValueError(SAFETY_MANDATORY_REASON)
         if isinstance(self.rule, SHAPE_RULES) and (self.severity != 'advisory' or self.exception_allowed):
             raise ValueError('Run, days-off, weekend, succession and together/apart rules are advisory preferences')
-        if isinstance(self.rule, (AllocationPreference, AllocationOvertime)) and (self.severity != "advisory" or self.exception_allowed):
-            raise ValueError("Allocation settings are advisory and never grant safety exceptions")
+        if isinstance(self.rule, (AllocationPreference, AllocationOvertime)):
+            ordered_line = (isinstance(self.rule, AllocationPreference)
+                            and context.get('resolved_catalogue_line') and self.rule.session_priority != 0)
+            if self.exception_allowed or self.severity == 'mandatory' and not ordered_line:
+                raise ValueError('Only a ranked Allocation order line may be mandatory')
+            if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_relationship == 'mentor'):
+                raise ValueError('A mandatory Allocation order line ranks sessions independently of the supervisor')
         if isinstance(self.rule, BalanceGoal):
             if self.severity != 'advisory' or self.exception_allowed:
                 raise ValueError('A balance goal is advisory, with no exceptions')
@@ -5146,6 +5151,7 @@ class WorkspaceInput(Schema):
     replaces_publication_id: ID | None = None
     urgency: Literal["routine", "urgent"] = "routine"
     urgency_reason: str = Field(default="", max_length=500)
+    context_draft_id: ID | None = None
     source_workspace_id: ID | None = None
     source_revision: int | None = Field(default=None, ge=1)
     baseline: WorkspaceBaselineScope | None = None
@@ -5502,6 +5508,10 @@ class Decision(Schema):
 
 class JobCancelInput(Decision):
     only_if_queued: bool = False
+
+
+class WorkspaceContextInput(Decision):
+    context_draft_id: ID | None
 
 
 class WorkspaceValidation(Decision):
@@ -9582,6 +9592,7 @@ class PlannerLayers(Schema):
     leave: bool = Field(default=True, strict=True)
     mine: bool = Field(default=False, strict=True)
     mode: Literal['edit', 'side', 'overlay'] = 'edit'
+    rotations: bool = Field(default=True, strict=True)
 
 
 PLANNER_LAYER_DEFAULTS = PlannerLayers().model_dump()

@@ -170,6 +170,17 @@ class V33Tests(unittest.TestCase):
         allowed=node_census.allowed_removals(a,b,{self.node,'tests/test_a.py::test_keep'},{'tests/test_a.py::test_keep'},lambda n:'::test_' in n)
         self.assertEqual(allowed,{self.node})
         self.assertEqual(node_census.compare({self.node,'tests/test_a.py::test_keep'},{'tests/test_a.py::test_keep'},allowed)['summary'],'collect=+0/-1')
+    def test_census_rename_with_removal_only_flags_the_removal(self):
+        old='tests/test_a.py::test_a[x]'
+        new='tests/test_a.py::test_b[x]'
+        before,after={self.node,old},{new}
+        with self.assertRaises(ValueError) as rejected:
+            node_census.compare(before,after,set())
+        self.assertEqual(str(rejected.exception),'Unlisted disappeared nodes: '+self.node)
+        allowed=node_census.allowed_removals(json.dumps(self.before),json.dumps(self.after),before,after,maker.SAFE_NODE.fullmatch)
+        self.assertEqual(node_census.compare(before,after,allowed),
+                         {'added':[],'removed':[self.node],'renamed':[new],'tier2':[self.node],
+                          'summary':'collect=+0/-1 (renamed=1)','label_request':'changes what the checks run on'})
     def test_ledger_cannot_authorize_a_node_that_does_not_disappear(self):
         with self.assertRaisesRegex(ValueError,'actually removes'):
             node_census.allowed_removals(json.dumps(self.before),json.dumps(self.after),{self.node},{self.node},lambda n:True)
@@ -182,6 +193,12 @@ class V33Tests(unittest.TestCase):
         self.assertIn('(data.get("inputs") or {})',(HELPERS/'trusted_ci.py').read_text())
 
 from hardening_profiles import apply_profile
-apply_profile(globals(),{'test_invalid_python_refuses_with_path_and_syntax_error': ['content_classifier'], 'test_same_pr_node_ledger_addition_only_passes_actual_disappearance': ['node_census'], 'test_ledger_cannot_authorize_a_node_that_does_not_disappear': ['node_census'], 'test_ledger_cannot_change_existing_metadata_or_file_ledger': ['node_census']})
+apply_profile(globals(),{
+    'test_invalid_python_refuses_with_path_and_syntax_error': ['content_classifier'],
+    'test_same_pr_node_ledger_addition_only_passes_actual_disappearance': ['node_census'],
+    'test_census_rename_with_removal_only_flags_the_removal': ['node_census'],
+    'test_ledger_cannot_authorize_a_node_that_does_not_disappear': ['node_census'],
+    'test_ledger_cannot_change_existing_metadata_or_file_ledger': ['node_census'],
+})
 
 if __name__=='__main__':unittest.main()
