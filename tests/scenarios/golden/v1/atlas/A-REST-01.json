@@ -1,5 +1,6 @@
 {
   "id": "A-REST-01",
+  "check": "check_rest",
   "revision": 2,
   "title": "Rest (11h night boundary)",
   "intent": "Minimum rest changes the otherwise preferred assignment",

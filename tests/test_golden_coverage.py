@@ -126,6 +126,25 @@ def test_golden_coverage(golden_receipts, record_property):
     # TODO: enforce an empty gap set once the full atlas and interaction pack are reviewed.
 
 
+def test_golden_registry_preserves_manifest_pack(golden_receipts):
+    from scripts.golden_scenarios import PACK, load_pack
+
+    base = _git(ROOT, 'merge-base', 'HEAD', _default_remote_ref(ROOT))
+    pack = PACK.relative_to(ROOT).as_posix()
+    manifest = json.loads(_git(ROOT, 'show', f'{base}:{pack}/manifest.json'))
+    if 'scenarios' not in manifest:
+        return
+
+    # Compare against the manifest-backed pack when qualifying its migration.
+    before = [json.loads(_git(ROOT, 'show', f'{base}:{pack}/{name}')) for name in manifest['scenarios']]
+    after = [{key: value for key, value in spec.items() if key != 'check'} for spec in load_pack()]
+    assert sorted(before, key=lambda spec: spec['id']) == sorted(after, key=lambda spec: spec['id'])
+    assert {tuple(spec['expect']['seed_robustness']['seeds']) for spec in after} == {tuple(manifest['seeds'])}
+    metadata = {'assignment', 'binding_rules', 'people', 'score_only_note'}
+    for spec in before:
+        assert golden_receipts[spec['id']]['assertions'] == spec['expect'].keys() - metadata, spec['id']
+
+
 def test_coverage_rejects_unexecuted_assertions_and_zero_bindings():
     spec = {'id': 'example', 'covers': {'kind.min_rest.hours': ['boundary']},
             'expect': {'boundary': {'limit': 11}, 'binding_rules': ['rest']}}
@@ -148,7 +167,7 @@ def test_allocation_cover_rejects_a_counterfactual_with_no_effect(golden_case, m
         monkeypatch.setattr(golden_checks, 'place', lambda *_: None)
         return spec, check(data, ids, spec)
 
-    monkeypatch.setattr(golden_checks, 'check_allocation_cover', without_pressure)
+    monkeypatch.setitem(golden_checks.scenario_checks(), 'check_allocation_cover', without_pressure)
     # Keep the altered witness out of the shared cache of canonical receipts.
     spec, receipt = golden_case.__wrapped__('A-ALLOCATION-COVER-01')
     assert receipt['bindings'] == {'balance': 0}
