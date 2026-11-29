@@ -1227,6 +1227,16 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             if draft_capacity:
                 live_inputs = _current_safety_inputs(db, workspace, org, live_inputs)
                 captured_locations = validity_baseline.get('locations', {})
+            if location_ids:
+                # Booked places need their types for validation even when the baseline predates both.
+                locations = saved_inputs['locations']
+                location_types = saved_inputs.get('location_types') or {}
+                referenced_types = {locations[ident]['location_type_id'] for ident in location_ids & locations.keys()}
+                if missing_types := referenced_types - location_types.keys():
+                    live_types = live_inputs.get('location_types', {})
+                    saved_inputs['location_types'] = {
+                        **location_types, **{ident: live_types[ident] for ident in missing_types & live_types.keys()},
+                    }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
                                               validity_baseline=validity_baseline)
