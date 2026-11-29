@@ -65,7 +65,7 @@ import {selectionBar} from './selection_bar.js';
 import {sidePanel,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,conditionFilter,joinFilter,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
-import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,SETTING_LABELS,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,peopleChoices,colourSwatches,catalogueForm,workspaceForm,shiftForm,sessionsHeld,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
+import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,SETTING_LABELS,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession} from './types.js';
 import {fillOptions} from './candidates.js';
@@ -1752,8 +1752,8 @@ const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
 /** A Schedule redraw that found its grid off screen (another redraw's or the load's skeleton) rebuilds the frame, which
  *  drops a focused top bar or toolbar control: the newest drawn page gives focus back to the same control. */
 let lostFocus:ControlKey|null=null;
-/** The stable ids a repeated row carries (a session in the grid, a table row, a rule, an issue). */
-const ROW_KEYS=['data-shift','data-row','data-rule','data-issue'];
+/** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue). */
+const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue'];
 const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n instanceof HTMLInputElement?':'+n.type:''),
   name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(',')))});
@@ -1804,7 +1804,8 @@ async function drawPage(live=false){
   const idle=()=>{const a=document.activeElement;return !a||a===document.body||changedPage&&!!a.closest('.sidebar,.topbar');};
   const orient=()=>{if(!idle())return;if(changedPage){scrollTo(0,0);
     // Focus after the first paint: focusing now would force a layout of the whole new page before it is shown.
-    requestAnimationFrame(()=>setTimeout(()=>{if(idle())main.focus({preventScroll:true});}));} // focus() alone scrolled main's top under the sticky top bar
+    // Only when focus has not moved since: a control focused after the page was drawn keeps it (issue 2113).
+    const left=document.activeElement;requestAnimationFrame(()=>setTimeout(()=>{const a=document.activeElement;if(!a||a===left||a===document.body)main.focus({preventScroll:true});}));} // focus() alone scrolled main's top under the sticky top bar
     else if(typingIn){const box=[...main.querySelectorAll<HTMLInputElement>('input[type=search]')].find(n=>n.getAttribute('aria-label')===typingIn.label);if(box){box.focus();box.setSelectionRange(typingIn.at,typingIn.at);}}
     else if(navKey!==null)[...main.querySelectorAll<HTMLElement>('.config-nav button')].find(b=>b.textContent===navKey)?.focus();
     else if(focus){const group=root.querySelectorAll(`[role=${focus.group}]`)[focus.index];[...group?.querySelectorAll<HTMLElement>(`[role=${focus.role}]`)||[]].find(n=>(n.getAttribute('aria-label')||n.textContent)===focus.label)?.focus();}
@@ -2095,7 +2096,7 @@ const plannerDefinition=():PlannerSaved=>({...(schedConditions?{conditions:sched
   group_by:schedView==='people'?peopleView.group:weekView.groupBy,people_sort:schedView==='people'?peopleView.sort.replace('-','_') as PlannerSettings['people_sort']:null,sort_by:weekView.sortBy,colour_by:weekView.colourBy,colour_tags:weekView.colourTags,density:weekView.compact?'compact':'comfortable',team_rows:weekView.teamRows,staffing:weekView.staffing?null:false,row_height:weekView.sameRows?'same':null,only_open:weekView.onlyOpen,only_issues:weekView.onlyIssues,label:viewNames,properties:weekView.props,totals:weekView.totals,
   weekdays:viewDays.weekdays,week_start:viewDays.week_start,time_window:viewDays.time_window,days:rangeNow()==='custom'?viewDays.days:null,
   columns:gridColumns==='day'?null:gridColumns,cells:cellsNow()==='counts'?'counts':null,rows:schedView==='timeline'?gridRows:null,coverage:{rows:coverRows,columns:coverColumns},subgroup:useGrid()||schedView==='week'&&isSessionGroup(gridSubgroup)?gridSubgroup:null,collapsed:[...collapsed],
-  layers:{draft:draftsShown,leave:peopleView.leave,mine:mineOnly,mode:layerMode},person_display:personDisplay,group_sort:weekView.groupSort.filter((x):x is [Dim,'asc'|'desc']=>isDim(x[0])),widths:weekView.widths}))});
+  layers:{draft:draftsShown,leave:peopleView.leave,mine:mineOnly,mode:layerMode,rotations:peopleView.rotations},person_display:personDisplay,group_sort:weekView.groupSort.filter((x):x is [Dim,'asc'|'desc']=>isDim(x[0])),widths:weekView.widths}))});
 /** Rows, a category as columns, the group and Then by are four different dimensions (the server refuses a repeat):
  *  a group or Then by repeating the rows or columns is dropped (the grid leaves it out too). */
 const distinctAxes=(p:PlannerSettings):PlannerSettings=>{const taken=[p.rows||(p.mode==='timeline'||p.mode==='person'?'person':''),p.columns];
@@ -2110,6 +2111,7 @@ function applyPlannerView(p:Partial<PlannerSettings>|undefined,conditions?:Condi
   const v=plannerPart(p);schedConditions=conditions||null;
   const l=savedLayers(v.layers)||LAYER_DEFAULTS,named=(k:string)=>!!route?.has(k);
   if(!named('leave'))peopleView.leave=l.leave;
+  peopleView.rotations=l.rotations;
   if(!named('person'))mineOnly=l.mine&&!!me?.person_id;
   if(!named('mode'))layerMode=l.mode;
   // Whether a draft shows, never which: off shows the published rota only; on lets the Schedule choose one it may open.
@@ -2867,7 +2869,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
           // How many rules and targets this rota changes for itself shows beside each entry (the top bar has no rules chip).
           hold(menuItem(ROTA_TARGETS,'sliders',()=>{close();onWhole(()=>rotaTargetsDialog(w.id))();},{},(w.target_overrides||[]).length?plural((w.target_overrides||[]).length,'change'):''))),
         // Changing a published rota makes an amendment: an edit, not sharing (SR-02).
-        ...section('Edit',...(draft?[...(w.baseline?[item('Refresh draft baseline','reset',()=>void refreshDraftBaseline(w,refresh).catch(reportError))]:[]),item('Add recurring sessions','calendar',withDraft(seriesMaterialise)),item('Update recurring sessions','reset',withDraft(seriesFollowing)),
+        ...section('Edit',...(draft?[item('Earlier draft for checks…','calendar',()=>draftContextForm(w,refresh)),...(w.baseline?[item('Refresh draft baseline','reset',()=>void refreshDraftBaseline(w,refresh).catch(reportError))]:[]),item('Add recurring sessions','calendar',withDraft(seriesMaterialise)),item('Update recurring sessions','reset',withDraft(seriesFollowing)),
           ...(absenceIds.length&&absenceIds.length<=100?[item('Prepare cover for recorded absences','people',withDraft(d=>bulkImpactDialog(ctx(),d,absenceIds,'release_unavailable',()=>{})))]
             :windowDraft&&fixSum?.must?[item('Prepare cover for recorded absences','people',onWhole(()=>{const d=held(w.id);if(d)coverAbsences(d,absencesOf(d));}))]:[]),
           item('Exchange two assignments','swap',withDraft(d=>swapDialog(d)))]:[]),...(permits(CAPABILITY.COORDINATOR)?[item('Change a published rota…','edit',()=>void changePublished())]:[])),
@@ -3076,7 +3078,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   viewPanel.toggleAttribute('data-live-checked',!!liveCheck);
   target.append(viewPanel);
   if(windowDraft){plannerTargets=null;onWholeUse(viewPanel,'#schedule-view',WHOLE_USE,loadWhole);
-    const d=draftData!;if(draft)void readJobs(d).then(()=>requestAnimationFrame(()=>{
+    // The page is built off screen and shown when its render ends (a skeleton that showed stays its 400 ms): a run found
+    // before then is acted on once this page is on screen, never dropped as a page no longer shown.
+    const d=draftData!;if(draft)void readJobs(d).then(()=>latestRender).then(()=>requestAnimationFrame(()=>{
       if(mySerial!==renderSerial||!viewPanel.isConnected||lastJobs?.id!==d.workspace.id)return;
       markProposal(d);
       const jobs=(lastJobs.jobs.jobs||[]) as Row[];
@@ -3275,7 +3279,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     // List hides its table toolbar: a hidden column comes back here, through the table's own Shown properties.
     columns:schedView==='list'&&listParts.view?.build?{build:(b,changed)=>listParts.view!.build!(b,changed,close)}:undefined,
     label:{value:labelNow,set:l=>{viewNames=l;void redraw();},preview:l=>sample?displayName(sample,l):'',part:(p,l)=>sample?labelPart(sample,p,l.honorific,labelFacts(sample)):''},
-    layers:{hint:()=>['Published',w?w.name:'',peopleView.leave&&planner&&schedView==='people'?'leave':'',mineOnly?'my duties':''].filter(Boolean).join(', '),build:panel=>{
+    layers:{hint:()=>['Published',w?w.name:'',peopleView.leave&&planner&&schedView==='people'?'leave':'',peopleView.rotations&&planner&&schedView==='people'?'rotations':'',mineOnly?'my duties':''].filter(Boolean).join(', '),build:panel=>{
       // Published always; one draft to edit, optionally a second side by side or the published days under it.
       panel.append(el('div',{class:'sd-layer'},el('span',{class:'sd-dot key','aria-hidden':'true'}),el('span',{class:'issue-text'},el('strong',{},'Published'),el('small',{},planner?'Always shown, read-only':'Your published duties')),icon('lock')));
       if(planner){
@@ -3285,7 +3289,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
         if(w)panel.append(...segment('Show drafts',[['edit','Edit one'],['side','Side by side'],['overlay','Overlay']],layerMode,k=>{layerMode=k as LayerMode;void redraw();}));
         // People × Days draws leave and wishes as a layer (on by default); the grid's person rows have the property instead.
         if(schedView==='people'){const leave=check('Leave and wishes',peopleView.leave);leave.input.addEventListener('change',()=>{peopleView.leave=leave.input.checked;void redraw();});
-          panel.append(el('div',{class:'sd-layer'},leave.wrap));}
+          // Rotations and protected time (on by default): what each person is placed on, read from the person timeline.
+          const rotations=check('Rotations',peopleView.rotations);rotations.input.addEventListener('change',()=>{peopleView.rotations=rotations.input.checked;void redraw();});
+          panel.append(el('div',{class:'sd-layer'},leave.wrap),el('div',{class:'sd-layer'},rotations.wrap));}
         if(me!.person_id){const m=check('My duties',mineOnly);m.input.addEventListener('change',()=>{mineOnly=m.input.checked;void redraw();});panel.append(el('div',{class:'sd-layer'},m.wrap));}
       }}},
     saved:()=>!activeView||activeView.can_edit===false?'none':views.dirty(activeView.definition)?'dirty':'clean',saveAs:a.saveAs,update:()=>a.update?.()||Promise.resolve(),duplicate:a.duplicate||undefined,reset:resetView,

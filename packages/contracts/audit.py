@@ -4,7 +4,7 @@ AUDIT_GROUPS = {'rotas': 'Rotas & sessions', 'config': 'Configuration', 'rules':
 
 # Prefix: singular, plural, group, colour, supported actions. Wording is independent of private payloads.
 _KINDS = {
-    'workspace': ('rota', 'rotas', 'rotas', 'violet', 'create submit approve publish validate undo redo reopen archive restore delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap'),
+    'workspace': ('rota', 'rotas', 'rotas', 'violet', 'create submit approve publish validate undo redo reopen archive restore delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context'),
     'shift': ('session', 'sessions', 'rotas', 'teal', 'create update action copy undo_batch'),
     'publication': ('publication', 'publications', 'rotas', 'violet', 'publish change change.undo changes.prepare changes.submit changes.withdraw'),
     'job': ('check', 'checks', 'rotas', 'violet', 'create cancel add_time continue stop_keep_best dismiss attach release'),
@@ -92,7 +92,7 @@ _VERBS = {
     'retire_pending': 'approved a pending retirement of', 'restore_pending': 'approved a pending restoration of',
     'withdraw_approval': 'withdrew an approval to retire or restore',
     'reset': 'reset', 'image_upload': 'uploaded an image for',
-    'resolve_overlap': 'resolved overlapping', 'copy': 'copied', 'copy_next_year': 'copied to next year',
+    'context': 'changed the earlier draft for', 'resolve_overlap': 'resolved overlapping', 'copy': 'copied', 'copy_next_year': 'copied to next year',
     'adjust': 'adjusted', 'import': 'imported', 'preview': 'previewed', 'reference_preview': 'previewed', 'refresh': 'refreshed',
     'extend': 'extended', 'retract': 'retracted', 'override': 'overrode', 'anonymise': 'anonymised',
     'set': 'changed contact details for', 'overtime': 'changed overtime for', 'workload': 'changed workload for', 'plan': 'planned', 'remove': 'removed',
