@@ -999,6 +999,10 @@ and a desktop window narrowed below it gets the same rule at once.
   measures, times of day and duty types); a person quota over the view's days shows n / target with a 4px bar, over
   target in the warning colour with an alert ("Over target" in the key), and the CSV carries the same columns. The List's columns are saved with the view, and the export's key repeats on every page. A
   setting is offered only where it is drawn.
+  People × Days Row height (`PlannerViewSettings.row_height`, saved with the view): Fit content (default) or Same
+  for every row, where each cell is one line and a day's further duties are one "+n" beside the first chip (keyed
+  "More duties"; it lists the day's duties, each opening as its chip does, and carries a hidden duty's must-fix);
+  print always fits content.
 - Person names: one renderer (`person_label.ts`) and one parser (`nameWords` in
   `dom.ts`, under the department's title and family-name particle lists) name every person; no screen formats a name,
   strips a title or makes initials itself. A name in a chip, cell, row or list item shows the label (the Schedule: its
@@ -1064,6 +1068,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
+- The Rules page prints every rule it lists opened to its lines, whatever is open on screen (Print and the browser's
+  own print); its more menu also downloads the department's rules in plain words, one text file by question.
 
 ## Constraints
 
