@@ -1,10 +1,12 @@
 """The reviewed golden scenarios; fixtures share executed coverage receipts."""
 from contextlib import contextmanager
+import json
 
 import pytest
 
-from scripts.golden_scenarios import load_pack
+from scripts.golden_scenarios import PACK, load_pack
 from tests.conftest import sqlite_harness
+from tests.golden_checks import check_scenario, scenario_checks
 from .test_autoschedule_budget_api import budget_h  # noqa: F401
 
 
@@ -12,6 +14,24 @@ from .test_autoschedule_budget_api import budget_h  # noqa: F401
 def test_golden_scenario(scenario_id, golden_case):
     receipt = golden_case(scenario_id)
     assert receipt['bindings'] and all(value > 0 for value in receipt['bindings'].values())
+
+
+def test_golden_pack_registers_every_scenario_and_check():
+    manifest = json.loads((PACK / 'manifest.json').read_text(encoding='utf-8'))
+    files = sorted(path for folder in PACK.iterdir() if folder.is_dir()
+                   for path in folder.rglob('*.json'))
+    on_disk = [json.loads(path.read_text(encoding='utf-8')) for path in files]
+    loaded = load_pack()
+    assert manifest.keys() == {'version', 'seeds'}
+    assert files and len(loaded) == len(files)
+    assert loaded == on_disk
+    assert {spec['check'] for spec in loaded} == scenario_checks().keys()
+
+
+@pytest.mark.parametrize('registration', [{}, {'check': 'unknown'}, {'check': []}])
+def test_golden_dispatch_rejects_invalid_registration(registration):
+    with pytest.raises(ValueError, match='Golden scenario .* needs a registered check'):
+        check_scenario(None, None, {'id': 'example', **registration})
 
 
 @pytest.fixture
@@ -36,11 +56,13 @@ def golden_harness(tmp_path_factory, database_template):
 
 
 def test_golden_compiler_is_idempotent(golden_harness):
+    from functools import partial
     from scripts.golden_scenarios import compile_scenario, command_key
     from apps.worker.main import process_one
 
     def compile(h, spec):
-        return compile_scenario(h.command, spec, read=h.get, committed=h.committed,
+        # A replay's command receipt is immutable. A fresh detail read only describes the current draft.
+        return compile_scenario(partial(h.command, hydrate_validation=False), spec, read=h.get, committed=h.committed,
             work=lambda: process_one(h.app.state.engine, solver_workers=1))
 
     specs = load_pack()
@@ -51,7 +73,7 @@ def test_golden_compiler_is_idempotent(golden_harness):
             second = compile(h, spec)
             assert first == second
             assert h.snapshot(second['workspace']) == before
-    spec = specs[0]
+    spec = next(spec for spec in specs if spec['id'] == 'A-REST-01')
     assert command_key(spec, 'rest') == command_key(spec, 'rest')
     assert command_key(spec, 'rest') != command_key({**spec, 'revision': spec['revision'] + 1}, 'rest')
 
@@ -62,7 +84,7 @@ def test_golden_replayed_activation_still_rejects_changed_content(budget_h):
     from scripts.golden_scenarios import compile_scenario
 
     h = budget_h
-    spec = load_pack()[0]
+    spec = next(spec for spec in load_pack() if spec['id'] == 'A-REST-01')
     compile_scenario(h.command, spec, read=h.get, committed=h.committed,
                      work=lambda: process_one(h.app.state.engine, solver_workers=1))
     changed = copy.deepcopy(spec)
@@ -77,6 +99,37 @@ def test_golden_replayed_activation_still_rejects_changed_content(budget_h):
     with pytest.raises(ValueError, match='Changed activation rejected'):
         compile_scenario(command, changed, read=h.get, committed=h.committed,
                          work=lambda: pytest.fail('Replayed activation created another check'))
+
+
+def test_golden_fixed_usual_assignee_can_be_promoted_in_place(golden_harness):
+    from apps.worker.main import process_one
+    from scripts.golden_scenarios import compile_scenario
+
+    spec = next(spec for spec in load_pack() if spec['id'] == 'A-LEAD-01')
+    with golden_harness() as h:
+        compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed,
+            work=lambda: process_one(h.app.state.engine, solver_workers=1))
+        workspace = h.refresh_draft_baseline(h.detail(compiled['workspace'])['workspace'])
+        [shift] = [row for row in h.detail(workspace)['shifts'] if row.get('series_id') == compiled['ids']['lead_series']]
+        [original] = shift['participants']
+        job = h.command('coordinator', 'job.create', {'kind': 'generation', 'workspace_id': workspace['id'],
+            'generation_options': {'mode': compiled['generation_options']['mode']}, 'session_ids': [shift['id']]},
+            revision=workspace['revision'])['job']
+        while process_one(h.app.state.engine, solver_workers=1):
+            pass
+        proposal = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
+        assert proposal['status'] == 'candidate_feasible'
+        [addition] = proposal['additions']
+        [removal] = proposal['removals']
+        assert addition['participant']['id'] == removal['assignment_id'] == original['id']
+        payload = {'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': 'Apply reviewed team lead'}
+        for selection in ({'addition_indexes': []}, {'removal_indexes': []}):
+            reply = h.command('coordinator', 'generation.apply', {**payload, **selection},
+                              revision=workspace['revision'], status=422)
+            assert reply['error']['code'] == 'INCOMPLETE_REPLACEMENT'
+        workspace = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])['workspace']
+        [applied] = [row for row in h.detail(workspace)['shifts'] if row['id'] == shift['id']]
+        assert applied['participants'] == [{**original, 'team_lead': True, 'revision': original['revision'] + 1}]
 
 
 def test_golden_configuration_reaches_api_generation_snapshots(golden_harness):
@@ -268,14 +321,15 @@ def test_golden_compiler_replays_committed_approval_before_creating_checks(check
 
 @pytest.mark.parametrize('seeds,workers', [([11, 29], 1), ([11, 11, 47], 1), ([11, 29, 47], 2)])
 def test_golden_micro_pack_requires_three_distinct_seeds_and_one_worker(tmp_path, monkeypatch, seeds, workers):
-    import json
     from scripts import golden_scenarios as golden
 
     spec = load_pack()[0]
     spec['expect']['seed_robustness'].update(seeds=seeds, workers=workers)
-    (tmp_path / 'entry.json').write_text(json.dumps(spec), encoding='utf-8')
+    folder = tmp_path / 'cases'
+    folder.mkdir()
+    (folder / 'entry.json').write_text(json.dumps(spec), encoding='utf-8')
     (tmp_path / 'manifest.json').write_text(json.dumps({
-        'version': 1, 'seeds': [11, 29, 47], 'scenarios': ['entry.json']}), encoding='utf-8')
+        'version': 1, 'seeds': [11, 29, 47]}), encoding='utf-8')
     monkeypatch.setattr(golden, 'PACK', tmp_path)
     with pytest.raises(ValueError, match='three distinct seeds and one worker'):
         golden.load_pack()

@@ -71,7 +71,7 @@ def test_needs_attention_shows_every_action_and_sentence_in_full(browser, live_s
         expect(rows).to_have_count(2)
         expect(rows.nth(0).locator('.rt-what-text')).to_have_text('Line 2 inherits min 1 from line 1, which contradicts its own numbers')
         actions = rows.locator('.rt-recommended-action, .rt-fixes button')
-        expect(actions).to_have_text(['Give line 2 no min (None)', 'Keep · acknowledge…', 'Let it end · acknowledge…', re.compile(r'^Extend to ')])
+        expect(actions).to_have_text(['Give line 2 no min', 'Keep · acknowledge…', 'Let it end · acknowledge…', re.compile(r'^Extend to ')])
         # The list fits its pane at both widths: nothing a row says sits past a sideways scroll.
         scroll = main.locator('.rt-scroll')
         assert scroll.evaluate('e=>e.scrollWidth<=e.clientWidth+1'), scroll.evaluate('e=>[e.scrollWidth,e.clientWidth]')
@@ -254,7 +254,7 @@ def test_needs_attention_applies_recommended_fixes_into_the_proposal(browser, li
         conflict = rows.nth(0)
         expect(conflict).to_contain_text('Line 2 inherits min 1 from line 1, which contradicts its own numbers')
         expect(conflict).to_contain_text('★ Recommended')
-        expect(conflict).to_contain_text('Give line 2 no min (None)')
+        expect(conflict).to_contain_text('Give line 2 no min')
         expect(rows.nth(1)).to_contain_text('(10 days)')
         shot(page, f'needs-attention-{width}-{scheme}')
         # Select all (the header box), Apply recommended: None goes into the draft, the others are acknowledged.

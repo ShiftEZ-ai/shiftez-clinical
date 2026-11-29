@@ -5,7 +5,7 @@ checked against the canonical validator and the final candidate is checked again
 """
 import copy
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fractions import Fraction
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
@@ -22,7 +22,8 @@ from .conditions import active_rules, bucket_keys, counting_key, counting_views,
 from .supervision_levelling import levelled_order, session_spread_policies
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
-from .fill_priority import STAGE_ORDER
+from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, first_trainee_place_rank,
+                            mandatory_order_groups, stage_progress)
 
 # 43: reject proposals that introduce or worsen missing supervision.
 ALGORITHM_VERSION = "bounded-greedy-44"
@@ -38,7 +39,7 @@ MANIFEST = {
     "max_sessions": 1500, "max_people": 500, "max_period_days": 31,
     "preserves_locked_assignments": True,
     "automatic_unavailability_repair": True,
-    "redistribution": "One gap-first rebuild, then a bounded CP-SAT required-cover repair. Mandatory constraints remain blocking.",
+    "redistribution": "One gap-first rebuild, then bounded CP-SAT repairs for required cover and outstanding mandatory minima.",
     "quota_support": "Mandatory minima and advisory targets guide additions; mandatory maxima and safety constraints remain blocking. No optimality guarantee.",
     "capacity_overflow": "Normal capacity is attempted first; only explicitly permitted ranks can consume extra places, with visible warnings.",
     "auto_publish": False, "optimality_claim": "none",
@@ -63,6 +64,11 @@ def assignment_fixed(shift, participant):
 def keep_assignment(data, shift, participant):
     return assignment_fixed(shift, participant) or protects_existing(data, shift, participant) or (
         data.get('generation_options', {}).get('mode') == 'fill_gaps')
+
+
+def can_promote_usual_assignee(data, shift, participant):
+    return (usual_assignee_fixed(shift, participant['person_id'])
+            and not participant.get('team_lead') and not protects_existing(data, shift, participant))
 
 
 def replacement_summary(data, removals):
@@ -389,14 +395,17 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
             if (selected or rule.get('supervisor_relationship') == 'mentor') and not eligible:
                 continue
             weight = allocation_weight(policy, strengths)
-            priority += weight * rule.get(priority_field, 0)
+            if priority_field != 'session_priority':
+                priority += weight * rule.get(priority_field, 0)
             overtime_priority += weight * rule.get('overtime_priority', 0)
             if priority_field == 'priority' and rule.get('balance_by', 'none') != 'none':
                 priority -= float(weight) * rule.get('balance_weight', 1) * preference_load(data, policy, shift, pid, eligible, history)
         else:
             offers.append(policy)
     overtime = allocation_overtime_allowed(data, shift, pid, offers=offers)
-    if priority_field == 'priority':
+    if priority_field == 'session_priority':
+        priority = allocation_tier(data, shift, pid, supervisor_id, rules=allocation_order_rules(index['rules']))
+    elif priority_field == 'priority':
         from .fairness_distribution import marginal_priority
         priority += marginal_priority(data, shift, {
             'person_id': pid, 'start': shift['start'], 'end': shift['end'],
@@ -483,6 +492,80 @@ def _proposal_placements(snapshot, proposal):
     return kept | {(a['shift_id'], a['participant']['person_id']) for a in proposal['additions']}
 
 
+def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministic=False):
+    """Try adding work only for people below a mandatory minimum, within the diagnostic allowance."""
+    validation = result.get('validation', {})
+    if time_budget <= 0 or cancelled and cancelled():
+        return result
+    short_people = {row['person_id'] for row in finding_observations(validation)
+                    if row['code'] == 'QUOTA_BELOW_MINIMUM' and row['severity'] == 'error' and row.get('person_id')}
+    if not short_people:
+        return result
+
+    from packages.contracts.schemas import GenerationOptions
+    from .proposal_reconciliation import comparison, overlay
+    options = GenerationOptions.model_validate(snapshot.get('generation_options', snapshot.get('generation_defaults')) or {})
+    seconds = min(time_budget, options.diagnostic_seconds)
+    deadline = time.monotonic() + seconds
+    selected = set(selected_session_ids(snapshot))
+    editable = {shift['id'] for shift in snapshot['shifts']
+                if shift['id'] in selected and not shift['locked'] and not inactive(shift)}
+    incumbent = _proposal_placements(snapshot, result)
+    if snapshot['workspace'].get('base_publication_id') or not any(
+            (sid, pid) not in incumbent for sid in editable for pid in short_people):
+        return result
+    candidate = overlay(snapshot, result, range(len(result['additions'])), range(len(result['removals'])), transient=True)
+    # Retain the complete incumbent, including its leads, supervision and overtime.
+    for shift in candidate['shifts']:
+        for participant in shift['participants']:
+            participant['_witness_fixed'] = True
+    candidate['_minimum_repair_people'] = short_people
+    candidate['generation_options'] = {**options.model_dump(mode='json'), 'mode': 'fill_gaps', 'shortlist_width': 0}
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return result
+    try:
+        from .cp_sat import generate as solve
+    except ImportError:
+        return result
+    repaired = solve(candidate, remaining, workers=1, diagnostic_proposal=True, deterministic=deterministic,
+                     cancelled=lambda: time.monotonic() >= deadline or bool(cancelled and cancelled()))
+    if (not repaired.get('additions') or repaired.get('removals') or not repaired.get('summary')
+            or repaired['status'] != 'candidate_with_gaps'
+            or time.monotonic() >= deadline or cancelled and cancelled()):
+        return result
+    checked = repaired['validation']
+    if deficit_score(checked)[1] >= deficit_score(validation)[1]:
+        return result
+    changes = comparison(validation, checked, aggregate_coverage=False, severities=('error', 'warning'))
+    if not changes['no_new_problems']:
+        return result
+
+    summary = {**repaired['summary'], **replacement_summary(snapshot, result['removals'])}
+    if 'score_before' in result.get('summary', {}):
+        before = summary['score_before'] = result['summary']['score_before']
+        after = summary['score_saved']
+        summary['score_delta'] = (round(after['uncapped_score'] - before['uncapped_score'], 1)
+                                  if after['uncapped_score'] is not None and before['uncapped_score'] is not None else None)
+        summary['existing_assignments'] = result['summary']['existing_assignments']
+        summary['changes_kept'] = result['summary']['changes_kept']
+    outcome = {**result, 'validation': checked, 'additions': [*result['additions'], *repaired['additions']],
+               'unmet_requirements': unmet_requirements(checked), 'summary': summary,
+               'declined_wishes': repaired['declined_wishes'], 'optimality_proven': False,
+               'minimum_repair': {'added': len(repaired['additions']), 'search_seconds': repaired['search_elapsed_seconds']}}
+    if checked['valid'] and not result.get('diagnostic_proposal'):
+        outcome['status'] = 'candidate_feasible'
+    if 'objectives' in result:
+        # The original objective proof describes a different incumbent.
+        for key in ('objectives', 'compiled_component_values', 'allocation_diagnostics', 'fair_share_search'):
+            outcome.pop(key, None)
+        outcome.update(weighted_status='FEASIBLE', score_completed=repaired['score_completed'],
+                       objective_components=repaired['objective_components'], breaks=repaired['breaks'])
+    if time.monotonic() >= deadline or cancelled and cancelled():
+        return result
+    return outcome
+
+
 def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancelled=None, deterministic=False) -> dict:
     placement_budget = time_budget_seconds
     if placement_budget is None:
@@ -499,7 +582,7 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
     # shortcut: repair up to 4 open places (1 repaired in 0.01-3.6 s; 36-38 took 36-40 s); revisit with larger successful repairs.
     if open_required > 4:
         result.setdefault('warnings', []).append(
-            f'Required-cover repair skipped because {open_required:g} required places remain open.')
+            f'Required-cover repair skipped because {open_required:g} required places were open.')
     elif open_required and finished_placement < started + placement_budget and not (cancelled and cancelled()):
         try:
             from .cp_sat import generate as required_cover
@@ -540,6 +623,8 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
                       else 'found no valid complete rota')
             result.setdefault('warnings', []).append(
                 f'Required-cover repair {reason}; the best partial proposal is retained.')
+    if result['status'] in {'candidate_with_gaps', 'unknown_time_limit'}:
+        result = repair_minima(snapshot, result, time_budget_seconds, cancelled=cancelled, deterministic=deterministic)
     if cancelled and cancelled():
         result['status'] = 'cancelled'
     if result.get('status') in {'cancelled', 'unknown_time_limit'}:
@@ -626,6 +711,14 @@ class Recheck:
         self.live_ids = focus & self.active.keys()
         self.spans = [(aware(s['start']), aware(s['end']), sid) for sid, s in self.active.items() if sid in focus]
         self.peers = {}
+        self.order_peers = defaultdict(list)
+        groups = mandatory_order_groups(self.prepared, self.active.values(), focus)
+        self.order_groups = (focus, self.active.keys(), groups)
+        for tiers in groups:
+            sessions = {row.shift_id for rows in tiers for row in rows}
+            live = sessions & self.live_ids
+            for sid in sessions:
+                self.order_peers[sid].append(live)
         people = set(data['people']) | {p['person_id'] for s in data['shifts'] for p in s['participants']}
         self.parts = self._check(self.live_ids, people)
 
@@ -635,7 +728,8 @@ class Recheck:
             return [self.active[sid] for sid in sorted(ids, key=self.order.__getitem__)]
 
         r = evaluate({**self.prepared, '_partial': {'shifts': shift_ids, 'people': people,
-                     'setup_cache': self.setup_cache, 'person_shifts': person_shifts}}, explain_findings=False)
+                     'setup_cache': self.setup_cache, 'person_shifts': person_shifts,
+                     'mandatory_order_groups': self.order_groups}}, explain_findings=False)
         sessions, persons, rows = {i: [] for i in shift_ids}, {i: [] for i in [*people, None]}, {i: [] for i in people}
         for f in r['session_findings']:
             sessions[f['shift_id']].append(f)
@@ -658,6 +752,8 @@ class Recheck:
             if sid not in self.peers:
                 self.peers[sid] = affected_sessions((), [shift], spans=self.spans) | ({sid} & self.live_ids)
             affected.update(self.peers[sid])
+            for peers in self.order_peers.get(sid, ()):
+                affected.update(peers)
         return affected
 
     def result(self, parts=None):
@@ -688,7 +784,9 @@ class Recheck:
 def pair_attached(data, shifts, added, removals, period):
     """Pair each trainee with the consultant they are attached to when both are on a session (required first), where
     the rota check allows it. Only work this run may change: its own additions, or unfixed draft assignments."""
-    mine = {id(r['participant']): r for r in added}
+    removed_ids = {r['assignment_id'] for r in removals}
+    # An edit retaining the same ID names a lead on a fixed booking.
+    mine = {id(r['participant']): r for r in added if r['participant']['id'] not in removed_ids}
     draft_safety = data.get('_draft_type_safety', {})
     for shift in shifts:
         if shift['locked']:
@@ -900,15 +998,14 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         changed = wish_outcomes(trial, {pid: after})
         return sum(w['weight'] * (changed[w['id']][0] - before[w['id']][0])
                    for w in wishes if w['id'] in before)
-    # Only configured session preferences add work; keep the same scope evaluator.
-    session_data = {**data, 'policies': [p for p in data['policies']
-        if p['definition']['rule']['kind'] == 'allocation_preference'
-        and p['definition']['rule'].get('session_priority', 0)]}
+    order_rules = allocation_order_rules(data['policies'])
+    trainee_order_rules = [p for p in order_rules if p['definition']['rule'].get('first_trainee_places')]
+    first_place_ranks = {p['definition']['rule']['session_priority'] for p in trainee_order_rules}
+    if first_place_ranks:
+        first_place_ranks.add(0)  # A supervisor added during the run can make a previously unranked pair eligible.
     session_priorities = {}
-    from .fill_priority import allocation_tier, stage_progress
-    tiered = data.get('generation_options', {}).get('allocation_order', 'weighted') == 'tiered'
     stage_people = defaultdict(list)
-    if session_data['policies']:
+    if order_rules:
         for shift in shifts:
             scores = []
             a, b = aware(shift['start']), aware(shift['end'])
@@ -917,10 +1014,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     timed_out = True
                     break
                 if person_active_for_interval(data, pid, a, b) and population_allows(data, shift, pid):
-                    score = allocation_tier(session_data, shift, pid)
-                    scores.append(score)
-                    if tiered:
-                        stage_people[score, shift['id']].append(pid)
+                    rank = allocation_tier(data, shift, pid, rules=order_rules)
+                    scores.append(rank)
+                    stage_people[rank, shift['id']].append(pid)
             session_priorities[shift['id']] = max(scores, default=0)
             if timed_out:
                 break
@@ -962,15 +1058,19 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 continue
             a, b = aware(shift['start']), aware(shift['end'])
             options = sorted((p for p in shift['participants'] if not p.get('team_lead')
-                              and (id(p) in mine or not p.get('fixed', bool(shift.get('series_id'))) and not protects_existing(data, shift, p) and not period.get('base_publication_id'))
+                              and (id(p) in mine or not period.get('base_publication_id')
+                                   and (can_promote_usual_assignee(data, shift, p)
+                                        or not p.get('fixed', bool(shift.get('series_id')))
+                                        and not protects_existing(data, shift, p)))
                               and lead_qualified(data, p['person_id'], shift, lead, a, b)),
                              key=lambda p: lead_rank(shift, p['person_id']))
             for p in options:
                 if interrupted() or not needs_leads(shift):
                     break
-                promoted = {**p, 'team_lead': True} if id(p) in mine else {
-                    **p, 'id': str(uuid.uuid5(uuid.NAMESPACE_URL, data['fingerprint'] + shift['id'] + p['person_id'] + ':lead')),
-                    'team_lead': True, 'fixed': False}
+                promoted = {**p, 'team_lead': True}
+                if id(p) not in mine and not can_promote_usual_assignee(data, shift, p):
+                    promoted.update(id=str(uuid.uuid5(uuid.NAMESPACE_URL,
+                        data['fingerprint'] + shift['id'] + p['person_id'] + ':lead')), fixed=False)
                 index = shift['participants'].index(p)
                 shift['participants'][index] = promoted
                 result = recheck.trial([shift], [p['person_id']])
@@ -997,11 +1097,12 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
 
     name_leads()
     draft_safety = data.get('_draft_type_safety', {})
-    for strict_first, overflow_phase, stage, shift in (
-            (strict_first, phase, stage, shift)
+    for strict_first, overflow_phase, stage, first_place_only, shift in (
+            (strict_first, phase, stage, first_place_only, shift)
             for strict_first in _sweep_modes(baseline)
             for phase in passes
             for stage in stages
+            for first_place_only in ((True, False) if stage in first_place_ranks else (False,))
             for shift in ordered_shifts if stage is None or (stage, shift['id']) in stage_people):
         if interrupted():
             timed_out = True
@@ -1099,13 +1200,16 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 pairings = [None]
                 intervals = trainee_intervals(data, shift, participant)
                 attached = attached_to(data, pid, shift, a, b) if intervals else {}
-                if intervals and (supervision.get('require_pairing') or attached or any(
+                order_trainee = intervals and any(
+                    allocation_policy_matches(data, p, shift, pid) for p in trainee_order_rules)
+                needs_pair = intervals and (supervision.get('require_pairing') or attached or any(
                         p['status'] == 'active' and (p['kind'] in {'supervision_limit', 'spread_evenly'} or
                             p['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
                             p['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
                                 or p['definition']['rule'].get('supervisor_relationship') == 'mentor'
                                 or p['definition']['rule'].get('supervisor_ids')))
-                        for p in data['policies'])):
+                        for p in data['policies']))
+                if needs_pair or order_trainee:
                     pairings = sorted(p['person_id'] for p in shift['participants'] if all(
                         qualified_supervisor(data, shift, p, lo, hi) for lo, hi in intervals))
                     level = any(session_spread_policies(
@@ -1115,10 +1219,20 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         for lo, hi in intervals)
                     loads = [p.get('supervisor_person_id') for p in shift['participants']]
                     balanced = levelled_order(pairings, loads) if level else list(pairings)
-                    pairings.sort(key=lambda supervisor_id: (supervisor_id not in attached, attached.get(supervisor_id) != 'required',
+                    counts = Counter(loads) if order_trainee else {}
+                    ordered_pairs = {s for s in pairings if order_trainee
+                        and first_trainee_place_rank(data, shift, pid, {s}, order_rules) is not None}
+                    pairings.sort(key=lambda supervisor_id: (attached.get(supervisor_id) != 'required',
+                        (2 if counts[supervisor_id] else 0) if supervisor_id in ordered_pairs else 1,
+                        supervisor_id not in attached,
                         balanced.index(supervisor_id) if level else 0,
                         -allocation_settings(data, shift, pid, supervisor_id, history=history[pid],
                                              candidate_overtime=overtime)[0], supervisor_id))
+                    if first_place_only:
+                        pairings = [s for s in pairings if s not in ordered_pairs or not counts[s]
+                                    or attached.get(s) == 'required']
+                    elif not needs_pair:
+                        pairings.append(None)
                 for other, prior in displaced:
                     other['participants'].remove(prior)
                 if own_duty_blocked(recheck.prepared, shift, participant, [s for s, _ in history[pid]], own_errors):
@@ -1129,6 +1243,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         break
                     if supervisor_id:
                         participant['supervisor_person_id'] = supervisor_id
+                    else:
+                        participant.pop('supervisor_person_id', None)
                     shift['participants'].append(participant)
                     result = recheck.trial([shift, *(other for other, _ in displaced)], [pid])
                     # A consultant joining a session whose attached trainee is paired elsewhere is re-paired below.

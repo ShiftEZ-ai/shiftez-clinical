@@ -77,13 +77,18 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
 - Dependency pins, lock files and the product modules the checks rely on are allowed and get the label
   `changes what the checks run on` for visibility.
-- The required check counts collected tests at the base and the head. Each disappearing test is declared in the
-  removal ledger at node level; an undeclared disappearance fails, a declared one shows as `collect=+a/-b`.
+- The required check counts collected tests at the base and the head. A unique same-file function rename with the
+  same parameter case IDs is counted separately. Other disappearances require a node-level removal ledger entry.
+  An undeclared disappearance fails.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
 - `python scripts/generate_contracts.py` must leave no diff.
+- The standard-client agent check runs on every pull request whose diff can affect it and in the full merge-group
+  suite under the existing `ci-gate`. A pre-registered test client signs in as a test role, approves access through
+  the consent API, lists tools and reads a schedule. With the deployment switch off (the default), check that
+  every agent, authorize, consent, token and metadata endpoint returns 404.
 - Delivery tooling retries every GitHub read and fetch on a transport error, a 5xx or an HTTP 499 with back-off (15 s,
   30 s, 60 s, 60 s, about 3 min, longer than the measured 30-90 s bursts on the GitHub edge), and on a rate limit
   (60 s, 120 s, ...). A write retries only when it is idempotent (a fast-forward push of one fixed commit, disabling
@@ -140,13 +145,23 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - **ci**: per change, on the runner; synthetic data only.
 - **dev**: integrates green builds of `main` through the dev admission gate. Synthetic data and test accounts only
   (names ending "(test)").
-- **staging**: tagged release candidates only; the owner's testing and the speed gates run there. Its own synthetic
-  data, identities and keys, never a copy of another environment.
+- **staging** deploys tagged release candidates only. Unattended deploys start once the staging receiver is live.
+  Until then, the staging deploy record says how each candidate was deployed. The owner's testing and the speed
+  gates run there with separate synthetic data, identities and keys.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
   only. The production administrator account is created by the owner.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's database into another, and never copy test identities or rotas into production.
+
+### Bootstrap a new installation
+
+1. On the POSIX host, create an output directory accessible only to its owner.
+2. Run `python scripts/manage.py init-institution` with the first administrator and installation details,
+   the recorded `--reason` and `--output` pointing to a new file in that directory.
+3. Open the file privately and give the one-time setup link to the first administrator. The command prints the
+   file path. If the transaction cannot be confirmed, keep the file private and check whether the installation
+   was initialized before retrying with a new file.
 
 ## Releases
 - Start release-candidate preparation as soon as the milestone's work and candidate criteria are met.
@@ -165,31 +180,44 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   screenshots. Fix the real blockers it finds first.
 - Engine/compiler, validator, greedy, score and fairness version constants are bumped once per release, in release
   preparation, never per pull request.
+- Run the standard-client agent check on staging for every release candidate before creating the final release tag.
+  Keep the deployment switch off in production until the owner approves enabling it.
 - Release notes are compiled from the pull requests' `Changelog:` lines. They carry a Known issues section built from
   the open issues on the release milestone (blockers and test or CI issues excluded) and a Limitations section; an
   open blocker that ships in a candidate by ruling is added by hand.
-- The GitHub Release is published from the tag with the release notes above and links back to its milestone; the
-  milestone then gets its Release line and is closed.
+- Only the tag build creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
+- The final GitHub Release is published from the tag with the release notes above and links back to its milestone.
+  The milestone then gets its Release line and is closed.
 - Release evidence is cited by sha256 and is append-only. Add a dated correction and disclose any change after
   approval the same day.
 
 ## Deploys
 
-- `image.yml` publishes the same scanned main build to the primary and public packages. Each commit has its own
+- `image.yml` publishes each scanned `main` or `v*` tag build to the primary and public packages and attests the
+  public digest. A tag's public image carries the tag name. Each commit has its own
   image concurrency group. Use exact digests for deploys because out-of-order builds can move the floating `dev`
-  tag backwards. Workflows have no deploy access. The operator promotes the image and the receiving system
-  verifies its image ID and revision. Deployment commands live in the private runbook.
+  tag backwards. Workflows have no deploy access. The receiving system verifies the image ID and revision.
+  Deployment commands live in the private runbook.
 - **Dev admission gate.** Admit green `main` commits with a scanned public image. Verify its digest and its
   `image.yml` provenance offline, pinning the signer workflow and `refs/heads/main` before startup. The operator record holds the
   commit, digest, time and health result. Unattended deployment and its GitHub deployment row are tracked in
   issue 1279.
-- **Staging deploy gate.** Admit tagged candidates after verifying the scanned tag image and its exact digest.
-  Record the commit, digest, health result, candidate session and rollback rehearsal in the staging deploy record.
+- **Staging deploy gate.** After the candidate image is published and attested and its commit passes the required
+  CI gate, the tag build publishes a prerelease with `handoff.json`, reusing an empty draft for the same tag
+  on a full rerun. The staging receiver polls Releases. It uses the record for discovery and waits until the
+  named tag build attempt and CI gate both read completed with success. It verifies the exact public image
+  digest and its provenance against the signer workflow and tag ref.
+  It holds one lock across deployment, health and smoke checks, and any rollback. A failed check triggers automatic
+  rollback to the last good digest. The staging deploy record captures the commit, digest, verdict, candidate
+  session and rollback rehearsal. Booked windows apply only to production deploys.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
   recorded decision. Thereafter, each passing deploy records an audit row.
 - **Production deploy gate.** Use exactly the digest staging qualified for the same commit. The Delivery Lead
   puts the production deploy item in Waiting on owner with the staging session report, verified backup evidence
   and rollback instructions. The owner's explicit yes is required for each production deploy.
+- **One department per organisation (v0.1.1).** The staff directory reads the whole organisation until issue 1392
+  ships. Before each production deploy, the operator confirms that every organisation holding real data has exactly
+  one department and records it in the deploy item. Department creation stays operator-only.
 - Before production, verify a fresh backup and retain the previous image by digest until the new release is
   healthy. Check `/health/ready` after deployment. On failure, run the approved deploy command from the private
   runbook with the recorded previous digest. Check readiness again and append the outcome to the deploy record.
@@ -219,7 +247,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 
 | Rule | Reason | Review date |
 | --- | --- | --- |
-| One attested artifact across environments | Version tags build a scanned image separately from main. Staging and production use the same candidate digest. Signed tag provenance is tracked in issue 1339. | 2026-12-23 |
+| One attested artifact across environments | Version tags build and attest a scanned image separately from main. Staging and production use the same candidate digest. Promoting the candidate digest at the final tag is tracked in issue 1917. | 2026-12-23 |
 | Automatic dev deployments and GitHub deployment audit | The operator records deploys in the deploy audit. Unattended delivery and the matching GitHub deployment record are open in issue 1279. | 2026-12-01 |
 | Staging rollback rehearsal and GitHub deployment audit | The deploy audit holds staging evidence. The staging gate still needs a recorded rehearsal and GitHub deployment evidence. | 2026-12-01 |
 | Scheduled production backups and quarterly restore evidence | Backup and drill tools exist. Production scheduling and a completed quarterly production drill await evidence. | 2026-12-01 |
@@ -254,6 +282,16 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   The exception table binds historical wheel bytecode findings to a path, class and SHA-256. Image builds disable
   wheel bytecode generation. An unverified input or any other finding blocks publication.
 - Security reports go through GitHub's private vulnerability reporting.
+
+## Data retention
+
+- Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
+- Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
+  (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in
+  batches through the existing authentication-event retention pass in `apps/worker/main.py`.
+- Grant, consent and revocation events stay in the audit log indefinitely. Agent call expiry is a data-loss
+  critical change and needs one independent review. Its first production run requires the owner's approval
+  for the production deploy that ships it, with agent call expiry named in that approval.
 
 ## Speed and quality gates
 - Measure before setting any limit (timeout, deadline, budget, cap). Raising a limit needs a new measurement and
