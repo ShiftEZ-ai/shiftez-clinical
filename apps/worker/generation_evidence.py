@@ -1,4 +1,8 @@
 """Retain the exact generated candidate evidence with its completed job."""
+import csv
+import io
+import json
+
 from sqlalchemy import insert
 from sqlalchemy.exc import DBAPIError
 
@@ -9,23 +13,39 @@ from apps.api.workspace_baselines import generation_manifest
 from packages.domain.input_manifest import digest
 
 
-def _copy_evidence(connection, job_id, evidence):
-    from psycopg.types.json import Json
+def prepare_evidence_rows(db, job_id, evidence):
+    if not evidence:
+        return []
+    batches = []
+    for start in range(0, len(evidence), 1000):
+        rows = enumerate(evidence[start:start + 1000], start)
+        if db.get_bind().dialect.name == 'postgresql':
+            buffer = io.StringIO()
+            # PostgreSQL CSV distinguishes an unquoted NULL from a quoted empty string.
+            writer = csv.writer(buffer, quoting=csv.QUOTE_NOTNULL, lineterminator='\n')
+            writer.writerows((job_id, ordinal, row.get('shift_id'), json.dumps(row)) for ordinal, row in rows)
+            batches.append(buffer.getvalue())
+        else:
+            batches.append([{'job_id': job_id, 'ordinal': ordinal, 'shift_id': row.get('shift_id'), 'payload': row}
+                            for ordinal, row in rows])
+    return batches
 
-    statement = 'COPY job_candidate_evidence (job_id, ordinal, shift_id, payload) FROM STDIN'
+
+def _copy_evidence(connection, batches):
+    statement = 'COPY job_candidate_evidence (job_id, ordinal, shift_id, payload) FROM STDIN (FORMAT CSV)'
     driver = connection.dialect.loaded_dbapi
     try:
         with connection.connection.driver_connection.cursor() as cursor:
             if state := connection.info.get('rota_write'):
                 _write_timeouts(connection, cursor, state)
             with cursor.copy(statement) as stream:
-                for ordinal, row in enumerate(evidence):
-                    stream.write_row((job_id, ordinal, row.get('shift_id'), Json(row)))
+                for batch in batches:
+                    stream.write(batch)
     except driver.Error as error:
         raise DBAPIError.instance(statement, None, error, driver.Error, hide_parameters=True) from error
 
 
-def retain_completed_candidate_evidence(db, job, baseline, result):
+def prepare_completed_candidate_evidence(db, job, baseline, result):
     evidence = (result or {}).get('candidate_evidence')
     has_evidence = isinstance(evidence, list)
     if has_evidence:
@@ -35,15 +55,17 @@ def retain_completed_candidate_evidence(db, job, baseline, result):
     manifest = generation_manifest(baseline, job.input_snapshot, job=job,
                                    requester_id=job.requested_by, result=result, status=job.status)
     if has_evidence:
-        if evidence:
-            connection = db.connection()
-            if connection.dialect.name == 'postgresql':
-                _copy_evidence(connection, job.id, evidence)
-            else:
-                table = JobCandidateEvidence.__table__
-                for start in range(0, len(evidence), 1000):
-                    connection.execute(insert(table), [
-                        {'job_id': job.id, 'ordinal': ordinal, 'shift_id': row.get('shift_id'), 'payload': row}
-                        for ordinal, row in enumerate(evidence[start:start + 1000], start)])
         job.result_summary = job_result_projection(job.kind, {**result, 'candidate_evidence': evidence})
-    return result, manifest
+    return result, manifest, prepare_evidence_rows(db, job.id, evidence if has_evidence else None)
+
+
+def persist_completed_candidate_evidence(db, batches):
+    if not batches:
+        return
+    connection = db.connection()
+    if connection.dialect.name == 'postgresql':
+        _copy_evidence(connection, batches)
+    else:
+        statement = insert(JobCandidateEvidence.__table__)
+        for batch in batches:
+            connection.execute(statement, batch)

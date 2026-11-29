@@ -16,7 +16,7 @@ from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 import httpx
 import apps.api.services.catalogue_proof_identity as proof_identity
-from sqlalchemy import delete, event, func, literal, or_, select, text, tuple_, update
+from sqlalchemy import delete, event, func, inspect, literal, literal_column, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -597,16 +597,16 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
     def persist(db):
         job = db.get(m.Job, claim['id'], with_for_update=True,
                      options=[load_only(m.Job.status, m.Job.attempts, m.Job.input_fingerprint, m.Job.result,
-                                        m.Job.revision, m.Job.department_id)])
+                                        m.Job.revision, m.Job.department_id, m.Job.worker_id)])
         if (not job or job.status != 'running' or job.attempts != claim['attempt']
-                or job.input_fingerprint != claim.get('input_fingerprint')):
+                or job.worker_id != WORKER_ID or job.input_fingerprint != claim.get('input_fingerprint')):
             return False
         job.result = result
         job.revision += 1
         live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
         return True
 
-    return retry_write(engine, persist, deadline=deadline)
+    return retry_write(engine, persist, deadline=deadline, serialize=False)
 
 
 def enabled_jobs():
@@ -822,6 +822,108 @@ def stage_feasibility_result(db, claim, result):
     db.execute(insert(table).from_select(['job_id', 'attempt', 'payload'], lease).on_conflict_do_nothing())
 
 
+class GenerationFinishChanged(Exception):
+    """Reacquire completion inputs outside the writer."""
+
+
+def generation_finish_row(db, claim, *, final=False):
+    if db.get_bind().dialect.name == 'postgresql':
+        columns = literal_column('jobs.xmin::text'), literal_column('jobs.ctid::text')
+    else:
+        # After the monitor stops, only commands and resume cleanup can change this lease.
+        columns = (m.Job.revision, m.Job.input_fingerprint, m.Job.resume_state.is_not(None),
+                   m.Job.resume_checkpoint.is_not(None))
+    query = select(m.Job, *columns).where(m.Job.id == claim['id'])
+    if final:
+        query = query.options(defer(m.Job.input_snapshot), defer(m.Job.result)).with_for_update()
+        query = query.execution_options(populate_existing=True)
+    row = db.execute(query).one_or_none()
+    return (row[0], tuple(row[1:])) if row is not None else (None, None)
+
+
+def generation_finish_context(db, job, claim):
+    identity = db.get(m.Identity, job.requested_by)
+    authorised = identity is not None and not identity.disabled and may_run(db, identity, job)
+    return authorised, authorised and resume_current(db, job), resume_expired(job, resume_days(db, claim))
+
+
+def prepare_generation_result(db, job, claim, result, error, context, *, progress, error_detail):
+    from apps.api.workspace_baselines import verify_generation_snapshot
+    from .generation_evidence import prepare_completed_candidate_evidence
+
+    authorised, current, cache_expired = context
+    if validated_proposal(result, job.input_fingerprint):
+        job.result = result
+    if not authorised:
+        result, error = None, 'ACCESS_REVOKED'
+    elif not error and claim.get('input_fingerprint', job.input_fingerprint) != job.input_fingerprint:
+        result, error = None, 'STALE_INPUTS'
+    if not error:
+        if not current:
+            result, error = (job.result, None) if validated_proposal(job.result, job.input_fingerprint) else (None, 'STALE_INPUTS')
+        elif cache_expired and (result or {}).get('status') not in {'candidate_feasible', 'candidate_with_gaps'}:
+            result = needs_more_time(job)
+
+    result = coerce_diagnostic_candidate(job.input_snapshot, result)
+    if not validated_proposal(result, job.input_fingerprint):
+        # A worker exception can still leave a reviewable candidate after validation.
+        checkpoint_result = job.result or {}
+        if checkpoint_result.get('checkpointed'):
+            result = recover_checkpoint_candidate(job.input_snapshot, checkpoint_result)
+    if result is None and validated_proposal(job.result, job.input_fingerprint):
+        result = job.result
+
+    evidence, frozen = [], None
+    job.status = 'failed' if error else 'succeeded'
+    job.completed_at = m.now()
+    if not error:
+        try:
+            workspace = db.get(m.Workspace, job.workspace_id)
+            baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+            result, manifest, evidence = prepare_completed_candidate_evidence(db, job, baseline, result)
+            frozen = job.input_snapshot = {**job.input_snapshot, 'generation_manifest': manifest}
+        except Problem as rejected:
+            error, result, job.status = rejected.code, None, 'failed'
+    if error_detail is not None and error:
+        result = {'status': 'refused', 'error': error_detail}
+    job.result, job.error_code = result, error
+    search_spent(job, result)
+    search_spent(job, progress)
+    retain_resume = generation_resume_available(db, job, days=resume_days(db, claim),
+                                                error=error, expired=cache_expired)
+    if not retain_resume and isinstance(job.result, dict):
+        job.result = {key: value for key, value in job.result.items() if key != 'resume_available'}
+    elif retain_resume and job.result and has_generation_checkpoint(job):
+        job.result = {**job.result, 'resume_available': True}
+    if progress is not None:
+        progress = _preserve_generation_stage(job.progress, progress)
+    job.progress = job_progress_record(progress if progress is not None else job.progress)
+    job.prepare_read_projections()
+    values = {key: getattr(job, key) for key in ('status', 'completed_at', 'result', 'error_code',
+              'search_control', 'progress', 'read_metadata', 'result_summary')}
+    if frozen is not None:
+        values['input_snapshot'] = frozen
+    return values, retain_resume, evidence
+
+
+def prepare_generation_finish(engine, claim, result, error, *, progress, error_detail):
+    reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
+              if engine.dialect.name == 'postgresql' else engine)
+    with transaction(reader) as db, db.no_autoflush:
+        if engine.dialect.name == 'sqlite':
+            db.execute(text('BEGIN'))
+        require_current_schema(db)
+        job, version = generation_finish_row(db, claim)
+        if not job or job.status != 'running' or job.attempts != claim['attempt'] or job.worker_id != WORKER_ID:
+            return None
+        context = generation_finish_context(db, job, claim)
+        prepared = prepare_generation_result(db, job, claim, result, error, context,
+                                             progress=progress, error_detail=error_detail)
+        # The trial changes above only assemble payloads. This reader cannot flush them.
+        db.expunge(job)
+        return version, context, prepared
+
+
 def finish_job(db, claim, result, error, *, progress=None, error_detail=None, feasibility_projection=None,
                record_merge_refusal=False):
     require_current_schema(db)
@@ -835,10 +937,38 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                    .order_by(m.Workspace.id).with_for_update(key_share=True))
     # Feasibility completion needs current authority and lease state, not the frozen department graph.
     # Other kinds load their retained evidence lazily when their stale/proposal guards require it.
-    job = db.get(m.Job, claim["id"], with_for_update=True, populate_existing=True,
-                 options=[defer(m.Job.input_snapshot), defer(m.Job.result)])
+    prepared = claim.get('_generation_finish')
+    if prepared is not None:
+        job, version = generation_finish_row(db, claim, final=True)
+    else:
+        job = db.get(m.Job, claim["id"], with_for_update=True, populate_existing=True,
+                     options=[defer(m.Job.input_snapshot), defer(m.Job.result)])
     if not job or job.status != "running" or job.attempts != claim["attempt"] or job.worker_id != WORKER_ID:
         return False
+    if job.kind == 'generation':
+        from .generation_evidence import persist_completed_candidate_evidence
+
+        with db.no_autoflush:
+            context = generation_finish_context(db, job, claim)
+            if prepared is not None:
+                expected_version, expected_context, completion = prepared
+                # The baseline referenced by this exact job version is immutable.
+                if version != expected_version or context != expected_context:
+                    raise GenerationFinishChanged()
+            else:
+                completion = prepare_generation_result(db, job, claim, result, error, context,
+                                                       progress=progress, error_detail=error_detail)
+            values, retain_resume, evidence = completion
+            if not retain_resume:
+                clear_generation_resume(db, job_id=job.id)
+            for key, value in values.items():
+                setattr(job, key, value)
+            inspect(job).info['finish_projections_prepared'] = True
+            job.revision += 1
+            persist_completed_candidate_evidence(db, evidence)
+            queue_generation_outcome(db, job)
+            live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
+        return True
     if job.kind == 'feasibility' and result is not None and not error:
         raise ValueError('Feasibility proof must be staged before completion')
     if feasibility_projection is not None:
@@ -846,17 +976,9 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
         if job.input_fingerprint != claim['input_fingerprint'] or not db.scalar(select(
                 select(payload.job_id).where(payload.job_id == job.id, payload.attempt == job.attempts).exists())):
             return False
-    if job.kind == 'generation' and validated_proposal(result, job.input_fingerprint):
-        job.result = result
     identity = db.get(m.Identity, job.requested_by)
-    cache_expired = job.kind == 'generation' and resume_expired(job, resume_days(db, claim))
     if identity.disabled or not may_run(db, identity, job):
         result, error = None, "ACCESS_REVOKED"
-    if job.kind == 'generation' and not error:
-        if not resume_current(db, job):
-            result, error = (job.result, None) if validated_proposal(job.result, job.input_fingerprint) else (None, 'STALE_INPUTS')
-        elif cache_expired and (result or {}).get('status') not in {'candidate_feasible', 'candidate_with_gaps'}:
-            result = needs_more_time(job)
     if job.kind == 'catalogue_proof' and not error:
         from apps.api.services.jobs import catalogue_proof_stale
         from .catalogue_proof import actor_for
@@ -926,29 +1048,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     if job.kind == "swap_audience":
         from apps.api.services.swaps import store_audience
         result = store_audience(db, job.input_snapshot, result, error)
-    if job.kind == 'generation':
-        result = coerce_diagnostic_candidate(job.input_snapshot, result)
-    if job.kind == 'generation' and not validated_proposal(result, job.input_fingerprint):
-        # A worker exception after an incumbent checkpoint must still leave a
-        # freshly validated review candidate; wording remains optional.
-        checkpoint_result = job.result or {}
-        if checkpoint_result.get('checkpointed'):
-            result = recover_checkpoint_candidate(job.input_snapshot, checkpoint_result)
-    if result is None and job.kind == 'generation' and validated_proposal(job.result, job.input_fingerprint):
-        result = job.result
     job.status = "failed" if error else "succeeded"
     job.completed_at = m.now()
-    if job.kind == 'generation' and not error:
-        from apps.api.errors import Problem
-        from apps.api.workspace_baselines import verify_generation_snapshot
-        from .generation_evidence import retain_completed_candidate_evidence
-        try:
-            workspace = db.get(m.Workspace, job.workspace_id)
-            baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
-            result, manifest = retain_completed_candidate_evidence(db, job, baseline, result)
-            job.input_snapshot = {**job.input_snapshot, 'generation_manifest': manifest}
-        except Problem as rejected:
-            error, result, job.status = rejected.code, None, 'failed'
     if error_detail is not None and error:
         result = {'status': 'refused', 'error': error_detail}
     if feasibility_projection is not None and not error:
@@ -957,22 +1058,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     else:
         job.result = result
     job.error_code = error
-    search_spent(job, result)
-    search_spent(job, progress)
-    if job.kind == 'generation':
-        retain_resume = generation_resume_available(db, job, days=resume_days(db, claim), error=error,
-                                                    expired=cache_expired)
-        if not retain_resume:
-            clear_generation_resume(db, job_id=job.id)
-            if isinstance(job.result, dict):
-                job.result = {key: value for key, value in job.result.items() if key != 'resume_available'}
-        elif job.result and has_generation_checkpoint(job):
-            job.result = {**(job.result or {}), 'resume_available': True}
-    if job.kind == 'generation' and progress is not None:
-        progress = _preserve_generation_stage(job.progress, progress)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
     job.revision += 1
-    queue_generation_outcome(db, job)
     live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
     if job.kind == 'swap_audience':
         live.signal(db, job.department_id, scope="swaps")
@@ -1898,8 +1985,6 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                   feasibility_projection=feasibility_projection)
             if claim['kind'] in {'merge_preview', 'merge_apply'} and not error:
                 return finish_job(db, claim, result, None, progress=progress, record_merge_refusal=True)
-            if pending_checkpoint is not None:
-                checkpoint_job(db, claim, pending_checkpoint, prepared=encoded_preparation, clear_terminal=False)
             return finish_job(db, claim, result, error, progress=progress, error_detail=error_detail)
         try:
             if claim['kind'] == 'feasibility' and result is not None and not error:
@@ -1914,11 +1999,27 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                     deadline=lease_deadline, serialize=False,
                                     context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "stage_result"})
                         staged_result = True
+                    if claim['kind'] == 'generation' and not interactive and '_generation_finish' not in claim:
+                        if pending_checkpoint is not None:
+                            retry_write(engine, lambda db: checkpoint_job(db, claim, pending_checkpoint,
+                                prepared=encoded_preparation, clear_terminal=False), deadline=lease_deadline,
+                                context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "checkpoint"})
+                            pending_checkpoint = None
+                        prepared = prepare_generation_finish(engine, claim, result, error, progress=progress,
+                                                             error_detail=error_detail)
+                        if prepared is None:
+                            return True  # The lease was lost before preparation.
+                        claim['_generation_finish'] = prepared
+                        prepared = None
                     if not retry_write(engine, finish, deadline=lease_deadline,
                                        context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "finish",
                                                 "lane": lane}):
                         return True  # Cancellation or a newer attempt owns the job now.
+                    if '_generation_finish' in claim:
+                        error = claim['_generation_finish'][2][0]['error_code']
                     break
+                except GenerationFinishChanged:
+                    claim.pop('_generation_finish')
                 except DatabaseWriteTimeout:
                     remaining = lease_deadline - time.monotonic()
                     if remaining > 0:
