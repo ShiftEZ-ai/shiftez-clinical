@@ -158,7 +158,8 @@ def test_archive_and_restore_recompute_future_fairness_and_wish_inputs(request, 
 
     def inputs():
         data = h.snapshot(draft)
-        return data['fairness_history'][goal['id']]['people'][person], data['wishes'][0]['multiplier']
+        people = data['fairness_history'][goal['id']]['people']
+        return people.get(person, {'value': 0, 'available': 0}), data['wishes'][0]['multiplier']
 
     history, boost = inputs()
     assert history['value'] == 1 and history['available'] > 0
