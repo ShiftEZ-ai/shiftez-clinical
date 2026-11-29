@@ -4081,6 +4081,11 @@
             "title": "Session Priority",
             "type": "integer"
           },
+          "first_trainee_places": {
+            "default": false,
+            "title": "First Trainee Places",
+            "type": "boolean"
+          },
           "overtime_priority": {
             "default": 0,
             "maximum": 1000000,
@@ -7356,8 +7361,11 @@
             "type": "string"
           },
           "within": {
-            "const": "session",
             "default": "session",
+            "enum": [
+              "session",
+              "calendar_week"
+            ],
             "title": "Within",
             "type": "string"
           },
@@ -17476,6 +17484,11 @@
             "title": "Session Priority",
             "type": "integer"
           },
+          "first_trainee_places": {
+            "default": false,
+            "title": "First Trainee Places",
+            "type": "boolean"
+          },
           "overtime_priority": {
             "default": 0,
             "maximum": 1000000,
@@ -20269,8 +20282,11 @@
             "type": "string"
           },
           "within": {
-            "const": "session",
             "default": "session",
+            "enum": [
+              "session",
+              "calendar_week"
+            ],
             "title": "Within",
             "type": "string"
           },
