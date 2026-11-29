@@ -249,6 +249,8 @@ export function uniqueCodes(people: {id: string; display_name?: string; short_co
 }
 /** Colour palette shared by duty types, services, staff roles, people and tags. */
 export const PALETTE=['teal','blue','violet','amber','coral','indigo','pink','slate'] as const;
+/** Each palette colour's name, as every colour choice says it. */
+export const COLOUR_NAMES:Record<typeof PALETTE[number],string>={teal:'Teal',blue:'Sky',violet:'Purple',amber:'Gold',slate:'Slate',coral:'Coral',indigo:'Indigo',pink:'Pink'};
 /** A record's chosen colour, or a stable automatic one from its id (so everything has a colour from day one). */
 // Automatic colours skip slate so every record gets a real hue, and coral, which reads as a problem (red is for
 // problems only: owner, 21 Oct 2026); both stay available to pick.
@@ -1352,6 +1354,9 @@ export function enhanceTooltips(){
     // A touch is a tap, not a hover: no card on top of what the tap opens (S-11). Help buttons still answer the tap.
     if(e.pointerType==='touch')return;
     if(hoverNode?.contains(e.target as Node)){window.clearTimeout(hoverLeaveTimer);return;}
+    // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
+    // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
+    if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
     const content=hoverContent(e.target);if(content)showHover(content);
   });
   document.addEventListener('pointerout',e=>{

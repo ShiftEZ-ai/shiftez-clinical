@@ -10,8 +10,8 @@ import {render} from './feedback_capture.js';
 import {printPages,type PrintData} from './schedule_print.js';
 import {zipStore} from './zip.js';
 import {savedViewItems,fetchViews,type SavedView} from './table_view.js';
-import {PRINT_IMAGE_DPI,type TableViewDefinition,type TableViewDefaults} from './generated.js';
-import {BUILT_INS,INCLUDES,normalise,samePrint,startingPreset,listPresets,session,dpiOf,PRINT_KEY,type Print} from './print_presets.js';
+import {PRINT_IMAGE_DPI,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
+import {BUILT_INS,INCLUDES,normalise,samePrint,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print} from './print_presets.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -41,6 +41,10 @@ export interface ExportHost{
   restore():void;
   /** Coordinators and admins share presets and set the department's default. */
   canShare:boolean;
+  /** The saved view on screen: the print settings last used from it, and `keep` to record them on Print or Save
+   *  (absent when this person cannot change the view). */
+  kept?:PrintSettings|null;
+  keep?:(print:Print)=>void;
   /** The published rota's own print sheet (server HTML), when there is one to print. */
   publishedSheet?:()=>void;
   /** View settings in display-only mode (Rows and columns, Properties, Colour by, List columns, Density) for this
@@ -318,13 +322,20 @@ export function csvCell(v:string):string{
 export const csvText=(rows:string[][])=>rows.map(r=>r.map(csvCell).join(',')).join('\r\n')+'\r\n';
 /** CSV of the view's table (List, Coverage): headers, then each row, as shown. */
 export function csvOf(view:HTMLElement):string|null{
-  const table=cleanCopy(view,normalise({include:[]})).querySelector('table');if(!table)return null;
+  const copy=cleanCopy(view,normalise({include:[]})),table=copy.querySelector('table');
   // A cell's words as read: hidden labels left out, parts apart, people in a list separated by "; ".
   // A team's rows are people too: one per "; ", without the "Sup" word.
   const text=(n:Element)=>{const c=n.cloneNode(true) as Element;c.querySelectorAll('.sr-only,.tm-sup-word').forEach(x=>x.remove());
     c.querySelectorAll('.tm-row+.tm-row').forEach(x=>x.before('; '));
     c.querySelectorAll('*').forEach(x=>x.after(x.classList.contains('pill-item')&&x.nextElementSibling?.classList.contains('pill-item')?'; ':' '));
     return (c.textContent||'').replace(/\s+/g,' ').replace(/ ;/g,';').trim();};
+  if(!table){
+    // People × Days: a line per person drawn (its name, each day's duties), then the view's totals in its order and names.
+    const grid=copy.querySelector('.people-grid'),head=grid?.querySelector(':scope>.pg-head'),people=[...grid?.querySelectorAll(':scope>.pg-row.person-group')||[]];
+    if(!head||!people.length)return null;
+    return csvText([['Person',...[...head.children].slice(1).map(c=>c.classList.contains('pg-day')?c.getAttribute('aria-label')||text(c):text(c))],
+      ...people.map(r=>[...r.children].map((c,i)=>text(i?c:c.querySelector('strong')||c)))]);
+  }
   // Columns without a visible heading (row actions) are not data.
   const named=[...table.rows[0]?.cells||[]].map(c=>!!text(c));
   return csvText([...table.rows].map(r=>[...r.cells].filter((_,i)=>named[i]!==false).map(text)));
@@ -338,9 +349,9 @@ const SCALES:[Print['scale'],string][]=[['fit_width','Fit width'],['fit_page','F
 const PAPERS:[Paper,string][]=[['a4','A4'],['a3','A3'],['letter','Letter'],['legal','Legal']];
 
 export function exportDialog(host:ExportHost){
-  const fresh=!session.last;
-  let presets:View[]=[],defaults:TableViewDefaults|undefined,presetId=session.last?.id||BUILT_INS[0].id;
-  let s:Print={...(session.last?.print||BUILT_INS[0].print)},sources:ExportSource[]=[],drawn='',serial=0,closed=false;
+  const opening=openingPrint(host.kept,session.last),fresh=!opening;
+  let presets:View[]=[],defaults:TableViewDefaults|undefined,presetId=opening?.id||BUILT_INS[0].id;
+  let s:Print={...(opening?.print||BUILT_INS[0].print)},sources:ExportSource[]=[],drawn='',serial=0,closed=false;
   const presetPrint=()=>BUILT_INS.find(b=>b.id===presetId)?.print||normalise(presets.find(v=>v.id===presetId)?.definition.print);
   const presetName=()=>BUILT_INS.find(b=>b.id===presetId)?.name||presets.find(v=>v.id===presetId)?.name||BUILT_INS[0].name;
   showDialog('Print or export','',(body,close,_tryClose,onClose)=>{
@@ -445,7 +456,7 @@ export function exportDialog(host:ExportHost){
           const csv=csvOf(sources[0].view);ready=!!csv;able();
           const lines=csv?csv.split('\r\n').slice(0,-1):[];pages=0;
           stage.replaceChildren(csv?el('pre',{class:'export-csv'},lines.slice(0,40).join('\n')+(lines.length>40?`\n… ${lines.length-40} more rows`:'')):el('p',{class:'muted export-wait'},'Nothing to list for these days and filters.'));
-          summary.textContent=csv?`${lines.length-1} rows · columns as in the List`:'';return;
+          summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`:'';return;
         }
         const {doc,count:n,clipped,tall}=pagesOf(sources,s);
         doc.setAttribute('aria-hidden','true');doc.inert=true;  // a picture: its copied labels and buttons are not the dialog's
@@ -462,6 +473,7 @@ export function exportDialog(host:ExportHost){
     const run=async()=>{
       if(saving||go.disabled)return;saving=true;able();
       const print={...s},from=sources,page=pick,count=pages;
+      host.keep?.(print);
       try{
         // A draft's file says so in its name, as its page says "Draft, not published"; the CSV's columns stay as they are.
         const src=from[0],name=`${src.title} ${src.period}${src.draft?' (draft, not published)':''}`;
