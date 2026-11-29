@@ -170,8 +170,8 @@ function keep(path:string,entry:Kept){
 }
 /** FNV-1a over the reply's text: tells an unchanged reply without an ETag from a changed one. */
 function textDigest(text:string){let h=0x811c9dc5;for(let i=0;i<text.length;i++){h^=text.charCodeAt(i);h=Math.imul(h,0x01000193);}return h>>>0;}
-/** Bumped by every save (command) and every live change (forgetReads): a reply kept from before it is never shown as
- *  current, only read again (with its ETag: a conditional read). */
+/** Bumped by every save as it starts, every write as it answers (command, changesPages) and every live change
+ *  (forgetReads): a reply kept from before it is never shown as current, only read again (with its ETag: a conditional read). */
 let keptEpoch=0;
 type KeptBatch={changed:boolean;error:unknown;checks:Promise<unknown>[];paths:Set<string>};
 let keptBatch:KeptBatch|null=null;
@@ -272,6 +272,9 @@ export const savingNow=()=>inFlight>0;
 /** Commands that only read (a draft's baseline drift, checked as the Schedule draws): nothing is saved, so nothing held
  *  is dropped or read again (app.ts patchDraft) and the save state stays quiet (automatic). */
 export const READ_ONLY_COMMANDS=new Set(['workspace.baseline.refresh.preview']);
+/** Writes whose answer may change what a page shows (all but the read-only ones and Home's read marker, sent on every
+ *  draw of its notices): their answer drops every kept reply from being shown as current (keptReads). */
+const changesPages=(kind:string)=>!READ_ONLY_COMMANDS.has(kind)&&kind!=='department_content.seen';
 /** D-4: commands that are not the person's saves (a rota check, synchronous or a validation job; a rule change's effect
  *  or trial check, a feasibility job; an auto-schedule run, a generation job, nothing saved until its proposal is applied
  *  with generation.apply, which is a save; a job's cancel, release or attach; a read marker; the draft baseline's
@@ -286,7 +289,7 @@ export const ownSavingNow=()=>ownInFlight>0;
 /** Draft edits (each keeps the arrangement before it: `draftEdit` below) and bulk changes: the ones that change a draft's
  *  inputs, so an auto-schedule proposal made from them can no longer be applied. */
 const DRAFT_EDITS=new Set(['shift.create','shift.update','shift.action','shift.copy','issues.resolve','draft.swap','workspace.target_override',
-  'workspace.rule_adjust','workspace.resolve_overlap','series.expand','series.reconcile','import.apply','bulk.apply']);
+  'workspace.rule_adjust','workspace.resolve_overlap','workspace.context','series.expand','series.reconcile','import.apply','bulk.apply']);
 // Asked before such an edit is sent (app.ts guardDraftEdits: a waiting proposal); false keeps the draft as it is.
 let draftGuard:((kind:string,payload:Record<string,unknown>,target_id?:string)=>Promise<boolean>)|null=null;
 export const guardDraftEdits=(fn:typeof draftGuard)=>{draftGuard=fn;};
@@ -341,7 +344,8 @@ export async function command<T=any>(kind:string,payload:Record<string,unknown>=
       finally{clearTimeout(timer);}
     }
     if(checking){checking=false;if(own)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
-  catch(caught) {if(checking&&own)confirming--;inFlight--;if(own)ownInFlight--;window.dispatchEvent(new CustomEvent('rota-save-settled'));let e=caught;
+  catch(caught) {if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
+    if(checking&&own)confirming--;inFlight--;if(own)ownInFlight--;window.dispatchEvent(new CustomEvent('rota-save-settled'));let e=caught;
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
     if(e instanceof ApiError && e.status>0 && e.status<500)release();
     // SW3-B-03b/21: a rota decision refused because the rota moved on (returned, reopened, approved elsewhere) reads the
@@ -358,6 +362,8 @@ export async function command<T=any>(kind:string,payload:Record<string,unknown>=
     // The footer's save icon turns red until the next save goes through; a refused rota decision says so once, itself.
     if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,code:(e as ApiError).code,message:(e as Error).message}}));throw e;}
   inFlight--;if(own)ownInFlight--;
+  // The automatic rota check too: a reply kept before this answer, even one read while it ran, is read again.
+  if(changesPages(kind))keptEpoch++;
   // `activity` is the pulse value this change leads to: the page already shows it, so that pulse is not a reason to refresh.
   // `replayed`: confirmed after an unknown outcome; the page reads the rota again so it shows what the server has.
   window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,result,activity:(result as {activity?:number})?.activity,replayed}}));return result;
@@ -406,7 +412,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // A retained or refused proposal offers no Undo (it would undo the edit before).
   'generation.apply':(p,x)=>applyWrote(x)?draftEdit('Suggestions applied to the draft')(p,x):{said:'',undo:[]},
   'workspace.target_override':draftEdit('Target saved'),'workspace.rule_adjust':draftEdit('Rule changed for this rota'),
-  'workspace.resolve_overlap':draftEdit('Rota dates changed'),
+  'workspace.resolve_overlap':draftEdit('Rota dates changed'),'workspace.context':draftEdit('Earlier draft changed'),
   // A Redo is an edit like any other: its Undo takes it off again (SW3-A-06).
   'workspace.redo':draftEdit('Redone'),
   // Bulk draft edits keep the arrangement before them too (one server Undo for the whole batch).
