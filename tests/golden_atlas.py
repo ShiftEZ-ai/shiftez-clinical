@@ -155,8 +155,11 @@ def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, load
     separate['organisation']['week_start'] = 1
     assert evaluate(separate)['valid']
     restricted = deepcopy(skewed)
-    shift(restricted, duties[0])['participants'] = [p for p in shift(restricted, duties[0])['participants']
-        if p['person_id'] != supervisors[1]]
+    # Change the first duty's supervisor opportunities while keeping every trainee paired.
+    place(restricted, duties[0], [
+        {'person_id': supervisors[0], 'participation': 'supervisor'},
+        *({'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': supervisors[0]} for pid in trainees),
+    ])
     assert not breaches(restricted)
 
     # Keep the first duty. Put the scorer under pressure to make the same placement on the second.
