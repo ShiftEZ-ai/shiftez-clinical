@@ -1651,6 +1651,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
                     current_goals: bool = False, current_generation_defaults: bool = False,
                     own_shifts: list[dict] | None = None,
+                    context_shifts: dict[str, dict] | None = None,
                     external_snapshot: dict | None = None, shared_inputs: dict | None = None,
                     scope_interval_cache: dict | None = None, include_fairness: bool = True,
                     include_objectives: bool = True, include_fairness_history: bool = True,
@@ -1748,6 +1749,13 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     publications, external = _snapshot_external_schedule(
         db, workspace, department_ids, lo, hi, org.timezone, MAX_SHIFTS + 1 if quota_policies else None,
         external_snapshot, result)
+    if context_shifts is not None:
+        from .errors import require
+        context = result.get('context_draft')
+        require(context is not None, 'INVALID_CONTEXT_DRAFT', 'Select the earlier draft as context first', 409)
+        require(all(row['id'] in context_shifts for row in external if row['workspace_id'] == context['id']),
+                'STALE_INPUTS', 'The proposal does not cover the current context inputs', 409)
+        external = [context_shifts[row['id']] if row['workspace_id'] == context['id'] else row for row in external]
     if own_publication is not None:
         own = frozen_series_states(own, own_publication)
     published = {p.workspace_id: p for p in publications}

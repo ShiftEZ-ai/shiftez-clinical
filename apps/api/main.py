@@ -1,5 +1,5 @@
 from .services import catalogue_proof_identity  # pins source before application modules are loaded
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 import copy
@@ -272,8 +272,9 @@ def create_app(settings: Settings | None = None, engine=None):
         client_aborted = False
         token = request.cookies.get(cookie_name)
         foreground = request.url.path.startswith("/api/") and request.url.path not in {"/api/events", "/api/pulse"}
-        # Debounced recurrence previews must not write session activity or renew cookies.
-        foreground = foreground and path not in {'/api/series/preview', '/api/series/{series_id}/preview'}
+        # Read-only previews must not write session activity or renew cookies.
+        foreground = foreground and path not in {
+            '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
         monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not monitor_webhook and request.headers.get("origin") != settings.public_origin:
             request.state.error_code = "ORIGIN_REJECTED"
@@ -1935,6 +1936,37 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(reader) as db:
             actor = actor_for(request, db, write=True)
             return disclose_leave(db, actor, {**options(db, actor, value), 'provisional_page': False})
+
+    continuation_slot = Lock()
+
+    @app.post('/api/planner/continuation-preview', response_model=s.ContinuationPreview)
+    def continuation_preview(value: s.ContinuationPreviewInput, request: Request):
+        from .services.generation_reconciliation import (prepare_continuation, require_current_continuation,
+                                                          solve_continuation)
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
+        with ExitStack() as slot:
+            with transaction(reader) as db:
+                if not postgres:
+                    db.execute(text('BEGIN'))
+                actor = actor_for(request, db, write=True)
+                require_role(actor, 'coordinator')
+                require(settings.generation_engine == 'cp_sat', 'SOLVER_UNAVAILABLE',
+                        'Continuation checks require the constraint scheduler', 409)
+                require(continuation_slot.acquire(blocking=False), 'CHECK_BUSY',
+                        'Another continuation check is running; try again when it finishes', 429)
+                slot.callback(continuation_slot.release)
+                data, currency = prepare_continuation(db, actor, value)
+            status, solver_status = solve_continuation(data)
+            with transaction(reader) as db:
+                if not postgres:
+                    db.execute(text('BEGIN'))
+                current_actor = actor_for(request, db, write=True)
+                require((current_actor.identity_id, current_actor.department_id) == (actor.identity_id, actor.department_id),
+                        'PLANNER_CONTEXT_CHANGED', 'The signed-in department changed; check again', 409)
+                require_current_continuation(db, current_actor, value, currency)
+        return {'status': status, 'solver_status': solver_status,
+                'earlier_revision': value.earlier_revision, 'later_revision': value.later_revision}
 
     @app.post("/api/planner/issues/replace-preview")
     def issues_replace_preview(value: s.IssuePreviewInput, request: Request):

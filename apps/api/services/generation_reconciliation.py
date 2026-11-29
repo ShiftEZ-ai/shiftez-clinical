@@ -1,17 +1,19 @@
 """Prepare a current-input plan outside the writer lock; compare-and-commit owns writes."""
 from copy import deepcopy
+from time import monotonic
 from uuid import uuid5, NAMESPACE_URL
 from sqlalchemy import literal_column, select
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from packages.contracts import schemas as s
 from packages.domain.proposal_reconciliation import reconcile
 from packages.domain.generation_scope import selected_session_ids
 from apps.api import models as m
 from apps.api.errors import require
-from apps.api.snapshots import currency_hint, domain_snapshot, preparation_stamp, snapshot_hash, workspace_content
+from apps.api.snapshots import (context_draft_hint, currency_hint, currency_match, domain_snapshot,
+                                preparation_stamp, snapshot_hash, workspace_content)
 from apps.api.input_changes import changed_facts, rules_changed
-from .common import scoped
+from .common import expected, scoped
 from .planning import draft
 
 
@@ -166,3 +168,61 @@ def prepare(db, actor, command):
             'validation': plan['validation'], 'data': plan['data'], 'population_contribution': contribution,
             'currency_hint': currency_hint(db, workspace), 'current_data': captured,
             'current_stamp': stamp, 'overlap_flags': flags, 'summary_cache': summary_cache}
+
+
+def continuation_drafts(db, actor, value):
+    earlier = draft(db, actor, value.proposal.workspace_id, value.earlier_revision)
+    later = scoped(db, m.Workspace, value.later_workspace_id, actor)
+    expected(later, value.later_revision)
+    require(later.status == 'draft' and later.archived_at is None
+            and context_draft_hint(db, later).get('context_draft', {}).get('id') == earlier.id,
+            'INVALID_CONTEXT_DRAFT', 'Choose a later draft that uses this earlier draft as context', 409)
+    return earlier, later
+
+
+def continuation_currency(db, actor, earlier, later, job_id):
+    from .jobs import require_latest_run
+    job = scoped(db, m.Job, job_id, actor, options=(
+        load_only(m.Job.kind, m.Job.status, m.Job.created_at, m.Job.revision, m.Job.workspace_id),))
+    require_latest_run(db, job)
+    return preparation_stamp(db, earlier), preparation_stamp(db, later), job.revision
+
+
+def prepare_continuation(db, actor, value):
+    earlier, later = continuation_drafts(db, actor, value)
+    plan = prepare(db, actor, s.Command(kind='generation.apply', expected_revision=value.earlier_revision,
+                                       payload=value.proposal.model_dump(mode='json')))
+    require(plan['receipt']['status'] == 'ready', 'RECONCILIATION_REQUIRED',
+            'Review the current proposal selection before checking continuation', 409)
+    after = plan['data']
+    focus = set(after['focus_ids'])
+    # Reconciliation already captures the exact after-state in memory. Only the selected earlier
+    # draft can supply these rows; the usual later snapshot still sets the history window and rules.
+    context_shifts = {row['id']: row for row in after['shifts'] if row['id'] in focus}
+    data = domain_snapshot(db, later, context_shifts=context_shifts, include_fairness=False,
+                           include_objectives=False, include_fairness_history=False)
+    return data, continuation_currency(db, actor, earlier, later, value.proposal.job_id)
+
+
+def require_current_continuation(db, actor, value, before):
+    earlier, later = continuation_drafts(db, actor, value)
+    current = continuation_currency(db, actor, earlier, later, value.proposal.job_id)
+    require(all(currency_match(old, new) for old, new in zip(before, current, strict=True)),
+            'STALE_INPUTS', 'The proposal or scheduling inputs changed during the check', 409)
+
+
+def solve_continuation(data):
+    from packages.domain.cp_sat import generate
+    from .jobs import FEASIBILITY_CHECK_SECONDS
+
+    deadline = monotonic() + FEASIBILITY_CHECK_SECONDS
+    result = generate(data, FEASIBILITY_CHECK_SECONDS, workers=1, feasibility_only=True,
+                      cancelled=lambda: monotonic() >= deadline)
+    validation = result.get('validation') or {}
+    status = 'inconclusive'
+    if result['status'] == 'requirements_conflict':
+        status = 'requirements_conflict'
+    elif (result['status'] == 'candidate_feasible' and validation.get('valid') is True
+          and (validation.get('quota_report') or {}).get('complete', True)):
+        status = 'feasible'
+    return status, result['solver_status']

@@ -25,6 +25,9 @@ from apps.api.workspace_baselines import baseline_reference, generation_manifest
 from .generation_scope import require_generation_sessions_in_scope
 
 
+FEASIBILITY_CHECK_SECONDS = 10
+
+
 def require_solver_compatible(snapshot):
     """Refuse a CP-SAT snapshot with one API-level compatibility error contract."""
     from packages.domain.solver_rules import compatibility_issues
@@ -317,10 +320,11 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
     proposed = domain_snapshot(db, workspace, operational=operational, policy_overrides=overrides,
                                fact_overrides=fact_overrides, _event_currency=proposed_events)
     from packages.domain.input_manifest import feasibility_token
+    seconds = value.check_seconds or FEASIBILITY_CHECK_SECONDS
     return {'baseline': baseline, 'proposed': proposed, 'bindings': bindings,
         'fingerprint': feasibility_token(baseline), 'compiler_version': COMPILER_VERSION,
-        'check_seconds': value.check_seconds or 10,
-        'second_pass_seconds': max(2 * (value.check_seconds or 10), settings.feasibility_second_pass_seconds)}
+        'check_seconds': seconds,
+        'second_pass_seconds': max(2 * seconds, settings.feasibility_second_pass_seconds)}
 
 
 def prepare_feasibility(db, actor, command, settings):
