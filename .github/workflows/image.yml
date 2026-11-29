@@ -221,7 +221,7 @@ jobs:
             **identity,
             "run_attempt": attempt,
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "gate": {"check_id": gates[0]["id"], "run_id": ci_id, "run_attempt": ci_attempt},
+            "gate": {"job_id": gates[0]["id"], "run_id": ci_id, "run_attempt": ci_attempt},
         }
         asset = Path(env["RUNNER_TEMP"]) / "handoff.json"
         view = subprocess.run(

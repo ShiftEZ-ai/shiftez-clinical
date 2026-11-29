@@ -305,9 +305,8 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     image = "ghcr.io/owner/repo-public"
     asset = tmp_path / "handoff.json"
     env = {
-        "GITHUB_REPOSITORY": repository, "GITHUB_REF_NAME": tag, "GITHUB_REF": ref,
-        "GITHUB_SHA": commit, "GITHUB_WORKFLOW_REF": f"{signer}@{ref}",
-        "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2", "BUILD_ATTEMPT": "2",
+        "GITHUB_REPOSITORY": repository, "GITHUB_SHA": commit,
+        "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2",
         "DEFAULT_BRANCH": "main", "DIGEST": digest, "IMAGE_REPOSITORY": image, "RUNNER_TEMP": str(tmp_path),
     }
     ci = {"id": 51, "run_attempt": 3, "head_sha": commit, "head_branch": "release/v1.2.3",
@@ -316,7 +315,13 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": commit,
             "status": "completed", "conclusion": "success"}
 
-    def run_handoff(*, current_gate=gate, previous=None, prior_status="success", draft=False):
+    def run_handoff(*, current_gate=gate, previous=None, prior_status="success", draft=False,
+                    ci_runs=(ci,), build_attempt="2", tag_name=tag, view_error="release not found"):
+        tag_ref = f"refs/tags/{tag_name}"
+        run_env = {
+            **env, "GITHUB_REF_NAME": tag_name, "GITHUB_REF": tag_ref,
+            "GITHUB_WORKFLOW_REF": f"{signer}@{tag_ref}", "BUILD_ATTEMPT": build_attempt,
+        }
         writes = []
 
         def command(args, **kwargs):
@@ -325,10 +330,10 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
                 prefix = f"repos/{repository}/"
                 assert endpoint.startswith(prefix)
                 return json.dumps({
-                    f"git/ref/tags/{tag}": {"object": {"type": "tag", "sha": annotated}},
+                    f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
                     f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}},
                     f"actions/workflows/ci.yml/runs?event=push&head_sha={commit}&per_page=100": [
-                        {"workflow_runs": [ci]}],
+                        {"workflow_runs": ci_runs}],
                     "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
                     "actions/runs/21/attempts/1": {"status": "completed", "conclusion": prior_status},
                 }[endpoint.removeprefix(prefix)])
@@ -339,14 +344,14 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
             return ""
 
         def view(args, **kwargs):
-            assert args[:4] == ["gh", "release", "view", tag]
-            if previous is None:
-                return SimpleNamespace(returncode=1, stderr="release not found\n")
-            release = {"assets": [{"name": asset.name}], "isDraft": draft, "isImmutable": not draft,
-                       "isPrerelease": True}
+            assert args[:4] == ["gh", "release", "view", tag_name]
+            if previous is None and not draft:
+                return SimpleNamespace(returncode=1, stderr=view_error + "\n")
+            assets = [] if previous is None else [{"name": asset.name}]
+            release = {"assets": assets, "isDraft": draft, "isImmutable": not draft, "isPrerelease": True}
             return SimpleNamespace(returncode=0, stdout=json.dumps(release))
 
-        with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "check_output", command), \
+        with patch.dict(os.environ, run_env, clear=True), patch.object(subprocess, "check_output", command), \
                 patch.object(subprocess, "run", side_effect=view) as release_view:
             try:
                 exec(script, {})
@@ -358,6 +363,24 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     result, writes, views = run_handoff(current_gate=bad_gate)
     assert "ci-gate did not complete successfully" in result
     assert writes == [] and views == 0 and not asset.exists()
+
+    for excluded in ({"head_branch": "feature"}, {"head_repository": {"full_name": "fork/repo"}}):
+        assert run_handoff(ci_runs=({**ci, **excluded},)) == (
+            "No protected branch CI run for the peeled tag commit", [], 0,
+        )
+
+    for status, conclusion in (("completed", "failure"), ("in_progress", None)):
+        newer = {**ci, "id": 52, "created_at": "2026-01-01T00:01:00Z", "status": status, "conclusion": conclusion}
+        assert run_handoff(ci_runs=(ci, newer)) == ("CI run 52 did not complete successfully", [], 0)
+
+    assert run_handoff(build_attempt="1") == (
+        "The image was attested in an earlier attempt. Rerun all jobs.", [], 0,
+    )
+    assert run_handoff(tag_name="v1.2.3-rc.04") == (
+        "Expected a release-candidate tag and its workflow ref", [], 0,
+    )
+    assert run_handoff(view_error="HTTP 403: forbidden") == ("Could not read the release: HTTP 403: forbidden", [], 1)
+    assert not asset.exists()
 
     result, writes, views = run_handoff()
     assert result == 0 and views == 1
@@ -373,8 +396,13 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         "source_repository": repository, "workflow_path": ".github/workflows/image.yml",
         "workflow_ref": f"{signer}@{ref}", "run_id": 21, "run_attempt": 2,
         "attestation": {"signer_workflow": signer, "signer_ref": ref},
-        "gate": {"check_id": 61, "run_id": 51, "run_attempt": 3},
+        "gate": {"job_id": 61, "run_id": 51, "run_attempt": 3},
     }
+
+    assert run_handoff(draft=True) == (0, [
+        ("release", "upload", tag, str(asset)),
+        ("release", "edit", tag, "--draft=false", "--prerelease"),
+    ], 1)
 
     previous = {**record, "run_attempt": 1}
     assert run_handoff(previous=previous) == (0, [], 1)

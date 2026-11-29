@@ -138,8 +138,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - **ci**: per change, on the runner; synthetic data only.
 - **dev**: integrates green builds of `main` through the dev admission gate. Synthetic data and test accounts only
   (names ending "(test)").
-- **staging** deploys each tagged release candidate as soon as its tag build is green. The owner's testing and
-  the speed gates run there with separate synthetic data, identities and keys.
+- **staging** deploys tagged release candidates only. Unattended deploys start once the staging receiver is live.
+  Until then, the staging deploy record says how each candidate was deployed. The owner's testing and the speed
+  gates run there with separate synthetic data, identities and keys.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
   only. The production administrator account is created by the owner.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
@@ -166,6 +167,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Release notes are compiled from the pull requests' `Changelog:` lines. They carry a Known issues section built from
   the open issues on the release milestone (blockers and test or CI issues excluded) and a Limitations section; an
   open blocker that ships in a candidate by ruling is added by hand.
+- Only the tag build creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
 - The final GitHub Release is published from the tag with the release notes above and links back to its milestone.
   The milestone then gets its Release line and is closed.
 - Release evidence is cited by sha256 and is append-only. Add a dated correction and disclose any change after
@@ -183,9 +185,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   commit, digest, time and health result. Unattended deployment and its GitHub deployment row are tracked in
   issue 1279.
 - **Staging deploy gate.** After the candidate image is published and attested and its commit passes the required
-  CI gate, the tag build publishes a prerelease with `handoff.json`. The staging receiver polls Releases. It uses
-  the record for discovery and waits until the named tag build attempt and CI gate both read completed with
-  success. It verifies the exact public image digest and its provenance against the signer workflow and tag ref.
+  CI gate, the tag build publishes a prerelease with `handoff.json`, reusing an empty draft for the same tag
+  on a full rerun. The staging receiver polls Releases. It uses the record for discovery and waits until the
+  named tag build attempt and CI gate both read completed with success. It verifies the exact public image
+  digest and its provenance against the signer workflow and tag ref.
   It holds one lock across deployment, health and smoke checks, and any rollback. A failed check triggers automatic
   rollback to the last good digest. The staging deploy record captures the commit, digest, verdict, candidate
   session and rollback rehearsal. Booked windows apply only to production deploys.
