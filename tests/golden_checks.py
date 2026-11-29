@@ -343,6 +343,57 @@ def check_overtime_cap(data, ids, spec):
     return {'assertions': {'validator', 'counterfactual', 'seed_robustness'}, 'bindings': {'offer': len(findings)}}
 
 
+@register_check
+def check_protected_transition(data, ids, spec):
+    from packages.domain.generation import generate as basic
+    from packages.domain.rule_lines import weakens_safety_rules
+    from tests.golden_safety import matching_errors, policy, resolve
+
+    expected = spec['expect']
+    rid, earlier, later, pid = (ids[key] for key in ('transition', 'earlier', 'later', 'person'))
+    data = {**data, 'people': {pid: data['people'][pid]}}
+    both = copy.deepcopy(data)
+    place(both, later, [pid])
+    errors = matching_errors(both, rid, resolve(expected['validator'], ids))
+
+    unset = copy.deepcopy(data)
+    policy(unset, rid)['definition']['rule']['lines'][0]['settings']['forbidden_transition'].pop('protected_side')
+    assert not weakens_safety_rules(unset['policies'], data['policies'])
+    assert not weakens_safety_rules(data['policies'], unset['policies'])
+    explicit_none = copy.deepcopy(unset)
+    policy(explicit_none, rid)['definition']['rule']['lines'][0]['settings']['forbidden_transition']['protected_side'] = None
+
+    fixed = copy.deepcopy(data)
+    shift(fixed, earlier)['participants'][0]['fixed'] = True
+    required = copy.deepcopy(data)
+    shift(required, earlier)['type_snapshot']['definition']['requirements'][0]['minimum'] = 1
+    required['types'][ids['earlier_type']]['definition']['requirements'][0]['minimum'] = 1
+
+    def assignments(draft, want):
+        for key, people in resolve(want, ids).items():
+            assert [p['person_id'] for p in shift(draft, ids[key])['participants']] == people
+
+    def check(engine):
+        # Both the trial move and the initial conflict repair keep the protected side.
+        for source in (data, both):
+            assignments(feasible(source, engine(source)), expected['movable'])
+        for source in (fixed, required):
+            result = engine(source)
+            assert result['removals'] == result['additions'] == []
+            assignments(feasible(source, result), expected['safe'])
+        old, blank = engine(unset), engine(explicit_none)
+        for candidate, source in ((old, unset), (blank, explicit_none)):
+            assignments(feasible(source, candidate), expected['unset'])
+        assert (old['additions'], old['removals'], old['validation']) == (
+            blank['additions'], blank['removals'], blank['validation'])
+
+    check(lambda source: basic(source, 5))
+    for seed in expected['seed_robustness']['seeds']:
+        check(lambda source: solve(source, seed))
+    return {'assertions': {'movable', 'safe', 'unset', 'validator', 'seed_robustness'},
+            'bindings': {'transition': len(errors)}}
+
+
 def check_scenario(data, ids, spec):
     checks = scenario_checks()
     name = spec.get('check')

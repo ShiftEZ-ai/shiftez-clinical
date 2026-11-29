@@ -484,6 +484,11 @@ def mandatory_safety_copies(policies):
             yield copy
 
 
+def protected_transition_side(rule):
+    """Read the preference on an already resolved next-day line. Zero names the earlier duty."""
+    return {'earlier': 0, 'later': 1}.get(rule.get('protected_side')) if rule['kind'] == 'forbidden_transition' else None
+
+
 def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=None):
     """Every effective safety obligation must still hold at least as strictly after an own decision."""
     from .rule_groups import _canonical_scope
@@ -505,7 +510,9 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
                 rule = {key: value for key, value in rule.items() if key != 'mode'}
                 rule['maximum_gap'] = spread_gap(copy)
                 directions = {'maximum_gap': 'min'}
-            shape = json.dumps({key: value for key, value in rule.items() if key not in directions}, sort_keys=True)
+            # A transition preference has no bearing on the safety obligation.
+            shape = json.dumps({key: value for key, value in rule.items()
+                                if key not in directions and key != 'protected_side'}, sort_keys=True)
             first = max(str(copy.get('starts_on') or ''), from_day or '')
             last = str(copy.get('ends_on') or '\uffff')
             if from_day is None or first < last:

@@ -48,6 +48,28 @@ def test_registry_retains_all_historical_ids_and_exposes_counts_from_the_registr
         s.CatalogueRule.model_validate(rule(id='duties_per_week'))
 
 
+def test_protected_side_is_an_optional_setting_on_the_mandatory_transition_slot():
+    from packages.domain.rule_lines import expand
+
+    earlier, later = uid(), uid()
+    settings = {'from_type_ids': [earlier], 'to_type_ids': [later], 'protected_side': 'earlier'}
+    rows = [
+        line(numbers={'apply': {'value': None, 'level': 'mandatory'}}),
+        line(numbers={'apply': {'value': None, 'level': 'mandatory'}},
+             settings={'forbidden_transition': {'protected_side': 'later'}}),
+    ]
+    value = rule(*rows, id='duty_spacing', settings={'forbidden_transition': settings})
+    definition = s.PolicyDefinition.model_validate({'rule': value}).model_dump(mode='json')
+    copies = expand({'id': uid(), 'definition': definition})
+    assert [(copy['definition']['severity'], copy['definition']['rule']['protected_side']) for copy in copies] == [
+        ('mandatory', 'earlier'), ('mandatory', 'later')]
+    rows[1]['settings']['forbidden_transition']['protected_side'] = 'both'
+    with pytest.raises(ValidationError, match='protected_side'):
+        s.CatalogueRule.model_validate(value)
+    assert 'protected_side' not in s.ForbiddenTransition(kind='forbidden_transition',
+        from_type_ids=[earlier], to_type_ids=[later]).model_dump(mode='json')
+
+
 @pytest.mark.parametrize('measure, period, kind', [
     ('duties', {'kind': 'day'}, 'max_duties'),
     ('duties', {'kind': 'calendar_week'}, 'max_duties'),
