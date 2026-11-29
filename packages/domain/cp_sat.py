@@ -92,10 +92,15 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
             continue
         difference = sum(loads[left].values()) - sum(loads[right].values())
         gap = spread_gap(policy)
-        name = policy_name(policy, data=data, person_ids=[left, right], session_ids=sorted(sessions), start=start, end=end)
-        unchanged = [term.Not() for term in mismatches.values()]
-        model.add(difference <= gap).only_enforce_if(unchanged).with_name(name)
-        model.add(-difference <= gap).only_enforce_if(unchanged).with_name(name)
+        if isinstance(difference, int):
+            if abs(difference) <= gap:
+                continue
+            constraint = model.add_bool_or(list(mismatches.values()))
+        else:
+            constraint = model.add_linear_constraint(difference, -gap, gap)
+            constraint.only_enforce_if([term.Not() for term in mismatches.values()])
+        constraint.with_name(policy_name(
+            policy, data=data, person_ids=[left, right], session_ids=sorted(sessions), start=start, end=end))
 
 
 def _coverage_floor_key(row):
