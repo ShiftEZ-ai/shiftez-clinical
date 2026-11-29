@@ -60140,6 +60140,28 @@
         "title": "PlannerViewSettings",
         "type": "object"
       },
+      "PrintGroups": {
+        "additionalProperties": false,
+        "description": "People images by group: saved Schedule view ids in filing order, and one more set of everyone in none of them.",
+        "properties": {
+          "view_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "View Ids",
+            "type": "array"
+          },
+          "everyone_else": {
+            "default": false,
+            "title": "Everyone Else",
+            "type": "boolean"
+          }
+        },
+        "title": "PrintGroups",
+        "type": "object"
+      },
       "PrintSettings": {
         "additionalProperties": false,
         "properties": {
@@ -60321,6 +60343,17 @@
             ],
             "default": null,
             "title": "Wrap"
+          },
+          "groups": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrintGroups"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "PrintSettings",
@@ -62457,6 +62490,28 @@
         "title": "PlannerViewSettings",
         "type": "object"
       },
+      "PrintGroups": {
+        "additionalProperties": false,
+        "description": "People images by group: saved Schedule view ids in filing order, and one more set of everyone in none of them.",
+        "properties": {
+          "view_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "View Ids",
+            "type": "array"
+          },
+          "everyone_else": {
+            "default": false,
+            "title": "Everyone Else",
+            "type": "boolean"
+          }
+        },
+        "title": "PrintGroups",
+        "type": "object"
+      },
       "PrintSettings": {
         "additionalProperties": false,
         "properties": {
@@ -62638,6 +62693,17 @@
             ],
             "default": null,
             "title": "Wrap"
+          },
+          "groups": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrintGroups"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "PrintSettings",
