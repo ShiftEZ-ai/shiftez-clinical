@@ -37,7 +37,7 @@ def scenario_checks():
     return _checks
 
 
-def solve(data, seed, *, feasibility_only=False):
+def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False):
     """Vary both input order and the actual CP-SAT seed, with one worker."""
     data = copy.deepcopy(data)
     rng = Random(seed)
@@ -55,7 +55,7 @@ def solve(data, seed, *, feasibility_only=False):
 
     # Test-only injection: the production API does not expose a random-seed setting.
     with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
-        return generate(data, 5, workers=1, feasibility_only=feasibility_only)
+        return generate(data, 5, workers=1, feasibility_only=feasibility_only, diagnostic_proposal=diagnostic_proposal)
 
 
 def shift(data, id_):
