@@ -1,5 +1,6 @@
 {
   "id": "A-POOLED-CREDIT-01",
+  "check": "check_safety",
   "revision": 1,
   "title": "Pooled cover with conditional credit",
   "intent": "Pooled cover with conditional credit",
