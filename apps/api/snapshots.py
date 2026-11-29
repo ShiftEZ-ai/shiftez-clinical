@@ -183,7 +183,11 @@ def publication_score_baseline(db, workspace, rows=None, own_publication=None):
         return json_value(publication.snapshot.get('score_baseline')) if publication else None
     if workspace.origin not in ('import', 'auto') or not workspace.base_publication_id:
         return None
-    publication = db.get(m.Publication, workspace.base_publication_id)
+    from .services.schedule import current_publications
+    publication = db.scalar(current_publications(db, [workspace.department_id], as_query=True)
+                            .where(m.Publication.id == workspace.base_publication_id))
+    if publication is None:
+        return None
     if rows is None:
         rows = workspace_shifts(db, workspace.id)
     details = {}

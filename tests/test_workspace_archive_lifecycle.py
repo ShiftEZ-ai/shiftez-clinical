@@ -8,6 +8,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.planning import allowed_actions
+from tests.test_staff_wishes import wish
 
 
 REASON = "Retain this rota in audited history"
@@ -125,3 +126,54 @@ def test_archived_published_rota_is_hidden_from_staff_until_restore(h):
     assert publication_id not in {row["id"] for row in h.get("staff", "/api/publications")["publications"]}
     h.command("coordinator", "workspace.restore", {"reason": "Restore staff visibility"}, workspace["id"], workspace["revision"] + 1)
     assert publication_id in {row["id"] for row in h.get("staff", "/api/publications")["publications"]}
+
+
+def test_archived_publication_golden_history(golden_case):
+    # The archive lifecycle suite is selected on pull requests that defer the full golden pack.
+    receipt = golden_case('A-ARCHIVED-HISTORY-01')
+    assert receipt['bindings'] == {'rest': 1, 'share': 1}
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_archive_and_restore_recompute_future_fairness_and_wish_inputs(request, database):
+    h = request.getfixturevalue(database)
+    person = h.seed['people'][0]
+    goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'period': 'month'},
+                    scope={'person_id': person}, severity='advisory')
+    wish(h, '2026-10-04', points=4)
+    past = h.publish(h.shift(h.workspace())['workspace'])
+    workspace, publication_id = past['workspace'], past['publication_id']
+    path = '/api/publications/' + publication_id
+    issued = h.get('coordinator', path)
+    person_path = f'/api/people/{person}'
+    active_reads = [('fairness', 'workspace'), ('score', 'published'), ('workload', 'workspace')]
+    assert all(h.get('staff', f'{person_path}/{view}')[key] is not None for view, key in active_reads)
+    audit_path = f"/api/audit?target_id={workspace['id']}&people=false"
+    publication_events = {event['id']: event for event in h.get('auditor', audit_path)['events']
+                          if event['action'] == 'workspace.publish'}
+    assert publication_events
+
+    draft = h.workspace('Following rota', '2026-10-11', '2026-10-18')
+    wish(h, '2026-10-12', points=2)
+
+    def inputs():
+        data = h.snapshot(draft)
+        return data['fairness_history'][goal['id']]['people'][person], data['wishes'][0]['multiplier']
+
+    history, boost = inputs()
+    assert history['value'] == 1 and history['available'] > 0
+    assert boost == 1.4
+    archived = h.command('coordinator', 'workspace.archive', {'reason': REASON},
+                         workspace['id'], workspace['revision'])['workspace']
+    assert inputs() == ({'value': 0, 'available': 0}, 1.0)
+    assert all(h.get('staff', f'{person_path}/{view}')[key] is None for view, key in active_reads)
+    readback = h.get('coordinator', path)
+    assert readback['publication'] == issued['publication']
+    assert readback['snapshot'] == issued['snapshot']
+    assert readback['original_validation'] == issued['original_validation']
+    events = {event['id']: event for event in h.get('auditor', audit_path)['events']}
+    assert {event_id: events[event_id] for event_id in publication_events} == publication_events
+
+    h.lifecycle(archived, 'restore')
+    assert inputs() == (history, boost)
+    assert all(h.get('staff', f'{person_path}/{view}')[key] is not None for view, key in active_reads)
