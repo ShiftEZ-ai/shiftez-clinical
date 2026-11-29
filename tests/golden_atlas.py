@@ -6,11 +6,13 @@ import pytest
 from pydantic import ValidationError
 
 from packages.contracts.schemas import SpreadEvenly
+from packages.domain.rule_lines import weakens_safety_rules
 from packages.domain.validation import evaluate, finding_observations
-from tests.golden_checks import disabled, feasible, place, shift, solve
+from tests.golden_checks import disabled, feasible, place, register_check, shift, solve
 from tests.golden_safety import policy
 
 
+@register_check
 def check_fair_share(data, ids, spec):
     expected = spec['expect']
     rule_id = ids['share']
@@ -57,13 +59,18 @@ def check_fair_share(data, ids, spec):
             'bindings': {'share': changed_choices}}
 
 
+@register_check
 def check_spread(data, ids, spec):
     expected = spec['expect']
+    weekly_data = disabled(data, ids['order'])
+    data = disabled(data, ids['weekly'])
     observed = expected['session_loads']
     supervisors = [ids[name] for name in observed['supervisors']]
     trainees = [ids[name] for name in observed['trainees']]
     duties = [ids[name] for name in observed['duties']]
     rule_id = ids['spread']
+    first_places = disabled(data, rule_id)
+    data = disabled(data, ids['order'])
     rule = policy(data, rule_id)['definition']['rule']
     assert (rule['holder'], rule['within'], rule['mode'], rule['maximum_gap']) == (
         observed['holder'], observed['within'], observed['mode'], observed['maximum_gap'])
@@ -113,5 +120,84 @@ def check_spread(data, ids, spec):
             assert loads(off, duty_id) == observed['skewed']
             assert {p['supervisor_person_id'] for p in shift(off, duty_id)['participants']
                     if p['participation'] == 'trainee'} == {supervisor}
-    return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness'},
-            'bindings': {'spread': len({duty_id for duty_id, _, _ in findings})}}
+    from packages.domain.generation import generate as greedy
+    for duty_id in duties:
+        place(first_places, duty_id, [{'person_id': pid, 'participation': 'supervisor', 'fixed': True}
+                                      for pid in supervisors])
+    without_order = disabled(first_places, ids['order'])
+    order = expected['first_trainee_places']
+    bound = set()
+    for mode in ('weighted', 'tiered'):
+        for variant, original in (('with_order', first_places), ('without_order', without_order)):
+            trial = {**original, 'generation_options': {**original['generation_options'], 'allocation_order': mode}}
+            results = [greedy(trial, 5, deterministic=True),
+                       *(solve(trial, seed) for seed in expected['seed_robustness']['seeds'])]
+            for result in results:
+                candidate = feasible(trial, result)
+                for duty_id in duties:
+                    assert loads(candidate, duty_id) == order[variant], (mode, variant, result)
+                    if variant == 'with_order':
+                        bound.add(duty_id)
+    week_findings = check_weekly_spread(weekly_data, ids, expected, duties, supervisors, trainees, loads)
+    return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness',
+                           'first_trainee_places', 'weekly_loads'},
+            'bindings': {'spread': len({duty_id for duty_id, _, _ in findings}),
+                         'order': len(bound), 'weekly': week_findings}}
+
+
+def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, loads):
+    week = expected['weekly_loads']
+    weekly_id = ids['weekly']
+    code = expected['session_loads']['code']
+    assert policy(data, weekly_id)['definition']['rule']['within'] == 'calendar_week'
+    session_rule, weekly_rule = policy(data, ids['spread']), policy(data, weekly_id)
+    assert not weakens_safety_rules([session_rule], [weekly_rule])
+    assert weakens_safety_rules([weekly_rule], [session_rule])
+    skewed = deepcopy(data)
+    for sid in duties:
+        pairings = zip(trainees, (supervisors[0], supervisors[0], supervisors[1]), strict=True)
+        place(skewed, sid, [{'person_id': pid, 'participation': 'supervisor'} for pid in supervisors] +
+              [{'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': supervisor}
+               for pid, supervisor in pairings])
+        assert loads(skewed, sid) == expected['session_loads']['levelled']
+
+    def breaches(snapshot):
+        return [f for f in finding_observations(evaluate(snapshot))
+                if f['code'] == code and f['rule_id'] == weekly_id and f['severity'] == 'error']
+
+    [finding] = breaches(skewed)
+    detail = finding['detail']
+    assert detail['within'] == 'calendar_week' and detail['reason'] == 'imbalance'
+    assert set(detail['affected_shift_ids']) == set(duties)
+    assert sorted(detail['actual'].values()) == week['skewed']
+    assert evaluate(disabled(skewed, weekly_id))['valid']
+    partial = evaluate({**skewed, '_partial': {'shifts': {duties[1]}, 'people': set()}})
+    assert any(f['rule_id'] == weekly_id and f['detail'].get('within') == 'calendar_week'
+               for f in partial['person_findings'])
+    # Tuesday as the first weekday separates this Monday and Tuesday.
+    separate = deepcopy(skewed)
+    separate['organisation']['week_start'] = 1
+    assert evaluate(separate)['valid']
+    restricted = deepcopy(skewed)
+    # Change the first duty's supervisor opportunities while keeping every trainee paired.
+    place(restricted, duties[0], [
+        {'person_id': supervisors[0], 'participation': 'supervisor'},
+        *({'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': supervisors[0]} for pid in trainees),
+    ])
+    assert not breaches(restricted)
+
+    # Keep the first duty. Put the scorer under pressure to make the same placement on the second.
+    skewed['generation_session_ids'] = [duties[1]]
+    policy(skewed, ids['prefer_second'])['definition']['rule']['supervisor_ids'] = [supervisors[0]]
+    counterfactual = disabled(skewed, weekly_id)
+
+    def weekly_totals(snapshot):
+        assigned = Counter(p['supervisor_person_id'] for sid in duties for p in shift(snapshot, sid)['participants']
+                           if p['participation'] == 'trainee')
+        return sorted(assigned[pid] for pid in supervisors)
+
+    for seed in expected['seed_robustness']['seeds']:
+        assert weekly_totals(feasible(skewed, solve(skewed, seed))) == week['levelled']
+    seed = expected['seed_robustness']['seeds'][0]
+    assert weekly_totals(feasible(counterfactual, solve(counterfactual, seed))) == week['skewed']
+    return 1
