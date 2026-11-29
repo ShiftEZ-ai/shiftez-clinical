@@ -124,11 +124,13 @@ def test_create_before_the_suggested_name_lands_clears_its_error_when_it_does(br
             expect(name).to_have_value('')
             dialog.get_by_role('button', name='Create draft', exact=True).click()
             expect(name).to_have_attribute('aria-invalid', 'true')
-            expect(dialog.locator('.field-error').filter(has_text='Add a rota name')).to_be_visible()
+            # The field's own error: the dialog's screen-reader live region repeats the same words for a moment.
+            error = dialog.locator('.field-error').filter(has_text=re.compile(r'^Add a rota name$'))
+            expect(error).to_be_visible()
             # Release answers what is held, then unroutes: unrouting first already lets them through (Playwright 1.63+).
             held.release(overlaps)
             expect(name).to_have_value(re.compile(r'^Rota '))
             expect(name).not_to_have_attribute('aria-invalid', 'true')
-            expect(dialog.locator('.field-error').filter(has_text='Add a rota name')).to_be_hidden()
+            expect(error).to_be_hidden()
     finally:
         context.close()
