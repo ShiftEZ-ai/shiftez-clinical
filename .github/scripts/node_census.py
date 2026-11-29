@@ -89,7 +89,7 @@ def compare(before,after,allowed):
                 new_node=new[signature][0]+suffix
                 removed.remove(old_node)
                 added.remove(new_node)
-                renamed.append(old_node+" -> "+new_node)
+                renamed.append(new_node)  # new id only: a rename may exist to retire the old name
     if removed-set(allowed):
         raise ValueError("Unlisted disappeared nodes: "+", ".join(sorted(removed-set(allowed))))
     summary="collect=+"+str(len(added))+"/-"+str(len(removed))

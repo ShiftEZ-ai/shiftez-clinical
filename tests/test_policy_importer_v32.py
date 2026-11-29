@@ -334,7 +334,7 @@ TestReport.__init__ = conceal
         old='tests/test_a.py::test_old'
         new='tests/test_a.py::test_new'
         result=node_census.compare({old+'[y]',old+'[x]'},{new+'[x]',new+'[y]'},set())
-        self.assertEqual(result,{'added':[],'removed':[],'renamed':[old+'[x] -> '+new+'[x]',old+'[y] -> '+new+'[y]'],
+        self.assertEqual(result,{'added':[],'removed':[],'renamed':[new+'[x]',new+'[y]'],
                                  'tier2':[],'summary':'collect=+0/-0 (renamed=2)','label_request':None})
         summary=self.folder/'summary.md'
         with patch.dict(os.environ,{'GITHUB_STEP_SUMMARY':str(summary)}),patch('builtins.print') as printed:
@@ -342,13 +342,13 @@ TestReport.__init__ = conceal
         printed.assert_called_once_with(result['summary'])
         self.assertEqual(json.loads((self.folder/'node-census.json').read_text(encoding='utf-8')),result)
         self.assertEqual(summary.read_text(encoding='utf-8').splitlines(),
-                         [result['summary'],*('- renamed: '+json.dumps(pair) for pair in result['renamed'])])
+                         [result['summary'],*('- renamed: '+json.dumps(node) for node in result['renamed'])])
 
     def test_unparametrized_rename_has_no_removal_or_label(self):
         old='tests/test_a.py::test_old'
         new='tests/test_a.py::test_new'
         result=node_census.compare({old},{new},set())
-        self.assertEqual(result['renamed'],[old+' -> '+new])
+        self.assertEqual(result['renamed'],[new])
         self.assertEqual(result['removed'],[])
         self.assertEqual(result['tier2'],[])
         self.assertIsNone(result['label_request'])

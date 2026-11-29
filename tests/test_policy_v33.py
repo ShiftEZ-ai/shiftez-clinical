@@ -179,7 +179,7 @@ class V33Tests(unittest.TestCase):
         self.assertEqual(str(rejected.exception),'Unlisted disappeared nodes: '+self.node)
         allowed=node_census.allowed_removals(json.dumps(self.before),json.dumps(self.after),before,after,maker.SAFE_NODE.fullmatch)
         self.assertEqual(node_census.compare(before,after,allowed),
-                         {'added':[],'removed':[self.node],'renamed':[old+' -> '+new],'tier2':[self.node],
+                         {'added':[],'removed':[self.node],'renamed':[new],'tier2':[self.node],
                           'summary':'collect=+0/-1 (renamed=1)','label_request':'changes what the checks run on'})
     def test_ledger_cannot_authorize_a_node_that_does_not_disappear(self):
         with self.assertRaisesRegex(ValueError,'actually removes'):
