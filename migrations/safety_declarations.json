@@ -709,5 +709,10 @@
     "class": "additive",
     "sha256": "a3e70259840574baba7c0b7ee498e1a1aeac2e299feb06927434c44267c172cc",
     "review": "Adds partial unique indexes for active calendar feeds and live validation and generation jobs. Read-only preflight checks retained duplicates and the migration preserves existing rows."
+  },
+  "0159_seeded_pager_name": {
+    "class": "destructive",
+    "sha256": "05ba64af68b1fd5cf86d374daaa30c0146d6fc64324db9cd539dfb7c4b14bdcf",
+    "review": "Update only the name and edit revision of untouched seeded pager rows. Requires confirmation of this revision after a verified backup. Restore the verified backup and its compatible image if rollback is needed."
   }
 }
