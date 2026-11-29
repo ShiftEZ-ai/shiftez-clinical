@@ -1162,7 +1162,8 @@ def outranking_by_number(policy):
             if tiers[n] > tiers[w]:
                 n, w = w, n
             level, higher = levels[n], levels[w]
-            if level is None or higher is None or (level == 'mandatory') == (higher == 'mandatory'):
+            order_place = entry['id'] == 'allocation_order' and k == 'session_priority'
+            if order_place or level is None or higher is None or (level == 'mandatory') == (higher == 'mandatory'):
                 out.setdefault((n, k), []).append(w)
     return {key: sorted(winners) for key, winners in sorted(out.items())}
 
@@ -1398,6 +1399,8 @@ def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
     if number.get('level', 'mandatory') is not None:
         return [(number.get('level', 'mandatory'), None)]
     fallback = 'medium' if slot['advisory'] or 'mandatory' not in entry['levels'] else 'mandatory'
+    if entry['id'] == 'allocation_order' and k == 'session_priority':
+        fallback = entry['default_line']['numbers'][k]['level']
     mine = sources[keys[n]]
     group_key = (id(broader.get((n, k))), mine['starts_on'], mine['ends_on'])
     if group_key not in groups:
@@ -1546,6 +1549,10 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         body.update(slot['fixed'])
         if slot['field']:
             body[slot['field']] = int(value) if float(value).is_integer() else value
+    if (body.get('first_trainee_places') and has_value(line, 'session_priority')
+            and not any(key == 'session_priority' for _, _, key in numbers)):
+        # A separately scored personal priority does not carry the supervised places.
+        del body['first_trainee_places']
     starts_on, ends_on = _later(policy.get('starts_on'), line.get('starts_on')), _earlier(policy.get('ends_on'), line.get('ends_on'))
     if kind == 'block_quota':
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.
