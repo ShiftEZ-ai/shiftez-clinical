@@ -3224,6 +3224,7 @@ class AllocationPreference(Schema):
     kind: Literal["allocation_preference"]
     priority: int = Field(ge=-100, le=MAX_SCORE_INPUT, strict=True)
     session_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
+    first_trainee_places: bool = Field(default=False, strict=True)
     overtime_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     supervisor_relationship: Literal['any', 'mentor'] = 'any'
     supervisor_ids: list[ID] = Field(default_factory=list, max_length=100)
@@ -3236,6 +3237,8 @@ class AllocationPreference(Schema):
 
     @model_validator(mode='after')
     def selected_supervisor_group(self):
+        if self.first_trainee_places and not self.session_priority:
+            raise ValueError('First trainee places require a session rank')
         if self.balance_by == 'supervisor_group' and not self.supervisor_ids:
             raise ValueError('Select supervisors for grouped exposure balancing')
         return self
@@ -4188,6 +4191,9 @@ class PolicyDefinition(Schema):
                 raise ValueError('Only a ranked Allocation order line may be mandatory')
             if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_relationship == 'mentor'):
                 raise ValueError('A mandatory Allocation order line ranks sessions independently of the supervisor')
+        if (isinstance(self.rule, AllocationPreference) and self.rule.first_trainee_places
+                and not context.get('resolved_catalogue_line')):
+            raise ValueError('Set first trainee places on an Allocation order line')
         if isinstance(self.rule, BalanceGoal):
             if self.severity != 'advisory' or self.exception_allowed:
                 raise ValueError('A balance goal is advisory, with no exceptions')
@@ -9632,6 +9638,7 @@ class PlannerLayers(Schema):
     leave: bool = Field(default=True, strict=True)
     mine: bool = Field(default=False, strict=True)
     mode: Literal['edit', 'side', 'overlay'] = 'edit'
+    rotations: bool = Field(default=True, strict=True)
 
 
 PLANNER_LAYER_DEFAULTS = PlannerLayers().model_dump()

@@ -264,6 +264,8 @@ def _line_settings(entry):
     for kind in entry_kinds(entry):
         slots = [s for ss in entry['numbers'].values() for s in ss if s['kind'] == kind]
         taken = {s['field'] for s in slots} | {k for s in slots for k in s['fixed']}
+        if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
+            taken.add('first_trainee_places')
         out[kind] = [f for f in _MODELS[kind].model_fields if f != 'kind' and f not in taken]
         if kind == 'minimum_cover' and entry['id'] != 'companion_cover':
             out[kind] = [f for f in out[kind] if f not in {'when_conditions', 'companion_count'}]
@@ -313,6 +315,9 @@ _V2_ENTRIES['allocation_order'].update(
     description='Which sessions are filled first. Mandatory places are filled in order within each week and place.',
     levels=list(LEVELS))
 _V2_ENTRIES['allocation_order']['numbers']['session_priority'][0]['advisory'] = False
+_V2_ENTRIES['allocation_order']['setting_labels'] = {'first_trainee_places': 'Fill first trainee places'}
+_V2_ENTRIES['allocation_order']['setting_help'] = {
+    'first_trainee_places': 'At the same session rank, fill the first trainee place per supervisor before filling a second.'}
 _V2_ENTRIES['spread_evenly'] = _entry(
     'spread_evenly', 'staffing', 'Spread evenly',
     'Distribute selected members evenly across supported holders within a bounded period.', None,
