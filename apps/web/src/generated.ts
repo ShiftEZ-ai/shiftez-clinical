@@ -4201,6 +4201,8 @@ export type QuotaProration = {
   "calendar_id": string | null;
   "rounding"?: "up";
   "basis"?: "department_days" | "rotation_weekdays" | "countable_session_days" | null;
+  "planned_days"?: number | null;
+  "window_days"?: number | null;
 };
 
 export type ReadinessGroup = {
