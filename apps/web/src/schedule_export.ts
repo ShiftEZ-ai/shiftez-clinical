@@ -11,7 +11,7 @@ import {render} from './feedback_capture.js';
 import {printPages,type PrintData} from './schedule_print.js';
 import {zipStore} from './zip.js';
 import {savedViewItems,fetchViews,type SavedView} from './table_view.js';
-import {PRINT_IMAGE_DPI,PRINT_SETS_LIMIT,type PrintGroups,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
+import {PRINT_IMAGE_DPI,PRINT_SETS_LIMIT,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {BUILT_INS,INCLUDES,normalise,samePrint,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print} from './print_presets.js';
 
 export interface ExportSource{
@@ -529,7 +529,7 @@ export function exportDialog(host:ExportHost){
   const G=host.groups,groupable=()=>!!G&&s.format==='png'&&views.every(id=>G.people(id)),grouped=()=>groupable()&&!!s.groups;
   const groupName=(id:string)=>G?.views.find(v=>v.id===id)?.name||'';
   const groupIds=()=>grouped()?s.groups!.view_ids.filter(id=>G!.views.some(v=>v.id===id)):[];
-  let keptGroups:PrintGroups=s.groups||{view_ids:[],everyone_else:false},drawnGroups:ExportGroups|undefined,groupPages:number|null=null,nobody=false;
+  let keptGroups:NonNullable<Print['groups']>=s.groups||{view_ids:[],everyone_else:false},drawnGroups:ExportGroups|undefined,groupPages:number|null=null,nobody=false;
   // group: a view id, Everyone else, or '' (Each group with none chosen yet); absent: the view's own image.
   type ExportSet={view_id:string|null;name:string;weekdays:number[]|null;from?:string;to?:string;group?:string;group_name?:string};
   const setsNow=():ExportSet[]=>{
@@ -607,7 +607,7 @@ export function exportDialog(host:ExportHost){
     // A new format changes which settings apply (CSV is data: no paper, look or inclusions), so the form is redrawn.
     const change=(next:Partial<Print>,redraw=true)=>{const format=next.format&&next.format!==s.format;s=normalise({...s,...next});if(format){refresh();build();}else sync();if(redraw)void draw();};
     // Groups change the sets; more than the download holds is refused, never cut short.
-    const setGroups=(g:PrintGroups|null)=>{
+    const setGroups=(g:Print['groups'])=>{
       if(g&&g.view_ids.length+(g.everyone_else?1:0)>PRINT_SETS_LIMIT){notify(`At most ${PRINT_SETS_LIMIT} groups in one download.`,'error');build();return;}
       if(g)keptGroups=g;s=normalise({...s,groups:g});refresh();build();void draw();};
     // Groups, Add group and Everyone else, with each group's size for the range once drawn.

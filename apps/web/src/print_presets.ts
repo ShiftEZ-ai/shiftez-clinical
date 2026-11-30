@@ -4,8 +4,9 @@
 import {PRINT_IMAGE_DPI,PRINT_IMAGE_DPI_DEFAULT,PRINT_SETS_LIMIT,type PrintGroups,type PrintSettings,type TableViewDefaults} from './generated.js';
 import {get} from './api.js';
 
-/** `wrap` (the retired Long names choice, DL-014) may still be stored: it is read and ignored, and never written. */
-export type Print=Required<Omit<PrintSettings,'wrap'>>;
+/** `wrap` (the retired Long names choice, DL-014) may still be stored: it is read and ignored, and never written.
+ *  `groups`, when set, always has both fields (groupsOf fills what the API lets a stored preset omit). */
+export type Print=Required<Omit<PrintSettings,'wrap'|'groups'>>&{groups:Required<PrintGroups>|null};
 export type Include=Print['include'][number];
 export const PRINT_KEY='schedule_print';
 /** A saved preset as the saved-views API returns it. */
@@ -45,7 +46,7 @@ export function normalise(p?:PrintSettings|null):Print{
     groups:format==='png'?groupsOf(s.groups):null};
 }
 /** Stored groups as the API accepts them (images only): unique view ids in order, within the set limit; else none. */
-function groupsOf(g:PrintGroups|null|undefined):PrintGroups|null{
+function groupsOf(g:PrintGroups|null|undefined):Print['groups']{
   if(!g||typeof g!=='object')return null;
   const ids=Array.isArray(g.view_ids)?[...new Set(g.view_ids.filter((x):x is string=>typeof x==='string'&&!!x))]:[],rest=g.everyone_else===true;
   return ids.length+(rest?1:0)>PRINT_SETS_LIMIT?null:{view_ids:ids,everyone_else:rest};
