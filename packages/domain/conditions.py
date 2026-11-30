@@ -779,7 +779,7 @@ def has_dated_person_lines(tree):
                               for c in tree['conditions'])
 
 
-def rule_holds(data, person_id, shift, a, b, *, rotation_at=None):
+def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=None):
     """Values throughout [a, b); quota attribution may bind placement to the duty's start instant."""
     from datetime import timedelta
     from .validation import ancestor_ids, capabilities_for, categories_for, person_rows, valid_dates
@@ -833,7 +833,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None):
         if field == 'person_ids':
             return {person_id}
         if field == 'roles':
-            return {row['role'] for row in data.get('generation_role_bindings', {}).get(person_id, ())
+            bindings = data.get('generation_role_bindings', {}) if role_bindings is None else role_bindings
+            return {row['role'] for row in bindings.get(person_id, ())
                     if valid_dates(row, a, b, zone)}
         if field == OWN_LINE:
             return {o['id'] for o in selector_policies(data, values, person_id=person_id) if valid_dates(o, a, b, zone)}
@@ -1114,6 +1115,18 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
 
 def conditions_match(data, tree, person_id, shift, a, b):
     return tree is None or evaluate(tree, rule_holds(data, person_id, shift, a, b))
+
+
+def cover_trigger_ids(data, rule, shift, person_ids):
+    """Select triggers from the given people, using person facts at the duty's start."""
+    tree = rule.get('when_conditions')
+    if not tree:
+        named = rule.get('when_person_ids')
+        return set(named).intersection(person_ids) if named else set()
+    start = aware(shift['start'])
+    end = start + timedelta(microseconds=1)
+    bindings = data.get('staffing_role_bindings')
+    return {pid for pid in person_ids if evaluate(tree, rule_holds(data, pid, shift, start, end, role_bindings=bindings))}
 
 
 def scope_applies(data, scope, person_id, shift, a, b):

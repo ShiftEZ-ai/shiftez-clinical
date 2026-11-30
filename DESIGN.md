@@ -382,6 +382,8 @@ and a desktop window narrowed below it gets the same rule at once.
   then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
   `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no
   worker count.
+  When Apply checks a proposal again and its safe-subset check reaches its time allowance, it says the check ran out of
+  time (`nothingAppliedWords`), never that none of the changes fit, and the partial line says so for those left out.
   Stop when (`stopFields` in `generation_options.ts`, the same component in Configuration › Timing) sits in
   Setup › Change: one line ("After 5 min, or 10 s without improvement") while every stop condition is the department's,
   the conditions under it (no improvement, within % of the best possible, a target score, Stop by — a time today, per
@@ -395,6 +397,10 @@ and a desktop window narrowed below it gets the same rule at once.
   until fixed". A rules conflict's clash card says where and when each cause is (clinics, dates) and its smallest
   fix as one button (an exception for one person, Allow for this rota — never a safety rule — or Leave as open place),
   then two choices: Stop and fix rules (Rules in this rota) or Continue with fewest broken rules (a new run, same options).
+- Later draft check (`continuation.ts`): a review whose draft is the earlier draft of later ones offers Later draft (the one
+  match chosen) and Check the later draft for the chosen suggestions; the answer (can still be scheduled, cannot, or no
+  answer in time) is one outcome under it, the CP-SAT status in Run details, and it goes when the selection or either
+  draft changes. Advisory: Apply and Apply chosen stay the way to the draft.
 - Show, don't hide: prefer tabs (`tabs()` in `dom.ts`), labelled facts and tables to `<details>`.
 - No dead ends: a state that stops the work says why where it happens, with the way forward one
   click away. A choice with nothing to choose from yet says so under the field with its setup step (`missingSetup` in
@@ -668,6 +674,7 @@ and a desktop window narrowed below it gets the same rule at once.
   with the rule's value, Edit… and "Use the rule's"); the rule's Settings say when they are only defaults. The reach
   popover names the rota and week it counts; a line whose numbers or settings changed shows a fresh preview, never the
   old limits. An excluded #tag reads "not #tag"; a who of groups or exclusions groups as "Combined filters". "None" shows only where a number is set or inherited.
+  A condition setting the contract limits offers only those fields (Companion cover's Who triggers cover: rank, role, tag); named trigger people show only where a rule keeps them, and Keep with conditions replaces them.
 - Collections share one toolbar (`collectionToolbar` in `table_view.ts`), always in this
   order: Saved view (a dropdown named after the view shown: views, New view, Update, Duplicate,
   Rename, Delete, Reset to default; a status strip that filters one list becomes built-in views here — each with its
@@ -1068,13 +1075,21 @@ and a desktop window narrowed below it gets the same rule at once.
 - One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
   labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
   and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- Several views (*What*, in the order picked) times several date ranges (*Range › Choose dates*) are sets: with two or
+  more, the set list (view, dates, days shown of asked and why, images, progress) sits above the preview, its selected
+  row the one previewed, and Save writes one ZIP (department · first – last day) of numbered files with
+  `00 Contents.csv` first, accounting for every day asked; at most 24 sets.
 - A saved Schedule view keeps the settings last printed from it; Print from that view starts with them, before the
   session's settings and the personal and department presets.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
-- The Rules page prints every rule it lists opened to its lines, whatever is open on screen (Print and the browser's
-  own print); its more menu also downloads the department's rules in plain words, one text file by question.
+- The Rules page's *Print or export…* uses the same dialog for the rules its toolbar shows, in force for the day and
+  source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
+  with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
+  set's fingerprint, shared by print and text, which records nothing in the app. The fingerprint covers the approved
+  person exceptions in force on the day, and the title and Review count them when there are any. The browser's own
+  print still prints the list opened to its lines.
 
 ## Constraints
 

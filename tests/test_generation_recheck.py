@@ -96,8 +96,9 @@ def test_own_duty_precheck_keeps_limits_without_department_reports(h, monkeypatc
     assert shift['participants'] == []
 
 
-def test_own_duty_precheck_and_recheck_use_their_own_allocation_order_context(h):
+def test_own_duty_precheck_and_recheck_use_their_own_allocation_order_context(h, monkeypatch):
     from uuid import uuid4
+    from packages.domain import fill_priority
     from tests.golden_checks import place
     from tests.greedy_reference_trials import own_duty_blocked as reference_precheck
     from tests.test_rule_catalogue_api import propose
@@ -125,8 +126,15 @@ def test_own_duty_precheck_and_recheck_use_their_own_allocation_order_context(h)
     participant = late['participants'].pop()
     recheck = generation.Recheck(data)
 
-    for precheck in (generation.own_duty_blocked, reference_precheck):
-        assert not precheck(recheck.prepared, late, participant, [], {})
+    assert not reference_precheck(recheck.prepared, late, participant, [], {})
+    assert not late['participants']
+
+    def unexpected_order_groups(*args):
+        pytest.fail('A person-only precheck has no allocation-order findings to compute')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fill_priority, 'mandatory_order_groups', unexpected_order_groups)
+        assert not generation.own_duty_blocked(recheck.prepared, late, participant, [], {})
         assert not late['participants']
 
     late['participants'].append(participant)
@@ -137,6 +145,19 @@ def test_own_duty_precheck_and_recheck_use_their_own_allocation_order_context(h)
     place(data, early['id'], [pid])
     result = recheck.trial([early], [pid])
     assert not [f for f in finding_observations(result) if f['code'] == 'ALLOCATION_ORDER']
+
+
+@pytest.mark.parametrize(('pools', 'capacity', 'required'), [
+    ([('ab', 1), ('bc', 1)], 3, 1),
+    ([('ab', 2), ('bc', 2)], 3, 3),
+    ([('a', 1), ('bc', 1)], 3, 2),
+    ([('a', 1), ('bc', 1)], 1, 1),
+])
+def test_order_cover_counts_shared_people_once(pools, capacity, required):
+    from packages.domain.fill_priority import _joint_order_cover
+
+    assert _joint_order_cover(tuple((frozenset(pool), size) for pool, size in pools),
+                              capacity, lambda: None) == required
 
 
 @pytest.mark.parametrize('seed', range(6))
