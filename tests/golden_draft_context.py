@@ -51,5 +51,21 @@ def check_draft_context(data, ids, spec):
     assert after['current_fingerprint'] != before['current_fingerprint']
     assert not after['health']['fresh']
 
-    return {'assertions': {'rest', 'quota', 'staleness', 'seed_robustness'},
+    publication = expected['published_credit']
+    earlier = harness.lifecycle(harness.detail(earlier['id'])['workspace'], 'undo')['workspace']
+    issued = harness.publish(harness.refresh_draft_baseline(earlier))
+    published = harness.snapshot(harness.detail(wid)['workspace'])
+    assert 'context_draft' not in published
+    report = evaluate(published)['quota_report']
+    assert report['source_publications'] == [{'publication_id': issued['publication_id'], 'sequence': 1,
+                                              'workspace_id': earlier['id']}]
+    [row] = [r for r in report['rows'] if r['policy_id'] == ids['quota']]
+    assert (row['actual'], row['amount'], row['status']) == tuple(publication['result'])
+    assert row['display'] == publication['display']
+    for seed in expected['seed_robustness']['seeds']:
+        solved = feasible(published, solve(published, seed))
+        assert [r['person_id'] for r in shift(solved, current)['participants']] == [ids['p1']]
+        assert shift(solved, prior)['participants'] == shift(published, prior)['participants']
+
+    return {'assertions': {'rest', 'quota', 'staleness', 'published_credit', 'seed_robustness'},
             'bindings': {'rest': len(rest), 'quota': 1}}

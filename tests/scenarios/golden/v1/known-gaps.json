@@ -24,7 +24,6 @@
     "condition.number",
     "condition.person_ids",
     "condition.points",
-    "condition.programme_ids",
     "condition.rota_ids",
     "condition.rotation_type_ids",
     "condition.service_ids",
@@ -49,7 +48,6 @@
     "dimension.location_ids",
     "dimension.person_ids",
     "dimension.programme_id",
-    "dimension.programme_ids",
     "dimension.rotation_type_id",
     "dimension.rotation_type_ids",
     "dimension.service_id",
@@ -57,7 +55,6 @@
     "dimension.start_time",
     "dimension.tags",
     "dimension.usual_assignee_ids",
-    "dimension.weekdays",
     "kind.allocation_overtime.required_policy_ids",
     "kind.allocation_overtime.volunteer_required",
     "kind.allocation_preference.balance_target_mode",
@@ -159,5 +156,13 @@
     "kind.weekend_shape.shape",
     "kind.weekend_shape.weekend_days",
     "kind.weekend_shape.weekend_start"
-  ]
+  ],
+  "product_gaps": {
+    "A-EXACT-COUNT-01": {
+      "location_kind": "A rank restriction can select individual locations. The rule scope rejects a location type, so new locations of that type do not automatically join the restriction."
+    },
+    "I-KEPT-ASSIGNMENTS-01": {
+      "template_expansion": "A recurring template with a double-booked assignee leaves the place open and records the person and reason. Rebalance replaces an editable assignment, but expansion does not pick a replacement."
+    }
+  }
 }

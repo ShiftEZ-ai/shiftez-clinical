@@ -1,0 +1,86 @@
+{
+  "id": "A-EXACT-COUNT-01",
+  "check": "check_exact_count",
+  "revision": 1,
+  "title": "Exactly three units for a programme",
+  "intent": "A programme uses one line for the lower and upper bound. A long duty contributes two units and a clinic contributes one.",
+  "pressure": "Only two clinic duties are available. The lower bound forces the long duty, and adding both clinics would exceed the upper bound.",
+  "covers": {
+    "kind.restriction.weekdays": ["programme_restrictions"],
+    "kind.block_quota": [
+      "validator",
+      "counterfactual"
+    ],
+    "dimension.programme_ids": [
+      "validator",
+      "counterfactual"
+    ],
+    "condition.programme_ids": [
+      "validator",
+      "counterfactual"
+    ]
+  },
+  "commands": [
+    {"key": "rank", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "categories", "value": {"name": "A-EXACT-COUNT-01 Clinician", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "service", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "services", "value": {"name": "A-EXACT-COUNT-01 Continuity clinic", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "location_kind", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "location_types", "value": {"name": "A-EXACT-COUNT-01 Clinic room", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "location", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "locations", "value": {"name": "A-EXACT-COUNT-01 Duty room", "starts_on": "2020-01-01", "location_type_id": "$location_kind", "capacity": 3}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "p0", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "A-EXACT-COUNT-01 Clinician 1", "tags": ["golden"]}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "member0", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p0", "category_id": "$rank", "starts_on": "2020-01-01"}},
+    {"key": "eligible0", "role": "admin", "kind": "eligibility.create", "payload": {"person_id": "$p0", "service_id": "$service", "starts_on": "2020-01-01"}},
+    {"key": "p1", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "A-EXACT-COUNT-01 Clinician 2", "tags": ["golden"]}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "member1", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p1", "category_id": "$rank", "starts_on": "2020-01-01"}},
+    {"key": "eligible1", "role": "admin", "kind": "eligibility.create", "payload": {"person_id": "$p1", "service_id": "$service", "starts_on": "2020-01-01"}},
+    {"key": "programme", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "programmes", "value": {"name": "Synthetic programme", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "programme_person", "role": "coordinator", "kind": "catalogue.create", "payload": {"catalogue": "programme_memberships", "value": {"person_id": "$p0", "programme_id": "$programme", "starts_on": "2027-03-01", "ends_on": "2027-03-08"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "workspace", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Synthetic exact-count week", "starts_on": "2027-03-01", "ends_on": "2027-03-08"}},
+    {"key": "workload", "role": "coordinator", "kind": "rule.propose", "payload": {"catalogue_id": "workload_limit", "catalogue_version": 2, "lines": [{"id": "00000000-0000-4000-8000-000000009172", "who": {"conditions": [{"field": "programme_ids", "values": ["$programme"]}]}, "starts_on": "2027-03-01", "ends_on": "2027-03-08", "measure": "session_units", "period": {"kind": "block", "starts_on": "2027-03-01", "ends_on": "2027-03-08"}, "settings": {}, "numbers": {"min": {"value": 3, "level": "mandatory"}, "max": {"value": 3, "level": "mandatory"}}}], "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "long_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "long type", "starts_on": "2020-01-01", "definition": {"requirements": [], "session_units": 2}}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "clinic_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "clinic type", "starts_on": "2020-01-01", "definition": {"requirements": [], "session_units": 1}}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "long", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$long_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-01T08:00:00+03:00", "end": "2027-03-01T16:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "clinic", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-02T08:00:00+03:00", "end": "2027-03-02T12:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "extra", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-03T08:00:00+03:00", "end": "2027-03-03T12:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "workload_activate", "role": "approver", "kind": "policy.activate", "target": "$workload", "revision": "$workload.revision", "payload": {"acknowledge_unresolved": true, "reason": "Reviewed synthetic golden scenario"}}
+  ],
+  "expect": {
+    "binding_rules": [
+      "workload"
+    ],
+    "validator": {
+      "person": "p0",
+      "outside_programme": "p1",
+      "lower": "QUOTA_BELOW_MINIMUM",
+      "upper": "QUOTA_ABOVE_MAXIMUM"
+    },
+    "boundary": {
+      "exact": 3,
+      "one_under": 2,
+      "one_over": 4
+    },
+    "counterfactual": {
+      "with_added_clinic": "requirements_conflict",
+      "upper_off": "candidate_feasible"
+    },
+    "inheritance": {"person_line": "00000000-0000-4000-8000-000000009173"},
+    "separate_scope": {"line": "00000000-0000-4000-8000-000000009174", "maximum": 1, "actual": 2},
+    "location_kind": {"field": "location_type_ids"},
+    "programme_restrictions": [
+      {"session": "long", "start": "2027-03-01T16:00:00+03:00", "rule": {"start_time": "16:00", "end_time": "24:00"}},
+      {"session": "clinic", "start": "2027-03-06T08:00:00+03:00", "rule": {"weekdays": [4, 5]}}
+    ],
+    "seed_robustness": {
+      "seeds": [
+        11,
+        29,
+        47
+      ],
+      "workers": 1
+    }
+  },
+  "inputs": {
+    "generation_options": {
+      "mode": "rebalance",
+      "shortlist_width": 0
+    }
+  }
+}

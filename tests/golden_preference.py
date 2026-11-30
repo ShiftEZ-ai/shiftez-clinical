@@ -3,14 +3,15 @@ from copy import deepcopy
 from fractions import Fraction
 from itertools import product
 
+from packages.domain.generation import allocation_policy_matches
 from packages.domain.score import schedule_score
 from packages.domain.validation import evaluate, finding_observations
-from tests.golden_checks import register_check
+from tests.golden_checks import feasible, register_check, shift
 from tests.scheduler_departments import _id, apply
 
 
 ASSERTIONS = {'pressure', 'counterfactual', 'boundary', 'validator', 'seed_robustness',
-              'component_maths', 'ablation', 'soft_hard', 'soft_priority', 'oracle'}
+              'component_maths', 'ablation', 'soft_hard', 'soft_priority', 'oracle', 'preferred_weekday'}
 
 
 def _options(data, weight, stability):
@@ -110,6 +111,20 @@ def check_preference(data, ids, spec):
     all_alternative = _witness(data, ids, (c, c, c))
     assert _score(all_alternative, baseline)['components']['preferences']['value'] == maths['all_alternative']
 
+    weekday = expected['preferred_weekday']
+    weekly = deepcopy(data)
+    preference = next(p for p in weekly['policies'] if p['id'] == ids['pref'])
+    assert preference['definition']['severity'] == 'advisory'
+    preference['definition']['scope']['weekdays'] = weekday['days']
+    assert {key for key in ('s0', 's1', 's2') if allocation_policy_matches(weekly, preference, shift(weekly, ids[key]), a)} == {
+        weekday['session']}
+    preferred = tuple(ids[key] for key in weekday['assignment'])
+    off_day = _witness(weekly, ids, (a, b, b))
+    on_day = _witness(weekly, ids, preferred)
+    assert evaluate(off_day)['valid'] and evaluate(on_day)['valid']
+    assert (_score(on_day, baseline)['components']['preferences']['value'] >
+            _score(off_day, baseline)['components']['preferences']['value'])
+
     broken = _witness(hard, ids, (a, a, a))
     witness = expected['validator']
     assert any(f['code'] == witness['code'] and f['person_id'] == ids[witness['person']]
@@ -141,6 +156,10 @@ def check_preference(data, ids, spec):
         moved = on_choice.count(a) - off_choice.count(a)
         assert moved >= ablation['minimum_shift'], 'scenario not sensitive'
         assert _score(apply(data, result_on), baseline)['components']['preferences']['value'] > _score(apply(data, result_off), baseline)['components']['preferences']['value']
+
+        weekday_off = _options(deepcopy(weekly), off_weight, stable)
+        assert _assignment(feasible(weekday_off, solve(weekday_off, seed)), ids) == off_choice
+        assert _assignment(feasible(weekly, solve(weekly, seed)), ids) == preferred
 
         result_hard = solve(hard, seed)
         assert result_hard['status'] == 'candidate_feasible' and result_hard['optimality_proven'], result_hard

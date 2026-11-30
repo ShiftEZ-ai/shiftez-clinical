@@ -2,7 +2,7 @@
 import copy
 
 from packages.domain.cp_sat import generate
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, finding_observations
 from tests.golden_checks import feasible, place, register_check, shift, solve
 
 
@@ -32,6 +32,26 @@ def check_quota_proration(data, ids, spec):
     assert (row['proration']['basis'], row['proration']['working_days'], row['proration']['full_working_days']) == (
         amounts['basis'], amounts['rotation_days'], amounts['department_days'])
     assert observed(change_basis('department_days'))['amount'] == amounts['default_amount']
+
+    partial = expected['partial_bounds']
+    work = change_basis('department_days')
+    work['workspace']['ends_on'] = partial['ends_on']
+    work['shifts'] = [shift(work, sessions[0])]
+    work['focus_ids'] = sessions[:1]
+    [policy] = [p for p in work['policies'] if p['id'] == rule]
+    [line] = policy['definition']['rule']['lines']
+    line['numbers'] = {slot: {'value': partial['configured'], 'level': level}
+                       for slot, level in (('min', 'mandatory'), ('target', 'medium'), ('max', 'mandatory'))}
+    validation = evaluate(work)
+    rows = {r['comparison']: r for r in validation['quota_report']['rows'] if r['policy_id'] == rule}
+    assert set(rows) == {'minimum', 'target', 'maximum'}, rows
+    for comparison in ('minimum', 'target'):
+        assert rows[comparison]['amount'] == partial['amount'], rows
+        assert rows[comparison]['proration']['rounding'] == 'up', rows
+    assert rows['maximum']['amount'] == partial['configured'] and not rows['maximum'].get('proration')
+    assert {(r['code'], r['detail']['display']) for r in finding_observations(validation) if r['rule_id'] == rule} == {
+        (code, partial['display']) for code in partial['codes']}
+
     structural = expected['precheck']
     too_little = change_basis(structural['basis'])
     assert observed(too_little)['amount'] == structural['required']
@@ -72,5 +92,5 @@ def check_quota_proration(data, ids, spec):
         reduced = observed(without_one)
         assert reduced['status'] == 'below_minimum' and reduced['actual'] == amounts['amount'] - 1
         counted.update(sessions)
-    return {'assertions': {'validator', 'counterfactual', 'precheck', 'seed_robustness'},
+    return {'assertions': {'validator', 'counterfactual', 'partial_bounds', 'precheck', 'seed_robustness'},
             'bindings': {'workload': len(counted)}}
