@@ -162,7 +162,7 @@ docs, design, UI without data exposure, tests, dependency bumps and refactors, l
 - People are written by role. Sample people come only from the project's screened name generator; test data is
   synthetic, never derived from a real roster. When you change a value, update every line that asserts it and every
   derived form (initials, codes, sort keys, slugs, digests).
-- Every README stays empty (a test enforces it); the repository carries no product description, screenshots,
+- The repository has no README (a test enforces it) and carries no product description, screenshots,
   roadmap, guides or marketing text. Nothing names or reveals where the product runs.
 - AGENTS.md, DELIVERY.md and DESIGN.md are public, scrubbed copies; every change to them passes the privacy check.
 - Never print or commit secrets or credential files; never type passwords in automation.
