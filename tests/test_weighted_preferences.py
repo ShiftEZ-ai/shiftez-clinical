@@ -13,7 +13,12 @@ from packages.domain.cp_sat_score_preferences import add_score_preferences
 from packages.domain.patterns import evaluate_shapes
 from packages.domain.score import schedule_score, settings_of
 from packages.domain.time import aware
+from tests.scheduler_departments import _id
 from tests.test_schedule_score import data, policy, shift
+
+
+PREFERRED_LEAD = _id('weighted-lead', 'a')
+ALTERNATE_LEAD = _id('weighted-lead', 'b')
 
 
 def _rule(key, rule, strength='medium', scope=None):
@@ -44,6 +49,16 @@ def _snapshot(shifts, rules=(), wishes=()):
     result['types']['u'] = {'department_id': 'd'}
     result['workspace'] = {'department_id': 'd', 'starts_on': '2026-10-01', 'ends_on': '2026-10-12'}
     result['wishes'] = list(wishes)
+    return result
+
+
+def _lead_snapshot(rules):
+    ids = {'a': PREFERRED_LEAD, 'b': ALTERNATE_LEAD}
+    result = _snapshot([shift('duty', 4, [PREFERRED_LEAD, ALTERNATE_LEAD])], rules)
+    result['people'] = {ids.get(pid, pid): person for pid, person in result['people'].items()}
+    for membership in result['memberships']:
+        pid = membership['person_id']
+        membership['person_id'] = ids.get(pid, pid)
     return result
 
 
@@ -117,11 +132,11 @@ def test_multiple_wishes_mix_with_allocation_and_only_active_person_items():
 
 
 def test_lead_preference_steers_when_the_alternate_already_has_full_loss():
-    snapshot = _snapshot([shift('duty', 4, ['a', 'b'])], [
+    snapshot = _lead_snapshot([
         _lead_requirement(),
-        _rule('allocation', {'kind': 'allocation_preference', 'priority': 2}, 'low', {'person_id': 'a'}),
+        _rule('allocation', {'kind': 'allocation_preference', 'priority': 2}, 'low', {'person_id': PREFERRED_LEAD}),
         _rule('preferred_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': 8},
-              scope={'person_id': 'a'}),
+              scope={'person_id': PREFERRED_LEAD}),
     ])
     preferred, alternate = snapshot['shifts'][0]['participants']
     preferred['team_lead'], alternate['team_lead'] = True, False
@@ -138,12 +153,12 @@ def test_lead_preference_steers_when_the_alternate_already_has_full_loss():
 
 @pytest.mark.parametrize('actual_credit, expected_loss', [(8, 0), (4, 0.5)], ids=['equal-credit', 'partial-credit'])
 def test_passed_over_lead_preference_counts_only_the_credit_shortfall(actual_credit, expected_loss):
-    snapshot = _snapshot([shift('duty', 4, ['a', 'b'])], [
+    snapshot = _lead_snapshot([
         _lead_requirement(),
         _rule('preferred_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': 8},
-              scope={'person_id': 'a'}),
+              scope={'person_id': PREFERRED_LEAD}),
         _rule('actual_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': actual_credit},
-              scope={'person_id': 'b'}),
+              scope={'person_id': ALTERNATE_LEAD}),
     ])
     preferred, actual = snapshot['shifts'][0]['participants']
     preferred['team_lead'], actual['team_lead'] = False, True
@@ -152,10 +167,10 @@ def test_passed_over_lead_preference_counts_only_the_credit_shortfall(actual_cre
 
 
 def test_unqualified_credited_person_cannot_create_a_missed_lead_preference():
-    snapshot = _snapshot([shift('duty', 4, ['a', 'b'])], [
-        _lead_requirement({'person_id': 'b'}),
+    snapshot = _lead_snapshot([
+        _lead_requirement({'person_id': ALTERNATE_LEAD}),
         _rule('preferred_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': 8},
-              scope={'person_id': 'a'}),
+              scope={'person_id': PREFERRED_LEAD}),
     ])
     preferred, actual = snapshot['shifts'][0]['participants']
     preferred['team_lead'], actual['team_lead'] = False, True
