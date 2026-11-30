@@ -815,10 +815,11 @@ def department_person(organisation_id, department_id):
             Session.identity_id.in_(identities)).correlate(Person, Department).exists()))
 
 
-def person_access(db, actor: Actor, person_id: str):
+def person_access(db, actor: Actor, person_id: str, *, department_people=None):
     # A bulk preload certifies existing links in one query. Newly created people have
     # their local history in the batch's deferred queue until its final flush.
-    people = db.info.get('bulk_department_people', {}).get(actor.department_id, {})
+    people = (db.info.get('bulk_department_people', {}).get(actor.department_id, {})
+              if department_people is None else department_people)
     person = people.get(person_id)
     if person is None:
         person = next((row for kind, row, _, _ in db.info.get('bulk', {}).get('history', ())
@@ -827,7 +828,7 @@ def person_access(db, actor: Actor, person_id: str):
         state = inspect(person)
         if state.session is not db or state.deleted:
             person = None
-    if person is None:
+    if person is None and person_id not in people:
         person = db.scalar(select(Person).where(Person.id == person_id,
             department_person(actor.organisation_id, actor.department_id)))
     require(person is not None and person not in db.deleted and person.organisation_id == actor.organisation_id,

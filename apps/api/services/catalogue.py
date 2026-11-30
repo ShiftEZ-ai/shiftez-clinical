@@ -258,9 +258,10 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
             typ = scoped(db, m.RotationType, value.rotation_type_id, actor)
             require(typ.active and typ.starts_on <= value.starts_on and (typ.ends_on is None or value.ends_on <= typ.ends_on),
                     "ROTATION_TYPE_WINDOW", "Rotation must lie within its active rotation type dates")
-        person_access(db, actor, value.person_id)
+        department_people = rotation_context['department_people'] if rotation_context is not None else None
+        person_access(db, actor, value.person_id, department_people=department_people)
         if value.mentor_id:
-            person_access(db, actor, value.mentor_id)
+            person_access(db, actor, value.mentor_id, department_people=department_people)
         cohort = scoped(db, m.Cohort, value.cohort_id, actor)
         if value.service_id:
             scoped(db, m.Service, value.service_id, actor)

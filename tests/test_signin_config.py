@@ -355,10 +355,10 @@ def test_installation_configuration_and_department_signin_management(h):
 
     second_department(h)
     installation = h.client(s.INSTALLATION_ADMIN_ROLE)
+    department_clients = [h.client(role) for role in ("admin", "separate-admin", "staff", "separate-staff")]
     saved = installation.put(PATH, json=provider(h))
     assert saved.status_code == 200, saved.text
-    for role in ("admin", "separate-admin", "staff", "separate-staff"):
-        client = h.client(role)
+    for client in department_clients:
         assert client.get(PATH).status_code == 403
         assert client.put(PATH, json=provider(h, expected_revision=1)).status_code == 403
         assert client.post(PATH + "/undo", json=payload(expected_revision=1)).status_code == 403
@@ -594,7 +594,9 @@ def test_managed_recovery_admin_survives_institutional_only_and_cannot_be_disabl
     with client_for(h, settings) as admin:
         assert admin.post("/auth/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
         admin.headers["x-csrf-token"] = admin.cookies["rota_csrf"]
-        assert admin.put(PATH, json=provider(h, mode="institutional_only")).status_code == 200
+        saved = admin.put(PATH, json=provider(h, mode="institutional_only", institutional_bindings=[
+            {"identity_id": h.seed["identities"]["admin"], "subject": "synthetic-institutional-admin"}]))
+        assert saved.status_code == 200, saved.text
         assert admin.post("/auth/identify", json={"identifier": USERNAME}).json() == {"method": "password"}
         assert admin.post("/auth/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
     with transaction(h.app.state.engine, write=True) as db:
@@ -654,8 +656,8 @@ def test_access_api_preserves_final_managed_password_admin_before_file_change(h,
 
 def test_access_bind_and_pickers_follow_database_provider_and_preserve_old_managed_accounts(h, tmp_path):
     from tests.test_password_login import provision
-    _, _, identity_id = provision(h, tmp_path, issuer="https://historical-provider.test")
     admin = h.client(s.INSTALLATION_ADMIN_ROLE)
+    _, _, identity_id = provision(h, tmp_path, issuer="https://historical-provider.test")
     assert admin.put(PATH, json=provider(h)).status_code == 200
     from apps.api.services.access import sign_in_identities
     with transaction(h.app.state.engine) as db:

@@ -2,7 +2,6 @@
 per person, role-filtered contacts (staff read /api/directory), and the journeys that run through it."""
 import re
 import time
-import uuid
 from datetime import date
 
 import pytest
@@ -13,7 +12,7 @@ from apps.api import models as m
 from apps.api.auth import effective_roles
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_LABELS
-from .governance_support import identity, second_department
+from .governance_support import add_department_people, identity, second_department
 from .test_browser import TEST_PASSWORD, browser, live_server, sign_in, navigate, filter_by, save_dialog, pick, wait_held, wait_until  # noqa: F401
 from .test_browser_access_page import sign_out
 from .test_browser_catalogue_hydration import held_app
@@ -382,8 +381,10 @@ def department_scale_people(browser, live_server, h):
     """150+ people: People opens without reading people again (saved views and, on its first open, the deferred lists)."""
     org = h.seed['organisation_id']
     with transaction(h.app.state.engine, write=True) as db:
-        db.execute(insert(m.Person), [{'id': str(uuid.uuid4()), 'organisation_id': org, 'display_name': f'Scale Person {k:03}',
-                                       'title': 'Resident', 'work_phone': f'5550{k:03}', 'tags': ['night'] if k % 3 else []} for k in range(160)])
+        add_department_people(h, db, [
+            m.Person(organisation_id=org, display_name=f'Scale Person {k:03}', title='Resident',
+                     work_phone=f'5550{k:03}', tags=['night'] if k % 3 else []) for k in range(160)
+        ])
     context, page = sign_in(browser, live_server, 'coordinator')
     calls = []
     page.on('request', lambda r: calls.append(r.url) if '/api/' in r.url else None)
