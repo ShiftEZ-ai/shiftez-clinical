@@ -186,7 +186,7 @@ def test_validation_conflict_recovers_live_work_or_refuses(pg, monkeypatch, winn
 
 
 @pytest.mark.postgres
-def test_live_long_solve_slot_leaves_another_kind_queued(pg):
+def test_live_heavy_slot_leaves_another_kind_queued(pg):
     engine = pg.app.state.engine
     workspace = pg.workspace()['id']
     pending = str(uuid4())
@@ -225,6 +225,8 @@ def test_competing_interactive_claims_share_the_last_cpu_slot(pg):
         check = workers.submit(claim, worker.CHECK_KINDS)
         winner, = [value for value in (fill.result(timeout=30), check.result(timeout=30)) if value]
     assert worker.claim_pending(engine) is None
+    usage = pg.get('auditor', '/api/operations')['metrics']['worker_slots']
+    assert (usage['department_interactive_in_use'], usage['department_long_solve_in_use']) == (1, 1)
     with transaction(engine, write=True) as db:
         running = set(db.scalars(select(m.Job.kind).where(m.Job.status == 'running')))
         assert running == {'generation', winner['kind']}
