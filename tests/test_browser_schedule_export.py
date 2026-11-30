@@ -317,7 +317,7 @@ def test_a_set_longer_than_one_read_is_not_drawn_and_nothing_is_saved(browser, l
     checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     downloads = []
-    page.on('download', downloads.append)
+    page.on('download', lambda download: downloads.append(download))
     try:
         navigate(page, 'planner'); settled(page)
         dialog, _ = open_export(page)
