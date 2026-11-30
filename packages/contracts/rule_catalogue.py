@@ -139,7 +139,7 @@ RULE_CATALOGUE = (
            {'min': [_slot('travel_buffer', 'minutes')]}),
     _entry('together_apart', 'together', 'Together or apart', 'Named people work the same days (or sessions), or not.', None,
            {'apply': [_slot('together_apart', advisory=True)]}, ADVISORY),
-    _entry('companion_cover', 'together', 'Companion cover', 'When named people are on duty, a session needs more people.', 'people',
+    _entry('companion_cover', 'together', 'Companion cover', 'Require companions when selected people are on duty.', 'people',
            {'min': [_slot('minimum_cover', 'minimum')], 'target': [_slot('minimum_cover', 'minimum', True)]}),
     _entry('protected_time', 'protected', 'Protected time', 'Academic and protected time: no duties.', None,
            {'apply': [_slot('restriction')]}),
@@ -206,7 +206,7 @@ FIRST = {
     'rest_after_series': (_line('apply', level='medium'), None, {'shift_succession': ['from_type_ids']}),
     'travel_between_places': (_line('min', 30), None, {'travel_buffer': ['from_location_id', 'to_location_id']}),
     'together_apart': (_line('apply', level='medium'), None, {'together_apart': ['mode', 'person_ids']}),
-    'companion_cover': (_line('min', 1), None, {'minimum_cover': ['when_person_ids']}),
+    'companion_cover': (_line('min', 1), None, {}),  # Either trigger form supplies the condition (schemas.py).
     'protected_time': (_line('apply'), None, {}), 'keep_off': (_line('apply'), None, {}),
     'allocation_order': (_line('session_priority', 1, 'medium'), {'allocation_preference': {'priority': 0}}, {}), 'preferences': (_line('priority', 1, 'medium'), None, {}),
     'overtime_offers': ({**_line('apply', level='medium'),
@@ -267,6 +267,8 @@ def _line_settings(entry):
         if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
             taken.add('first_trainee_places')
         out[kind] = [f for f in _MODELS[kind].model_fields if f != 'kind' and f not in taken]
+        if kind == 'minimum_cover' and entry['id'] != 'companion_cover':
+            out[kind] = [f for f in out[kind] if f not in {'when_conditions', 'companion_count'}]
     return out
 
 
@@ -283,6 +285,10 @@ for _e in RULE_CATALOGUE:
         _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups'}
         _e['setting_option_labels'] = {'comparison': {
             'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'}}
+    if _e['id'] == 'companion_cover':
+        _e['setting_labels'] = {'when_conditions': 'Who triggers cover', 'companion_count': 'Count companions'}
+        _e['setting_option_labels'] = {'companion_count': {
+            'session': 'Once per session', 'supervisor': 'For each selected supervisor'}}
     _kinds = set(entry_kinds(_e))
     _e['count_sides'] = (['where'] if _kinds & (WORKLOAD_COUNT_KINDS | {'forbidden_transition'}) else
                          ['who', 'where'] if _kinds & {'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly', 'together_apart'} else [])
@@ -322,7 +328,7 @@ _V2_ENTRIES['spread_evenly'].update(
     setting_labels={'holder': 'Across', 'within': 'Within', 'mode': 'How even', 'maximum_gap': 'Maximum gap'},
     setting_help={'maximum_gap': 'Levelled means a maximum gap of one; a supervision adjustment may only tighten the configured gap.'},
     setting_option_labels={'holder': {'supervisors': 'Supervisors in each session'},
-                           'within': {'session': 'Each session'},
+                           'within': {'session': 'Each session', 'calendar_week': 'Each session and calendar week'},
                            'mode': {'levelled': 'Levelled', 'maximum_gap': 'Maximum gap'}})
 _V2_ENTRIES['workload_limit'] = _entry(
     'workload_limit', 'workload', 'Workload limit', 'Counts over time, or no duties at the selected times and places.',
