@@ -100,6 +100,8 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
     // Stage can only ever take the lines of the text now pasted (a choice still holds for a line that reads the same).
     const forget=()=>{lines=[];problems.replaceChildren();const b=submit();if(b){b.disabled=true;b.textContent=adding?'Review 0 new rows':'Stage 0 changes';}};
     async function analyse(){
+      // This reading takes everything as it is now: a debounced one still waiting would only turn Stage off again later.
+      window.clearTimeout(timer);
       const mine=reads.start(),t=parseTable(pasted.input.value),fresh=JSON.stringify(t[0]||[])!==JSON.stringify(header);
       header=t[0]||[];data=t.slice(1);
       if(fresh){goes=header.map(guessField);uses=goes.map(guessUse);picked.clear();drawMapping();}
@@ -158,9 +160,10 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
         const x=f.choices?.length?select(label,f.choices,every.get(f.key)||''):field(label,'text',every.get(f.key)||'');
         // A single possible choice is chosen by the select itself.
         if(x.input.value&&!every.has(f.key))every.set(f.key,x.input.value);
-        // Typed text is read once typing settles, as the pasted text is; a choice at once.
+        // Typed text is read once typing settles, as the pasted text is (a reading already out is for the old value); a
+        // choice at once.
         if(f.choices?.length)x.input.addEventListener('change',()=>{every.set(f.key,x.input.value);void analyse();});
-        else x.input.addEventListener('input',()=>{every.set(f.key,x.input.value);hold();window.clearTimeout(timer);timer=window.setTimeout(analyse,150);});
+        else x.input.addEventListener('input',()=>{every.set(f.key,x.input.value);reads.start();hold();window.clearTimeout(timer);timer=window.setTimeout(analyse,150);});
         return x.wrap;});
       mapping.replaceChildren(el('div',{class:'dt-pop-label'},'Columns'),el('div',{class:'table-scroll'},el('table',{class:'plain-table'},
         el('thead',{},el('tr',{},el('th',{scope:'col'},'Pasted column'),el('th',{scope:'col'},'Goes to'),...(adding?[]:[el('th',{scope:'col'},'Used for')]))),

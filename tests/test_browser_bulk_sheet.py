@@ -1550,6 +1550,70 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
         context.close()
 
 
+def test_paste_review_button_stays_off_while_a_typed_value_waits_and_on_once_read(browser, live_server, h):
+    """Issue 2209: in Add rows, a typed value for every row (the private note) waits 150 ms to be read. Review is never
+    turned on by a reading already out for the old value, and never turned off again by a waiting one that a choice
+    made since has read: once Review is on it stays on until something changes, so its click is never lost."""
+    staff_numbers(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    held = []
+    try:
+        main, grid = open_sheet(page, 'Leave & availability')
+        main.get_by_role('button', name='Paste from Excel').click()
+        dialog = page.get_by_role('dialog', name='Paste from Excel')
+        submit = dialog.locator('button[type=submit]')
+        summary = dialog.locator('.matrix-summary')
+        note = dialog.get_by_label('Private note for every row', exact=True)
+        picker_choose(page, dialog, 'Mode', 'Add rows')
+        page.route('**/api/bulk/resolve', lambda route: held.append(route))
+        with page.expect_request('**/api/bulk/resolve'):
+            dialog.get_by_label('Pasted').fill('Staff number\tFrom\tUntil\n10423\t01/04/2027\t02/04/2027\n'
+                                               '10431\t05/04/2027\t05/04/2027\n10999\t01/04/2027\t01/04/2027\n')
+        held[0].continue_()
+        expect(summary).to_contain_text('3 not read')  # no Type or note yet
+        # Time stands still: a typed value's 150 ms wait ends only when the clock is run on.
+        page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
+        # The note waits to be read; the Type chosen next reads everything now, note included.
+        note.fill('Added from the planner')
+        with page.expect_request('**/api/bulk/resolve'):
+            picker_choose(page, dialog, 'Type for every row', 'Actual absence')
+        held[1].continue_()
+        expect(submit).to_have_text('Review 2 new rows')
+        expect(submit).to_be_enabled()
+        # The note's wait ends: it was read already, so it neither reads again nor turns Review off.
+        page.clock.run_for(200)
+        expect(submit).to_be_enabled()
+        assert len(held) == 2, held
+        # Every moment Review is enabled is recorded (a brief one would not be seen by polling).
+        submit.evaluate("b => { window.__enabled = []; new MutationObserver(() => { if (!b.disabled) window.__enabled.push(b.textContent); })"
+                        ".observe(b, {attributes: true, childList: true, characterData: true, subtree: true}); }")
+        # Another Type is being read (its reply held) when the note is typed again: that reply is for the old note.
+        with page.expect_request('**/api/bulk/resolve'):
+            picker_choose(page, dialog, 'Type for every row', 'Recorded leave')
+        expect(submit).to_be_disabled()
+        note.fill('Added from the planner again')
+        with page.expect_event('requestfinished', predicate=lambda r: r == held[2].request):
+            held[2].continue_()
+        page.evaluate("() => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); })")
+        expect(submit).to_be_disabled()
+        assert page.evaluate('window.__enabled') == [], page.evaluate('window.__enabled')
+        # Only the note's own reading turns Review on.
+        with page.expect_request('**/api/bulk/resolve'):
+            page.clock.run_for(200)
+        page.clock.resume()
+        held[3].continue_()
+        page.unroute('**/api/bulk/resolve')
+        expect(submit).to_have_text('Review 2 new rows')
+        expect(submit).to_be_enabled()
+        submit.click()
+        expect(dialog).to_be_hidden()
+        panel = page.locator('.dock-panel.bulk-panel')
+        expect(panel.locator('.bulk-sum')).to_contain_text('2 ready')
+        expect(panel.locator('.ba-after', has_text='New')).to_have_count(2)
+    finally:
+        context.close()
+
+
 def test_an_empty_calendar_type_offers_paste_that_only_adds_rows(browser, live_server, h):
     """Issue 323: a type with nothing to change yet (no academic calendar entries) still offers Paste from Excel, in
     Add rows only; the pasted entry is reviewed as New and saved with its last day included."""
