@@ -78,7 +78,7 @@ def test_check_the_later_draft_before_applying_chosen_suggestions(browser, live_
         process_one(h.app.state.engine)
         page.get_by_role('button', name='Review latest result', exact=True).click(timeout=15000)
         dialog = page.get_by_role('dialog', name='Auto-schedule results')
-        rows = dialog.locator('.dt-table tbody tr')
+        rows = dialog.locator('.dt-card' if view['width'] < 720 else '.dt-table tbody tr')  # phone: cards
         expect(rows).to_have_count(2)
         revisions[0] = h.detail(w)['workspace']['revision']  # the earlier draft as the review reads it
         # Only the draft linked to this one is offered, and as the sole match it is already chosen.

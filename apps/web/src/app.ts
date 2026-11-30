@@ -7628,13 +7628,13 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
     :state==='requirements_conflict'?outcome('err','The later draft cannot be scheduled with these suggestions','Choose other suggestions or change the later draft.')
     :state==='inconclusive'?outcome('neutral','No answer within the search time','The result does not establish that the later draft’s rules conflict.')
     :state==='stale'?outcome('warn','A draft changed',button('Check again',()=>void run(),'secondary small'))
-    :state==='proposal'?outcome('warn','This proposal needs review again',button('Review again',()=>{close();void inspectSchedulingJob(result);},'secondary small'))
+    :state==='proposal'?outcome('warn','The draft changed since this proposal was made',button('Review again',()=>{close();void inspectSchedulingJob(result);},'secondary small'))
     :state==='superseded'?outcome('warn',SUPERSEDED.state,STALE_WORDS.superseded,button(SUPERSEDED.next,()=>{close();reviewLatestRun(result.workspace_id);},'secondary small'))
     :state==='busy'?outcome('neutral','Another check is running',button('Check again',()=>void run(),'secondary small'))
     :outcome('err','The later draft could not be checked',errorWords(e)));
   const run=async()=>{const pick=chosen(),laterId=later();if(pick===null||!laterId)return;
     const id=++seq;pending=id;receipt.hidden=true;sync();
-    holder.replaceChildren(el('p',{class:'hint',role:'status'},'Checking the later draft…'));
+    holder.replaceChildren(working('Checking the later draft…'));
     try{
       const input=continuationInput(job,pick,await revision(result.workspace_id),laterId,await revision(laterId));
       if(id!==seq)return;
