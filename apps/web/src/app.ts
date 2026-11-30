@@ -3291,8 +3291,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
         if(schedView==='people'){const leave=check('Leave and wishes',peopleView.leave);leave.input.addEventListener('change',()=>{peopleView.leave=leave.input.checked;void redraw();});
           // Rotations and protected time (on by default): what each person is placed on, read from the person timeline.
           const rotations=check('Rotations',peopleView.rotations);rotations.input.addEventListener('change',()=>{peopleView.rotations=rotations.input.checked;void redraw();});
-          panel.append(el('div',{class:'sd-layer'},leave.wrap),el('div',{class:'sd-layer'},rotations.wrap));}
-        if(me!.person_id){const m=check('My duties',mineOnly);m.input.addEventListener('change',()=>{mineOnly=m.input.checked;void redraw();});panel.append(el('div',{class:'sd-layer'},m.wrap));}
+          // Each switch's own label is its row (one row height, as the layers above), never a row around a row.
+          leave.wrap.classList.add('sd-layer');rotations.wrap.classList.add('sd-layer');panel.append(leave.wrap,rotations.wrap);}
+        if(me!.person_id){const m=check('My duties',mineOnly);m.input.addEventListener('change',()=>{mineOnly=m.input.checked;void redraw();});m.wrap.classList.add('sd-layer');panel.append(m.wrap);}
       }}},
     saved:()=>!activeView||activeView.can_edit===false?'none':views.dirty(activeView.definition)?'dirty':'clean',saveAs:a.saveAs,update:()=>a.update?.()||Promise.resolve(),duplicate:a.duplicate||undefined,reset:resetView,
     sync:()=>tbar.sync()};};
@@ -3335,7 +3336,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       if(draft&&fresh&&w.validation?.quota_report?.rows.some((r:Row)=>r.target_calculation))targetsBox.append(button('Adjust workload target',()=>formDialog('Adjust workload target','Changes apply only to this rota and require its independent approval.',form=>{
         const entries=w.validation!.quota_report!.rows.filter((r:Row)=>r.target_calculation);
         const selectedTarget=select('Employee and target',entries.map((r:Row,i:number)=>({value:String(i),label:r.display_name+' · '+r.policy_name})),'0');
-        const targetStep=(metric:Row['metric'])=>metric==='duties'||metric==='lead_turns'?'0.01':'any';
+        const targetStep=(metric:Row['metric'])=>metric==='duties'||metric==='lead_turns'||metric==='weekends'?'0.01':'any';
         const amount=field('Override target','number',entries[0].amount,{required:true,min:0,max:100000,step:targetStep(entries[0].metric)}),reason=area('Adjustment reason','');reason.input.required=true;reason.input.minLength=3;
         const reset=check('Use calculated default again',false);reset.input.disabled=entries[0].target_calculation.override_amount===undefined;
         selectedTarget.input.addEventListener('change',()=>{const r=entries[Number(selectedTarget.input.value)];amount.input.value=String(r.amount);amount.input.step=targetStep(r.metric);reset.input.checked=false;reset.input.disabled=r.target_calculation.override_amount===undefined;amount.input.disabled=false;});
@@ -4722,8 +4723,9 @@ function plannerScroll(){
 }
 // A published session (the published layer) opens read-only; set by the Schedule for the sessions it draws.
 let readOnlySession:(s:Row)=>void=()=>{};
-/** An undoable draft edit's optional note (OD-17): confirmAction's routine wording; routineReason fills an empty one. */
-const routineNote=()=>{const r=area('Change reason','',2);r.input.maxLength=500;r.input.placeholder='Optional note, recorded in the history';return r;};
+/** An undoable draft edit's optional note (OD-17); routineReason fills an empty one. Its forms have required fields, so
+ *  markFields' cue says it is optional: no placeholder says it again. */
+const routineNote=()=>{const r=area('Change reason','',2);r.input.maxLength=500;return r;};
 function copySelected(data:WorkspaceData){
   const ids=[...selected],first=data.shifts.filter(s=>selected.has(s.id)).map(s=>toLocal(s.start,zone()).slice(0,10)).sort()[0]||toLocal(new Date().toISOString(),zone()).slice(0,10);
   const shift=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);};
@@ -8869,7 +8871,7 @@ function selfApprovedPanel(){
     void load();}});
 }
 
-let polling=false;
+let polling=false,reconnectQueued=false,connectionInterrupted=false;
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
   if(me&&!signingOutNow())void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',code==='ACCESS_REVOKED'?'':accountKey(me));});
@@ -8910,9 +8912,9 @@ function newVersion(later=()=>{}){
   const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':''),reload,dismiss);
   document.body.append(bar);
 }
-window.addEventListener('online',()=>{if(me)void onPulse();});
+window.addEventListener('online',()=>{if(me){reconnectQueued=true;void onPulse();}});
 // Offline: the live stream stops too (a late message must not say Connected); the 10-second check reopens it.
-window.addEventListener('offline',()=>{stream?.close();stream=null;showConnection(false);});
+window.addEventListener('offline',()=>{connectionInterrupted=true;reconnectQueued=false;stream?.close();stream=null;showConnection(false);});
 // Draft edits save straight away; their toast offers Undo (see the undo registry in api.ts). "Undo last edit" does the same.
 // The draft on screen names the revision (a stale one is refused: the conflict message says to reload).
 const NO_UNDO='Nothing left to undo';
@@ -9047,8 +9049,12 @@ function liveNeeds(c:LiveChange){
 }
 async function onPulse(given?:Row){
   if(!me||polling)return;polling=true;
+  const reconnecting=reconnectQueued&&connectionInterrupted;reconnectQueued=false;
+  if(reconnecting)connectionInterrupted=false;
   if(given&&given===deferredPulse)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
   try{const pulse:Row=given||await background<Row>('/api/pulse');if(!given)noteDriftInputs(pulse.changes,pulse.input_revision);
+    // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw.
+    if(reconnecting)redrawOwed=true;
     if(seenActivity!==null&&pulse.activity<seenActivity)return;
     noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread);const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
     // Someone else moved a rota, swap or request: refresh once (the first poll only records the starting point).
@@ -9138,7 +9144,7 @@ async function onPulse(given?:Row){
     // Do not consume a changed pulse while a form is open: refresh after it closes.
     showConnection(true);
   }catch(e){if(sessionChanged(e))return;showConnection(false,e);}
-  finally{polling=false;if(burst&&!burstTimer)flushPulse();}
+  finally{polling=false;if(reconnectQueued)void onPulse();else if(burst&&!burstTimer)flushPulse();}
 }
 // Installable app: the worker keeps only the app's own files for starting offline and shows push alerts. An alert's tap
 // hands its address here: an in-app address goes through the same unsaved-changes guard as any link.

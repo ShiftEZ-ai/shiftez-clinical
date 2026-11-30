@@ -15,6 +15,7 @@ from .notification_audiences import audience_definition
 from packages.domain.worker_contract import OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
+Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160)]
 Email = Annotated[str, StringConstraints(pattern=r"^[^@\s\"]+@[^@\s\"]+\.[^@\s\"]+$", max_length=254)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
@@ -2701,7 +2702,7 @@ def requirement_key(row: dict) -> tuple:
 class Supervision(Schema):
     trainee_category_ids: list[ID] = Field(min_length=1, max_length=100)
     capability_id: ID
-    trainees_per_supervisor: int = Field(ge=1, le=20)
+    trainees_per_supervisor: int | None = Field(ge=1, le=20)  # None = no cap; still required, so never omitted by accident
     require_pairing: bool = False
 
 
@@ -3042,7 +3043,7 @@ class TravelBuffer(Schema):
 
 def quota_target_amount(metric, amount):
     """Count targets use two decimal places, rounding a halfway value up; other quota units retain their precision."""
-    if amount is not None and metric in ('duties', 'lead_turns'):
+    if amount is not None and metric in ('duties', 'lead_turns', 'weekends'):
         return float(Decimal(str(amount)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
     return amount
 
@@ -3051,7 +3052,7 @@ QUOTA_AMOUNT_MAX = 100_000
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
-QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns"]
+QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
 
 
 class BlockQuota(Schema):
@@ -3082,6 +3083,8 @@ class BlockQuota(Schema):
         exclude_if=lambda value: value == DEFAULT_QUOTA_PRORATION_BASIS)
     reference_days: int = Field(default=28, ge=1, le=366, strict=True)
     rounding: Literal['down', 'nearest', 'up'] = 'nearest'
+    weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
+    weekend_days: int = Field(default=WEEKEND_DAYS_DEFAULT, ge=1, le=3, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
 
     @model_validator(mode="after")
     def bounded_meaning(self):
@@ -3116,9 +3119,10 @@ class BlockQuota(Schema):
                 raise ValueError('The target must lie within the minimum and maximum')
         elif self.target_strength is not None:
             raise ValueError('A target strength needs a target')
-        if self.metric in ("duties", "lead_turns"):
+        if self.metric in ("duties", "lead_turns", "weekends"):
             if self.comparison != 'target' and not all(float(x or 0).is_integer() for x in (self.amount, self.maximum_amount)):
-                raise ValueError("Duty quota bounds require a whole-number amount")
+                raise ValueError("Duty quota bounds require a whole-number amount" if self.metric != "weekends"
+                                 else "Weekend quota bounds require a whole-number amount")
             if self.comparison == 'target':
                 self.amount = quota_target_amount(self.metric, self.amount)
             self.target_amount = quota_target_amount(self.metric, self.target_amount)
@@ -3263,7 +3267,7 @@ class SpreadEvenly(Schema):
     """A bounded distribution rule; supervision is the first supported holder kind."""
     kind: Literal['spread_evenly']
     holder: Literal['supervisors'] = 'supervisors'
-    within: Literal['session'] = 'session'
+    within: Literal['session', 'calendar_week'] = 'session'
     mode: Literal['levelled', 'maximum_gap'] = 'levelled'
     maximum_gap: int = Field(default=1, ge=0, le=100, strict=True)
 
@@ -5913,8 +5917,13 @@ class ExplainedPeopleTable(Schema):
     rows: list[ExplainedPeopleRow] = Field(default_factory=list, max_length=10000)
 
 
+# Keep a full catalogue selection within a bounded query string.
+DEPARTMENT_EXPLAINED_RULE_ID_LIMIT = 160
+
+
 class DepartmentExplainedRule(Schema):
     rule_id: ID
+    revision: int = Field(ge=1)
     catalogue_id: str | None = None
     question_group: str
     safety: bool
@@ -5933,6 +5942,7 @@ class DepartmentRulesExplainedResponse(Schema):
     rules: list[DepartmentExplainedRule] = Field(default_factory=list, max_length=2000)
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
     people_table: ExplainedPeopleTable | None = None
+    fingerprint: Sha256
 
 
 class RulesExplainedResponse(Schema):
@@ -6750,7 +6760,6 @@ AI_PROVIDER_KINDS = get_args(AiProviderKind)
 AI_REASONING_VALUES = ('none', 'low', 'medium', 'high')
 AiReasoning = Literal['none', 'low', 'medium', 'high'] | Annotated[int, Field(ge=1, le=1_000_000, strict=True)]
 FileReference = Annotated[str, StringConstraints(min_length=1, max_length=300)]
-Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 # Raw uploads: 10 MiB/file, 20 MiB/batch; the JSON upload endpoint allows 28 MiB including base64 and metadata.
 BRANDING_IMAGE_FORMATS = {'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WEBP'}
 BRANDING_IMAGE_LIMITS = MEDIA_LIMITS
@@ -9805,7 +9814,7 @@ class PrintSettings(Schema):
     page_break: Literal["none", "group", "week", "month"] = "none"
     range: Literal["view", "week", "2weeks", "month", "rota"] = "view"
     view_id: ID | None = None
-    format: Literal["print", "png", "csv"] = "print"
+    format: Literal["print", "png", "csv", "text"] = "print"
     # Optional additions keep legacy preset JSON unchanged; renderers apply the generated defaults.
     image_dpi: Literal[tuple(PRINT_IMAGE_DPI)] | None = Field(default=None, exclude_if=lambda value: value is None)
     wrap: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)

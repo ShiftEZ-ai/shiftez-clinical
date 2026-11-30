@@ -61,9 +61,9 @@ def contributions(db, actor, person_id, workspace_id=None, open_limit=20, open_o
         draft = db.scalar(select(m.Workspace).where(m.Workspace.department_id == actor.department_id,
             m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None))
             .order_by(m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1))
-    publication = db.scalar(select(m.Publication).where(m.Publication.department_id == actor.department_id,
-        m.Publication.current.is_(True)).order_by(m.Publication.starts_on.desc(), m.Publication.sequence.desc(),
-                                                 m.Publication.id).limit(1))
+    from .schedule import current_publications
+    publication = db.scalar(current_publications(db, [actor.department_id], as_query=True).order_by(None)
+        .order_by(m.Publication.starts_on.desc(), m.Publication.sequence.desc(), m.Publication.id).limit(1))
     published = db.get(m.Workspace, publication.workspace_id) if publication else None
     return {'person_id': person_id,
             'draft': _record(db, actor, person, draft, None, open_limit, open_offset) if draft else None,
