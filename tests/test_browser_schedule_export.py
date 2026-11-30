@@ -410,3 +410,24 @@ def test_a_draw_whose_rota_read_fails_is_not_drawn_and_says_why(browser, live_se
         assert downloads == []
     finally:
         context.close()
+
+
+def test_choosing_adding_and_removing_dates_are_settings_so_escape_closes(browser, live_server, h):
+    # Range, Add dates and Remove these dates redraw the settings; none of them is an unsaved edit.
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        expect(dialog.get_by_role('group', name='Dates 2', exact=True)).to_have_count(1)
+        dialog.get_by_role('button', name='Remove these dates').last.click()
+        expect(dialog.get_by_role('group', name='Dates', exact=True)).to_have_count(1)
+        dialog.get_by_label('Range', exact=True).select_option('week')
+        expect(dialog.get_by_role('group', name='Dates', exact=True)).to_have_count(0)
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_text('Not saved.')).to_have_count(0)
+    finally:
+        context.close()
