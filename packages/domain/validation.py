@@ -1722,6 +1722,22 @@ def participation_start_day(participant, zone):
     return aware(participant["start"]).astimezone(ZoneInfo(zone)).date()
 
 
+def forbidden_transition_pairs(rule, rows, local, targets):
+    """Indexes of earlier and later participations in a prohibited next-day combination."""
+    following = defaultdict(list)
+    for j, (shift, _, start, *_) in enumerate(rows):
+        if shift.get('assignment_type_id') in rule['to_type_ids']:
+            following[start.astimezone(local).date()].append(j)
+    for i, (shift, participant, start, *_) in enumerate(rows):
+        if shift.get('assignment_type_id') not in rule['from_type_ids']:
+            continue
+        for j in following[start.astimezone(local).date() + timedelta(days=1)]:
+            later, next_participant = rows[j][:2]
+            if ((shift['id'] in targets or later['id'] in targets)
+                    and (not rule.get('overtime_only') or participant['overtime'] or next_participant['overtime'])):
+                yield i, j
+
+
 def is_open_extra_cover(definition):
     """Only the duty type's headcount minimum may remain advisory."""
     return definition.get('extra_cover', False) and definition.get('extra_cover_unfilled', 'open') == 'open'
@@ -2678,25 +2694,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if kind == 'forbidden_transition':
                 # Compare start dates, not elapsed rest or adjacent list entries.
                 # An intervening duty cannot erase a prohibited next-day pair.
-                following = defaultdict(list)
-                for t, tp, c, d in entries:
-                    if t['assignment_type_id'] in rule['to_type_ids']:
-                        following[participation_start_day(tp, zone)].append((t, tp, c, d))
-                for s, sp, a, b in entries:
-                    if s['assignment_type_id'] not in rule['from_type_ids']:
-                        continue
-                    next_day = participation_start_day(sp, zone) + timedelta(days=1)
-                    for t, tp, c, d in following[next_day]:
-                        if s['id'] not in targets and t['id'] not in targets:
-                            continue
-                        if rule.get('overtime_only') and not (sp['overtime'] or tp['overtime']):
-                            continue
-                        exc = exception_for(data, policy, pid, a, d)
-                        add('RULE_EXCEPTION' if exc else 'FORBIDDEN_TRANSITION',
-                            'Approved exception applies' if exc else policy['name'],
-                            t['id'] if t['id'] in targets else s['id'], pid, a, d,
-                            'warning' if exc else severity, policy,
-                            {'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']})
+                for i, j in forbidden_transition_pairs(rule, entries, ZoneInfo(zone), targets):
+                    s, _, a, _ = entries[i]
+                    t, _, _, d = entries[j]
+                    exc = exception_for(data, policy, pid, a, d)
+                    add('RULE_EXCEPTION' if exc else 'FORBIDDEN_TRANSITION',
+                        'Approved exception applies' if exc else policy['name'],
+                        t['id'] if t['id'] in targets else s['id'], pid, a, d,
+                        'warning' if exc else severity, policy,
+                        {'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']})
                 for external in person_rows(data, 'availability', pid):
                     if external['kind'] != 'external_commitment':
                         continue

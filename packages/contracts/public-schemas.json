@@ -5181,6 +5181,22 @@
             "minItems": 1,
             "title": "To Type Ids",
             "type": "array"
+          },
+          "protected_side": {
+            "anyOf": [
+              {
+                "enum": [
+                  "earlier",
+                  "later"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Protected Side"
           }
         },
         "required": [
@@ -18621,6 +18637,22 @@
             "minItems": 1,
             "title": "To Type Ids",
             "type": "array"
+          },
+          "protected_side": {
+            "anyOf": [
+              {
+                "enum": [
+                  "earlier",
+                  "later"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Protected Side"
           }
         },
         "required": [

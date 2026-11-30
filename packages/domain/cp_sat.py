@@ -21,7 +21,7 @@ from ortools.sat.python import cp_model
 
 from .candidate_evidence import candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
-from .validation import effective_type_definition, is_open_extra_cover
+from .validation import effective_type_definition, forbidden_transition_pairs, is_open_extra_cover
 from .participation import presence_intervals
 from .generation import (allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
@@ -43,6 +43,7 @@ from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
 from .cp_sat_score import ScorePrecisionError
 from .recurrence import inactive, with_series_state, series_candidate_allowed, series_definition
 from .fill_priority import STAGE_ORDER, allocation_order_rules, stage_label
+from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
 CHECKPOINT_INTERVAL_SECONDS = 60
 OBJECTIVE_BOUNDARY = 'Coverage first, then the score-weighted'
@@ -674,7 +675,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         kept_sessions.update(s['id'] for s in shifts if s['id'] in selected
             and series_definition(s).get('usual_assignees_fixed') and s.get('usual_assignee_unavailability'))
     retained_gap_codes = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'LEAD_GAP'}
-    original_validation = evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False) if kept_sessions else None
+    transition_sides = {} if feasibility_only else protected_transition_sides(data['policies'])
+    original_validation = (evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False)
+                           if kept_sessions or transition_sides else None)
+    transition_conflicts = (protected_transition_conflicts(transition_sides, original_validation)
+                            if transition_sides else {})
     retained_gaps = [f for f in coverage_findings(original_validation or {}) if f['severity'] == 'error'
         and f['code'] in retained_gap_codes and f.get('shift_id') in kept_sessions] if kept_sessions else []
     retained_gap_sessions = {f['shift_id'] for f in retained_gaps}
@@ -841,6 +846,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # one constraint per pair. A pair with a row outside the focus (fixed work) stays a pair: two such rows are never
     # exclusive of each other. Same-duty regular/overtime forms are exclusive already, so a clique may hold both.
     exclusive_rest, exclusive_transition = set(), set()
+    transition_costs = {}
     for _, entries in sorted(by_person.items()):
         control.check()
         entries.sort(key=lambda row: (row[2], row[3]))
@@ -914,26 +920,25 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             rows = timeline[pid]
             if rule['kind'] == 'forbidden_transition':
                 local = ZoneInfo(data['organisation']['timezone'])
-                for i, (s, sp, a, b, x) in enumerate(rows):
-                    if s.get('assignment_type_id') not in rule['from_type_ids']:
+                for i, j in forbidden_transition_pairs(rule, rows, local, focal):
+                    s, _, a, b, x = rows[i]
+                    t, _, c, d, y = rows[j]
+                    if (exception_for(data, policy, pid, a, d)
+                            or a < d and c < b and (s['id'] in focus or t['id'] in focus)):
                         continue
-                    next_day = a.astimezone(local).date() + timedelta(days=1)
-                    for j, (t, tp, c, d, y) in enumerate(rows):
-                        if (t.get('assignment_type_id') not in rule['to_type_ids'] or c.astimezone(local).date() != next_day
-                            or s['id'] not in focal and t['id'] not in focal
-                            or rule.get('overtime_only') and not (sp['overtime'] or tp['overtime'])
-                            or exception_for(data, policy, pid, a, d)
-                            or a < d and c < b and (s['id'] in focus or t['id'] in focus)):  # overlapping: exclusive already
-                            continue
-                        pair = pid, min(i, j), max(i, j)
-                        if mandatory:
-                            model.add(x + y <= 1).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[s['id'], t['id']], start=a, end=d))
-                            exclusive_transition.add(pair)
-                        elif pair not in exclusive_transition:
-                            violation = model.new_bool_var('transition_preference')
-                            model.add(x + y <= 1 + violation)
-                            model.add(x + y >= 2).only_enforce_if(violation)
-                            penalise(violation, policy, subject=pid)
+                    pair = pid, min(i, j), max(i, j)
+                    if mandatory:
+                        model.add(x + y <= 1).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[s['id'], t['id']], start=a, end=d))
+                        exclusive_transition.add(pair)
+                        protected_side = transition_conflicts.get((pid, s['id'], t['id']))
+                        if protected_side is not None and (s['id'], pid) in decisions and (t['id'], pid) in decisions:
+                            other = t['id'] if s['id'] == protected_side else s['id']
+                            transition_costs[other, pid] = choices[other, pid]
+                    elif pair not in exclusive_transition:
+                        violation = model.new_bool_var('transition_preference')
+                        model.add(x + y <= 1 + violation)
+                        model.add(x + y >= 2).only_enforce_if(violation)
+                        penalise(violation, policy, subject=pid)
                 for r in person_rows(data, 'availability', pid):
                     if r['person_id'] != pid or r['kind'] != 'external_commitment':
                         continue
@@ -1888,6 +1893,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         tier_list.append(('staffing', staffing_choices, 0))
     tier_list.extend(first_trainee_place_objectives(
         model, data, shift_lookup, choices, pairings, editable, order_rules, control.check))
+    # Cost each movable placement once, even if it conflicts with more than one protected duty.
+    protection = list(transition_costs.values())
+    if protection:
+        tier_list.append(('transition_protection', protection, 0))
     tier_list.extend(weighted_prefix)
     tier_list.append(('weighted', weighted, 0))
     boundary = DIAGNOSTIC_BOUNDARY if diagnostic_objectives and diagnostic_proposal else OBJECTIVE_BOUNDARY
@@ -1898,6 +1907,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result['optimality_boundary'] += ' Requested work and minimum staffing precede weighted quality.'
     if desired_coverage:
         result['optimality_boundary'] += ' Required cover and mandatory minima precede desired cover; no coverage weight ratio applies.'
+    if protection:
+        result['optimality_boundary'] += ' Protected duties take precedence after coverage and staffing.'
     objective_order = [name for name, _, _ in tier_list]
     objectives = [penalties for _, penalties, _ in tier_list]
     if diagnostic_proposal:
