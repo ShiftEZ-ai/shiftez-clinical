@@ -186,22 +186,20 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         # like a page scroll and ended the grid's put-back at the top). A negative margin, not a transform: a scroller's
         # range counts its content where layout put it, before any transform, so a transform clamps nothing. The
         # scroller's height is held as it is, so its content moving up does not resize it.
-        # The range comes back only once the clamp's own scroll event is heard, as when content really moves: the browser
-        # sends a clamp's event a frame after the layout that clamped (Chromium defers it to the next rendering update),
-        # so giving the range back after a fixed number of frames could land before that event on a loaded runner. Then
-        # the clamp and the range coming back sit in one script turn, which no page can tell from the page scrolling
-        # itself to the top (a page scroll ends the put-back, as the latest-scroll test below asserts). The listener is
-        # added a frame after the move, so any scroll event queued before it has gone; the grid's own scroll listener,
-        # added first, hears the clamp first.
-        page.locator('.planner-main .wk-scroller').evaluate("""g => {
+        # The range comes back after the grid has heard the clamp's scroll event, as when content really moves, by order,
+        # not by waiting: reading the scroll lays the move out now, so the clamp happens in this script turn and its event
+        # is queued for the next rendering update, which sends scroll events before it runs animation frame callbacks
+        # (HTML "update the rendering"). The range comes back in that frame's callback, after the grid's listener has run.
+        # A listener of the test's own, added a frame later, missed the event whenever a layout before it (not this
+        # script's) had already clamped and queued it.
+        clamped = page.locator('.planner-main .wk-scroller').evaluate("""g => new Promise(done => {
           const grid = g.firstElementChild;
           g.style.setProperty('height', `${g.getBoundingClientRect().height}px`);
           grid.style.setProperty('margin-top', `-${g.scrollHeight}px`);
-          requestAnimationFrame(() => g.addEventListener('scroll', () => { window.movedUpTop = g.scrollTop;
-            grid.style.removeProperty('margin-top'); g.style.removeProperty('height'); grid.style.setProperty('padding-bottom', '1px');
-          }, {once: true}));
-        }""")
-        clamped = page.wait_for_function('() => "movedUpTop" in window && [window.movedUpTop]').json_value()[0]
+          const top = g.scrollTop;
+          requestAnimationFrame(() => { grid.style.removeProperty('margin-top'); g.style.removeProperty('height');
+            grid.style.setProperty('padding-bottom', '1px'); done(top); });
+        })""")
         assert clamped == 0, 'the grid moved up clamps its scroll'
         put_back(page, at)
         page.locator('.planner-main .wk-scroller').evaluate("g => g.firstElementChild.style.removeProperty('padding-bottom')")
