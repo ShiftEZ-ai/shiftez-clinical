@@ -3052,6 +3052,7 @@ QUOTA_AMOUNT_MAX = 100_000
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
+QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
 
 
 class BlockQuota(Schema):
@@ -3060,7 +3061,7 @@ class BlockQuota(Schema):
     starts_on: date
     ends_on: date | None = None
     repeat: bool = False
-    metric: Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
+    metric: QuotaMetric
     # range: at least `amount` and at most `maximum_amount` (one rule; checked as a minimum and a maximum).
     comparison: Literal["maximum", "minimum", "target", "range"]
     amount: float = Field(ge=0, le=QUOTA_AMOUNT_MAX)
@@ -8156,6 +8157,19 @@ class ReadinessGroup(SolverExclusionCount):
     sample_person_ids: list[str]
 
 
+class ReadinessShortfall(Schema):
+    code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL']
+    rule_ids: list[ID]
+    person_ids: list[ID]
+    assignment_type_ids: list[ID]
+    series_ids: list[ID]
+    starts_on: date
+    ends_on: date
+    metric: QuotaMetric
+    required: float
+    possible: float
+
+
 class PeriodReadiness(Schema):
     workspace_id: ID
     fingerprint: str
@@ -8170,6 +8184,7 @@ class PeriodReadiness(Schema):
     basis: Literal['known_records_not_solver_proof'] = 'known_records_not_solver_proof'
     records_coverage: Literal['assigned_people_only', 'paged_duty_candidates'] = 'assigned_people_only'
     groups: list[ReadinessGroup]
+    shortfalls: list[ReadinessShortfall] = Field(default_factory=list)
     check_action: Literal['workspace.validate'] = 'workspace.validate'
 
 
