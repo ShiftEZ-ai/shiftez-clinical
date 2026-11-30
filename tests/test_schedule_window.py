@@ -278,7 +278,8 @@ def test_staff_see_only_their_own_published_duties(h):
     # The second assignee belongs to the shared-duty panel, with no separate Schedule row.
     assert [p["person_id"] for p in shared["participants"]] == [a]
     assert [p["person_id"] for p in shared["colleagues"]] == [b]
-    assert (window["coverage"], window["findings"], set(window["people"])) == ([], [], {a, b})
+    assert (window["coverage"], window["findings"], set(window["people"])) == ([], [], {a})
+    assert set(window["colleague_people"]) == {b}
     team = sessions(h)
     assert len(team["shifts"]) == 3 and len(team["shifts"][1]["participants"]) == 2 and team["coverage"]
 
@@ -315,7 +316,8 @@ def test_staff_shared_session_exposes_only_duty_and_directory_fields_for_colleag
     assert [field['key'] for field in duty['type_snapshot']['definition']['fields']] == ['staff_note']
     assert not duty.get('double_booking_conflicts') and not duty['absence_reports']
     assert all(value not in json.dumps(staff_window) for value in (email, reason, attributes['private_note']))
-    assert staff_window['people'][colleague] == {
+    assert set(staff_window['people']) == {staff}
+    assert staff_window['colleague_people'][colleague] == {
         'id': colleague, 'display_name': person['display_name'], 'short_code': person['short_code'], 'pager': pager}
     card = h.get('staff', f'/api/people/{colleague}/card')
     assert {c['value'] for c in card['contacts']} == {pager}
@@ -328,11 +330,12 @@ def test_staff_shared_session_exposes_only_duty_and_directory_fields_for_colleag
     outsider_window = sessions(h, 'staff_outside_duty')
     assert [row['id'] for row in outsider_window['shifts']] == [solo['shift_id']]
     assert set(outsider_window['people']) == {outsider}
+    assert not outsider_window.get('colleague_people')
 
     pager_type = next(t for t in h.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'pager')
     h.configure('contact_types', {**{k: pager_type[k] for k in s.ContactTypeInput.model_fields},
         'visibility': {'mode': 'self_and_admins'}}, pager_type['id'], pager_type['revision'])
-    assert 'pager' not in sessions(h, 'staff')['people'][colleague]
+    assert 'pager' not in sessions(h, 'staff')['colleague_people'][colleague]
     assert h.get('staff', f'/api/people/{colleague}/card')['contacts'] == []
 
 

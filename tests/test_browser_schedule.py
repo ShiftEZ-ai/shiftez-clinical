@@ -492,7 +492,8 @@ def test_staff_schedule_distinguishes_a_real_vacancy_from_a_filled_duty(browser,
     assert {s['id']: [p['person_id'] for p in s['participants']] for s in window['shifts']} == {
         full['id']: [staff], gap['id']: [staff]}
     assert all([p['person_id'] for p in s['colleagues']] == [colleague] for s in window['shifts'])
-    assert not window['coverage'] and not window['findings'] and set(window['people']) == {staff, colleague}
+    assert not window['coverage'] and not window['findings'] and set(window['people']) == {staff}
+    assert set(window['colleague_people']) == {colleague}
 
     context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844} if phone else None)
     try:

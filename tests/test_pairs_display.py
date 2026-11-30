@@ -22,7 +22,8 @@ def test_staff_see_their_supervisor_and_planners_see_everyone(h):
     # Only the duty panel adds the other assignee to the existing Schedule and print pair.
     assert {p['person_id'] for p in staff['shifts'][0]['participants']} == {trainee, supervisor}
     assert [p['person_id'] for p in staff['shifts'][0]['colleagues']] == [other]
-    assert set(staff['people']) == {trainee, supervisor, other}
+    assert set(staff['people']) == {trainee, supervisor}
+    assert set(staff['colleague_people']) == {other}
     planner = h.get('coordinator', window)
     assert {p['person_id'] for p in planner['shifts'][0]['participants']} == {trainee, supervisor, other}
     calendar = h.get('staff', '/api/calendar?start=2026-10-04&end=2026-10-05&person_id=' + trainee)
