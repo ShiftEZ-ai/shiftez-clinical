@@ -203,6 +203,42 @@ def test_ownership_transfer_keeps_the_precutover_draft_safety_floor(h):
     assert all(row['code'] != 'LEAD_GAP' for row in fresh_check['validation']['findings'])
 
 
+@pytest.mark.parametrize('captured, approved', [(1, 2), (2, 1)])
+@pytest.mark.parametrize('transfer_version', [None, 1, 2], ids=['governed', 'ownership-v1', 'ownership-v2'])
+def test_draft_lead_range_stays_satisfiable_after_approval(h, captured, approved, transfer_version):
+    if transfer_version is not None:
+        from apps.api.services.leadership import conversion_plan
+
+        typ = legacy_type(h, {'minimum': captured, 'maximum': captured})
+        draft = h.workspace()
+        with transaction(h.app.state.engine) as db:
+            plan = conversion_plan(db, SimpleNamespace(department_id=typ['department_id']), START[:10])
+        current = activate(h, proposal(h, plan['lines'], catalogue_version=transfer_version,
+                                      legacy_lead_conversion=plan['legacy_lead_conversion']))
+    else:
+        typ = h.configure('assignment_types', {'name': 'Governed duty',
+            'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]}})['record']
+        current = activate(h, proposal(h, [line(typ['id'], minimum=captured, maximum=captured)]))
+        draft = h.workspace()
+
+    [revised] = copy.deepcopy(current['definition']['rule']['lines'])
+    for number in revised['numbers'].values():
+        number['value'] = approved
+    activate(h, proposal(h, [revised], catalogue_version=current['definition']['rule']['catalogue_version'],
+                         expected_policy_id=current['id'], expected_revision=current['revision']))
+
+    people = [{'person_id': pid, 'start': START, 'end': END, 'team_lead': True} for pid in h.seed['people'][:2]]
+    shift = {'assignment_type_id': typ['id'], 'location_id': h.seed['locations'][0],
+             'service_ids': [h.seed['services'][0]], 'start': START, 'end': END, 'participants': people}
+    response = h.client('coordinator').post(f"/api/workspaces/{draft['id']}/lead-context", json={'shift': shift})
+    assert response.status_code == 200, response.text
+    segments = response.json()['segments']
+    assert segments and all(segment['enabled'] and segment['minimum'] == segment['maximum'] == 2 for segment in segments)
+    staffed = h.shift(draft, typ=typ['id'], people=people)['workspace']
+    findings = h.lifecycle(staffed, 'validate')['workspace']['validation']['findings']
+    assert not any(row['code'].startswith('LEAD_') for row in findings)
+
+
 def test_conversion_discovery_tracks_only_unowned_legacy_sources(h):
     def shown():
         page = h.get('coordinator', '/api/rules/catalogue')

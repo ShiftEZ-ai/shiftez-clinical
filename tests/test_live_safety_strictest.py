@@ -312,22 +312,26 @@ def test_mandatory_overlay_preserves_a_frozen_catalogue_restriction(h):
     assert quota["definition"] == live["definition"]
 
 
-def test_reader_strictest_team_lead_lines():
+@pytest.mark.parametrize(("frozen_bounds", "live_bounds", "expected"), [
+    ((2, 3), (1, 5), (2, 3)),
+    ((2, None), (None, 1), (2, 2)),
+])
+def test_reader_strictest_team_lead_lines(frozen_bounds, live_bounds, expected):
+    def numbers(bounds):
+        return {key: {"value": value} for key, value in zip(("min", "max"), bounds) if value is not None}
+
     frozen = {"id": "same-policy", "definition": {"rule": {"kind": "catalogue", "id": "team_leads",
-        "lines": [{"id": "line", "numbers": {"min": {"value": 2}, "max": {"value": 3}}}]}}}
+        "lines": [{"id": "line", "numbers": numbers(frozen_bounds)}]}}}
     live = {"id": "same-policy", "definition": {"rule": {"kind": "catalogue", "id": "team_leads",
-        "lines": [{"id": "line", "numbers": {"min": {"value": 1}, "max": {"value": 5}}}]}}}
+        "lines": [{"id": "line", "numbers": numbers(live_bounds)}]}}}
     [merged] = _strictest_policy(frozen, live, "team_lead_requirement")
-    numbers = merged["definition"]["rule"]["lines"][0]["numbers"]
-    assert numbers["min"]["value"] == 2 and numbers["max"]["value"] == 3
+    assert merged["definition"]["rule"]["lines"][0]["numbers"] == numbers(expected)
 
 
-@pytest.mark.parametrize("different_window", [False, True], ids=["conflicting-bounds", "different-window"])
-def test_reader_team_lead_keeps_independent_obligations(different_window):
+def test_reader_team_lead_keeps_independent_obligations():
     frozen = _catalogue_policy("team_leads", "min", 2)
     live = _catalogue_policy("team_leads", "max", 1, revision=2)
-    if different_window:
-        live["definition"]["rule"]["lines"][0]["start_time"] = "10:00"
+    live["definition"]["rule"]["lines"][0]["start_time"] = "10:00"
     retained, current = _strictest_policy(frozen, live, "team_lead_requirement")
     assert retained == frozen
     assert current["id"] != retained["id"]

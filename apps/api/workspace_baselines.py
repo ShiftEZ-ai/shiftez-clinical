@@ -389,6 +389,21 @@ def strictest_capacity(ident, *sources):
                          *(source[ident]["capacity"] for source in sources if ident in source))
 
 
+def _strictest_lead_numbers(captured, live):
+    numbers = dict(live)
+    for key, field in (("min", "minimum"), ("max", "maximum")):
+        before, after = captured.get(key) or {}, live.get(key) or {}
+        value = _strict_value("team_lead_requirement", field, before.get("value"), after.get("value"))
+        if value is not None:
+            numbers[key] = {**(after if after.get("value") is not None else before), "value": value}
+    minimum = (numbers.get("min") or {}).get("value")
+    maximum = (numbers.get("max") or {}).get("value")
+    if isinstance(minimum, (int, float)) and isinstance(maximum, (int, float)) and maximum < minimum:
+        # The stricter minimum binds when the captured and approved ranges cross.
+        numbers["max"]["value"] = minimum
+    return numbers
+
+
 def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
     """Resolve one live safety revision without losing a differently scoped obligation."""
     frozen_active = frozen.get("status") == "active" and frozen.get("active", True)
@@ -408,7 +423,8 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
             return [deepcopy(live)]
         if (not live_rule.get("on", True) or
                 any(frozen.get(key) != live.get(key) for key in ("starts_on", "ends_on")) or
-                any(frozen_rule.get(key) != live_rule.get(key) for key in ("catalogue_version", "settings"))):
+                frozen_rule.get("catalogue_version", 1) != live_rule.get("catalogue_version", 1) or
+                (frozen_rule.get("settings") or {}) != (live_rule.get("settings") or {})):
             return [frozen, _distinct_live_policy(live)]
         merged = deepcopy(live)
         merged["id"] = frozen.get("id", merged.get("id"))
@@ -418,34 +434,22 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
         def duty_scope(line):
             # Leadership qualification subjects are deliberately excluded: the
             # live line supplies WHO for the same duty-side obligation.
-            return tuple(line.get(key) for key in ("where", "weekdays", "start_time", "end_time", "settings",
-                                                   "starts_on", "ends_on", "calendar_entry_id"))
+            return (s.line_key("team_leads", {**line, "who": None}), line.get("settings") or {},
+                    line.get("starts_on"), line.get("ends_on"), line.get("calendar_entry_id"))
 
         by_scope = {}
         for line in lines:
             by_scope.setdefault(json.dumps(duty_scope(line), sort_keys=True), []).append(line)
         for old in frozen_rule.get("lines") or []:
             matches = by_scope.get(json.dumps(duty_scope(old), sort_keys=True), ())
-            keep_old = not matches or len(matches) > 1
             if len(matches) == 1:
                 line, = matches
-                numbers = dict(line.get("numbers") or {})
-                for key, field in (("min", "minimum"), ("max", "maximum")):
-                    first = (old.get("numbers") or {}).get(key) or {}
-                    second = numbers.get(key) or {}
-                    value = _strict_value(kind, field, first.get("value"), second.get("value"))
-                    if value is not None:
-                        numbers[key] = {**(second if second.get("value") is not None else first), "value": value}
-                minimum = (numbers.get("min") or {}).get("value")
-                maximum = (numbers.get("max") or {}).get("value")
-                keep_old = minimum is not None and maximum is not None and maximum < minimum
-                if not keep_old:
-                    line["numbers"] = numbers
-            if keep_old:
+                line["numbers"] = _strictest_lead_numbers(old.get("numbers") or {}, line.get("numbers") or {})
+            else:
                 retained.append(old)
         if not retained:
             return [merged]
-        # Disjoint or contradictory obligations must remain independently effective.
+        # Unmatched or ambiguous obligations remain independently effective.
         rule = {**frozen_rule, "lines": retained}
         captured = {**frozen, "definition": {**frozen["definition"], "rule": rule}}
         return [captured, _distinct_live_policy({**merged, "id": live["id"]})]
@@ -704,15 +708,16 @@ def _current_safety_inputs(db, workspace, organisation, current):
     return current
 
 
-def _retained_lead_transfers(captured_types, ownership, policies, captured_at):
-    if not captured_at:
-        return []
+def _merge_lead_transfers(captured_types, ownership, policies, captured_at):
+    """Apply any pre-transfer limits that the governed draft rules do not already preserve."""
+    if not captured_at or not ownership:
+        return policies
     from packages.contracts.rule_catalogue import catalogue_entry
     from packages.domain.rule_catalogue_migration import plan_type_leads
     from packages.domain.rule_lines import weakens_safety_rules
 
     captured_at = aware(captured_at)
-    retained = []
+    policies = list(policies)
     for receipt in ownership:
         typ = captured_types.get(receipt["assignment_type_id"])
         recorded_at = receipt.get("created_at")
@@ -723,14 +728,29 @@ def _retained_lead_transfers(captured_types, ownership, policies, captured_at):
         lines = plan_type_leads([typ], on, department)["lines"]
         if not lines:
             continue
+        captured_rule = {"kind": "catalogue", "id": "team_leads", "catalogue_version": 1, "lines": lines}
         policy = {"id": receipt["initial_policy_id"], "revision": 1, "department_id": department,
                   "name": catalogue_entry("team_leads", 1)["name"], "kind": "catalogue", "status": "active",
                   "active": True, "starts_on": on, "ends_on": None,
-                  "definition": {"severity": "mandatory", "rule": {"kind": "catalogue", "id": "team_leads",
-                      "catalogue_version": 1, "lines": lines}}}
-        if weakens_safety_rules([policy], policies):
-            retained.append(_distinct_live_policy(policy))
-    return retained
+                  "definition": {"severity": "mandatory", "rule": captured_rule}}
+        if not weakens_safety_rules([policy], policies):
+            continue
+        for index, current in enumerate(policies):
+            rule = (current.get("definition") or {}).get("rule") or {}
+            if (current.get("department_id") != department or current.get("status") != "active"
+                    or not current.get("active", True) or rule.get("kind") != "catalogue"
+                    or rule.get("id") != "team_leads"):
+                continue
+            # The converted line uses the same Team leads slots in both catalogue versions.
+            source = {**policy, "id": current["id"], "definition": {**policy["definition"],
+                      "rule": {**captured_rule, "catalogue_version": rule.get("catalogue_version", 1)}}}
+            merged = _strictest_policy(source, current, "team_lead_requirement")
+            if len(merged) == 1:
+                policies[index] = merged[0]
+                break
+        else:
+            policies.append(_distinct_live_policy(policy))
+    return policies
 
 
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
@@ -969,8 +989,8 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         result["policy_seed_lines"] = []
     if "team_lead_requirement" in kinds:
         ownership = result["type_lead_ownership"] = append_only_rows("type_lead_ownership")
-        result["policies"] += _retained_lead_transfers(captured_inputs.get("types") or {}, ownership,
-                                                       result["policies"], captured_at)
+        result["policies"] = _merge_lead_transfers(captured_inputs.get("types") or {}, ownership,
+                                                  result["policies"], captured_at)
     for key in LIVE_QUALIFICATION_KEYS:
         value = current.get(key, result.get(key, []))
         # The shared projection already orders clinic eligibility by creation.

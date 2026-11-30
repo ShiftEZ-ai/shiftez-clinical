@@ -5,7 +5,10 @@
   "title": "Draft staffing and place safety after department changes",
   "intent": "Department tightening reaches an existing draft and later relaxation respects its capture.",
   "pressure": "One person covers the first duty and a second simultaneous duty uses the same room.",
-  "covers": {"kind.minimum_cover.minimum": ["tightened", "retained"]},
+  "covers": {
+    "catalogue.duty_type_cover": ["tightened", "retained"],
+    "catalogue.place_capacity": ["tightened", "retained"]
+  },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "categories", "value": {"name": "I-DRAFT-SAFETY-01 staff rank", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
     {"key": "service", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "services", "value": {"name": "I-DRAFT-SAFETY-01 service", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},

@@ -41,12 +41,14 @@ def coverage_inventory():
 
 def coverage_report(scenarios, receipts):
     inventory, rows, bindings = coverage_inventory(), [], []
+    # Catalogue inputs earn assertion rows without counting toward rule or dimension gaps.
+    catalogue_inputs = {'catalogue.duty_type_cover', 'catalogue.place_capacity'}
     for spec in scenarios:
         sid = spec['id']
         receipt = receipts[sid]
         assert spec['covers'], (sid, 'scenario has no coverage assertions')
         for item, assertions in spec['covers'].items():
-            assert item in inventory, (sid, 'unknown coverage item', item)
+            assert item in inventory or item in catalogue_inputs, (sid, 'unknown coverage item', item)
             assert assertions and not isinstance(assertions, str), (sid, item, 'name assertion IDs as a list')
             for assertion in assertions:
                 assert assertion in spec['expect'], (sid, item, 'missing hand-written expectation', assertion)
