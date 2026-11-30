@@ -145,7 +145,7 @@ import {moreWords} from './dom.js';  // the one "+N" and its words (UX › contr
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 import {couldntLoad,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
-import {notYet} from './dom.js';  // a control held in place until it can be used (D59)
+import {notYet,releaseHold} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 
 applyTheme();
@@ -1203,16 +1203,16 @@ function showStale(on:boolean,error?:unknown){
   main.prepend(staleBanner.node);
 }
 // #1436: an edit whose complete check follows its reply (the server's deferred kinds) holds a draft's Submit (data-step)
-// from the moment it starts saving; a step already waiting keeps its clock. A refused save draws them again as they were.
+// from the moment it starts saving; a step already held keeps its reason. A refused save releases only its temporary hold.
 const CHECK_DEFERS=new Set(['shift.update','workspace.undo','workspace.redo','draft.move']);
-// #1437: the reader's deferred saves ("rota:change" → revision) and each rota's latest own save (its change, '' when
-// not a deferred one): a receipt for any of them says its must fix with Show; only the latest may offer its Undo.
-// shortcut: kept for the page's life (a few strings per save), clear on rota leave if sessions grow long.
-const ownDeferred=new Map<string,number>(),latestOwn=new Map<string,string>();
 const holdSteps=()=>{const since=Date.now();
-  for(const b of document.querySelectorAll<HTMLElement>(':is(.rota-decisions,.fix-bar) [data-step]:not([data-check-hold])')){notYet(b,checkWait(since),true);b.dataset.checkHold=String(since);b.dataset.saveHold='';}
+  for(const b of document.querySelectorAll<HTMLElement>(':is(.rota-decisions,.fix-bar) [data-step]:not([aria-disabled="true"])')){
+    b.dataset.saveHold=b.dataset.tip||'';notYet(b,checkWait(since),true);b.dataset.checkHold=String(since);}
   startTick();};
-const releaseSteps=()=>{if(!document.querySelector('[data-save-hold]'))return;if(checkBusy())setTimeout(releaseSteps,1500);else void redraw();};
+const releaseSteps=(deferred=false)=>{if(!deferred&&ownSavingNow())return;
+  for(const b of document.querySelectorAll<HTMLButtonElement>('button[data-save-hold]')){
+    if(!deferred){releaseHold(b,b.dataset.saveHold||'');delete b.dataset.checkHold;}
+    delete b.dataset.saveHold;}};
 // Rota checks and automatic read markers must not replace the person's save status (api.ts automatic, D-4).
 const ownSave=(e:Event)=>{const d=(e as CustomEvent).detail||{};return !automatic(d.kind,d.payload);};
 window.addEventListener('rota-saving',e=>{if(ownSave(e))paintSave();if(ownSave(e)&&CHECK_DEFERS.has((e as CustomEvent).detail?.kind))holdSteps();});
@@ -1223,9 +1223,8 @@ window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as Cus
   // A held Apply wrote nothing: "Saving…" ends, but nothing is called saved.
   if(d?.kind==='generation.apply'&&!applyWrote(d.result)){paintSave();return;}
   lastSaved=Date.now();saveError='';saveUnconfirmed=false;saveErrorIn=null;paintSave();
-  // #1437: only this reader's own edits whose check was deferred may say they added a must fix.
-  const ws=d?.result?.workspace;if(ws?.id){const deferred=CHECK_DEFERS.has(d?.kind)&&(serverChecking(d.result.validation)||serverChecking(ws.validation))&&typeof ws.undo_change_id==='string';
-    latestOwn.set(String(ws.id),deferred?ws.undo_change_id:'');if(deferred)ownDeferred.set(`${ws.id}:${ws.undo_change_id}`,Number(ws.revision));}
+  const ws=d?.result?.workspace;
+  if(ws?.id&&CHECK_DEFERS.has(d.kind))releaseSteps(serverChecking(d.result.validation)||serverChecking(ws.validation));
   if((e as CustomEvent).detail?.replayed)void refresh(true);});
 window.addEventListener('rota-recheck',()=>void refresh());
 // A save refused inside a dialog is said there; once that dialog closes (discarded) nothing is left unsaved (SW3-C-05).
@@ -2174,7 +2173,8 @@ const checkCancelShown=()=>checkCancellable(checkJob)&&!checksEnded.has(String(c
 // B7: when the running check started (the footer's clock), the check its Cancel set aside, and why a check stopped (the
 // line above the grid). Either leaves the previous results shown, marked "Not checked".
 // shortcut: Cancel stops waiting here; the server's check still finishes (a synchronous command). Make it a cancellable job with maintenance.
-let checkStarted=0,checkCancelled='',checkStop:{rota:string;lead:string;cause:string;refused:boolean}|null=null;
+let checkStarted=0,checkCancelled='',checkStop:{rota:string;revision:number;lead:string;cause:string;refused:boolean}|null=null;
+const checkStopFor=(w:Row)=>checkStop?.rota===w.id&&checkStop.revision===Number(w.revision)?checkStop:null;
 /** A rota check runs as a validation job when a worker is serving jobs (maintenance): Cancel then stops it on the server
  *  (job.cancel, audited) and the saved results stay as they were. Without a worker the check is the synchronous
  *  workspace.validate, which cannot be cancelled, so no Cancel is offered. */
@@ -2312,7 +2312,9 @@ const checkAgain=()=>{checkStop=null;checkCancelled='';checkUnstarted='';autoChe
 /** `existing`: a check already queued or running (Check the whole rota, another tab, a reload): D76 makes it this same
  *  footer item, with its elapsed time and Cancel, instead of the Auto-schedule panel's. */
 function autoCheck(data:WorkspaceData,existing?:Row){
-  const w=data.workspace,key=w.id+':'+data.current_fingerprint;
+  const w=data.workspace,pending=serverChecking(w.validation);
+  // The save response and the first full read can carry different fingerprints for the same pending revision.
+  const key=`${w.id}:${w.revision}:${pending?'pending':data.current_fingerprint}`;
   if(existing&&checksEnded.has(String(existing.id)))return;  // a list read before it ended: it is over, not joined again
   // A job the server already has is new proof about the workers; without one the remembered probe stands.
   if(existing)void reprobeWorkers(String(existing.id));else probeWorkers();
@@ -2331,7 +2333,8 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     if(job?.id)checkSettled.set(String(job.id),Date.now());
     // The check changed only this rota's results: read the rota and its row again (a refresh after a job command would
     // redraw them from memory, leaving "Needs a check" up), never the account and lists.
-    if(patched)scheduleCache.drafts.set(w.id,patched);else{readAfresh();forgetSchedule();}  // never join a read begun before the check landed
+    if(patched)scheduleCache.drafts.set(w.id,patched);
+    else if(clearedBefore!==undefined){readAfresh();forgetSchedule();}  // never join a read begun before the check landed
     // A draw begun since it landed (the person's own view change) read the checked rota and shows it: no second one.
     const landed=renderSerial;
     const show=()=>{if(view!=='schedule'||workspaceId!==w.id||renderSerial!==landed&&!redrawOwed)return;
@@ -2343,7 +2346,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
       // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
       if(checkBusy()){setTimeout(show,1500);return;}
       void redraw();};
-    if(clearedBefore===undefined)show();else void sayChecked(w.id,job,clearedBefore).then(show,show);
+    if(clearedBefore===undefined)show();else void sayChecked(data,clearedBefore,()=>autoCheckKey===key).then(show,show);
     void loadNavBadges(true,['workspace.validate']);};
   // A refused check is said once for this version of the rota (SR-19), not left as a silent "Needs a check".
   // A cancelled check's late answer is left alone: the person chose to go on with the previous results.
@@ -2359,33 +2362,18 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     // A failed job with no named cause is its own words alone (checkStoppedWords); a refused
     // synchronous check keeps the server's words after the elapsed time.
     else if(!sessionChanged(e)){const err=e as ApiError,s=stoppedWords(Date.now()-checkStarted,err.details),job=e instanceof CheckJobStopped;
-      checkStop={rota:w.id,lead:job&&!s.cause?err.message:s.lead,cause:s.cause||(job?'':err.message),refused:checkRefused(err.code,err.status)};
+      checkStop={rota:w.id,revision:Number(w.revision),lead:job&&!s.cause?err.message:s.lead,cause:s.cause||(job?'':err.message),refused:checkRefused(err.code,err.status)};
       say('The rota check stopped. '+CHECK_AGAIN+'.');}settle();});
 }
-/** #1436/#1437: a check's end is said once. The reader's own edit that the check found to add a must fix is one warning
- *  toast (the tray is the live region, so nothing else is said) with Show, and an Undo of exactly that edit only while it
- *  is still their current save on this rota; otherwise the counts in words. */
-async function sayChecked(id:string,job:Row|null|undefined,clearedBefore:number){
-  const here=()=>view==='schedule'&&workspaceId===id;if(!here())return;
-  const d=scheduleCache.drafts.get(id)||await wholeRota(id,true,false).catch(()=>null);
-  if(!d||!here()||!d.workspace.validation_current)return;
+/** Say the complete check's counts once, for the rota and revision still on screen. */
+async function sayChecked(data:WorkspaceData,clearedBefore:number,current:()=>boolean){
+  const id=String(data.workspace.id),here=()=>view==='schedule'&&workspaceId===id&&current();if(!here())return;
+  // A window needs current check metadata and the Fix list counts, not the sessions outside its range.
+  const readChecked=()=>data.partial?rotaMeta(id).then(meta=>({...data,workspace:meta.workspace})):wholeRota(id,true,false);
+  const d=scheduleCache.drafts.get(id)||await readChecked().catch(()=>null);
+  if(!d||!here()||d.workspace.revision!==data.workspace.revision||!d.workspace.validation_current)return;
   const list=await fixListFor(id,d).catch(()=>null);
   if(!list||!here()||list.revision!==d.workspace.revision||list.summary.checking)return;
-  // Only a complete, non-stale receipt, and only its changes (coalesced saves) that are this reader's own deferred saves,
-  // matched by change and causal revision. A compact read has no undo_change_id, so the local save and the revision on
-  // screen bind the Undo (the server refuses a superseded one).
-  const dl=job?.delta,late=dl?.kind==='complete_check'&&!dl.stale&&!dl.partial?dl.validation?.deferred_edit:null;
-  type Change={change_id:string;caused_by_revision:number;finding_keys:string[];shift_ids:string[]};
-  const mine:Change[]=(Array.isArray(late?.changes)?late.changes:[])
-    .filter((c:Change)=>c.finding_keys?.length&&ownDeferred.get(`${id}:${c.change_id}`)===Number(c.caused_by_revision));
-  const keys=new Set(mine.flatMap(c=>c.finding_keys)),added=list.causes.filter(c=>c.level==='must'&&!c.safety&&[...(c.finding_keys||[]),...Object.values(c.session_findings||{})].some(k=>keys.has(k)));
-  if(added.length){for(const c of mine)ownDeferred.delete(`${id}:${c.change_id}`);
-    const last=mine.find(c=>c.change_id===latestOwn.get(id)),edit=last||mine[mine.length-1],first=added[0];
-    // Show and Undo only when the one contributing save is still the reader's current save; otherwise Show only.
-    const undoOf=last&&d.workspace.revision===Number(last.caused_by_revision)?last.change_id:'';
-    const start=d.shifts.find(s=>edit.shift_ids?.includes(s.id))?.start;
-    notify(`${added.length} new must fix with your edit${start?' · '+formatDay(start,zone()):''}`,'warning',
-      undoOf?{label:'Undo',run:()=>undoNamedChange(undoOf)}:undefined,undefined,{label:'Show',run:()=>openIssues(id,{cause:first.id})});return;}
   say(checkSettledWords(Math.max(0,(list.summary.since?.cleared||0)-clearedBefore),list.summary.must));
 }
 // A double-booked session cancelled elsewhere (another draft, a recurring session) leaves the open draft's check out of
@@ -2865,8 +2853,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     // `unstarted`: the page took the queued check over (once, by itself) and that failed too.
     const unstarted=draft&&(!fresh||serverChecking(w.validation))&&checkUnstarted.startsWith(w.id+':');
     const stalled=unstarted||autoChecking&&draft&&checkJob?.key.startsWith(w.id+':')===true&&checkStalled();
-    const unfinished=unstarted?CHECK_NOT_STARTED:stalled?checkingWords(checkJob!.status,Date.now()-checkJob!.since,jobWorkers.get(checkJob!.id)):draft&&(!fresh||serverChecking(w.validation))&&checkStop?.rota===w.id?checkingWords('failed'):'';
-    const refused=!stalled&&!!unfinished&&checkStop!.refused;
+    const stop=draft&&(!fresh||serverChecking(w.validation))?checkStopFor(w):null;
+    const unfinished=unstarted?CHECK_NOT_STARTED:stalled?checkingWords(checkJob!.status,Date.now()-checkJob!.since,jobWorkers.get(checkJob!.id)):stop?checkingWords('failed'):'';
+    const refused=!stalled&&!!unfinished&&!!stop?.refused;
     // This person cancelled the latest revision's check: nothing is queued, so it is "Not checked", never "Waiting to check".
     const cancelled=!unfinished&&draft&&(!fresh||serverChecking(w.validation))&&!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(w.id+':');
     if(unfinished){validate.lastElementChild!.textContent=refused?unfinished:unfinished+' · '+CHECK_AGAIN;validate.disabled=refused;delete validate.dataset.tip;
@@ -3036,9 +3025,10 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   target.append(toolbarSlot);
   // B7: a check that stopped says why, under the toolbar, with Check again (the results shown are the previous check's).
   // Also a failed job of a provisional check (its stored partial check still counts as current): never a silent stop.
-  if(w&&draft&&(!fresh||serverChecking(w.validation))&&checkStop?.rota===w.id){const line=note('','error');line.classList.add('stale-banner','check-stopped');line.removeAttribute('role');line.id=CHECK_STOPPED_WHY;  // #1436: said once, by autoCheck
-    line.querySelector(':scope>span')?.replaceChildren(el('strong',{},checkStop.lead),checkStop.cause?' '+checkStop.cause:'');
-    line.prepend(icon('alert'));if(!checkStop.refused)line.append(button(CHECK_AGAIN,checkAgain,'secondary small'));target.append(line);}
+  const stop=w&&draft&&(!fresh||serverChecking(w.validation))?checkStopFor(w):null;
+  if(stop){const line=note('','error');line.classList.add('stale-banner','check-stopped');line.removeAttribute('role');line.id=CHECK_STOPPED_WHY;  // #1436: said once, by autoCheck
+    line.querySelector(':scope>span')?.replaceChildren(el('strong',{},stop.lead),stop.cause?' '+stop.cause:'');
+    line.prepend(icon('alert'));if(!stop.refused)line.append(button(CHECK_AGAIN,checkAgain,'secondary small'));target.append(line);}
   if(Object.entries({location_ids:'locations',assignment_type_ids:'assignment_types',person_ids:'people',category_ids:'categories',programme_ids:'programmes',service_ids:'services'}).some(([k,kind])=>(schedFilters[k]||[]).some(id=>!find(kind,id))))target.append(note('A saved filter refers to a record no longer available to this account. Clear or replace that filter; it has not been silently dropped.','warning'));
   const sel=selectionBar({id:'selection-bar',label:'Actions for selected sessions'}),selectionBarRoot=sel.root;
   // Only the actions that change something for the sessions picked (e.g. Unlock only when one is locked).
@@ -3174,7 +3164,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // An empty view tells the filters hiding everything (Show all) from a period with nothing in it (S-01).
   weekHooks.unfiltered=unfiltered;weekHooks.rota=rota;weekHooks.windowOnly=partial(draftData);weekHooks.checking=autoChecking&&draft&&!fresh&&!checkStalled();
   // The check behind the latest edit has ended without a result (failed, not started, cancelled) or nobody runs it.
-  weekHooks.checkEnded=()=>checkStop?.rota===w!.id||checkUnstarted.startsWith(w!.id+':')||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(w!.id+':')||checkStalled();
+  weekHooks.checkEnded=()=>!!checkStopFor(w!)||checkUnstarted.startsWith(w!.id+':')||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(w!.id+':')||checkStalled();
   // An edit's reply: a draft's held steps (data-step) wait at once on the one clock, before the page redraws.
   weekHooks.edited=holdSteps;
   // Staff: a published duty inside their own recorded or approved leave says so ("Leave approved · cover being
@@ -4220,14 +4210,17 @@ window.addEventListener('rota-saved',e=>applyFixReply((e as CustomEvent).detail?
 function applyFixReply(r:Row|null|undefined){const d=fixDeltaOf(r),id:string|undefined=r?.workspace?.id;
   if(!d?.complete||!id)return;const was=fixCache.get(id)?.list||lastFixList(id);if(!was)return;
   // An Undo is one more edit with its own delta (maintenance): the same path, so its sessions come back into their causes.
-  const now=applyFixDelta(was,d),still=new Map(now.causes.map(c=>[c.id,new Set(causeShifts(c))]));
-  if(fixFocus?.rota===id)for(const c of was.causes)for(const sid of causeShifts(c))if(!still.get(c.id)?.has(sid))
+  const now={...applyFixDelta(was,d),revision:Number(r!.workspace.revision)},still=new Map(now.causes.map(c=>[c.id,new Set(causeShifts(c))]));
+  // A deferred recheck keeps the cause list, but the scoped save may already have resolved this session's finding.
+  const cleared=new Set<string>(r?.issues?.removed||[]);
+  if(fixFocus?.rota===id)for(const c of was.causes)for(const sid of causeShifts(c))if(!still.get(c.id)?.has(sid)||cleared.has(c.session_findings?.[sid]||''))
     fixFocus.done.set(sid,{cause:c.id,who:fixFocus.done.get(sid)?.who||''});
   settleDone(id,now);
   // maintenance (one source): keyed exactly as fixListFor and heldFixSummary key the draft this reply patched (rota-saved's
   // patchDraft ran first), so the footer, its popover and the panel all read this list; a complete check that lands
   // later has another stamp, so it is read, never taken for this edit's list.
   const patched=scheduleCache.drafts.get(id)?.workspace;
+  fixReading.delete(id);
   fixCache.set(id,{key:patched?fixKey(patched.revision,patched.validation as Row|undefined)
     :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});}
 /** A rota change the whole draft held already includes (a whole read that landed after the edit): nothing to read again. */
@@ -4247,8 +4240,8 @@ function applyRemoteEdit(r:Row):boolean{
  *  lists the session in a cause again drops it, so no local list of fixes outlives an edit (maintenance). */
 function settleDone(id:string,l:FixList){
   if(fixFocus?.rota!==id||!fixFocus.done.size||l.summary.checking)return;
-  const open=new Set(l.causes.flatMap(c=>causeShifts(c)));
-  for(const sid of [...fixFocus.done.keys()])if(open.has(sid))fixFocus.done.delete(sid);
+  const open=new Map(l.causes.map(c=>[c.id,new Set(causeShifts(c))]));
+  for(const [sid,done] of fixFocus.done)if(open.get(done.cause)?.has(sid))fixFocus.done.delete(sid);
 }
 /** A Fix list's cache key: the rota's revision and its check's stamp (evaluated_at, and `scope` while only an edit's
  *  sessions were checked). */
@@ -4334,7 +4327,9 @@ async function fixListFor(id:string,data:WorkspaceData|null,force=false):Promise
   const now=fixCache.get(id);if(now?.key===key&&!force)return now.list;
   // Two draws asking at once share one read (the capture saw the second send an ETag the first had replaced).
   const pending=fixReading.get(id);if(pending?.key===key&&!force)return pending.read;
-  const read=readFixList(id).then(l=>{fixCache.set(id,{key,list:l});settleDone(id,l);return l;})
+  const read=readFixList(id).then(l=>{
+    if(fixReading.get(id)?.read!==read)return fixCache.get(id)?.list||l;
+    fixCache.set(id,{key,list:l});settleDone(id,l);return l;})
     .finally(()=>{if(fixReading.get(id)?.read===read)fixReading.delete(id);});
   fixReading.set(id,{key,read});return read;
 }
@@ -4488,7 +4483,7 @@ async function fixPage(target:HTMLElement,id:string){
   const inPlace=():Partial<FixHooks>=>{const l=fixCache.get(id)?.list||lastFixList(id);return l?fixFocusHooks(id,data,l,()=>pageHooks.redraw?.(),false):{};};
   const pageHooks:FixHooks&{redraw?:()=>void}={...fixHooks(id,data),...(permits(CAPABILITY.COORDINATOR)?{chips:c=>inPlace().chips?.(c)||null,fill:c=>inPlace().fill?.(c)||null,assign:c=>inPlace().assign?.(c)||null}:{act:undefined})};
   // One hooks object: the page sets its redraw on it (fix_list.ts), which the chips call.
-  const checkSummary=(summary:FixSummary):FixSummary=>{const stop=checkStop?.rota===id?checkStop:null;
+  const checkSummary=(summary:FixSummary):FixSummary=>{const stop=data&&!data.workspace.validation_current?checkStopFor(data.workspace):null;
     if(stop)return {...summary,checking:false,check_stop:{lead:stop.lead,cause:stop.cause,tryAgain:stop.refused?undefined:checkAgain}};
     const running=autoChecking&&autoCheckKey.startsWith(id+':')&&!checkStalled();
     if(running){startTick();return {...summary,checking:true,checking_words:checkSaid(),checking_since:checkStarted};}
@@ -9107,11 +9102,6 @@ async function undoLast(w:Row,edit:UndoEdit){
   const before='Undone. The rota is back to before ',after=` ${edit.label}.`;
   await applyUndone(done);
   notifyUndone(done,!edit.own&&edit.author?[before,edit.author,after]:before+(edit.own?'you':'another rota editor')+after);
-}
-/** Undo exactly the change a late must fix names (#1437), at the revision on screen; refused once it is no longer the latest. */
-async function undoNamedChange(undoOf:string){
-  const w=await draftOnScreen(),done=[{kind:'workspace.undo',result:await command('workspace.undo',{reason:'Undo',undo_of:undoOf},w.id,w.revision).catch(e=>{throw undoRefused(e);})}];
-  await applyUndone(done);notifyUndone(done,'Undone. The previous arrangement is back and checked again.');
 }
 // Its "Redone." message (the undo registry) offers Undo again.
 async function redoLast(){await redoDraft(redoAfter?.id===workspaceId&&knownRevision(workspaceId)===redoAfter.revision?redoAfter:await draftOnScreen());}

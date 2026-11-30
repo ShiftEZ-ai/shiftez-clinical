@@ -1008,7 +1008,7 @@ function because<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?
 const heldWhy=new WeakMap<HTMLElement,string>();
 /** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its
  *  focus and its tip, with `why` as its description; a press only says why again and never runs later. A field is
- *  read-only meanwhile. Drawn again once usable, so it is never released here. */
+ *  read-only meanwhile. A temporary button hold can be released in place. */
 export function notYet<T extends HTMLElement>(n:T,why:string,shown=false):T{
   n.setAttribute('aria-disabled','true');n.dataset.tip=why;if(n instanceof HTMLInputElement)n.readOnly=true;
   // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the reason is beside it in words
@@ -1017,8 +1017,13 @@ export function notYet<T extends HTMLElement>(n:T,why:string,shown=false):T{
   // Held again (its reason moved on, e.g. the check started): the words change, the one press listener stays.
   const held=heldWhy.has(n);heldWhy.set(n,why);if(held)return n;
   // Capture, on the control itself: before its own click handler (and the footer's delegated one), which never runs.
-  n.addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation();notify(heldWhy.get(n)!,'info');},true);  // visible, and said (a toast is a status)
+  n.addEventListener('click',e=>{const why=heldWhy.get(n);if(!why)return;e.preventDefault();e.stopImmediatePropagation();notify(why,'info');},true);
   return n;
+}
+/** Releases a temporary hold without replacing the control or its focus. */
+export function releaseHold(n:HTMLButtonElement,tip:string){
+  heldWhy.set(n,'');n.removeAttribute('aria-disabled');sayWhy(n,'');
+  if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
 /** A disabled button's reason is visible beside it and referenced by aria-describedby. */
 export function disabledWhy<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{

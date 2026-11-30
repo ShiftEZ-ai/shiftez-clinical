@@ -267,8 +267,11 @@ def test_an_older_check_failed_by_the_next_edit_never_draws_stopped_before_the_n
         scopes = []
         page.route(re.compile(r'.*/api/commands$'), refuse_delta(scopes))
         open_rota(page, w['id'])
-        assign_first(page, open_gap(page))
+        _, sent = assign_first(page, open_gap(page))
         held_for_check(page)
+        # Submit is held during the save too. The job only exists after the save commits.
+        response = sent.response()
+        assert response is not None and response.ok
         older = checks_open(h, w)
         assert len(older) == 1
         older_id, released = older[0]['id'], []

@@ -181,9 +181,9 @@ def check_projection(workspace, check, *, retained=None):
         items = retained.get('review_items')
         if items is None:
             items = review_items(context, current={'causes': []})
-        check_health = {**retained.get('health', {}), 'checked': False, 'score': None,
+        check_health = {**retained.get('health', {}), 'checked': bool(check), 'score': None,
                         'uncapped_score': None, 'capped': False}
-    return {'checked': bool(check) and retained is None,
+    return {'checked': bool(check),
         'validation': {key: check[key] for key in CHECK_SUMMARY if key in (check or {})},
         'review_items': items,
         **{key: (check or {}).get(key) for key in ('fingerprint', 'evaluated_at')},

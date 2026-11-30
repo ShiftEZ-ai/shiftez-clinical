@@ -744,6 +744,7 @@ export function colourRule(ctx:Context,days:readonly string[],key:Legend){
 }
 export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks){
   const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation;
+  const stale=new Set(w.validation?.stale_shift_ids||[]);
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
   const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
@@ -1369,7 +1370,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       if(rest.length)out.push(el('span',{class:'wk-cell-mark'},issueMarker(rest.map(f=>findingIssue(f)),{title,key,now:now(false),act:()=>atCause(rest)||(hooks.open?hooks.open(s):openPanel({kind:'session',shift:s.id}))})));
     }
     // #1436: a session an edit changed whose complete check is still to come shows a neutral clock (its marks as before).
-    if((w.validation?.stale_shift_ids as string[]|undefined)?.includes(s.id)){const pending=el('span',{class:'wk-pending',role:'img','aria-label':'Checking'},icon('clock'));
+    if(stale.has(s.id)){const pending=el('span',{class:'wk-pending',role:'img','aria-label':'Checking'},icon('clock'));
       const mark=out.find(n=>n.classList.contains('wk-cell-mark'));if(mark)mark.append(pending);else out.push(el('span',{class:'wk-cell-mark'},pending));}
     return out;
   }
@@ -1858,7 +1859,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c);
       // "Add with a warning": an advisory finding only; breaking a mandatory rule is a different, armed button (SR-13).
       const assign=choose?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
-        {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Applying…'}:{})});
+        {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
@@ -1932,7 +1933,7 @@ export function inlineFill(o:{data:WorkspaceData;shift:Row;issue?:FillIssue;limi
   const w=o.data.workspace,finding=o.issue?.key||'',key=`${w.id}:${w.revision}:${o.shift.id}::${finding}`,flight=`${w.id}:${o.shift.id}`;
   const box=el('div',{class:'fix-fill'});
   // Single flight: while this session's Assign is saving, every box drawn for it says so and offers nothing to press.
-  if(assigning.has(flight)){box.append(working('Applying…'));return box;}
+  if(assigning.has(flight)){box.append(working('Saving…'));return box;}
   // fill-options runs only when someone asks for candidates (LEAD-UIUX, 7 Nov 2026: it took 58 s, unasked, on open).
   if(o.ask===false&&!asks.has(key)){
     const show=button('Show who can work it',()=>{o.asked?.();box.replaceWith(inlineFill({...o,ask:true}));},'secondary small');
@@ -1969,7 +1970,7 @@ export function inlineFill(o:{data:WorkspaceData;shift:Row;issue?:FillIssue;limi
             // way the rota is read again, so the box offers who can work it now.
             if(error instanceof ApiError&&(error.status===409||error.code.startsWith('STALE_'))){
               if(!error.code.startsWith('STALE_'))notify(error.message||'The rota changed before this could be saved. Nothing was assigned.','warning');await o.stale();}
-            else{busy(false);list.querySelector('.wk-loading')?.remove();if((error as Error).message)notify((error as Error).message,'error',undefined,error);}}})();},
+            else{busy(false);if((error as Error).message)notify((error as Error).message,'error',undefined,error);}}})();},
       supervisorPick:()=>button('Choose a supervisor…',o.more,'secondary small')});
   }
   return box;

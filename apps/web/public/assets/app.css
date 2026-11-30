@@ -1264,14 +1264,17 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-check-hit{position:absolute;top:0;right:0;width:24px;height:24px;display:grid;place-items:center;cursor:pointer;z-index:1}
 /* Only a cell's first line clears the selection box (and a session marker beside it); the lines below take the cell's
    full width (D78). planner_week.ts marks the first line `wk-first`; a team clears with its head row. */
-.wk-cell{--wk-clear:0px}
+.wk-cell{--wk-clear:0px;--wk-pending-clear:0px}
 .wk-cell:has(>.wk-check-hit){--wk-clear:calc(var(--pill-h) - 5px)}
 .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:var(--pill-h)}
 .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) * 2 - 5px)}
 .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--pill-h) - 5px)}
-.wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:var(--wk-clear)}
+.wk-cell:has(>.wk-cell-mark>.iss-mark + .wk-pending){--wk-pending-clear:var(--pill-h)}
+.wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:calc(var(--wk-clear) + var(--wk-pending-clear))}
 /* A session's own issue marker: at the cell's top right, or beside its "1 open" place when the issue is that place. */
-.wk-cell-mark{position:absolute;top:0;right:0;z-index:1}
+.wk-cell-mark{position:absolute;top:0;right:0;z-index:1;display:flex;align-items:center}
+.wk-pending{display:grid;place-items:center;width:var(--pill-h);height:var(--pill-h);color:var(--muted)}
+.wk-pending>.icon{width:12px;height:12px}
 .wk-open-row{display:flex;align-items:center;gap:var(--pill-gap);min-width:0}
 .wk-open-row>.pchip{flex:1 1 auto;min-width:0}
 .wk-cell:hover .wk-check,.wk-check:focus-visible,.wk-check:checked{opacity:1}
@@ -5851,6 +5854,8 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-detail .fix-more-actions{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}
 .fix-gate{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:var(--r);border:1px solid var(--line);background:var(--subtle);font-size:13px;color:var(--ink-2)}
 .fix-gate>.icon{width:16px;height:16px;flex:none}
+.fix-gate.warn{background:var(--warn-soft);border-color:var(--warn-line)}
+.fix-gate.warn>.icon{color:var(--warn-text)}
 .fix-gate.err>.icon{color:var(--err)}
 .fix-gate.ok>.icon{color:var(--ok)}
 .fix-gate strong{color:var(--ink)}

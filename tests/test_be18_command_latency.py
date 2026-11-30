@@ -172,6 +172,7 @@ def test_scoped_edit_retains_unrelated_overlap_evidence_and_clears_changed_peer_
     assert set(result['validation']['stale_shift_ids']) == {row['id'] for row in peers}
     meta = h.get('coordinator', f'/api/workspaces/{w["id"]}?view=compact')
     assert meta['workspace']['validation']['stale_shift_ids'] == result['validation']['stale_shift_ids']
+    assert meta['health']['checked'] is True
     assert not meta['health']['fresh'] and meta['health']['score'] is None
     assert meta['health']['summary']['fix_list']['summary']['must'] == result['health']['summary']['fix_list']['summary']['must']
     retained = h.detail(w)['workspace']['validation']['findings']

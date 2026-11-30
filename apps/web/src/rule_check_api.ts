@@ -109,7 +109,7 @@ export const CHECK_NOT_STARTED="Check hasn't started";
  *  this check cleared, `must`: those left. */
 export const checkSettledWords=(cleared:number,must:number)=>cleared
   ?`Rota checked: ${cleared} cleared. ${must?`${must} must fix left.`:'Nothing must be fixed.'}`
-  :`Rota checked: ${must?`${must} must fix.`:'nothing must be fixed.'}`;
+  :`Rota checked: ${must?`${must} must fix.`:'Nothing must be fixed.'}`;
 /** A draft's effect in words with its badge tone; null while it is still being checked (the caller shows elapsed time). */
 export function effectWords(x:Effect):{text:string;tone:'ok'|'warn'|'err'|'neutral'}|null{
   // A later check can fail without clearing an already proven conflict.
