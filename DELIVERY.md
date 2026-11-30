@@ -141,11 +141,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 
 ## Environments
 - **ci**: per change, on the runner; synthetic data only.
-- **dev**: integrates green builds of `main` through the dev admission gate. Synthetic data and test accounts only
-  (names ending "(test)").
-- **staging** deploys tagged release candidates only. Unattended deploys start once the staging receiver is live.
-  Until then, the staging deploy record says how each candidate was deployed. The owner's testing and the speed
-  gates run there with separate synthetic data, identities and keys.
+- **dev**: deploys every green build of `main` automatically through the dev admission gate. Test accounts have
+  names ending "(test)". Migrations follow the non-production migration rule in § Deploys.
+- **staging**: deploys every release-candidate tag automatically once its CI gate and image build are green, with
+  no per-candidate approval. The owner's testing and the speed gates run there with separate identities and keys.
+  Migrations follow the non-production migration rule in § Deploys.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
   only. The production administrator account is created by the owner.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
