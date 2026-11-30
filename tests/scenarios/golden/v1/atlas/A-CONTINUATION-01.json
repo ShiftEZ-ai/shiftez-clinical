@@ -1,7 +1,7 @@
 {
   "id": "A-CONTINUATION-01",
   "check": "check_continuation",
-  "revision": 1,
+  "revision": 2,
   "title": "Feasible continuation across drafts",
   "intent": "A proposed earlier duty leaves no way to meet the later draft minimum.",
   "pressure": "Only the clinician with the quota can meet it. Short rest excludes the morning duty and a forbidden next-day combination excludes the afternoon duty.",
@@ -39,7 +39,7 @@
     {"key": "rest", "role": "coordinator", "kind": "policy.create", "payload": {"name": "Rest (golden binding pressure)", "owner": "Golden scenario fixture", "source": "Synthetic reviewed expectation", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "min_rest", "hours": 11}, "scope": {"person_id": "$p0"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
     {"key": "rest_active", "role": "approver", "kind": "policy.activate", "payload": {"reason": "Independent synthetic scenario approval"}, "target": "$rest", "revision": "$rest.revision"},
     {"key": "early", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$early_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
-    {"key": "afternoon", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$afternoon_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-01-04T14:00:00+03:00", "end": "2027-01-04T18:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "afternoon", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$afternoon_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-01-04T14:00:00+03:00", "end": "2027-01-04T18:00:00+03:00", "participants": [{"person_id": "$p0", "start": "2027-01-04T14:00:00+03:00", "end": "2027-01-04T18:00:00+03:00", "fixed": false}]}, "revision": "$workspace.revision"},
     {"key": "transition", "role": "coordinator", "kind": "policy.create", "payload": {"name": "Next-day combination", "owner": "Golden scenario fixture", "source": "Synthetic reviewed expectation", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "forbidden_transition", "from_type_ids": ["$night_type"], "to_type_ids": ["$afternoon_type"]}, "scope": {"person_id": "$p0"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
     {"key": "transition_active", "role": "approver", "kind": "policy.activate", "target": "$transition", "revision": "$transition.revision", "payload": {"reason": "Independent synthetic scenario approval"}},
     {"key": "quota", "role": "coordinator", "kind": "policy.create", "payload": {"name": "Boundary duty quota", "owner": "Golden scenario fixture", "source": "Synthetic reviewed expectation", "starts_on": "2027-01-03", "definition": {"rule": {"kind": "block_quota", "starts_on": "2027-01-03", "ends_on": "2027-01-10", "metric": "duties", "comparison": "minimum", "amount": 1, "assignment_type_ids": ["$early_type", "$afternoon_type"]}, "scope": {"person_id": "$p0"}, "severity": "mandatory", "workspace_id": "$workspace"}}},

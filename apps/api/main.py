@@ -2562,8 +2562,10 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/rules-explained", response_model=s.DepartmentRulesExplainedResponse)
     def department_rules_explained(request: Request, group_by: Literal['question'] = 'question',
                                    at: s.date | None = Query(None), workspace_id: s.ID | None = Query(None),
-                                   baseline_id: s.ID | None = Query(None)):
-        """Explain department rules for a date without inventing a rota status."""
+                                   baseline_id: s.ID | None = Query(None),
+                                   rule_ids: list[s.ID | Literal['']] | None = Query(
+                                       None, max_length=s.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT)):
+        """Explain department rules for a date. Repeat rule_ids to scope the read, or pass rule_ids= for no rules."""
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, 'rules.read')
@@ -2571,7 +2573,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services import rule_catalogue
             day = at or rule_catalogue.independence.today(db, actor.department_id)
             return rule_catalogue.department_rules_explained(db, actor, day, workspace_id=workspace_id,
-                                                           baseline_id=baseline_id)
+                                                           baseline_id=baseline_id, rule_ids=rule_ids)
 
     @app.get('/api/workspaces/{workspace_id}/parts', response_model=s.WorkspacePartPage)
     def get_workspace_part(workspace_id: str, request: Request, response: Response,
