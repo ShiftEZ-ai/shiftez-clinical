@@ -233,6 +233,23 @@ def place_extra_cover(h, draft, duty_type, person, day, status=200):
         revision=draft['revision'], status=status)
 
 
+def test_draft_check_reports_placement_after_an_approved_overtime_offer(h):
+    from .test_overtime_volunteer import conditions, decide, offer, offer_rule
+
+    duty_type = extra_type(h)
+    person = h.seed['people'][0]
+    offer_rule(h, where=conditions('assignment_type_ids', duty_type['id']))
+    decide(h, offer(h)['record'])
+    inside = place_extra_cover(h, h.workspace(), duty_type, person, '2026-10-05')
+    outside = place_extra_cover(h, inside['workspace'], duty_type, person, '2026-10-06')
+    for validation in (outside['validation'], h.lifecycle(outside['workspace'], 'validate')['validation']):
+        findings = [(f['shift_id'], f['person_id'], f['severity']) for f in validation['findings']
+                    if f['code'] == 'OVERTIME_NOT_ALLOWED']
+        assert findings == [(outside['shift_id'], person, 'warning')]
+        assert validation['valid']
+    assert all(f['code'] != 'OVERTIME_NOT_ALLOWED' for f in inside['validation']['findings'])
+
+
 def test_late_mandatory_quotas_bind_a_new_run_and_draft_edit(h):
     from apps.api.workspace_baselines import latest, verify
     from apps.worker.main import process_one
