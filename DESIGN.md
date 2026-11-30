@@ -351,6 +351,10 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- Times of day (Configuration › Scheduling, `times_of_day.ts`): the department's named parts of the day, one row each by start
+  (code in its colour, name, one-character code, start, colour, where it ends), the contract's defaults until saved; a name,
+  code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty
+  in the part its local start falls in, with the code on People and schedule chips and each part in the key.
 - Score weights are relative: each part shows its share ("35%"); any total is fine and is not said. The warning line
   speaks only when the weights cannot be used, and says why.
 - Score review (`score_review.ts`): Configuration › Auto-schedule & scoring ›
@@ -825,6 +829,10 @@ and a desktop window narrowed below it gets the same rule at once.
     and words (sr-only), never colour alone.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
+  - **Add rows** (Paste from Excel, types that take new records: leave and availability, academic calendar entries): a
+    Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
+    are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the
+    lines always open the shared Preview (rows marked New) before one apply with one Undo.
   - **Read-only**: roles without an edit for the type see the grid with no cell editing, no Paste from Excel and no
     stage bar. At the 5,000-row window a warning note says "Showing the first 5,000 of N … filter to narrow". Phones
     show the "Best on a desktop" notice.
@@ -883,10 +891,11 @@ and a desktop window narrowed below it gets the same rule at once.
   Only one draft is editable at a time; nothing published is edited in place.
 - One View picker: views (Year Month Week Day People Coverage List, keys Y M W D P C L),
   Layers (Published always on; one draft or No draft; Show drafts: Edit one / Side by side /
-  Overlay; Leave and wishes; My duties), Colour by, Names, Density. One primary in the
+  Overlay; Leave and wishes; Rotations; My duties), Colour by, Names, Density. One primary in the
   toolbar: Add session with a draft, New rota without. Rota actions live in the top bar:
   Auto-schedule, Submit for review… (a draft) or Publish… (an approved rota), Rota tools ⋯. A button names the step that
   happens. The sidebar logo is the link Home.
+- **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties (tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
   rotas on the day); colour = health (green no issues, amber open places, red rule broken,
   grey not checked); no dot = not planned. Colour by never recolours dots. Every dot has an
@@ -993,8 +1002,14 @@ and a desktop window narrowed below it gets the same rule at once.
   phone agenda; print copies them): what an item says is the view's Properties in order and form, the duty code
   (the duty type's configured short code) included, never hidden by a column's width; each kind of item starts from the
   contract's `VIEW_ITEM_SHOWN_BY_DEFAULT`. Staffing numbers is one switch per view (`PlannerViewSettings.staffing`),
-  also in the export. The List's columns are saved with the view, and the export's key repeats on every page. A
+  also in the export. People's Totals (`PlannerViewSettings.totals`) are kept as Properties are (order, show or hide, add from
+  measures, times of day and duty types); a person quota over the view's days shows n / target with a 4px bar, over
+  target in the warning colour with an alert ("Over target" in the key), and the CSV carries the same columns. The List's columns are saved with the view, and the export's key repeats on every page. A
   setting is offered only where it is drawn.
+  People × Days Row height (`PlannerViewSettings.row_height`, saved with the view): Fit content (default) or Same
+  for every row, where each cell is one line and a day's further duties are one "+n" beside the first chip (keyed
+  "More duties"; it lists the day's duties, each opening as its chip does, and carries a hidden duty's must-fix);
+  print always fits content.
 - Person names: one renderer (`person_label.ts`) and one parser (`nameWords` in
   `dom.ts`, under the department's title and family-name particle lists) name every person; no screen formats a name,
   strips a title or makes initials itself. A name in a chip, cell, row or list item shows the label (the Schedule: its
@@ -1055,9 +1070,18 @@ and a desktop window narrowed below it gets the same rule at once.
 - One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
   labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
   and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- Several views (*What*, in the order picked) times several date ranges (*Range › Choose dates*) are sets: with two or
+  more, the set list (view, dates, days shown of asked and why, images, progress) sits above the preview, its selected
+  row the one previewed, and Save writes one ZIP (department · first – last day) of numbered files with
+  `00 Contents.csv` first, accounting for every day asked; at most 24 sets.
+- A saved Schedule view keeps the settings last printed from it; Print from that view starts with them, before the
+  session's settings and the personal and department presets.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
+- The Rules page prints every rule it lists opened to its lines, whatever is open on screen (Print and the browser's
+  own print); its more menu also downloads the department's rules in plain words, one text file by question.
+- A scoped Rules sign-off pack uses the effective rules and their revisions for the selected day and source, with one fingerprint shared by print and text.
 
 ## Constraints
 

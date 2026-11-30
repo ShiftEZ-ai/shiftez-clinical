@@ -1,5 +1,6 @@
 {
   "id": "I-LOCK-REST-COVER-01",
+  "check": "check_interaction",
   "revision": 2,
   "title": "Locked on-call (rest and morning cover conflict)",
   "intent": "Each of lock, rest and cover is necessary for the three-way conflict",
