@@ -226,7 +226,12 @@ def browser(chromium,request):
     gc_was_enabled=gc.isenabled()
     gc.disable()
     request.addfinalizer(lambda:(gc.collect(),gc_was_enabled and gc.enable()))
-    clocked=Clocked(raw)
+    coverage=None
+    if coverage_folder:=os.getenv("UI_COVERAGE_DIR"):
+        from .ui_coverage import UICoverage
+        coverage=UICoverage(coverage_folder,request.node.nodeid)
+        request.addfinalizer(coverage.write)
+    clocked=Clocked(raw,coverage)
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node)
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
     yield traced
@@ -245,15 +250,19 @@ class Clocked:
     The app's service worker is blocked: it installs about a second after the first load and then takes control of the
     page, and a request that goes through it is not seen by page.route (Playwright's documented limit), so a test that
     routes /api/... would race the worker's activation (test_directory_failure_shows_retry_and_recovers did)."""
-    def __init__(self,browser):
+    def __init__(self,browser,coverage=None):
         self._browser=browser
+        self.coverage=coverage
 
     def __getattr__(self,name):
         return getattr(self._browser,name)
 
-    def new_context(self,phone_notice=False,**options):
+    def new_context(self,phone_notice=False,coverage_inventory=False,**options):
         options.setdefault("service_workers","block")
         context=self._browser.new_context(**options)
+        if self.coverage is not None or coverage_inventory:
+            from .ui_coverage import install
+            install(context, None if coverage_inventory else self.coverage)
         context.set_default_timeout(ACTION_MS);context.set_default_navigation_timeout(PAGE_LOAD_MS)
         context.add_init_script('window.importBundle = ' + IMPORT_BUNDLE)
         context.clock.install(time=clock_now())
