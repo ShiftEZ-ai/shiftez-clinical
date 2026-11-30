@@ -3,7 +3,7 @@ import json
 import hashlib
 import os
 from pathlib import Path
-from latest_reports import planned_shards, producing_attempt
+from latest_reports import earlier_reports, planned_shards, producing_attempt
 
 
 def ledger_additions(before_raw,after_raw):
@@ -58,21 +58,54 @@ def removed_nodes(raw, valid_node):
     return set(nodes)
 
 
+def rename_groups(changed, other):
+    existing={node.partition("[")[0] for node in other}
+    functions={}
+    for node in changed:
+        function,marker,case=node.partition("[")
+        if function not in existing:
+            # An empty suffix represents the single unparametrized node.
+            functions.setdefault(function,set()).add(marker+case)
+    groups={}
+    for function,suffixes in functions.items():
+        signature=(function.split("::",1)[0],frozenset(suffixes))
+        groups.setdefault(signature,[]).append(function)
+    return groups
+
+
 def compare(before,after,allowed):
     if not before or not after:
         raise ValueError("Complete base/head node census is missing")
-    added,removed=set(after)-set(before),set(before)-set(after)
+    before,after=set(before),set(after)
+    added,removed=after-before,before-after
+    renamed=[]
+    if added and removed:
+        old,new=rename_groups(removed,after),rename_groups(added,before)
+        for signature in old.keys() & new.keys():
+            if len(old[signature])!=1 or len(new[signature])!=1:
+                continue
+            for suffix in signature[1]:
+                old_node=old[signature][0]+suffix
+                new_node=new[signature][0]+suffix
+                removed.remove(old_node)
+                added.remove(new_node)
+                renamed.append(new_node)  # new id only: a rename may exist to retire the old name
     if removed-set(allowed):
         raise ValueError("Unlisted disappeared nodes: "+", ".join(sorted(removed-set(allowed))))
-    return {"added":sorted(added),"removed":sorted(removed),"tier2":sorted(removed),
-            "summary":"collect=+"+str(len(added))+"/-"+str(len(removed)),
+    summary="collect=+"+str(len(added))+"/-"+str(len(removed))
+    if renamed:
+        summary+=" (renamed="+str(len(renamed))+")"
+    return {"added":sorted(added),"removed":sorted(removed),"renamed":sorted(renamed),"tier2":sorted(removed),
+            "summary":summary,
             "label_request":"changes what the checks run on" if removed else None}
 
 
-def base_nodes(plan,reports,base_sha,run_id,attempt,canonical,expected_files):
+def base_nodes(plan,reports,base_sha,run_id,attempt,canonical,expected_files,*,receipts=()):
     expected=planned_shards(plan)
     seen=set();runs={r:set() for r in plan["replicas"]};files={r:[] for r in plan["replicas"]}
-    for path in reports.rglob("base-census.json"):
+    census = (path.with_name("base-census.json") for path in receipts) if receipts else reports.rglob("base-census.json")
+    for path in census:
+        root = reports if path.is_relative_to(reports) else earlier_reports(reports)
         data=json.loads(path.read_bytes())
         receipt=json.loads((path.parent/"shard-receipt.json").read_bytes())
         if receipt.get("base_census_sha256")!=hashlib.sha256(path.read_bytes()).hexdigest():
@@ -80,7 +113,7 @@ def base_nodes(plan,reports,base_sha,run_id,attempt,canonical,expected_files):
         identity=(data["suite"],data["shard"],data["replica"])
         if (identity not in expected or identity in seen or data["base_sha"]!=base_sha
                 or data["head_sha"]!=plan["sha"] or data["run_id"]!=run_id
-                or data["run_attempt"]!=producing_attempt(reports,path,identity,attempt)
+                or data["run_attempt"]!=producing_attempt(root,path,identity,attempt)
                 or not isinstance(data["nodes"],list) or len(data["nodes"])!=len(set(data["nodes"]))):
             raise ValueError("Base node census binding/completeness differs")
         seen.add(identity)
@@ -106,5 +139,5 @@ def emit(result,output):
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as stream:
             stream.write(result["summary"]+"\n")
-            for kind in ("added","removed"):
+            for kind in ("added","removed","renamed"):
                 for node in result[kind]:stream.write("- "+kind+": "+json.dumps(node)+"\n")

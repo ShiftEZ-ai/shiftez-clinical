@@ -104,7 +104,7 @@ def test_pack_preserves_semantic_metadata_and_strips_transient_state():
         solver_resume.pack({'public_field': object()})
 
 
-@pytest.mark.parametrize('legacy_format', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+@pytest.mark.parametrize('legacy_format', range(1, solver_resume.PREPARATION_FORMAT))
 def test_legacy_preparation_is_not_reused(monkeypatch, legacy_format):
     from packages.contracts.schemas import GenerationOptions
 
@@ -150,7 +150,12 @@ def test_preparation_validation_and_summary_do_not_spend_search_budget(h, monkey
 
     assert result['status'] == 'candidate_feasible', result
     assert result['validation']['valid']
-    assert result['phase_timings'] == pytest.approx(advances)
+    timings = dict(result['phase_timings'])
+    assert timings.pop('shortlist_preparation_seconds') == 0
+    assert timings.pop('first_solution_seconds') == advances['preparation_seconds']
+    assert timings.pop('score_completion_seconds') == 0
+    assert timings.pop('strict_probe_attempts')
+    assert timings == pytest.approx(advances)
     assert result['elapsed_seconds'] == pytest.approx(sum(advances.values()))
     assert any(row['stage'] == 'summarizing' and 'phase_timings' in row for row in stages)
 

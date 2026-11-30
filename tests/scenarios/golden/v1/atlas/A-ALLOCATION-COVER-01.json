@@ -1,5 +1,6 @@
 {
   "id": "A-ALLOCATION-COVER-01",
+  "check": "check_allocation_cover",
   "revision": 3,
   "title": "Allocation balance stays within requested cover",
   "intent": "Balancing two service modes does not add staff to filled duties.",
