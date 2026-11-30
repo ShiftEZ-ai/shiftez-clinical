@@ -1472,8 +1472,10 @@ export function notify(message: string, tone = 'success', action?: {label:string
   return done;
 }
 /** What an Undo did; a draft's Undo offers Redo (SW3-A-06), whose own message then offers Undo again. */
-export function notifyUndone(done:Undone,message:string){
-  const w=redoable(done);notify(message,'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined);}
+export function notifyUndone(done:Undone,message:string|[before:string,name:string,after:string]){
+  const w=redoable(done);
+  notify(typeof message==='string'?message:message[0]+isolate(message[1])+message[2],
+    'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined);}
 /** Toasts live in the top-most open modal dialog (a modal makes the rest of the page inert, so an Undo behind it could
  *  not be pressed, e.g. a change made from the People side panel), else in the page. Dialogs open in document order. */
 function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog')].filter(d=>d.open&&d.matches(':modal'));return open[open.length-1]||document.body;}
@@ -2497,8 +2499,8 @@ function addStepRail(form:HTMLFormElement,body:HTMLElement){
  *  `final` (irreversible, e.g. publish) also makes the last button a two-step armed() confirm. */
 export function confirmAction(title: string, description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
   const d=formDialog(title,description,form=>{if(intro)form.append(intro);const reason=area(reasonLabel,'',routine?2:3);reason.input.maxLength=500;
-    // The label says what to write ("Why are you withdrawing? (optional)"); an optional note says so once, in its placeholder.
-    if(routine)reason.input.placeholder='Optional note, recorded in the history';else{reason.input.required=true;reason.input.minLength=3;}
+    // An optional note says so once: markFields' cue when the intro has required fields, else its placeholder.
+    if(!routine){reason.input.required=true;reason.input.minLength=3;}else if(!form.querySelector('[required]'))reason.input.placeholder='Optional note, recorded in the history';
     form.append(reason.wrap);return()=>run(preserveNote?reason.input.value.trim():routineReason(reason.input.value,routine));},label);
   if(final){const submit=d.dialog.querySelector<HTMLButtonElement>('button[type=submit]');if(submit)armed(submit,`Confirm ${label.toLowerCase()}?`);}
 }
@@ -2594,4 +2596,11 @@ export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onS
   for(const e of entries)e.tab.addEventListener('click',()=>show(e.key));
   show(entries.some(e=>e.key===initial)?initial:entries[0].key);
   return el('div',{class:'page-tabs-wrap'},list,body);
+}
+
+// A file the client built, saved under a name every file system accepts.
+export const fileName=(name:string)=>name.replace(/[\\/:*?"<>|]+/g,'-');
+export function download(blob:Blob,name:string){
+  const a=el('a',{href:URL.createObjectURL(blob),download:fileName(name)}) as HTMLAnchorElement;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10_000);
 }

@@ -144,6 +144,10 @@ def manifest(data, *, content_revision=None, include_sources=True):
         'content_revision': period['content_revision'] if content_revision is None else content_revision})
     for row in data['shifts']:
         add('content' if row['id'] in focus else 'mandatory_inputs', 'shifts', row['id'], shift_input(row), row)
+    if 'staffing_role_bindings' in data:
+        # Currency needs the role facts; a user-facing change explanation only needs their source.
+        roles = {pid: rows for pid, rows in data['staffing_role_bindings'].items() if pid in people}
+        add('mandatory_inputs', 'staffing_roles', period['department_id'], {'digest': digest(roles)})
     for kind, fields in FIELDS.items():
         if kind in ('organisation', 'department', 'workspace'):
             continue
@@ -193,6 +197,8 @@ def manifest(data, *, content_revision=None, include_sources=True):
         add('mandatory_inputs' if row['definition']['severity'] == 'mandatory' else 'objective_inputs', 'policies', key, value, row)
     if data.get('applied_planning_population') is not None:
         add('mandatory_inputs', 'applied_planning_population', period['id'], data['applied_planning_population'])
+    if context := data.get('context_draft'):
+        add('mandatory_inputs', 'context_draft', context['id'], context)
     for key in ('quota_context', 'score_baseline'):
         add('mandatory_inputs', key, key, data.get(key))
     # Draft safety evaluation keeps non-safety inputs frozen, but any approved
@@ -214,6 +220,8 @@ def manifest(data, *, content_revision=None, include_sources=True):
                   'baseline': [(data.get('baseline') or {}).get('id'),
                                (data.get('baseline') or {}).get('snapshot_hash')
                                or (data.get('baseline') or {}).get('hash')]}
+    if context:
+        dirty_hint['context_draft'] = context
     if basis := data.get('_draft_policy_basis'):
         dirty_hint['draft_policy_basis'] = basis
     if data.get('_live_safety_departments') is not None:

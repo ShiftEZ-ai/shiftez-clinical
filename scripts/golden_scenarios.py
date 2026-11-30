@@ -18,12 +18,12 @@ PACK = Path(__file__).resolve().parents[1] / 'tests/scenarios/golden/v1'
 
 def load_pack():
     manifest = json.loads((PACK / 'manifest.json').read_text(encoding='utf-8'))
-    if manifest['version'] != 1 or len(set(manifest['scenarios'])) != len(manifest['scenarios']):
+    if manifest['version'] != 1:
         raise ValueError('Invalid golden manifest')
     scenarios = []
-    for name in manifest['scenarios']:
-        path = (PACK / name).resolve()
-        if not path.is_relative_to(PACK.resolve()):
+    root = PACK.resolve()
+    for path in sorted(root.glob('*/**/*.json')):
+        if not path.resolve().is_relative_to(root):
             raise ValueError('Golden entry must stay inside its pack')
         spec = json.loads(path.read_text(encoding='utf-8'))
         if not spec['pressure'] or not spec['expect']['binding_rules']:
@@ -179,7 +179,9 @@ def compile_scenario(command, spec, *, read, committed, work=None):
                 ids[name] = saved['id']
         if row.get('target') and decided_record:
             records[row['target'][1:]] = decided_record
-    digest = hashlib.sha256(json.dumps(spec, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    # Check registration is separate from the seed receipt.
+    seed_spec = {key: value for key, value in spec.items() if key != 'check'}
+    digest = hashlib.sha256(json.dumps(seed_spec, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return {'workspace': workspace, 'ids': ids, 'records': records, 'input_sha256': digest,
             'scenario_id': spec['id'], 'revision': spec['revision'],
             'generation_options': GenerationOptions.model_validate(

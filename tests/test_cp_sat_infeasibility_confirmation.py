@@ -150,6 +150,7 @@ def test_deterministic_confirmation_uses_only_remaining_work_units(clock, tier, 
     solver.solve = slow_solve
     control = SolverControl()
     assert control.solve(solver, None, tier) == cp_model.INFEASIBLE
+    assert control.stop_reason is None
     assert solver.calls[1]['max_time_in_seconds'] == float('inf')
     assert solver.calls[1]['max_deterministic_time'] == 9
     assert control.last_solve_deterministic_time == 3
@@ -208,6 +209,29 @@ def test_confirmation_charges_both_calls_to_the_live_search_budget(clock):
     assert control.solve(solver, None, 0) == cp_model.UNKNOWN
     assert control.search_spent == 3 and control.remaining() == 2
     assert len(solver.calls) == 2
+
+
+@pytest.mark.parametrize('extension, confirmation_limit', [(0, 0.5), (60, 0.75)])
+def test_strict_confirmation_counts_only_native_time_and_respects_probe_limit(
+        clock, monkeypatch, extension, confirmation_limit):
+    control = SolverControl()
+    control.search_budget = 60
+    control.strict_probe_end = 1
+    solver = ScriptedSolver(clock, [], wall=0.75)
+    limits = []
+
+    def solve_once(solver, model, tier, *, extend_slice=True):
+        limits.append(solver.parameters.max_time_in_seconds)
+        clock[0] += 2.25
+        control.search_spent += 0.25
+        if extend_slice:
+            control.search_budget += extension
+            return cp_model.INFEASIBLE
+        return cp_model.UNKNOWN
+
+    monkeypatch.setattr(control, '_solve_once', solve_once)
+    assert control.solve(solver, None, 0) == cp_model.UNKNOWN
+    assert limits == [0.75, confirmation_limit]
 
 
 def test_confirmation_does_not_consume_exhausted_search_budget_for_diagnostics(clock):
