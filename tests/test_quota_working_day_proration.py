@@ -1,9 +1,11 @@
 """Partial lower bounds use configured working days, preserving nominal counting windows."""
 import copy
+import json
 
 import pytest
 
 from packages.contracts.schemas import DateSetInput, OperatingCalendarInput, PolicyDefinition
+from packages.domain.serialization import json_default
 from packages.domain.validation import evaluate
 from .test_finding_causes import cause_data, cause_snapshot, type_definition, uid
 
@@ -83,12 +85,15 @@ def test_session_basis_counts_distinct_matching_days_and_the_effective_overlap(w
             row['proration']['full_working_days']) == (3, 'countable_session_days', 1, 2)
 
 
-def test_session_basis_includes_empty_planned_publications(working_data):
+@pytest.mark.parametrize('stored', [False, True])
+def test_session_basis_includes_empty_planned_publications(working_data, stored):
     data, pid = working_data
     add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
               proration_basis='countable_session_days')
     # The published ranges overlap each other and the draft, and can contain zero matching sessions.
     data['quota_context']['planned_publication_intervals'] = [('2026-09-30', '2026-10-07'), ('2026-10-05', '2026-10-11')]
+    if stored:
+        data = json.loads(json.dumps(data, default=json_default))
     _, row = checked_row(data)
     assert row['amount'] == 4, row
     assert (row['proration']['planned_days'], row['proration']['window_days']) == (14, 21), row

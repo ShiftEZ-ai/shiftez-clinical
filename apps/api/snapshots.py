@@ -1745,10 +1745,9 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         result["quota_context"]["publications"] = [
             {"publication_id": p.id, "sequence": p.sequence, "workspace_id": p.workspace_id}
             for p in own_department if p.workspace_id in used]
-        from .services.schedule import until
+        from .services.schedule import planned_publication_interval
         result["quota_context"]["planned_publication_intervals"] = [
-            (p.starts_on.isoformat(), (min(until(p), workspace.starts_on)
-             if p.id == workspace.replaces_publication_id else until(p)).isoformat())
+            planned_publication_interval(p, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
             for p in own_department]
     from .services.planning_population import applied_population
     population = applied_population(db, workspace, result)

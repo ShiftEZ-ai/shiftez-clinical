@@ -11,6 +11,25 @@ from packages.domain.validation import evaluate
 from .test_quota_proration_api import partial_quota, rows_for
 
 
+def test_month_workload_prorates_once_when_the_quota_window_is_published(h):
+    person = h.seed['people'][0]
+    for first, last in (('2026-10-01', '2026-11-01'), ('2026-11-01', '2026-12-01'), ('2026-12-01', '2027-01-01')):
+        rota = h.workspace('Published workload period', first, last)
+        rota = h.shift(rota, f'{first}T08:00:00+03:00', f'{first}T12:00:00+03:00', people=[person])['workspace']
+        h.publish(rota)
+    quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 12,
+        'starts_on': '2026-10-01', 'ends_on': '2027-01-01', 'proration_basis': 'countable_session_days'},
+        {'person_id': person})
+
+    result = h.get('coordinator', f'/api/people/{person}/workload?on=2026-10-06')
+    [month] = [period for period in result['periods'] if period['key'] == 'this_month']
+    assert month['complete']
+    [row] = [row for row in month['quotas'] if row['policy_id'] == quota['id']]
+    assert (row['actual'], row['amount']) == (1, 4)
+    assert (row['proration']['working_days'], row['proration']['full_working_days']) == (1, 3)
+    assert row['proration'].get('planned_days') is None
+
+
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('selected_calendar', [True, False])
 def test_person_workload_and_fairness_keep_shared_partial_week_amounts(request, backend, selected_calendar):

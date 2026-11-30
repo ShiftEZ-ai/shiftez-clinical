@@ -386,9 +386,9 @@ def planned_quota_days(data, first, last, cache):
         w = data['workspace']
         intervals = [(w['starts_on'], w['ends_on']), *data['quota_context'].get('planned_publication_intervals', ())]
         planned, cursor = 0, first
-        for start, end in sorted(intervals):
-            start = max(cursor, date.fromisoformat(start))
-            end = min(last, date.fromisoformat(end))
+        for start, end in sorted((date.fromisoformat(start), date.fromisoformat(end)) for start, end in intervals):
+            start = max(cursor, start)
+            end = min(last, end)
             if start < end:
                 planned += (end - start).days
                 cursor = end
