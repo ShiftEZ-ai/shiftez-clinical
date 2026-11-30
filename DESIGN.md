@@ -382,6 +382,8 @@ and a desktop window narrowed below it gets the same rule at once.
   then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
   `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no
   worker count.
+  When Apply checks a proposal again and its safe-subset check reaches its time allowance, it says the check ran out of
+  time (`nothingAppliedWords`), never that none of the changes fit, and the partial line says so for those left out.
   Stop when (`stopFields` in `generation_options.ts`, the same component in Configuration › Timing) sits in
   Setup › Change: one line ("After 5 min, or 10 s without improvement") while every stop condition is the department's,
   the conditions under it (no improvement, within % of the best possible, a target score, Stop by — a time today, per
