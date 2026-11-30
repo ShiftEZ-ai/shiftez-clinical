@@ -21,7 +21,7 @@ from packages.contracts.schemas import (
 from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change_points, conditions_match,
                          has_dated_person_lines, has_session_lines, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, scope_applies, scope_matches_throughout)
-from .patterns import SHAPE_KINDS
+from .patterns import SHAPE_KINDS, presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps
 from .supervision_levelling import levelled_finding, session_spread_policies, spread_gap, spread_policy_key
@@ -275,6 +275,11 @@ def is_trainee(data, supervision, participant, a, b):
         set(supervision['trainee_category_ids']) & categories_for(data, participant['person_id'], a, b))
 
 
+def trainee_cap(cap, trainees):
+    """Trainees one qualified supervisor may take: the duty type's cap, or with no cap every trainee present."""
+    return max(trainees, 1) if cap is None else cap
+
+
 def _published_session(data, shift):
     workspace = data['workspace']
     return (workspace['status'] in ('published', 'superseded')
@@ -367,9 +372,9 @@ def effective_issued_definition(issued, current, *, draft=False):
         effective['supervision'] = deepcopy(current_supervision)
     elif (issued_supervision is not None and current_supervision is not None
           and (not draft or _supervision_scope(issued_supervision) == _supervision_scope(current_supervision))):
-        issued_supervision['trainees_per_supervisor'] = min(
-            issued_supervision.get('trainees_per_supervisor', 20),
-            current_supervision.get('trainees_per_supervisor', 20))
+        caps = [cap for cap in (issued_supervision.get('trainees_per_supervisor', 20),
+                                current_supervision.get('trainees_per_supervisor', 20)) if cap is not None]
+        issued_supervision['trainees_per_supervisor'] = min(caps, default=None)  # no cap only when neither has one
         issued_supervision['require_pairing'] = bool(
             issued_supervision.get('require_pairing') or current_supervision.get('require_pairing'))
     return effective
@@ -1555,15 +1560,8 @@ def workload_weekend_groups(data, policy, pid, selected):
     weekends = defaultdict(list)
     for row in selected:
         _, _, a, b, *_ = row
-        for lo, hi in scope_intervals(data, scope, pid, a, b):
-            day = lo.astimezone(ZoneInfo(zone)).date()
-            last = (hi - timedelta(microseconds=1)).astimezone(ZoneInfo(zone)).date()
-            while day <= last:
-                offset = (day.weekday() - rule['weekend_start']) % 7
-                if offset < rule['weekend_days']:
-                    first = day - timedelta(days=offset)
-                    weekends[first].append(row)
-                day += timedelta(days=1)
+        for first in presence_weekends(scope_intervals(data, scope, pid, a, b), zone, rule):
+            weekends[first].append(row)
     return weekends
 
 
@@ -1959,11 +1957,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if code in {'SUPERVISOR_CAPACITY', 'SUPERVISION_GAP'}:
             old = issued_supervision.get('trainees_per_supervisor', 20)
             new = effective_supervision.get('trainees_per_supervisor', old)
-            if new >= old:
+            if new is None or old is not None and new >= old:
                 return False
             if code == 'SUPERVISOR_CAPACITY':
-                return detail.get('scheduled', 0) <= old
-            return not (detail.get('trainees', 0) > detail.get('qualified_supervisors', 0) * old)
+                return old is None or detail.get('scheduled', 0) <= old
+            trainees = detail.get('trainees', 0)
+            return not (trainees > detail.get('qualified_supervisors', 0) * trainee_cap(old, trainees))
         if code == 'SUPERVISION_PAIRING':
             return not issued_supervision.get('require_pairing', False) and effective_supervision.get('require_pairing', False)
         return True
@@ -2412,12 +2411,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     if required and pair not in required:
                         add('ATTACHMENT_PAIRING', 'The trainee is attached to a consultant on this session; pair them',
                             sid, trainee['person_id'], a, b, extra={'supervisor_person_id': required[0]})
+                cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainees))
                 for supervisor_id in supervisor_ids:
                     paired = sum(p.get('supervisor_person_id') == supervisor_id for p in trainees)
-                    if paired > supervision['trainees_per_supervisor']:
+                    if paired > cap:
                         add('SUPERVISOR_CAPACITY', 'Named supervision exceeds this supervisor’s configured capacity',
-                            sid, supervisor_id, a, b,
-                            extra={'maximum': supervision['trainees_per_supervisor'], 'scheduled': paired})
+                            sid, supervisor_id, a, b, extra={'maximum': cap, 'scheduled': paired})
                 for supervisor_id in supervisor_ids:
                     limits = supervision_limit_policies(data, shift, supervisor_id, a, b, policies=counted_policies)
                     for policy in limits:
@@ -2453,7 +2452,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     if not members:
                         continue
                     eligible = {trainee['person_id']: set(supervisor_ids) for trainee in members}
-                    capacities = dict.fromkeys(supervisor_ids, supervision['trainees_per_supervisor'])
+                    capacities = dict.fromkeys(supervisor_ids, cap)
                     for supervisor_id in supervisor_ids:
                         all_limits = [policy for policy in counted_policies
                                       if policy['definition']['rule']['kind'] == 'supervision_limit'
@@ -2487,10 +2486,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                     else requested_severity)
                         add('SUPERVISION_LEVEL', 'Selected members are not spread evenly across session supervisors',
                             sid, a=a, b=b, severity=severity, rule=spread, extra={**detail, 'maximum_gap': spread_gap(spread)})
-                supervision_cover = {'required': ceil(len(trainees) / supervision['trainees_per_supervisor']),
-                                     'available': len(supervisors)}
+                supervision_cover = {'required': ceil(len(trainees) / cap), 'available': len(supervisors)}
                 place_requirements.append(supervision_cover)
-                if len(trainees) > len(supervisors) * supervision["trainees_per_supervisor"]:
+                if len(trainees) > len(supervisors) * cap:
                     add("SUPERVISION_GAP", "Qualified available supervision capacity is insufficient", sid, a=a, b=b,
                         extra={"trainees": len(trainees), "qualified_supervisors": len(supervisors), **supervision_cover})
             elif any(p["participation"] == "trainee" or p.get('supervisor_person_id') for p in scheduled):

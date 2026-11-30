@@ -384,6 +384,16 @@ def test_effective_issued_definition_does_not_relax_safety():
     assert result["supervision"]["require_pairing"] is True
 
 
+
+@pytest.mark.parametrize('issued_cap,current_cap,expected', [(None, 2, 2), (2, None, 2), (None, None, None), (3, 1, 1)])
+def test_effective_issued_definition_keeps_the_strictest_trainee_cap(issued_cap, current_cap, expected):
+    def definition(cap):
+        return {"supervision": {"trainee_category_ids": ["trainee"], "capability_id": "skill",
+                                "trainees_per_supervisor": cap, "require_pairing": True}}
+    # No cap stays only when neither the issued nor today's duty type has one.
+    result = effective_issued_definition(definition(issued_cap), definition(current_cap))
+    assert result["supervision"]["trainees_per_supervisor"] == expected
+
 def test_requirement_key_is_public_and_canonical():
     assert requirement_key({"from_minute": 0, "to_minute": 60,
                             "capabilities": [{"capability_id": "b"}, {"capability_id": "a"},

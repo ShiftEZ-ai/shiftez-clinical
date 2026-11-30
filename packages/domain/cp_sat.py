@@ -30,7 +30,7 @@ from .time import aware, duration_hours, local_midnight, overlaps
 from .conditions import active_rules, counting_key, counting_views, scope_matches_throughout
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit
-from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, weekly_spread
+from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread
 from .supervision_levelling import levelled_pairing, session_spread_policies, spread_gap, spread_policy_key
 from packages.contracts.schemas import safety_rule
 
@@ -1270,7 +1270,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 return None
             interval_caps, interval_named = {}, None
             for supervisor in leads:
-                cap = supervision['trainees_per_supervisor']
+                cap = trainee_cap(supervision['trainees_per_supervisor'], len(here))
                 for policy in supervision_limits:
                     rule = policy['definition']['rule']
                     if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
@@ -1556,8 +1556,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         pair = pairings.get((sid, trainee, supervisor))
                         if pair is not None and supervisor not in supervisors:
                             model.add(pair == 0).with_name('duty:' + sid)
+                cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainees))
                 constraint = model.add(sum(choices[sid, pid] for pid in trainees) <=
-                          supervision['trainees_per_supervisor'] * sum(choices[sid, pid] for pid in supervisors)).with_name('duty:' + sid)
+                          cap * sum(choices[sid, pid] for pid in supervisors)).with_name('duty:' + sid)
                 if sid in selected:
                     strict_constraints.add(constraint.index)
                 limited = []  # supervisors with a supervision limit: their trainees need a named pairing
@@ -1565,8 +1566,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     paired = {pid: pairings.get((sid, pid, supervisor), int(
                         participants[sid, pid].get('supervisor_person_id') == supervisor)) for pid in trainees}
                     used = sum(paired.values())
-                    if not isinstance(used, int) or used > supervision['trainees_per_supervisor']:
-                        model.add(used <= supervision['trainees_per_supervisor'])
+                    if not isinstance(used, int) or used > cap:
+                        model.add(used <= cap)
                     for policy in supervision_limits:
                         rule = policy['definition']['rule']
                         if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
@@ -1623,15 +1624,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         uniform = uniform and all(ranks.intersection(categories_for(data, trainee, a, b)) for trainee in members)
                     effective_caps, variable_capacity = {}, False
                     for candidate in supervisors:
-                        values = [supervision['trainees_per_supervisor']]
+                        values = [cap]
                         for policy in supervision_limits:
                             rule = policy['definition']['rule']
                             if rule.get('mode') == 'capacity' and policy_applies(data, policy, candidate, shift, a, b):
                                 if rule.get('overflow_maximum', 0):
                                     variable_capacity = True
-                                selected = set(rule.get('trainee_category_ids') or ())
-                                if not selected or all(selected.intersection(categories_for(data, trainee, a, b))
-                                                       for trainee in members):
+                                limit_ranks = set(rule.get('trainee_category_ids') or ())
+                                if not limit_ranks or all(limit_ranks.intersection(categories_for(data, trainee, a, b))
+                                                          for trainee in members):
                                     values.append(rule['maximum'])
                         effective_caps[candidate] = min(values)
                     uniform = uniform and not variable_capacity and len(set(effective_caps.values())) == 1
