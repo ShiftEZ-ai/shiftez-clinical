@@ -143,7 +143,7 @@ def check_spread(data, ids, spec):
                         bound.add(duty_id)
     week_findings = check_weekly_spread(weekly_data, ids, expected, duties, supervisors, trainees, loads)
     return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness',
-                           'first_trainee_places', 'weekly_loads'},
+                           'first_trainee_places', 'weekly_loads', 'stored_person_adjustment'},
             'bindings': {'spread': len({duty_id for duty_id, _, _ in findings}),
                          'order': len(bound), 'weekly': week_findings}}
 
@@ -174,6 +174,29 @@ def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, load
     assert set(detail['affected_shift_ids']) == set(duties)
     assert sorted(detail['actual'].values()) == week['skewed']
     assert evaluate(disabled(skewed, weekly_id))['valid']
+
+    # Replay an adjustment saved when the same weekly rule was represented by a catalogue line.
+    historical = expected['stored_person_adjustment']
+    line_id = str(uuid5(NAMESPACE_URL, f'{weekly_id}:line'))
+    settings = {key: weekly_rule['definition']['rule'][key] for key in ('holder', 'within', 'mode')}
+    catalogue = {**weekly_rule, 'kind': 'catalogue', 'definition': {**weekly_rule['definition'], 'rule': {
+        'kind': 'catalogue', 'id': 'spread_evenly', 'catalogue_version': 2, 'lines': [{
+            'id': line_id, 'numbers': {'max': {'value': detail['maximum_gap'], 'level': 'mandatory'}},
+            'where': {'conditions': [{'field': 'assignment_type_ids', 'values': [ids['duty_type']]}]},
+            'settings': {'spread_evenly': settings},
+        }],
+    }}}
+    workspace = skewed['workspace']
+    adjustment = {'id': str(uuid5(NAMESPACE_URL, f'{line_id}:adjustment')), 'policy_id': weekly_id, 'line_id': line_id,
+                  'number': 'max', 'mode': 'set', 'amount': historical['gap'], 'person_id': ids[historical['person']],
+                  'starts_on': workspace['starts_on'], 'ends_on': workspace['ends_on']}
+    projected = adjusted_rules(catalogue, [adjustment])
+    assert projected == catalogue
+    replayed = {**skewed, 'policies': [projected if p['id'] == weekly_id else p for p in skewed['policies']]}
+    [replayed_finding] = breaches(replayed)
+    assert replayed_finding['detail']['actual'] == detail['actual']
+    assert replayed_finding['detail']['maximum_gap'] == detail['maximum_gap']
+
     partial = evaluate({**skewed, '_partial': {'shifts': {duties[1]}, 'people': set()}})
     assert any(f['rule_id'] == weekly_id and f['detail'].get('within') == 'calendar_week'
                for f in partial['person_findings'])

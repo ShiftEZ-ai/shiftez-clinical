@@ -1,7 +1,7 @@
 {
   "id": "A-SPREAD-01",
   "check": "check_spread",
-  "revision": 5,
+  "revision": 6,
   "title": "Spread trainee pairings across session supervisors",
   "intent": "Session imbalances cannot cancel each other, and level sessions can still produce an uneven week.",
   "pressure": "Pairing preferences challenge the session and weekly spread bounds and the first-place order.",
@@ -30,7 +30,8 @@
     "kind.spread_evenly.maximum_gap": [
       "session_loads",
       "permitted_gap",
-      "seed_robustness"
+      "seed_robustness",
+      "stored_person_adjustment"
     ],
     "kind.allocation_preference.first_trainee_places": ["first_trainee_places"]
   },
@@ -137,6 +138,7 @@
     ],
     "first_trainee_places": {"with_order": [1, 2], "without_order": [0, 3]},
     "weekly_loads": {"levelled": [3, 3], "skewed": [2, 4]},
+    "stored_person_adjustment": {"person": "p2", "gap": 0},
     "permitted_gap": 3,
     "session_loads": {
       "holder": "supervisors",
