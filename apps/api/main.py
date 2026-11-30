@@ -2848,7 +2848,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def pending_publication_changes(publication_id: s.ID, request: Request):
         from .services.published_changes import pending
         with transaction(engine) as db:
-            return pending(db, actor_for(request, db), publication_id)
+            return pending(db, actor_for(request, db), publication_id, settings=settings)
 
     @app.get('/api/absence-report-settings')
     def absence_report_settings(request: Request):

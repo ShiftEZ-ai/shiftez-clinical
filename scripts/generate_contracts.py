@@ -71,7 +71,7 @@ CLASSES += [s.ScoreImport, s.ImportCheck, s.ImportMatch, s.ImportMatches, s.Benc
             s.ScoreImportAction, s.ScoreImportDecide, s.ScoreImportSave, s.ScoreImportSaved,
             s.AiSettings, s.AiEnabledInput, s.ScoreProviderChoice, s.ScoreProviderChoices]
 CLASSES += [s.PublicationChangeInput, s.PublicationChangeUndo, s.PublicationChangesSubmit, s.AbsenceReportInput, s.AbsenceReportSettingsInput, s.OwnAbsenceReportSummary]
-CLASSES += [s.PublicationAudiencePreview]
+CLASSES += [s.PublicationAudiencePreview, s.PublicationChangeReach]
 CLASSES += [s.ContinuationPreviewInput, s.ContinuationPreview]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None

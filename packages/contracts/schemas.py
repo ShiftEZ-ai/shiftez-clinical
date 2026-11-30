@@ -1713,6 +1713,9 @@ class EmailSettings(Schema):
     batch_size: int = Field(default=50, ge=1)
     oauth_flow_minutes: int = Field(default=10, ge=1)
 
+    def sender_enabled(self, mode: str | None) -> bool:
+        return (mode == 'smtp' and self.smtp_enabled) or (mode == 'microsoft' and self.m365_enabled)
+
     @property
     def m365_authority_url(self):
         return M365_CLOUDS[self.m365_cloud][0]
@@ -5608,6 +5611,13 @@ class PublicationChangeUndo(Decision):
 class PublicationChangesSubmit(Decision):
     change_ids: list[ID] | None = Field(default=None, min_length=1, max_length=500)
     urgency: Literal['routine', 'urgent'] = 'routine'
+
+
+class PublicationChangeReach(Schema):
+    """An estimate of channel setup for a change's audience based in part on provider acceptance."""
+    outside: int = Field(ge=0)
+    inbox_only: int = Field(ge=0)
+    unknown: int = Field(ge=0)
 
 
 # One vocabulary for reading every absence; who may CHOOSE what differs (DL-035): the coordinator's "Mark absent"
