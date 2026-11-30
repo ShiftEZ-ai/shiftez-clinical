@@ -5419,9 +5419,38 @@ button.tl-ag-item{cursor:pointer}
 .export-body .wk-cell>.pchip{flex:0 1 auto;max-width:100%}
 .export-body .wk-grid.mo .wk-cell{gap:3px}  /* paper has no pointer targets: Month keeps its denser fit-page scale */
 .export-offscreen{position:fixed;left:-100000px;top:0}
+/* The Rules pack (rules_pack.ts): each rule, definition and the review block is one block, never split across pages. */
+.rp-body{flex:none;display:flex;flex-direction:column;gap:8px}
+.rp-body h3{margin:6px 0;font-size:13px}
+.rp-rule{display:flex;flex-direction:column;gap:3px;padding:6px 8px;border:1px solid var(--line-2);border-radius:4px}
+.rp-rule p,.rp-rule ul,.rp-sign p,.rp-conflict{margin:0}
+.rp-rule ul{padding-left:18px;font-size:12px;color:var(--ink-2)}
+.rp-name{display:flex;align-items:baseline;gap:8px}
+.rp-level{padding:0 5px;border:1px solid var(--line-2);border-radius:3px;font-size:9.5px}
+.rp-safety{display:inline-flex;align-items:center;gap:3px;font-size:10.5px}
+.rp-safety .icon{width:12px;height:12px}
+.rp-rev,.rp-fp{font:9.5px/1.4 var(--mono);color:var(--muted)}
+.rp-k{margin-top:4px;font-size:9.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.rp-def{display:grid;grid-template-columns:120px 1fr;gap:8px;font-size:12px}
+.rp-def>strong{font-weight:650}
+.rp-conflict{font-size:12px}
+.rp-sign{display:flex;flex-direction:column;gap:9px;padding:10px 12px;border:1px solid var(--ink)}
+.rp-sign h3{margin:0}
+.rp-two{display:grid;grid-template-columns:1fr 1fr;gap:9px 24px}
+.rp-line{display:grid;grid-template-columns:76px 1fr;align-items:end;gap:8px;font-size:12px}
+.rp-line>i{height:18px;border-bottom:1px solid var(--ink)}
+.rp-decision{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;font-size:12px}
+.rp-decision b{display:inline-block;width:10px;height:10px;margin-right:6px;border:1px solid var(--ink);vertical-align:-1px}
 @media(max-width:720px){.export-split{flex-direction:column}.export-form{width:auto;max-height:none}.export-preview{flex:none;height:40vh}
   .export-set{grid-template-columns:minmax(0,1fr) auto;min-height:44px}.export-set-head{display:none}
-  .export-left:has(>.export-set-box:not([hidden]))>.export-preview{display:none}.export-set-box{max-height:none}}
+  .export-left:has(>.export-set-box:not([hidden]))>.export-preview{display:none}.export-set-box{max-height:none}
+  /* A paged export (Rules) fills the phone: pages side by side, scrolling sideways; the summary and Print stay in view. */
+  .dialog:has(.export-dialog.paged){width:100%;max-width:none;height:100dvh;max-height:none;border-radius:0}
+  .export-dialog.paged{padding-bottom:0}
+  .export-dialog.paged .export-preview>.export-doc{flex-direction:row;margin:0}
+  .export-dialog.paged .export-actions{position:sticky;bottom:0;z-index:1;flex-wrap:wrap;margin-top:0;padding:10px 0 16px;background:var(--surface)}
+  .export-dialog.paged .export-actions>.primary{flex:1 1 100%;order:3}
+  .export-dialog.paged :is(.button,select,.segmented>*,.checkbox){min-height:44px}}
 @media print{
   body.exporting>:not(#export-print){display:none!important}
   body.exporting{margin:0;background:var(--print-bg)}

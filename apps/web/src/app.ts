@@ -3468,6 +3468,9 @@ function exportView(){
   const before={definition:plannerDefinition(),id:plannerViewId,day:planDay,days:viewDays.days,draft:{workspaceId,draftNone,compareId}},ws=me!.organisation.week_start;
   // `open` ends when the dialog closes: a draw still running then stops changing the Schedule it put back.
   let moved=false,open=true;
+  // One draw at a time: draws share the Schedule's state and its redraw, so a newer draw waits for the one drawing, which
+  // stops before its next page (else its next redraw replaces the newer draw's, which then copies no view).
+  let drawing:Promise<unknown>=Promise.resolve(),turn=0;
   const back=()=>{applyPlannerView(before.definition.planner,before.definition.conditions);plannerViewId=before.id;planDay=before.day;viewDays.days=before.days;exportSpan=null;({workspaceId,draftNone,compareId}=before.draft);};
   // The List's own columns (shown, order, wrap, widths) as they are: Adjust › Columns changes them for this export alone.
   const list=holdTableState('planner-list');
@@ -3518,8 +3521,8 @@ function exportView(){
     // A picked person (Search or Filter): who each duty lists in this export, the same three choices as Show.
     people:personPicked(schedSearch)?{options:Object.entries(PLANNER_PERSON_DISPLAYS) as [string,string][],value:()=>personDisplay,set:k=>{over.people=k as typeof personDisplay;}}:undefined,
     restore:()=>{open=false;weekView.forPrint=false;back();list();if(moved){moved=false;void redraw();}},
-    draw:async o=>{
-      if(!open)return [];
+    draw:o=>{const mine=++turn,run=drawing.then(async()=>{
+      if(!open||mine!==turn)return [];
       back();
       moved=true;  // always drawn again, for paper
       const saved=o.view_id&&plannerMemo?.views.find(v=>v.id===o.view_id);
@@ -3541,9 +3544,9 @@ function exportView(){
       if(!chunk)return [await paper()];
       // Each week or month holding a day drawn (one whose days the view all hides has nothing to draw), clipped to the dates.
       const starts=chunkStarts(periodNow(planDay,ws).days,chunk,viewDays.week_start??ws),out:ExportSource[]=[];
-      for(const start of starts){if(!open)return [];planDay=start;setLayoutRange(layout,chunk);out.push(await paper());}
+      for(const start of starts){if(!open||mine!==turn)return [];planDay=start;setLayoutRange(layout,chunk);out.push(await paper());}
       return out;
-    }});
+    });drawing=run.catch(()=>{});return run;}});
 }
 /** Published rota tools (the old Published rota page): print, change, earlier versions. */
 function publishedTools(item:(label:string,glyph:IconName,run:()=>unknown)=>HTMLElement,change=true):HTMLElement[]{

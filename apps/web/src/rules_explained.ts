@@ -27,10 +27,12 @@ export function rotaSentences(workspace:string,key:string):Promise<RulesExplaine
   const url=`/api/workspaces/${encodeURIComponent(workspace)}/rules-explained`;
   return keptRead(`${workspace}|${key}`,()=>get<RulesExplainedResponse>(url),ROTA_EXPLAINED).p;
 }
-/** The department's rules by question for a day (no rota, so no statuses), with its conflicts and people table. */
-export function departmentRules(at:string,read:typeof get=get,source?:CapturedRulesSource):Promise<DepartmentRules>{
-  const url=`/api/rules-explained?group_by=question&at=${encodeURIComponent(at)}`;
+/** The department's rules by question for a day (no rota, so no statuses), with its conflicts and people table;
+ *  `ruleIds`: only those rules and their conflicts, with the rule set's fingerprint (a print, read afresh). */
+export function departmentRules(at:string,read:typeof get=get,source?:CapturedRulesSource,ruleIds?:string[]):Promise<DepartmentRules>{
+  const url=`/api/rules-explained?group_by=question&at=${encodeURIComponent(at)}${(ruleIds||[]).map(id=>`&rule_ids=${encodeURIComponent(id)}`).join('')}`;
   if(source)return read<DepartmentRules>(`${url}&workspace_id=${encodeURIComponent(source.workspace_id)}&baseline_id=${encodeURIComponent(source.baseline_id)}`);
+  if(ruleIds)return read<DepartmentRules>(url);
   return keptRead(url,()=>read<DepartmentRules>(url),EXPLAINED).p;
 }
 /** Rules page Retry drops only this day's held question read; unrelated kept answers continue to share their requests. */
