@@ -70,7 +70,7 @@
     }
   },
   "inputs": {
-    "keep_captured_baseline": true,
+    "refresh_baseline": false,
     "generation_options": {"mode": "fill_gaps", "on_conflict": "continue_flagged"}
   }
 }

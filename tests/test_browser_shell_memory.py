@@ -3,6 +3,7 @@ over repeated round trips, and the app frame (sidebar, top bar, footer) is built
 from datetime import datetime, timedelta, timezone
 import pytest
 from apps.api import models as m
+from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from playwright.sync_api import expect
 from .test_browser import browser, live_server, sign_in, expect_loaded
@@ -30,8 +31,7 @@ def test_navigation_does_not_retain_previous_pages(browser, live_server, h):
     # Department scale (as the Requests list test): 150 people, 20 requests each; the list draws its first 100.
     with transaction(h.app.state.engine, write=True) as db:
         made = [m.Person(organisation_id=h.seed["organisation_id"], display_name=f"Scale person {n:03d}") for n in range(150 - len(h.seed["people"]))]
-        db.add_all(made)
-        db.flush()
+        add_department_people(h, db, made)
         start = datetime(2024, 1, 1, tzinfo=timezone.utc)
         for n, pid in enumerate([*h.seed["people"], *(p.id for p in made)]):
             for k in range(20):
