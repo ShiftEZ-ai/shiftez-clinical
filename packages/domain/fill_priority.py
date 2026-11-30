@@ -1,14 +1,17 @@
 """Configured fill stages over existing staffing and quota opportunities."""
-from collections import defaultdict
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 from math import gcd
+from typing import NamedTuple
+from zoneinfo import ZoneInfo
+
+from .time import aware
+
+from packages.contracts.schemas import GENERATION_STAGE_LABELS
 
 
 STAGE_ORDER = ('mandatory_cover', 'mandatory_quota', 'desired')
-STAGE_LABELS = {
-    'mandatory_cover': 'required cover',
-    'mandatory_quota': 'minimum quotas',
-    'desired': 'desired cover',
-}
+STAGE_LABELS = {stage: GENERATION_STAGE_LABELS[stage].lower() for stage in STAGE_ORDER}
 
 
 def stage_label(name):
@@ -18,6 +21,8 @@ def stage_label(name):
         stage = STAGE_ORDER[0]
     elif stage == 'diagnostic_minima':
         stage = STAGE_ORDER[1]
+    elif stage == 'diagnostic_minimum_depth':
+        return 'minimum quota shortfall'
     elif stage == 'desired_coverage':
         stage = STAGE_ORDER[2]
     return STAGE_LABELS.get(stage, stage.replace('_', ' '))
@@ -35,27 +40,280 @@ def stage_progress(before, after, strict_first=True):
     return target is not None and all(candidate <= current for current, candidate in zip(before[:target], after[:target]))
 
 
-def allocation_tier(data, shift, person_id):
-    from .generation import allocation_settings
-    return allocation_settings(data, shift, person_id, priority_field='session_priority')[0]
+def allocation_order_rules(policies):
+    return [p for p in policies if (rule := p['definition']['rule'])['kind'] == 'allocation_preference'
+            and rule.get('session_priority')]
+
+
+def allocation_tier(data, shift, person_id, supervisor_id=None, *, rules=None):
+    """A matching place contributes its position once. The first matching place wins."""
+    from .generation import allocation_policy_matches, allocation_supervisor_present, preferred_supervisors
+    ranks = []
+    present = None
+    for policy in allocation_order_rules(data['policies']) if rules is None else rules:
+        if not allocation_policy_matches(data, policy, shift, person_id):
+            continue
+        rule = policy['definition']['rule']
+        if rule.get('supervisor_ids') or rule.get('supervisor_relationship') == 'mentor':
+            if present is None:
+                a, b = aware(shift['start']), aware(shift['end'])
+                present = {p['person_id'] for p in shift['participants']
+                           if (not supervisor_id or p['person_id'] == supervisor_id)
+                           and allocation_supervisor_present(data, shift, p, a, b)}
+            if not preferred_supervisors(data, rule, shift, person_id, present):
+                continue
+        ranks.append(rule['session_priority'])
+    return max(ranks, default=0)
+
+
+def first_trainee_place_rank(data, shift, person_id, supervisor_ids, rules):
+    """A first place is part of the highest session rank that applies to this pairing."""
+    from .generation import allocation_policy_matches, preferred_supervisors
+
+    rank = None
+    first = False
+    for policy in rules:
+        rule = policy['definition']['rule']
+        value = rule['session_priority']
+        if (rank is not None and value < rank) or not allocation_policy_matches(data, policy, shift, person_id):
+            continue
+        names_supervisor = rule.get('supervisor_ids') or rule.get('supervisor_relationship') == 'mentor'
+        if names_supervisor and not preferred_supervisors(data, rule, shift, person_id, supervisor_ids):
+            continue
+        first = bool(rule.get('first_trainee_places')) or value == rank and first
+        rank = value
+    return rank if first else None
+
+
+def first_trainee_place_objectives(model, data, shifts, choices, pairings, editable, rules, check):
+    if not any(p['definition']['rule'].get('first_trainee_places') for p in rules):
+        return []
+    loads = defaultdict(list)
+    ranked_loads = defaultdict(list)
+    ranked_people = defaultdict(set)
+    for (sid, pid, supervisor), pair in pairings.items():
+        check()
+        if sid not in editable:
+            continue
+        loads[sid, supervisor].append(pair)
+        rank = first_trainee_place_rank(data, shifts[sid], pid, {supervisor}, rules)
+        if rank is not None:
+            ranked_loads[rank, sid, supervisor].append(pair)
+            ranked_people[rank].add((sid, pid))
+    credits = defaultdict(list)
+    for (rank, sid, supervisor), pairs in ranked_loads.items():
+        check()
+        first = model.new_bool_var('first_trainee_place')
+        load = sum(pairs)
+        model.add(load >= 1).only_enforce_if(first)
+        if len(loads[sid, supervisor]) != len(pairs):
+            model.add(sum(loads[sid, supervisor]) == load).only_enforce_if(first)
+        credits[rank].append(first)
+    # Extra pairings cannot improve the objective once every first place is used.
+    return [(f'fill:trainee_places:{rank}',
+             [sum(choices[key] for key in sorted(ranked_people[rank])) - sum(credits[rank])], 0)
+            for rank in sorted(credits, reverse=True)]
+
+
+class OrderedPlaces(NamedTuple):
+    shift_id: str
+    start: datetime
+    end: datetime
+    policy: dict
+    eligible: frozenset[str]
+    headcount: int
+    pools: tuple[tuple[frozenset[str], int], ...]
+    required: int
+
+    def cover_allowance(self, fixed=frozenset()):
+        """Kept people use headcount and only the cover pools they can serve."""
+        # A shared candidate can be busy elsewhere, so later safety seats retain independent allowances.
+        pool_need = sum(max(0, size - len(pool & fixed)) for pool, size in self.pools)
+        return min(len(self.eligible) - len(fixed), max(self.headcount - len(fixed), pool_need))
+
+
+def _order_cover(data, shift, definition, a, b, coverage_rules):
+    """Eligible people and the mandatory cover pools that can claim the same places."""
+    from .time import overlaps
+    from .validation import capabilities_for, coverage_eligible, staffing_credit
+
+    eligible = frozenset(pid for pid in data['people'] if coverage_eligible(data, shift, definition, pid, a, b))
+    headcount, maximum, pools = 0, len(eligible), []
+    start, end = aware(shift['start']), aware(shift['end'])
+    for requirement in definition.get('requirements', ()):
+        lo = start + timedelta(minutes=requirement.get('from_minute', 0))
+        hi = end if requirement.get('to_minute') is None else start + timedelta(minutes=requirement['to_minute'])
+        if not overlaps(a, b, lo, hi):
+            continue
+        headcount = max(headcount, requirement['minimum'])
+        if requirement.get('maximum') is not None:
+            maximum = min(maximum, requirement['maximum'])
+        clauses = [(frozenset(pid for pid in eligible if clause['capability_id'] in
+                              capabilities_for(data, pid, shift, max(a, lo), min(b, hi))), clause['minimum'])
+                   for clause in requirement.get('capabilities') or ()]
+        if clauses and requirement.get('distinct_capability_seats'):
+            pools.append((frozenset().union(*(pool for pool, _ in clauses)), sum(size for _, size in clauses)))
+        else:
+            pools.extend(clauses)
+    for policy, lo, hi in coverage_rules:
+        if not overlaps(a, b, lo, hi):
+            continue
+        lo, hi = max(a, lo), min(b, hi)
+        possible = {pid: 1 for pid in data['people'] if coverage_eligible(data, shift, definition, pid, lo, hi)}
+        pools.append((frozenset(staffing_credit(data, policy, shift, lo, hi, possible)),
+                      policy['definition']['rule']['minimum']))
+    return eligible, headcount, maximum, pools
+
+
+def _member_pools(pools, eligible):
+    required_by_pool = {}
+    for pool, size in pools:
+        covered = eligible.intersection(pool)
+        if covered:
+            required_by_pool[covered] = max(required_by_pool.get(covered, 0), min(size, len(covered)))
+    return tuple(required_by_pool.items())
+
+
+def _joint_order_cover(pools, cap, check):
+    """Fewest people meeting the pool minima, up to the duty's capacity."""
+    lower = min(cap, max((size for _, size in pools), default=0))
+    best = min(cap, sum(size for _, size in pools))
+    if lower == best:
+        return best
+    # A pool that contains a stricter pool adds no demand.
+    pools = tuple((pool, size) for pool, size in pools
+                  if not any(other < pool and need >= size for other, need in pools))
+    best = min(best, sum(size for _, size in pools))
+    if lower == best:
+        return best
+    by_person = defaultdict(list)
+    for index, (pool, _) in enumerate(pools):
+        for pid in pool:
+            by_person[pid].append(index)
+    shared = Counter(tuple(indices) for indices in by_person.values() if len(indices) > 1)
+    # The sum of remaining pool needs is an upper bound; a shared person can lower several at once.
+    states = {tuple(size for _, size in pools): 0}
+    for indices, count in sorted(shared.items()):
+        for needs, used in tuple(states.items()):
+            check()
+            if used + max(needs) >= best:
+                continue
+            remaining = list(needs)
+            for picked in range(1, count + 1):
+                if sum(remaining[index] > 0 for index in indices) < 2:
+                    break
+                for index in indices:
+                    remaining[index] = max(0, remaining[index] - 1)
+                total = used + picked
+                best = min(best, total + sum(remaining))
+                if best == lower:
+                    return best
+                residual = tuple(remaining)
+                if total + max(residual) < best and total < states.get(residual, best):
+                    states[residual] = total
+    return best
+
+
+def mandatory_order_groups(data, shifts, focus):
+    """Requested places by rule, local week, location and descending rank."""
+    from .conditions import counting_views
+    from .generation import allocation_policy_matches
+    from .validation import (effective_type_definition, person_active_for_interval, scope_intervals, session_matches,
+                             session_scope, within_dates)
+
+    policies = [p for p in allocation_order_rules(data['policies']) if p['definition']['severity'] == 'mandatory']
+    if not policies:
+        return ()
+    check = data.get('_check_budget', lambda: None)
+    minimum_cover = counting_views(data, [p for p in data['policies']
+        if p['definition']['severity'] == 'mandatory' and p['definition']['rule']['kind'] == 'minimum_cover'])
+    zone = ZoneInfo(data['organisation']['timezone'])
+    week_start = data['organisation']['week_start']
+
+    def bucket(shift):
+        day = aware(shift['start']).astimezone(zone).date()
+        return day - timedelta(days=(day.weekday() - week_start) % 7), shift['location_id']
+
+    active_buckets = {bucket(s) for s in shifts if s['id'] in focus}
+    groups = defaultdict(lambda: defaultdict(list))
+    joint_needs = {}
+    for shift in sorted(shifts, key=lambda s: (s['start'], s['id'])):
+        check()
+        where = bucket(shift)
+        if where not in active_buckets:
+            continue
+        start, end = aware(shift['start']), aware(shift['end'])
+        definition = effective_type_definition(data, shift)
+        matching = [p for p in policies if session_matches(data, p['definition']['scope'], shift)]
+        if not matching:
+            continue
+        coverage_rules = [
+            (policy, lo, hi) for policy in minimum_cover
+            if policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
+            and within_dates(policy, start, end, zone.key)
+            for lo, hi in scope_intervals(data, session_scope(policy['definition']['scope']), None, start, end)]
+        places = {(lo, hi): 0 for _, lo, hi in coverage_rules}
+        for requirement in definition.get('requirements', ()):
+            a = start + timedelta(minutes=requirement.get('from_minute', 0))
+            b = end if requirement.get('to_minute') is None else start + timedelta(minutes=requirement['to_minute'])
+            if a < b:
+                places[a, b] = max(places.get((a, b), 0), requirement['minimum'], requirement.get('target') or 0)
+        if not places:
+            continue
+        winners = {}
+        active_people = [pid for pid in sorted(data['people']) if person_active_for_interval(data, pid, start, end)]
+        for policy in matching:
+            rank = policy['definition']['rule']['session_priority']
+            for pid in active_people:
+                check()
+                key = policy['id'], pid
+                earlier = winners.get(key)
+                if (earlier is None or rank > earlier[0]) and allocation_policy_matches(data, policy, shift, pid):
+                    winners[key] = rank, policy
+        people = defaultdict(set)
+        sources = {}
+        for (rule_id, pid), (rank, policy) in winners.items():
+            people[rule_id, rank].add(pid)
+            sources[rule_id, rank] = policy
+        if not people:
+            continue
+        cover = {(a, b): _order_cover(data, shift, definition, a, b, coverage_rules)
+                 for a, b in places}
+        for (rule_id, rank), members in people.items():
+            for (a, b), target in sorted(places.items()):
+                check()
+                eligible, headcount, maximum, pools = cover[a, b]
+                eligible = eligible & members
+                pools = _member_pools(pools, eligible)
+                if target or (eligible and headcount) or pools:
+                    cap = min(maximum, len(eligible))
+                    required = min(cap, max(target, headcount))
+                    if required < min(cap, sum(size for _, size in pools)):
+                        key = frozenset(pools), cap
+                        if key not in joint_needs:
+                            joint_needs[key] = _joint_order_cover(pools, cap, check)
+                        required = max(required, joint_needs[key])
+                    groups[rule_id, where][rank].append(OrderedPlaces(
+                        shift['id'], a, b, sources[rule_id, rank], eligible, headcount, pools, required))
+    return [tuple(group[rank] for rank in sorted(group, reverse=True)) for group in groups.values()
+            if len(group) > 1 and any(row.shift_id in focus for rows in group.values() for row in rows)]
 
 
 class FillPriority:
-    def __init__(self, model, data, choices, shifts, enabled):
+    def __init__(self, model, tiers, *, include_unranked=False):
         self.model = model
         self.costs = defaultdict(list)
-        self.tiers = ({key: allocation_tier(data, shifts[key[0]], key[1]) for key in sorted(choices)}
-                      if enabled else {})
+        self.tiers = tiers
         self.enabled = any(self.tiers.values())
+        # Zero must keep its position ahead of every explicitly deferred place.
+        self.include_unranked = include_unranked or min(tiers.values(), default=0) < 0
 
-    def target(self, terms, amount, active=1, *, stage='desired', tiers=None):
+    def target(self, terms, amount, active=1, *, stage='desired'):
         """Each term is (integer quantity, choice, [(assignment key, contributing choice)])."""
-        if (not self.enabled if tiers is None else not tiers) or amount <= 0 or isinstance(active, int) and not active:
+        if not self.enabled or amount <= 0 or isinstance(active, int) and not active:
             return
-        priorities = self.tiers if tiers is None else tiers
         terms = [(quantity, chosen, sources) for quantity, chosen, sources in terms if quantity > 0]
-        term_tiers = {priorities.get(key, 0) for _, _, sources in terms for key, _ in sources}
-        if not term_tiers or tiers is not None and not any(term_tiers):
+        if not any(self.include_unranked or self.tiers[key] for _, _, sources in terms for key, _ in sources):
             return
         unit = gcd(amount, *(quantity for quantity, _, _ in terms))
         amount //= unit
@@ -66,7 +324,9 @@ class FillPriority:
         for quantity, chosen, sources in terms:
             by_tier = defaultdict(list)
             for key, source in sources:
-                by_tier[priorities.get(key, 0)].append(source)
+                tier = self.tiers[key]
+                if tier or self.include_unranked:
+                    by_tier[tier].append(source)
             credits = []
             for tier, eligible in sorted(by_tier.items()):
                 present = eligible[0]

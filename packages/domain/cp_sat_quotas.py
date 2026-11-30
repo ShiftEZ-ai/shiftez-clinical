@@ -4,6 +4,8 @@ from collections import defaultdict
 from datetime import timedelta
 from fractions import Fraction
 
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS
+
 from .quotas import applicable_policies, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, quota_identity, quota_window_amount
 from .fairness import quota_target_key
 from .time import aware, overlaps
@@ -13,7 +15,8 @@ from .generation_scope import selected_session_ids
 
 
 def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, leads=None, score_items=None, score_strengths=None, target_group=None,
-               strict_minima=None, diagnostic_domains=None, staffing_targets=None, staffing_demand=None):
+               strict_minima=None, diagnostic_domains=None, staffing_targets=None, staffing_demand=None,
+               structural_shortfalls=None):
     # Targets, rotation proration, overrides, subjects and context checks stay in
     # the reporting evaluator, including the canonical planning-population audience.
     # Empty work reveals targets without trial schedules.
@@ -67,7 +70,15 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             and (not category_scope_ids(scope) or m['category_id'] in category_scope_ids(scope))]
         terms, intervals, priority_terms, session_ids = [], [], [], set()
         context_terms = []
+        weekends = defaultdict(list)
         context_hours = []
+        check_shortfall = (structural_shortfalls is not None and row['comparison'] == 'minimum'
+                           and row['severity'] == 'mandatory'
+                           and rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS) != DEFAULT_QUOTA_PRORATION_BASIS
+                           and any(overlaps(a, b, lo, hi) for lo, hi in selected_intervals))
+        potential_by_session = {}
+        potential_hours = Fraction(0)
+        potential_weekends = 0
         target = quota_window_amount(policy, row['amount'])
         needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and target > 0
         for shift, participant, _, _, x in by_person.get(pid, []):
@@ -90,9 +101,16 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 continue
             if contribution is None:
                 continue
-            session_ids.add(shift['id'])
             definition, metric = shift['type_snapshot']['definition'], row['metric']
             can_add_credit = needs_staff and not isinstance(x, int) and x.domain.max() > x.domain.min()
+            if metric != 'weekends' or contribution['weekends']:
+                session_ids.add(shift['id'])
+            if metric == 'weekends':
+                for weekend in contribution['weekends']:
+                    weekends[weekend].append(((shift['id'], pid), x))
+                if can_add_credit and contribution['weekends']:
+                    staffing_demand.add(shift['id'])
+                continue
             if metric in {'reserved_hours', 'scheduled_hours'}:
                 intervals.extend((lo, hi, x, (shift['id'], pid)) for lo, hi in contribution['intervals'])
                 if can_add_credit and contribution['intervals']:
@@ -113,12 +131,25 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 weight = Fraction(presence, 3_600_000_000) * Fraction(str(definition[metric + '_per_hour']))
             if weight:
                 terms.append((weight, x))
+                if check_shortfall and (x > 0 if isinstance(x, int) else x.domain.max() > 0):
+                    potential_by_session[shift['id']] = max(potential_by_session.get(shift['id'], 0), weight)
                 if can_add_credit:
                     staffing_demand.add(shift['id'])
                 if shift['id'] not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1:
                     context_terms.append(weight)
                 if target_group:
                     priority_terms.append((weight, x, [((shift['id'], pid), x)]))
+        for covered in weekends.values():
+            worked = model.new_bool_var('quota_weekend_worked')
+            model.add_max_equality(worked, [x for _, x in covered])
+            terms.append((Fraction(1), worked))
+            if check_shortfall and any(x > 0 if isinstance(x, int) else x.domain.max() > 0 for _, x in covered):
+                potential_weekends += 1
+            if any(sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
+                   for (sid, _), x in covered):
+                context_terms.append(Fraction(1))
+            if target_group:
+                priority_terms.append((Fraction(1), worked, covered))
         # Hours are a union, including overlapping protected historical duties.
         boundaries = sorted({t for lo, hi, _, _ in intervals for t in (lo, hi)})
         for lo, hi in zip(boundaries, boundaries[1:]):
@@ -128,6 +159,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 model.add_max_equality(present, [x for x, _ in covering])
                 weight = Fraction((hi - lo) // timedelta(microseconds=1), 3_600_000_000)
                 terms.append((weight, present))
+                if check_shortfall and any(x > 0 if isinstance(x, int) else x.domain.max() > 0 for x, _ in covering):
+                    potential_hours += weight
                 if any(key[0] not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
                        for x, key in covering):
                     context_hours.append((lo, hi))
@@ -150,6 +183,13 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             targets[quota_target_key(row)].append((row, policy, actual, scale, maximum, int(target * scale)))
         tolerance = Fraction(1, 1_000_000_000)
         lower, upper = math.ceil((target - tolerance) * scale), math.floor((target + tolerance) * scale)
+        if check_shortfall:
+            potential = sum(potential_by_session.values(), potential_hours + potential_weekends)
+            if potential * scale < lower:
+                structural_shortfalls.append({'code': 'QUOTA_STRUCTURAL_SHORTFALL', 'rule_id': policy['id'], 'person_id': pid,
+                    'message': f"{policy['name']} needs {float(target):g}; known assignments can supply at most {float(potential):g}.",
+                    'required': float(target), 'available_upper_bound': float(potential),
+                    'proven': True, 'proof_kind': 'necessary_condition'})
         if target_group and row['comparison'] in {'minimum', 'target'}:
             target_group([(int(weight * scale), x, sources) for weight, x, sources in priority_terms], lower,
                          stage='mandatory_quota' if row['severity'] == 'mandatory' and row['comparison'] == 'minimum' else 'desired')
@@ -168,9 +208,10 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
                 strict_minima.add(constraint.index)
         elif not scored:
-            deviation = model.new_int_var(0, max(maximum, int(target * scale)) + 1, 'quota_preference')
+            deviation_bound = max(0, lower) if diagnostic_minimum else max(maximum, int(target * scale)) + 1
+            deviation = model.new_int_var(0, deviation_bound, 'quota_preference')
             if diagnostic_minimum:
-                diagnostic_domains[deviation.index] = max(maximum, int(target * scale)) + 1
+                diagnostic_domains[deviation.index] = deviation_bound
             if row['comparison'] in {'minimum', 'target'}:
                 constraint = model.add(actual + deviation >= lower).with_name(
                     policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids))
@@ -179,9 +220,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     strict_minima.add(constraint.index)
             if row['comparison'] in {'maximum', 'target'}:
                 model.add(actual - deviation <= upper)
-            # Missing the amount by the amount itself (at least one unit: a duty, an hour) is fully broken,
-            # whatever the unit, so an hour off a quota no longer outweighs an unfilled seat.
-            penalise(deviation, policy, max(int(target * scale), scale), max(maximum, int(target * scale)) + 1)
+            units = {'unit': scale} if diagnostic_minimum else {}
+            penalise(deviation, policy, max(int(target * scale), scale), deviation_bound, **units)
         if scored:
             # Cancel exact units before fixed-point scoring, keeping the original hard quota bounds untouched.
             denominator = max(int(target * scale), scale)

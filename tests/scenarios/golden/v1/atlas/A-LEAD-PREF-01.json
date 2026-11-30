@@ -1,6 +1,7 @@
 {
   "id": "A-LEAD-PREF-01",
-  "revision": 1,
+  "check": "check_lead_preference",
+  "revision": 2,
   "title": "Prefer a qualified team lead",
   "intent": "Prefer a lead using the allocation rule's Who and Where conditions.",
   "pressure": "Both people must work and either may lead. Reversing the preference must change only the lead.",
@@ -80,7 +81,7 @@
           "id": "00000000-0000-4000-8000-000000000012",
           "where": {"conditions": [{"field": "assignment_type_ids", "values": ["$type"]}]},
           "who": {"conditions": [{"field": "person_ids", "values": ["$p1"]}]},
-          "numbers": {"lead_priority": {"value": 8, "level": "medium"}}
+          "numbers": {"priority": {"value": 2, "level": "low"}, "lead_priority": {"value": 8, "level": "medium"}}
         }]
       }
     },
@@ -103,6 +104,9 @@
   "expect": {
     "binding_rules": ["pref"],
     "preferred_lead": {"preferred": "p1", "alternate": "p0"},
+    "score_item": {"label": "lead priority", "weight": 24},
+    "mixed_levels": {"priority": "low", "lead_priority": "medium"},
+    "concurrent_lead": "p1",
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
   },
   "inputs": {"generation_options": {"mode": "fill_gaps", "shortlist_width": 0}}

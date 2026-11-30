@@ -191,6 +191,15 @@ def test_checks_name_duplicates_overlaps_warnings_and_issues(h):
     assert h.client('staff').post('/api/rules/catalogue/duties_per_week/check', json={'lines': []}).status_code == 403
 
 
+def test_authoring_a_companion_rule_asks_who_triggers_cover(h):
+    bare = line(numbers={'min': {'value': 1}})
+    found = h.client('coordinator').post('/api/rules/catalogue/companion_cover/check', json={'lines': [bare]}).json()
+    assert any('Choose who triggers cover' in issue['message'] for issue in found['issues'])
+    propose(h, 'companion_cover', [bare], status=422)
+    named = {'minimum_cover': {'when_person_ids': h.seed['people'][:1]}}
+    assert propose(h, 'companion_cover', [{**bare, 'settings': named}])['record']['status'] == 'proposed'
+
+
 def test_a_line_with_an_empty_list_is_refused_in_plain_words(h):
     for bad, words in (({'weekdays': []}, 'Choose at least one day'), ({'numbers': {}}, 'Give the line a number')):
         issues = h.client('coordinator').post('/api/rules/catalogue/duties_per_week/check', json={'lines': [{**line(numbers={'max': {'value': 5}}), **bad}]}).json()['issues']
@@ -402,6 +411,8 @@ def test_every_entry_turns_on_with_its_first_line(h):
         settings = {kind: {**values} for kind, values in item['default_settings'].items()}
         for kind, fields in item['needs'].items():  # what the department must choose: its duty types, places, people
             settings.setdefault(kind, {}).update({f: chosen[f] for f in fields})
+        if item['id'] == 'companion_cover':  # who triggers cover: named people or conditions, either one
+            settings.setdefault('minimum_cover', {})['when_person_ids'] = people[:1]
         first = {'id': str(uuid.uuid4()), **item['default_line']}
         record = propose(h, item['id'], [first], settings=settings)['record']
         copies = active_rules([{**record, 'status': 'active'}])

@@ -4,7 +4,9 @@ from collections import defaultdict
 from fractions import Fraction
 from math import lcm
 
-from .generation import allocation_policy_matches, allocation_overtime_allowed, allocation_supervisor_present, preference_window, preferred_supervisors
+from . import leadership
+from .generation import (allocation_policy_matches, allocation_overtime_allowed, allocation_supervisor_present,
+                         lead_preference_rules, lead_priority_weight, preference_window, preferred_supervisors)
 from .time import aware
 from .validation import attached_to, named_people, policy_applies, session_matches, supervision_commitments
 
@@ -25,17 +27,23 @@ class _Numbers:
         return min(bound, SCALE * numerator // max(1, denominator))
 
 
-def allocation_score_items(data, choices=None, participants=None, pairings=None, overtime_choices=None, *, math=None, strengths=None):
+def allocation_score_items(data, choices=None, participants=None, pairings=None, overtime_choices=None, *, leads=None,
+                           math=None, strengths=None):
     """Return {person_id, policy, label, weight, loss ticks, active}; no choices evaluates the observed rota."""
     from packages.contracts.schemas import StrengthMultipliers
     check = data.get('_check_budget', lambda: None)
     q = math or _Numbers()
     strengths = strengths or StrengthMultipliers().model_dump()
     data = {**data, '_allocation_match_cache': data.get('_allocation_match_cache', {})}
-    policies = [p for p in data['policies'] if p['definition']['rule']['kind'] == 'allocation_preference']
+    policies = [
+        p for p in data['policies'] if (rule := p['definition']['rule'])['kind'] == 'allocation_preference'
+        and (not (rule.get('session_priority') or rule.get('lead_priority')) or rule.get('priority') or rule.get('overtime_priority')
+             or rule.get('balance_by', 'none') != 'none')
+    ]
+    lead_preferences = lead_preference_rules(data)
     overtime_rules = [p for p in data['policies'] if p['definition']['rule']['kind'] == 'allocation_overtime']
     attached_people = {row['person_id'] for row in data.get('mentorships', [])}
-    if not policies and not overtime_rules and not attached_people:
+    if not policies and not lead_preferences and not overtime_rules and not attached_people:
         return []
     shifts = {s['id']: s for s in data['shifts'] if not inactive(s)}
     focus = set(data['focus_ids'])
@@ -126,10 +134,8 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         check()
         rule = policy['definition']['rule']
         weight = strengths[policy['definition'].get('strength', 'medium')]
-        base = rule.get('priority', 0) + rule.get('session_priority', 0)
+        base = rule.get('priority', 0)
         extra = rule.get('overtime_priority', 0)
-        if rule.get('lead_priority') and not (base or extra or rule.get('balance_by', 'none') != 'none'):
-            continue  # Lead priority credits existing lead places, not ordinary assignments.
         multiplier = Fraction(weight, strengths['medium'])
         positive_priority = max(0, base, base + extra)
         positive_coefficients = multiplier * max(0, base), multiplier * max(0, base + extra)
@@ -234,6 +240,47 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
             if assigned:
                 loss = q.ratio(sum(losses), SCALE * sum(assigned))
                 add(pid, None, 'missed positive allocation priority', strengths['medium'], loss, q.any(assigned))
+    if lead_preferences:
+        credits = defaultdict(Fraction)
+        for policy in lead_preferences:
+            named = named_people(policy['definition']['scope'])
+            subjects = people if named is None else sorted(set(people) & named)
+            weight = lead_priority_weight(policy, strengths)
+            for sid, shift in focused_shifts:
+                check()
+                if session_matches(data, policy['definition']['scope'], shift):
+                    for pid in subjects:
+                        check()
+                        if applies(policy, sid, pid):
+                            credits[sid, pid] += weight
+        if credits:
+            lead_ceilings = defaultdict(Fraction)
+            for (sid, _), credit in credits.items():
+                lead_ceilings[sid] = max(lead_ceilings[sid], credit)
+            if '_leadership_cache' not in data:
+                leadership.prepare(data)
+            # A different duty in the same group can supply the same required leader.
+            for sid, ceiling in list(lead_ceilings.items()):
+                check()
+                for group in leadership.concurrent_groups(data, shifts[sid]):
+                    for duty, _ in group['duties']:
+                        other = duty['id']
+                        if other in focus and other in shifts:
+                            lead_ceilings[other] = max(lead_ceilings[other], ceiling)
+            unit = lcm(*(value.denominator for value in credits.values()))
+            lead_flags = ({key: int(p.get('team_lead', False)) for key, p in actual.items()}
+                          if leads is None else leads)
+            selected, missed, available = defaultdict(list), defaultdict(list), defaultdict(list)
+            for (sid, pid), flag in lead_flags.items():
+                check()
+                if sid in lead_ceilings and (not isinstance(flag, int) or flag):
+                    ceiling = int(lead_ceilings[sid] * unit)
+                    selected[pid].append(flag)
+                    missed[pid].append((ceiling - int(credits.get((sid, pid), 0) * unit)) * flag)
+                    available[pid].append(ceiling * flag)
+            weight = max(lead_ceilings.values()) * strengths['medium']
+            for pid, flags in selected.items():
+                add(pid, None, 'lead priority', weight, q.ratio(sum(missed[pid]), sum(available[pid])), q.any(flags))
     for pid in sorted(attached_people & set(people)):
         check()
         for level, strength in (('required', 'medium'), ('preferred', 'low')):
