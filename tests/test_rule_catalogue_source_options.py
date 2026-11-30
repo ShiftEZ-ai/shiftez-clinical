@@ -164,8 +164,8 @@ def test_rules_source_reads_real_catalogue_v2_and_legacy_rules(h):
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('corruption', [
-    'missing-definition', 'scalar-number', 'line-date', 'binding', 'destination-kind', 'fact',
-    'exception-id', 'exception-policy', 'exception-date', 'exception-date-format',
+    'missing-definition', 'missing-revision', 'scalar-number', 'line-date', 'binding', 'destination-kind', 'fact',
+    'exception-id', 'exception-revision', 'exception-policy', 'exception-date', 'exception-date-format',
 ])
 def test_captured_rules_refuse_corrupt_rows_without_breaking_live(h, monkeypatch, corruption):
     draft = h.workspace('Unusable capture')
@@ -178,6 +178,8 @@ def test_captured_rules_refuse_corrupt_rows_without_breaking_live(h, monkeypatch
             definition = policy['definition']
             if corruption == 'missing-definition':
                 return {**payload, 'policies': [{**policy, 'definition': None}]}
+            if corruption == 'missing-revision':
+                return {**payload, 'policies': [{key: value for key, value in policy.items() if key != 'revision'}]}
             if corruption == 'scalar-number':
                 definition = {**definition, 'rule': {**definition['rule'], 'lines': [line(numbers={'target': 3})]}}
                 return {**payload, 'policies': [{**policy, 'definition': definition}]}
@@ -191,10 +193,13 @@ def test_captured_rules_refuse_corrupt_rows_without_breaking_live(h, monkeypatch
                 return {**payload, 'scheduling_facts': [fact]}
             if corruption.startswith('exception'):
                 exception = {'department_id': policy['department_id'], 'policy_id': policy['id'],
-                             'person_id': h.seed['people'][0], 'status': 'approved', 'policy_revision': policy['revision'],
+                             'person_id': h.seed['people'][0], 'status': 'approved', 'revision': 2,
+                             'policy_revision': policy['revision'],
                              'starts_on': '2026-10-04', 'ends_on': '2026-10-06'}
                 if corruption != 'exception-id':
                     exception['id'] = str(uuid4())
+                if corruption == 'exception-revision':
+                    exception.pop('revision')
                 if corruption == 'exception-policy':
                     exception['policy_id'] = []
                 if corruption == 'exception-date':
@@ -239,6 +244,8 @@ def test_captured_catalogue_ignores_other_department_and_rota_rules(h, monkeypat
         assert other_id not in result
         assert private_id not in result
         assert foreign_seed not in result
+    scoped = f'/api/rules-explained?workspace_id={draft["id"]}&rule_ids='
+    assert h.get('coordinator', scoped + other_id) == h.get('coordinator', scoped)
 
 
 def historical_weekly_limit(h, *, on=True):
@@ -335,7 +342,7 @@ def test_captured_people_table_keeps_limit_with_dated_approval(h, monkeypatch, a
         policies = [{**p, 'definition': {**p['definition'], 'exception_allowed': True}}
                     if p['id'] == policy['id'] else p for p in payload['policies']]
         exception = {'id': exception_id, 'department_id': policy['department_id'], 'policy_id': policy['id'],
-                     'policy_revision': policy['revision'] - int(approval == 'stale-week'), 'person_id': who,
+                     'revision': 2, 'policy_revision': policy['revision'] - int(approval == 'stale-week'), 'person_id': who,
                      'status': 'approved', 'starts_on': first.isoformat(),
                      'ends_on': (last + timedelta(days=1)).isoformat()}
         return {**payload, 'policies': policies, 'exceptions': [exception]}

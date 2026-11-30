@@ -278,6 +278,39 @@ def test_the_grid_keeps_the_latest_scroll_around_a_redraw(browser, live_server, 
         context.close()
 
 
+@pytest.mark.parametrize('role', ['approver', 'auditor'])
+def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_server, h, role):
+    """A phone's 44 px tap area around an issue marker at the end of the last day's cell stays inside the cell: the week
+    grid scrolls exactly its columns, with its widest content (a day head's marker and coverage, the last day's open
+    place and its marker) and no selection box holding the marker in (issue 975)."""
+    w = adversarial(h)
+    context, page = sign_in(browser, live_server, role, viewport={'width': 390, 'height': 844})
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        # A phone opens the week as the day list; the grid is the layout switch's other choice.
+        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        grid = page.locator('.planner-main .wk-grid')
+        expect(grid).to_be_visible()
+        # The check's findings are drawn (a state, waited for): a day head with a marker and its coverage, and a marker
+        # ending the last day's cell in some row.
+        page.wait_for_function("""() => {
+          const g = document.querySelector('.planner-main .wk-grid');
+          return !!g?.querySelector('.wk-day:has(button.iss-mark):has(.wk-cov)')
+            && [...g.querySelectorAll(':scope > .wk-row:not(.wk-head)')]
+              .some(r => r.lastElementChild?.querySelector(':scope > :is(.wk-open-row, .wk-cell-mark) > button.iss-mark'));
+        }""")
+        for width in (390, 320):
+            page.set_viewport_size({'width': width, 'height': 844})
+            settle(page)
+            fit = grid.evaluate("""g => ({grid: [g.scrollWidth, g.clientWidth],
+              scroller: [g.closest('.wk-scroller').scrollWidth, g.offsetWidth]})""")
+            assert fit['grid'][0] <= fit['grid'][1], (width, fit)
+            assert fit['scroller'][0] <= fit['scroller'][1], (width, fit)
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role', ['admin', 'coordinator'])
 def test_no_sticky_block_lets_content_through(browser, live_server, h, role):
     w = busy_draft(h)

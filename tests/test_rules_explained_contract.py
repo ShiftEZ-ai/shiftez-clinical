@@ -5,6 +5,8 @@ from urllib.parse import urlencode
 
 import pytest
 
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.contracts.schemas import CAPABILITIES, DEPARTMENT_EXPLAINED_RULE_ID_LIMIT, PERMISSIONS, ROLE_NAMES
 from packages.domain.rule_explainer import explain_rules, rule_set_fingerprint
 from .governance_support import identity
@@ -106,11 +108,97 @@ def test_rule_set_fingerprint_tracks_rule_content_and_ignores_display_order():
     first = {'rule_id': 'a', 'revision': 2, 'level': 'mandatory', 'line_ids': ['x', 'y']}
     second = {'rule_id': 'b', 'revision': 3, 'level': 'advisory', 'line_ids': ['z']}
     fingerprint = rule_set_fingerprint(source, day, [first, second])
-    assert len(fingerprint) == 64
+    assert len(fingerprint[0]) == 64 and fingerprint[1] == 0
     assert fingerprint == rule_set_fingerprint(source, day, [second, {**first, 'line_ids': ['y', 'x']}])
     for change in ({'rule_id': 'c'}, {'revision': 3}, {'level': 'advisory'}, {'line_ids': ['x']}):
         assert fingerprint != rule_set_fingerprint(source, day, [{**first, **change}, second])
     assert fingerprint != rule_set_fingerprint(source, day + timedelta(days=1), [first, second])
+
+
+def test_rule_set_fingerprint_tracks_approved_person_exceptions_on_its_day():
+    source = {'kind': 'live'}
+    day = date(2026, 11, 11)
+    rule = {'rule_id': 'a', 'revision': 2, 'level': 'mandatory', 'line_ids': []}
+    policy = {'id': 'a', 'revision': 2, 'definition': {
+        'rule': {'kind': 'max_duties'}, 'exception_allowed': True}}
+    data = {'organisation': {'timezone': 'UTC'}, 'policies': [policy], 'exceptions': []}
+    proposal = {'id': 'b', 'policy_id': 'a', 'policy_revision': 2, 'person_id': 'c',
+                'starts_on': day.isoformat(), 'ends_on': (day + timedelta(days=1)).isoformat(),
+                'status': 'proposed', 'revision': 1}
+    without = rule_set_fingerprint(source, day, [rule], data=data)
+    assert without == rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [proposal]})
+
+    approved = {**proposal, 'status': 'approved', 'revision': 2}
+    active = rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [approved]})
+    assert active[0] != without[0] and active[1:] == (1, {'a': ['b']})
+    assert active == rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [dict(approved)]})
+    changed = {**approved, 'revision': 3}
+    assert active[0] != rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [changed]})[0]
+    for exception in ({**approved, 'status': 'ended', 'revision': 3},
+                      {**approved, 'policy_revision': 1},
+                      {**approved, 'ends_on': day.isoformat()},
+                      {**approved, 'starts_on': approved['ends_on']}):
+        assert without == rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [exception]})
+    for definition in ({'rule': {'kind': 'min_rest'}, 'exception_allowed': True},
+                       {**policy['definition'], 'exception_allowed': False}):
+        excluded = {**data, 'policies': [{**policy, 'definition': definition}], 'exceptions': [approved]}
+        assert without == rule_set_fingerprint(source, day, [rule], data=excluded)
+
+    other = {**approved, 'id': 'd'}
+    both = rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [other, approved]})
+    assert both[1:] == (2, {'a': ['b', 'd']})
+    assert both == rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [approved, other]})
+    assert rule_set_fingerprint(source, day, [], data={**data, 'exceptions': [approved]})[1] == 0
+
+
+def test_explained_rule_pack_counts_live_and_captured_person_exceptions(h):
+    day = '2026-10-04'
+    policy = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, exception=True)
+    proposal = h.command('coordinator', 'exception.create', {
+        'policy_id': policy['id'], 'person_id': h.seed['people'][0], 'starts_on': day,
+        'ends_on': '2026-10-05', 'reason': 'Synthetic person exception',
+    })['record']
+    query = f'/api/rules-explained?at={day}&rule_ids={policy["id"]}'
+    before = h.get('coordinator', query)
+    assert before['person_exception_count'] == 0
+    assert before['rules'][0]['person_exception_ids'] == []
+    approval = h.command('approver', 'exception.approve', {'reason': 'Independent review'},
+                         proposal['id'], proposal['revision'])['record']
+    live = h.get('coordinator', query)
+    assert live['person_exception_count'] == 1
+    assert live['rules'][0]['person_exception_ids'] == [approval['id']]
+    assert live['fingerprint'] != before['fingerprint']
+    draft = h.workspace('Captured person exception')
+    draft_query = f'{query}&workspace_id={draft["id"]}'
+    captured = h.get('coordinator', draft_query)
+    assert captured['person_exception_count'] == 1
+    assert captured['rules'][0]['person_exception_ids'] == [approval['id']]
+    h.command('approver', 'exception.end', {'reason': 'Synthetic exception ended'}, approval['id'], approval['revision'])
+    ended = h.get('coordinator', query)
+    assert ended['person_exception_count'] == 0
+    assert ended['rules'][0]['person_exception_ids'] == []
+    assert ended['fingerprint'] == before['fingerprint']
+    assert h.get('coordinator', draft_query) == captured
+
+
+def test_scoped_rule_id_from_another_department_matches_an_empty_scope(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        other = m.Department(organisation_id=department.organisation_id, name='Other department')
+        db.add(other)
+        db.flush()
+        policy = m.Policy(department_id=other.id, name='Other duty limit', kind='max_duties',
+                          starts_on=date(2020, 1, 1), status='active', owner='Test', source='Test',
+                          definition={'rule': {'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, 'scope': {}},
+                          created_by=h.seed['identities']['coordinator'])
+        db.add(policy)
+        db.flush()
+        foreign_id = policy.id
+
+    query = '/api/rules-explained?at=2026-10-04&rule_ids='
+    empty = h.get('coordinator', query)
+    assert empty['rules'] == empty['conflicts'] == []
+    assert h.get('coordinator', query + foreign_id) == empty
 
 
 def test_explained_conflicts_are_unchanged_when_held_reach_is_skipped(h, monkeypatch):
