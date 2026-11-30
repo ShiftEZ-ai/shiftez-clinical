@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import uuid
 from pathlib import Path
+from textwrap import indent
 import pytest
 pytest_plugins = ["tests.quarantine"]
 os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe); tests opt out explicitly
@@ -473,8 +474,24 @@ def scale_harness(tmp_path_factory, database_template, request):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Keep each phase's report on the test item for failure diagnostics."""
+    """Keep phase reports on the item and retain captured subprocess output in JUnit."""
     report = yield
+    error = call.excinfo.value if report.failed and call.excinfo is not None else None
+    if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)) and (error.stderr or error.stdout):
+        status = (f"Timed out after {error.timeout} seconds" if isinstance(error, subprocess.TimeoutExpired)
+                  else f"Exit code: {error.returncode}")
+        lines = [status]
+        for stream, output in (("stderr", error.stderr), ("stdout", error.stdout)):
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            # CI uses unindented pytest exception lines for failure classification.
+            tail = indent((output or "")[-4000:] or "(empty)", "  ")
+            lines.append(f"{stream} tail:\n{tail}")
+        details = "\n".join(lines)
+        if hasattr(report.longrepr, "addsection"):
+            report.longrepr.addsection("Subprocess output", details)
+        else:
+            report.longrepr = f"{report.longreprtext}\n\nSubprocess output\n{details}"
     setattr(item, "rep_" + report.when, report)
     return report
 
