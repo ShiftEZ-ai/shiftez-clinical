@@ -33,15 +33,14 @@ def check_weekend_block(data, ids, spec):
     readiness = copy.deepcopy(only_one)
     readiness['shifts'] = [{**duty, 'participants': []} for duty in readiness['shifts'] if duty['id'] != open_session]
     policy = next(p for p in readiness['policies'] if p['id'] == rule)
-    minimum = expected['readiness']['required']
+    minimum = expected['readiness']['minimum']
     policy['definition']['rule']['lines'][0]['numbers'] = {'min': {'value': minimum, 'level': 'mandatory'}}
     shortfalls = quota_shortfalls(prepare_assignment_trials(readiness))
     observed = {(r['code'], tuple(r['person_ids']), r['starts_on'], r['ends_on'], r['required'], r['possible'])
                 for r in shortfalls if rule in r['rule_ids']}
     assert observed == {
-        (expected['readiness']['code'], (pid,), start, end, minimum, possible)
-        for start, end, worked in expected['validator']['allowed']
-        for pid, possible in ((person, worked), (other, 0))
+        (r['code'], (ids[r['person']],), r['starts_on'], r['ends_on'], r['required'], r['possible'])
+        for r in expected['readiness']['rows']
     }, shortfalls
 
     off = disabled(only_one, rule)
