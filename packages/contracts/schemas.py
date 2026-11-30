@@ -15,6 +15,7 @@ from .notification_audiences import audience_definition
 from packages.domain.worker_contract import OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
+Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160)]
 Email = Annotated[str, StringConstraints(pattern=r"^[^@\s\"]+@[^@\s\"]+\.[^@\s\"]+$", max_length=254)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
@@ -5913,8 +5914,13 @@ class ExplainedPeopleTable(Schema):
     rows: list[ExplainedPeopleRow] = Field(default_factory=list, max_length=10000)
 
 
+# Keep a full catalogue selection within a bounded query string.
+DEPARTMENT_EXPLAINED_RULE_ID_LIMIT = 160
+
+
 class DepartmentExplainedRule(Schema):
     rule_id: ID
+    revision: int = Field(ge=1)
     catalogue_id: str | None = None
     question_group: str
     safety: bool
@@ -5933,6 +5939,7 @@ class DepartmentRulesExplainedResponse(Schema):
     rules: list[DepartmentExplainedRule] = Field(default_factory=list, max_length=2000)
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
     people_table: ExplainedPeopleTable | None = None
+    fingerprint: Sha256
 
 
 class RulesExplainedResponse(Schema):
@@ -6750,7 +6757,6 @@ AI_PROVIDER_KINDS = get_args(AiProviderKind)
 AI_REASONING_VALUES = ('none', 'low', 'medium', 'high')
 AiReasoning = Literal['none', 'low', 'medium', 'high'] | Annotated[int, Field(ge=1, le=1_000_000, strict=True)]
 FileReference = Annotated[str, StringConstraints(min_length=1, max_length=300)]
-Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 # Raw uploads: 10 MiB/file, 20 MiB/batch; the JSON upload endpoint allows 28 MiB including base64 and metadata.
 BRANDING_IMAGE_FORMATS = {'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WEBP'}
 BRANDING_IMAGE_LIMITS = MEDIA_LIMITS
@@ -9792,7 +9798,7 @@ class PrintSettings(Schema):
     page_break: Literal["none", "group", "week", "month"] = "none"
     range: Literal["view", "week", "2weeks", "month", "rota"] = "view"
     view_id: ID | None = None
-    format: Literal["print", "png", "csv"] = "print"
+    format: Literal["print", "png", "csv", "text"] = "print"
     # Optional additions keep legacy preset JSON unchanged; renderers apply the generated defaults.
     image_dpi: Literal[tuple(PRINT_IMAGE_DPI)] | None = Field(default=None, exclude_if=lambda value: value is None)
     wrap: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
