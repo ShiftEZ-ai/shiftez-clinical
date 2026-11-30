@@ -491,6 +491,9 @@ export function exportDialog(host:ExportHost){
       f.input.addEventListener('change',()=>change({[key]:f.input.value} as Partial<Print>));return f.wrap;};
     const seg=<K extends keyof Print>(label:string,key:K,options:[string,string][])=>segment(label,options,String(s[key]),k=>change({[key]:k} as Partial<Print>));
     const section=(title:string,...children:(HTMLElement|HTMLElement[]|'')[])=>el('section',{class:'export-group','aria-label':title},el('h3',{class:'export-group-title'},title),...children.flat());
+    // A control that redraws the form does so once its own event has reached the dialog: the dialog's unsaved-changes
+    // guard would find it gone from these settings ([data-lookup]) and take it for an edit ("Close anyway?" on Escape).
+    const rebuild=()=>setTimeout(()=>{if(!closed)build();});
     function build(){
       // What: one or more views, in the order picked; the first is the print setting's view (presets, Changed).
       const what=multiPick('What',[{value:CURRENT,label:'Current view'},...host.views.map(v=>({value:v.id,label:v.name}))],views.map(v=>v??CURRENT),
@@ -499,7 +502,7 @@ export function exportDialog(host:ExportHost){
       const range=select('Range',([...RANGES.filter(([k])=>k!=='rota'||host.rota),[DATES,'Choose dates']] as [string,string][]).map(([value,label])=>({value,label})),datesOn?DATES:s.range);
       range.input.addEventListener('change',()=>{datesOn=range.input.value===DATES;
         const next:Partial<Print>=datesOn?(chosen.weekOnce?{}:{page_break:'week'}):{range:range.input.value as Print['range']};
-        if(datesOn)chosen.weekOnce=true;s=normalise({...s,...next});refresh();build();void draw();});
+        if(datesOn)chosen.weekOnce=true;s=normalise({...s,...next});refresh();rebuild();void draw();});
       const rows=datesOn?[...dates.map(([a,b],i)=>{
         const first=field('First day','date',a),last=field('Last day','date',b);
         const apply=()=>{const p=first.input.value,q=last.input.value,n=p&&q&&q>=p?daysFrom(p,q).length:0;
@@ -507,8 +510,8 @@ export function exportDialog(host:ExportHost){
           if(!n||n>366||dates[i][0]===p&&dates[i][1]===q)return;dates[i]=[p,q];refresh();void draw();};
         first.input.addEventListener('change',apply);last.input.addEventListener('change',apply);
         return el('div',{class:'export-dates-row'},dateRange(dates.length>1?`Dates ${i+1}`:'Dates',first,last,{maxDays:366}),
-          dates.length>1?iconButton('Remove these dates','trash',()=>{dates.splice(i,1);refresh();build();void draw();}):'');}),
-        withIcon(button('Add dates',()=>{dates.push(monthAfter(dates.at(-1)![1]));refresh();build();},'secondary small'),'plus')]:[];
+          dates.length>1?iconButton('Remove these dates','trash',()=>{dates.splice(i,1);refresh();rebuild();void draw();}):'');}),
+        withIcon(button('Add dates',()=>{dates.push(monthAfter(dates.at(-1)![1]));refresh();rebuild();},'secondary small'),'plus')]:[];
       const short=phoneQuery.matches;
       const pct=field('Zoom (%)','number',s.scale_percent??100,{min:25,max:200,step:5});pct.wrap.hidden=s.scale!=='custom';
       pct.input.addEventListener('change',()=>{if(pct.input.reportValidity())change({scale_percent:Number(pct.input.value)});});
