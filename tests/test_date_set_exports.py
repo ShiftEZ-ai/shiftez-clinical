@@ -41,6 +41,6 @@ def test_date_markers_preserve_versioned_presence_in_static_and_subscribed_calen
             assert 'DTEND:20261004T070000Z' in text and 'DTSTART:20261004T073000Z' in text
         else:
             assert 'DTSTART:20261004T050000Z' in text and 'DTEND:20261004T090000Z' in text
-    assert static.replace('\r\n ', '').count('X-FMUC-DATE-SETS:Public holidays: Synthetic holiday') == expected_duties
+    assert static.replace('\r\n ', '').count('-DATE-SETS:Public holidays: Synthetic holiday') == expected_duties
     assert feed.count('SUMMARY:Duty\r\n') == expected_duties
-    assert 'X-FMUC-DATE-SETS:' not in feed
+    assert '-DATE-SETS:' not in feed

@@ -335,9 +335,9 @@ def test_date_adjustment_updates_live_schedule_but_preserves_both_published_ics_
         duty, = [row for row in rows if 'DTSTART' in row]
         assert duty['DTSTART'] == next(row for row in events(before) if 'DTSTART' in row)['DTSTART']
     feed_duty = next(row for row in refreshed_rows if 'DTSTART' in row)
-    assert 'X-FMUC-DATE-SETS' not in feed_duty and 'Synthetic Eid' not in feed_duty['DESCRIPTION']
+    assert not any(key.endswith('-DATE-SETS') for key in feed_duty) and 'Synthetic Eid' not in feed_duty['DESCRIPTION']
     static_duty = next(row for row in static_rows if 'DTSTART' in row)
-    assert 'Synthetic Eid' in static_duty['X-FMUC-DATE-SETS']
+    assert 'Synthetic Eid' in next(value for key, value in static_duty.items() if key.endswith('-DATE-SETS'))
     assert 'Synthetic Eid' in static_duty['DESCRIPTION']
     assert h.get('coordinator', publication_path)['snapshot']['date_sets'] == frozen
 
