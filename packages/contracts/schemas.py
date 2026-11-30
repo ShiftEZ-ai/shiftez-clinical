@@ -4493,6 +4493,8 @@ class QuotaProration(Schema):
     calendar_id: ID | None
     rounding: Literal['up'] = 'up'
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    window_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
 
 class FindingCause(Schema):

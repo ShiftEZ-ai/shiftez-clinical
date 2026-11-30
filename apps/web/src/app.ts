@@ -1540,8 +1540,9 @@ function writeRoute(){
   if(viewRange&&!plannerViewId)q.set('range',viewRange);if(layerMode!=='edit'&&workspaceId)q.set('mode',layerMode);if(layerMode==='side'&&compareId)q.set('compare',compareId);if(sourcePublication)q.set('source',sourcePublication);if(onePerson())q.set('person',onePerson());
   const query=q.toString(),route='#schedule/'+(plannerViewId?'v.'+encodeURIComponent(plannerViewId):schedView)+'/'+planDay+(query?'?'+query:'');
   // Never over a navigation already asked for (the hash changed, its event not yet handled): a late redraw finishing in
-  // between would otherwise put the old view back, whichever page or view was asked for.
-  if(view!=='schedule'||location.hash!==routeSeen||location.hash===route)return;
+  // between would otherwise put the old view back, whichever page or view was asked for. Nor over a Schedule sub-page
+  // (the Fix list, All checks, Score check): a planner draw still reading when one opened would put its week back.
+  if(view!=='schedule'||schedSubPage()||location.hash!==routeSeen||location.hash===route)return;
   history.replaceState(null,'',route);routeSeen=route;
 }
 // A refresh asked for while one runs (e.g. Undo right after a save) runs once more afterwards, so the newest server
@@ -3511,6 +3512,9 @@ function exportView(){
     people:{group:peopleView.group,collapsed:[...peopleView.collapsed],find:peopleView.find},onPeople:schedView==='people'},ws=me!.organisation.week_start;
   // `open` ends when the dialog closes: a draw still running then stops changing the Schedule it put back.
   let moved=false,open=true;
+  // One draw at a time: draws share the Schedule's state and its redraw, so a newer draw waits for the one drawing, which
+  // stops before its next page (else its next redraw replaces the newer draw's, which then copies no view).
+  let drawing:Promise<unknown>=Promise.resolve(),turn=0;
   const back=()=>{applyPlannerView(before.definition.planner,before.definition.conditions);plannerViewId=before.id;planDay=before.day;viewDays.days=before.days;exportSpan=null;({workspaceId,draftNone,compareId,sourcePublication}=before.draft);
     peopleView.group=before.people.group;peopleView.find=before.people.find;peopleView.collapsed.clear();for(const g of before.people.collapsed)peopleView.collapsed.add(g);};
   // The List's own columns (shown, order, wrap, widths) as they are: Adjust › Columns changes them for this export alone.
@@ -3567,8 +3571,8 @@ function exportView(){
       people:id=>id?plannerMemo?.views.find(v=>v.id===id)?.definition.planner?.mode==='person':before.onPeople,
       leave:readsTeamLeave()}:undefined,
     restore:()=>{open=false;weekView.forPrint=false;back();list();if(moved){moved=false;void redraw();}},
-    draw:async o=>{
-      if(!open)return [];
+    draw:o=>{const mine=++turn,run=drawing.then(async()=>{
+      if(!open||mine!==turn)return [];
       back();
       moved=true;  // always drawn again, for paper
       const saved=o.view_id&&plannerMemo?.views.find(v=>v.id===o.view_id);
@@ -3597,12 +3601,12 @@ function exportView(){
       const out:ExportSource[]=[];
       if(!chunk)out.push(await take());
       // Each week or month holding a day drawn (one whose days the view all hides has nothing to draw), clipped to the dates.
-      else for(const start of chunkStarts(periodNow(planDay,ws).days,chunk,viewDays.week_start??ws)){if(!open)return [];planDay=start;setLayoutRange(layout,chunk);out.push(await take());}
-      if(groups&&open){const days=out.flatMap(x=>x.days?.asked||[]),group=exportGroups([...seen.values()],days);
+      else for(const start of chunkStarts(periodNow(planDay,ws).days,chunk,viewDays.week_start??ws)){if(!open||mine!==turn)return [];planDay=start;setLayoutRange(layout,chunk);out.push(await take());}
+      if(groups&&open&&mine===turn){const days=out.flatMap(x=>x.days?.asked||[]),group=exportGroups([...seen.values()],days);
         const away=may('schedule.read_team')&&readsTeamLeave()?await exportAway(days):undefined;
         for(const x of out){x.group=group;x.away=away;}}
       return out;
-    }});
+    });drawing=run.catch(()=>{});return run;}});
 }
 /** Published rota tools (the old Published rota page): print, change, earlier versions. */
 function publishedTools(item:(label:string,glyph:IconName,run:()=>unknown)=>HTMLElement,change=true):HTMLElement[]{
