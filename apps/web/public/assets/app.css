@@ -2102,6 +2102,9 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .dt-check-hit{display:inline-grid;place-items:center;min-width:var(--target-min);min-height:var(--target-min);flex:none;vertical-align:middle;cursor:pointer}
 .dt-check-hit:has(>:disabled){cursor:not-allowed}
 @media(max-width:720px){.bulk-check{width:24px;height:24px}}  /* WCAG 2.5.8 target size on phones */
+/* A group's select-all box is 24 px at every width, spaced from its group toggle (WCAG 2.2 SC 2.5.8). */
+.dt-group .dt-check-hit>.bulk-check{width:24px;height:24px}
+.dt-group .dt-check-hit{margin-inline-end:4px}
 @media print{.selection-bar,.bulk-check,.dt-check-hit{display:none}}
 
 /* Review route strip */

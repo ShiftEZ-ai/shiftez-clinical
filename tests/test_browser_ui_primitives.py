@@ -373,6 +373,10 @@ def test_column_header_menu_and_then_by_save_with_the_view(browser, live_server,
         expect(page.get_by_role('button', name='Group: Current rank › Skills', exact=True)).to_be_visible()
         expect(page.locator('.dt-table tr.dt-subgroup').first).to_be_visible()
         # A group's box ticks its rows and rolls up to select-all.
+        # Its box is 24 px on a desktop too, clear of the group toggle beside it (#2270; WCAG 2.2 SC 2.5.8).
+        assert page.locator('tr.dt-group:not(.dt-subgroup)').first.evaluate(
+            """r => {const b = r.querySelector('.bulk-check').getBoundingClientRect(), t = r.querySelector('.dt-group-toggle').getBoundingClientRect();
+                return b.width >= 24 && b.height >= 24 && t.left - b.right >= 4;}""")
         page.locator('tr.dt-group:not(.dt-subgroup) .bulk-check').first.check()
         bar = page.get_by_role('toolbar', name='Bulk actions')
         expect(bar).to_contain_text('3 people selected')
