@@ -38,26 +38,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Check a sample by content before bulk-closing issues.
 
 ## Review
-- Critical changes (the Master Lead sets these paths) get one independent review of the full diff, merge base to
-  exact head:
-  - Data loss: `migrations/`, commands that delete or rewrite data, retention, audit and history tables
-    (`packages/contracts/audit.py`, `apps/api/services/audit_log.py`), backups, restore.
-  - Data exposure: sign-in and permissions (`apps/api/auth.py`, `apps/api/oidc.py`, `apps/api/services/access.py`,
-    `apps/api/services/workspace_access.py`, `apps/api/services/auth_configuration.py`, `PERMISSIONS` in
-    `packages/contracts/schemas.py`); `apps/api/data_crypto.py`; personal-data read filtering, as in
-    `apps/api/services/availability.py` and `apps/api/services/home.py`; API shapes or queries changing which
-    personal data a role sees; exports, prints and messages with personal data; new dependencies or install scripts;
-    making anything public; network or access control.
-  - Approval separation: `apps/api/services/independence.py`, `apps/api/services/reviews.py`.
-  - Clinical safety: `packages/domain/conditions.py`, `packages/domain/rule_lines.py`,
-    `packages/domain/solver_rules.py`, `packages/contracts/rule_catalogue.py`, `SAFETY_*` in
-    `packages/contracts/schemas.py`.
-  - Merge gates: `.github/`, `ci/`, `tests/quarantine.json`, test-runner and build configuration, the scripts in
-    `package.json`, and deleting, skipping or weakening a test.
-  - Production: `infra/`, `apps/api/settings.py`, production deploys.
-- For a critical change, record the verdict on the pull request against its exact head before arming auto-merge.
-  Tests verify fixes for review findings. A later critical change requires a new verdict. For other pushes, record
-  the new head and the diff covered by the existing verdict before arming again.
+- [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent review of
+  the full diff, merge base to exact head. Record the verdict on the pull request against its exact head before
+  arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict. For
+  other pushes, record the new head and the diff covered by the existing verdict before arming again.
 - A re-cut that only merges `main` keeps the earlier verdict when the publisher confirms a clean merge (same tree
   replay, same patch). No review for a same-tree re-cut, a rebase, or a test-only change that keeps every assertion.
 - The clinical safety paths leave the critical list, CI-only, once the golden scenarios cover every safety rule kind
