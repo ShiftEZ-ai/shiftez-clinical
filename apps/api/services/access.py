@@ -326,6 +326,11 @@ def access_command(db, actor, command, settings):
                 continue
             require(not range_overlaps(old.starts_on, old.ends_on, value.starts_on, value.ends_on),
                     "DUPLICATE_ROLE", "An overlapping access binding already exists", 409)
+        if value.role in s.EXPLICIT_ROLES:
+            from .accounts import lock_link_account, open_links
+            lock_link_account(db, identity.id)
+            for link in open_links(db, identity.id):
+                link.revoked_at, link.revision = m.now(), link.revision + 1
         if restoring:
             row.revoked = False
             row.revision += 1
@@ -333,10 +338,6 @@ def access_command(db, actor, command, settings):
             row = m.RoleBinding(department_id=actor.department_id, **value.model_dump(exclude={"reason"}))
             db.add(row)
             db.flush()
-        if value.role in s.EXPLICIT_ROLES:
-            from .accounts import open_links
-            for link in open_links(db, identity.id):
-                link.revoked_at, link.revision = m.now(), link.revision + 1
         history(db, actor, "access", row, value.reason)
         return {"record": record(row)}
     if command.kind == "role.revoke":
