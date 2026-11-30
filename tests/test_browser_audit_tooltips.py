@@ -13,6 +13,8 @@ def test_shared_tooltips_fit_edges_and_preserve_hover_focus_and_actions(browser,
     try:
         page.emulate_media(color_scheme=scheme)
         navigate(page, 'programmes')
+        # Navigation focuses the main region after the page is drawn.
+        expect(page.locator('#main')).to_be_focused()
         rotation_help = ('External rotations block overlapping duties. '
                          'Internal rotations allow duties when the person is clinically eligible.')
         # What blocks duties is in the page's help (approved Timeline mockup, 21 Oct 2026); the board shows it as a conflict.

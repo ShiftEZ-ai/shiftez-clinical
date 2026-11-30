@@ -53,6 +53,7 @@ class SolverControl:
             raise ValueError('Persisted search duration must be finite and nonnegative')
         self.phase_timings['search_seconds'] = self.search_spent
         self._solve_started = None
+        self.strict_probe_end = None
         self.completion_budget = None
         self.completion_spent = 0
         self.diagnostic_deadline = None
@@ -241,7 +242,8 @@ class SolverControl:
                        'phase_timings': self.timings(), **details})
 
     def timings(self):
-        timings = dict(self.phase_timings)
+        timings = {**self.phase_timings, 'first_solution_seconds': self.first_solution_seconds,
+                   'score_completion_seconds': self.completion_spent}
         if self._phase:
             timings[self._phase + '_seconds'] = timings.get(self._phase + '_seconds', 0) + time.monotonic() - self._phase_started
         if self.search_budget is not None:
@@ -260,7 +262,9 @@ class SolverControl:
             parameters.max_time_in_seconds = min(parameters.max_time_in_seconds, remaining)
         wall_limit = getattr(parameters, 'max_time_in_seconds', float('inf'))
         deterministic_limit = getattr(parameters, 'max_deterministic_time', float('inf'))
-        initial_budget, started = self.search_budget, time.monotonic()
+        strict_probe_end = self.strict_probe_end if isinstance(tier, int) else None
+        initial_budget = self.search_budget
+        started = self.search_spent if strict_probe_end is not None else time.monotonic()
         status = self._solve_once(solver, model, tier)
         if status != cp_model.INFEASIBLE:
             return status
@@ -269,7 +273,10 @@ class SolverControl:
         managed = self.search_budget is not None and isinstance(tier, int)
         extension = max(0, self.search_budget - initial_budget) if managed else 0
         deterministic = self.search_budget is None and isfinite(deterministic_limit)
-        remaining = float('inf') if deterministic else min(10.0, wall_limit + extension - (time.monotonic() - started))
+        elapsed = (self.search_spent if strict_probe_end is not None else time.monotonic()) - started
+        remaining = float('inf') if deterministic else min(10.0, wall_limit + extension - elapsed)
+        if strict_probe_end is not None:
+            remaining = min(remaining, strict_probe_end - self.search_spent)
         if tier == 'diagnostics' and self.diagnostic_deadline is not None:
             remaining = min(remaining, self.diagnostic_deadline - time.monotonic())
         if managed or self.search_budget is None:
@@ -308,6 +315,7 @@ class SolverControl:
         searching = isinstance(tier, int)
         managed = self.search_budget is not None and searching
         slice_seconds = solver.parameters.max_time_in_seconds if managed else None
+        slice_cap = self.strict_probe_end - self.search_spent if self.strict_probe_end is not None else float('inf')
         initial_budget = self.search_budget
         if managed:
             if self.remaining() <= 0:
@@ -419,8 +427,8 @@ class SolverControl:
                         stopped_by.append(reason)
                         control.mark_stop(reason)
                     solver.stop_search()
-                elif managed and time.monotonic() - solve_started >= slice_seconds + (
-                        max(0, self.search_budget - initial_budget) if extend_slice else 0):
+                elif managed and time.monotonic() - solve_started >= min(slice_cap, slice_seconds + (
+                        max(0, self.search_budget - initial_budget) if extend_slice else 0)):
                     if not stopped_by:
                         stopped_by.append('slice_limit')
                         control.mark_stop('slice_limit')
@@ -500,7 +508,7 @@ class SolverControl:
             self.mark_stop('optimal')
         elif stopped_by:
             self.mark_stop(stopped_by[0])
-        elif searching:
+        elif searching and status in (cp_model.FEASIBLE, cp_model.UNKNOWN):
             # A native FEASIBLE/UNKNOWN return without a watcher callback is
             # still a bounded search stop.  Do not leave the run's reason blank.
             self.mark_stop('time_limit')
