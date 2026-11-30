@@ -32,7 +32,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 49: bind finding causes and working-day quota amounts to validation results.
 # 50: bind conflict-aware supervision and its trial-cache dependencies to validation results.
 # 53: invalidate checks made without both parent capacity chains.
-ENGINE_VERSION = "manual-core-53"
+# 54: invalidate checks made without overtime permission for extra-cover placements.
+ENGINE_VERSION = "manual-core-54"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -141,6 +142,8 @@ def prepare_assignment_trials(data):
     read_quality = read_quality_for(data)
     snapshot_type = type(data) if getattr(data, 'read_quality', None) is not None else None
     data = dict(with_series_state(data, cache=True))
+    if '_overtime_originals' not in data:
+        data['_overtime_originals'] = {p['id']: p for p in data['policies']}
     policies = data.get('_active_policies')
     if policies is None:
         policies = active_rules(data['policies'], context=data, read_quality=read_quality)
@@ -1815,6 +1818,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     `trial_cache` reuses personal rule checks and quota attribution for unchanged duties. Rebuild it after any fact,
     rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
     `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison."""
+    from .generation import allocation_overtime_allowed
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
@@ -1831,6 +1835,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # check, or across the checks of one scheduling run that passes its own cache.
     # Immutable swap trials change participants only; their snapshot already projected recurring-session state.
     data = dict(data if '_active_policies' in data else with_series_state(data))
+    raw_policies = data['policies']
     person_shifts = (data.get('_partial') or {}).get('person_shifts')
     policies = data.get('_active_policies')
     if policies is None:
@@ -2134,25 +2139,35 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         add("TIME_OVERLAP", f"{' and '.join(names)} overlap; cancel one occurrence",
             conflict['shift_id'], conflict['person_id'], aware(conflict['start']), aware(conflict['end']),
             extra=detail)
-    from .fill_priority import mandatory_order_groups
-    cached_order = partial.get('mandatory_order_groups') if partial else None
-    ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
-                      else mandatory_order_groups(data, shifts, focus))
+    ordered_groups = ()
+    if partial is None or complete_partial or partial['shifts']:
+        from .fill_priority import mandatory_order_groups
+        cached_order = partial.get('mandatory_order_groups') if partial else None
+        ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
+                          else mandatory_order_groups(data, shifts, focus))
+    from .generation import assignment_fixed
+    kept_assignments = data.get('_order_kept_assignments', ())
     for tiers in ordered_groups:
         earlier_gap = None
         for rows in tiers:
             tier_gap = None
             for row in rows:
-                members = {p['person_id'] for p in shifts_by_id[row.shift_id]['participants']} & row.eligible
-                filled = sum(any(a <= row.start and row.end <= b for a, b in presence[row.shift_id, pid])
-                             for pid in members)
-                if filled > row.minimum and earlier_gap and (row.shift_id in focus or earlier_gap.shift_id in focus):
+                duty = shifts_by_id[row.shift_id]
+                present = {p['person_id']: p for p in duty['participants'] if p['person_id'] in row.eligible
+                           and any(a <= row.start and row.end <= b
+                                   for a, b in presence[row.shift_id, p['person_id']])}
+                if earlier_gap and (row.shift_id in focus or earlier_gap.shift_id in focus):
                     anchor = row if row.shift_id in focus else earlier_gap
                     if partial is None or complete_partial or anchor.shift_id in partial['shifts']:
-                        add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
-                            anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
-                            extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
-                if filled < row.required and (tier_gap is None or row.shift_id in focus):
+                        fixed = {pid for pid, p in present.items()
+                                 if duty['locked'] or assignment_fixed(duty, p)
+                                 or (row.shift_id, pid) in kept_assignments}
+                        if (len(fixed) > row.cover_allowance()
+                                or len(present) - len(fixed) > row.cover_allowance(fixed)):
+                            add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
+                                anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
+                                extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
+                if len(present) < row.required and (tier_gap is None or row.shift_id in focus):
                     tier_gap = row
             earlier_gap = earlier_gap or tier_gap
     non_session_found = len(findings)
@@ -2209,6 +2224,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             add("DUPLICATE_PARTICIPATION", "A session cannot contain the same person twice", sid)
         typ = data["types"][shift["assignment_type_id"]]
         definition = definitions[sid]
+        extra_cover = definition.get('extra_cover', False)
+        if extra_cover and person_ids and '_overtime_originals' not in data:
+            data['_overtime_originals'] = {p['id']: p for p in raw_policies}
         if setup_cache is None:
             validate_session_setup(data, shift, shifts, definition, add)
         else:
@@ -2257,9 +2275,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 add("REQUIREMENT_OUTSIDE_SHIFT", "A configured requirement interval extends outside this session", sid)
         for participant in shift["participants"]:
             pid, a, b = participant["person_id"], aware(participant["start"]), aware(participant["end"])
-            if definition.get('extra_cover', False) and not participant['overtime']:
-                add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
-                    sid, pid, a, b, severity='warning')
+            if extra_cover:
+                if not participant['overtime']:
+                    add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
+                        sid, pid, a, b, severity='warning')
+                if not allocation_overtime_allowed(data, shift, pid):
+                    add('OVERTIME_NOT_ALLOWED', 'This person has no overtime permission covering the full duty',
+                        sid, pid, a, b, severity='warning')
             if sid in focus and (a != start or b != end):
                 add('FULL_ASSIGNMENT_REQUIRED', 'Every person must book the complete assignment; configure a shorter duty instead', sid, pid, a, b)
             lead = leadership.summary(data, shift, a, b)
