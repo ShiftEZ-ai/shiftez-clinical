@@ -22,7 +22,7 @@ import {exportDialog,type ExportSource} from './schedule_export.js';
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,actsOn,defaultRotaStates,footerIsPublished,periodFor,weekOf,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,actsOn,defaultRotaStates,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
 import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
@@ -166,6 +166,8 @@ let viewRange:SchedRange|''='',viewNames:PersonLabel|null=null;
 // and Timeline layouts show, and the length of a Custom range.
 const DAYS_DEFAULT={weekdays:null as number[]|null,week_start:null as number|null,time_window:null as {start:string;end:string}|null,days:14};
 let viewDays={...DAYS_DEFAULT};
+/** Print or export's chosen dates (first and last day): no day outside them is read or drawn while it is set. */
+let exportSpan:[string,string]|null=null;
 let schedView:SchedView='week',planDay='',planDayFromRoute=false,pickedDay='',layerMode:LayerMode=LAYER_DEFAULTS.mode,compareId='',mineOnly=LAYER_DEFAULTS.mine,draftNone=false,
   /** The Draft layer as chosen (Layers › No draft, or a saved view), not a link or a day without drafts. */draftsShown=LAYER_DEFAULTS.draft,jumpToDraft=false,sourcePublication='',routeShift='';
 /** D25 (maintenance, SX-02): the rota an approver opened for review from Home (?approve=); on a phone it opens as on a desktop. */
@@ -1070,7 +1072,7 @@ const LAYOUT_NAMES:[string,string][]=[['calendar','Calendar'],['coverage','Cover
 const LAYOUT_HINTS:Record<string,string>={coverage:'Places filled against places needed, per duty and day.',list:'One row per session.',year:'Every day of the year by health.'};
 /** The days in view: the range around the anchor, from the view's week start, without the weekdays it hides. */
 function periodNow(anchor:string,ws:number):Period{
-  const p=periodFor(rangeNow(),anchor,viewDays.week_start??ws,viewDays.days);
+  const p=periodFor(rangeNow(),anchor,viewDays.week_start??ws,viewDays.days);const clipped=clipDays(p.days,exportSpan);if(clipped.length)p.days=clipped;
   if(viewDays.weekdays&&schedView!=='year'){const keep=new Set(viewDays.weekdays),days=p.days.filter(d=>keep.has((new Date(d+'T12:00:00Z').getUTCDay()+6)%7));if(days.length)p.days=days;}
   return p;
 }
@@ -2971,7 +2973,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const activeView=plannerSaved.find(x=>x.id===plannerViewId);
   // Print › Range › This rota: the draft in view, else the published rota on the day in view.
   exportRota=(w||work.find(r=>r.status==='published'&&r.starts_on<=planDay&&planDay<r.ends_on)||null) as typeof exportRota;
-  scheduleExport=()=>({title:activeView?.name||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(rangeNow(),period),department:me!.department.name,
+  scheduleExport=()=>({title:activeView?.name||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
     status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
     filters:filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[],view:document.getElementById('schedule-view')!});
   const toolbarSlot=el('div',{class:'planner-toolbar'});
@@ -3467,10 +3469,12 @@ function exportView(){
   const before={definition:plannerDefinition(),id:plannerViewId,day:planDay,days:viewDays.days,draft:{workspaceId,draftNone,compareId}},ws=me!.organisation.week_start;
   // `open` ends when the dialog closes: a draw still running then stops changing the Schedule it put back.
   let moved=false,open=true;
-  const back=()=>{applyPlannerView(before.definition.planner,before.definition.conditions);plannerViewId=before.id;planDay=before.day;viewDays.days=before.days;({workspaceId,draftNone,compareId}=before.draft);};
+  const back=()=>{applyPlannerView(before.definition.planner,before.definition.conditions);plannerViewId=before.id;planDay=before.day;viewDays.days=before.days;exportSpan=null;({workspaceId,draftNone,compareId}=before.draft);};
   // The List's own columns (shown, order, wrap, widths) as they are: Adjust › Columns changes them for this export alone.
   const list=holdTableState('planner-list');
-  const copy=():ExportSource=>({...scheduleExport!(),view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement});
+  // The days asked for (the range, within the chosen dates) and those drawn (without the weekdays the view hides).
+  const asked=()=>clipDays(periodFor(rangeNow(),planDay,viewDays.week_start??ws,viewDays.days).days,exportSpan);
+  const copy=():ExportSource=>({...scheduleExport!(),view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days}});
   // Drawn for paper: every person in a month's cells, every row of the List.
   const paper=async()=>{weekView.forPrint=true;try{await redraw();return copy();}finally{weekView.forPrint=false;}};
   // Changes made inside the dialog (View settings in display mode, People) for this export alone: laid over the chosen
@@ -3487,7 +3491,9 @@ function exportView(){
   const looks=()=>({props:weekView.props,totals:weekView.totals,colourBy:weekView.colourBy,colourTags:[...weekView.colourTags],compact:weekView.compact,teamRows:weekView.teamRows,staffing:weekView.staffing});
   // The saved view on screen keeps the print settings last used from it, when this person can change it.
   const onScreen=plannerMemo?.views.find(v=>v.id===before.id),own=onScreen&&onScreen.can_edit!==false?onScreen:undefined;
-  exportDialog({views:(plannerMemo?.views||[]).map(v=>({id:v.id,name:v.name})),rota:!!exportRota,canShare:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),
+  const onScreenDays=asked();
+  exportDialog({views:(plannerMemo?.views||[]).map(v=>({id:v.id,name:v.name,weekdays:v.definition.planner?.weekdays??null})),weekdays:viewDays.weekdays,
+    days:[onScreenDays[0],onScreenDays.at(-1)!],rota:!!exportRota,canShare:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),
     publishedSheet:printSheet,kept:onScreen?.definition.print,
     keep:own&&(print=>{const now=plannerMemo?.views.find(v=>v.id===own.id);
       if(!now||(now.definition.print&&samePrint(now.definition.print,print)))return;
@@ -3526,12 +3532,16 @@ function exportView(){
       // People is its own grid (a line per person, the days, its totals: schedule_export.ts csvOf).
       if(o.table&&schedView!=='list'&&schedView!=='coverage'&&schedView!=='people')setLayoutRange('list',rangeNow());
       const shown=schedView,layout=shown==='year'?'calendar':rendererOf(shown),rota=exportRota;
-      if(o.range==='rota'&&rota){planDay=String(rota.starts_on);setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(rota.ends_on)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5);}
+      // Chosen dates: a custom range from the first day's week start, clipped to the dates (periodNow).
+      if(o.from&&o.to){exportSpan=[o.from,o.to];planDay=o.from;setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(o.to)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5)+1;}
+      else if(o.range==='rota'&&rota){planDay=String(rota.starts_on);setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(rota.ends_on)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5);}
       else if(o.range!=='view'&&o.range!=='rota')setLayoutRange(layout,o.range);
       // Pages per week or month keep the view's layout, one draw per chunk; a month already pages by week (its week bands); a year is one sheet.
-      const chunk=shown==='year'||shown==='month'&&o.chunk==='week'?null:o.chunk;
+      // Chosen dates draw a Month or Year view's days as a custom range, so they page per chunk too.
+      const drawn=o.from&&o.to?schedView:shown,chunk=drawn==='year'||drawn==='month'&&o.chunk==='week'?null:o.chunk;
       if(!chunk)return [await paper()];
-      const days=periodNow(planDay,ws).days,starts=[...new Set(days.map(d=>chunk==='week'?weekOf(d,viewDays.week_start??ws):d.slice(0,8)+'01'))],out:ExportSource[]=[];
+      // Each week or month holding a day drawn (one whose days the view all hides has nothing to draw), clipped to the dates.
+      const starts=chunkStarts(periodNow(planDay,ws).days,chunk,viewDays.week_start??ws),out:ExportSource[]=[];
       for(const start of starts){if(!open)return [];planDay=start;setLayoutRange(layout,chunk);out.push(await paper());}
       return out;
     }});
