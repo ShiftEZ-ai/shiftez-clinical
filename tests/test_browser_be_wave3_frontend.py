@@ -128,6 +128,7 @@ def test_several_people_on_leave_are_saved_without_then_assigned_in_the_fill_pan
             held.release('**/api/me')
         panel = page.get_by_role('dialog').filter(has_text='Can work this session')
         expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_value(order[0])
+        expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_attribute('placeholder', 'Search')  # fits (#2270)
         expect(panel.get_by_role('button', name=f'Break rule and assign {order[0]}', exact=True)).to_be_visible(timeout=20000)
     finally:
         context.close()

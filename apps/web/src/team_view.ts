@@ -130,8 +130,9 @@ export function teamView<T extends Paired>(team:readonly TeamEntry<T>[],o:{densi
   const layout=o.layout||TEAM_LAYOUT_DEFAULT;
   const box=el('div',{class:`team-box ${layout} ${o.density}${o.hue?' duty-'+o.hue:''}${problem?' tm-'+problem.kind:''}`,
     ...(o.presentational?{'aria-hidden':'true'}:{role:'group','aria-label':groupName})},headRow,el('div',{class:'tm-kids'},...rows));
-  // Its swatch: a one-line team of the same layout (a supervisor, then one trainee).
-  o.key?.mark(box,'team',el('span',{class:`team-box ${layout} row lg-mark`,'aria-hidden':'true'},el('span',{class:'tm-row tm-sup'},el('span',{class:'pchip sup'},MARKS.sup[0])),
-    el('span',{class:'tm-kids'},el('span',{class:'tm-row tm-tr'},el('span',{class:'pchip'},MARKS.tr[0])))),'Supervision team: a supervisor and their trainees');
+  // Its swatch: a one-line team of the same layout drawn by the view's own pill (a supervisor in bold, then one trainee),
+  // so the key shows what the view draws: no SUP or TR badge (DESIGN.md).
+  o.key?.mark(box,'team',el('span',{class:`team-box ${layout} row lg-mark`,'aria-hidden':'true'},el('span',{class:'tm-row tm-sup'},personPill({label:MARKS.sup[1],sup:true})),
+    el('span',{class:'tm-kids'},el('span',{class:'tm-row tm-tr'},personPill({label:MARKS.tr[1]})))),'Supervision team: a supervisor and their trainees');
   return box;
 }

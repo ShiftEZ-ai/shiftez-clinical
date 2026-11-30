@@ -1889,7 +1889,8 @@ button.code-chip.code-open:hover{border-color:var(--accent)}
 .duty-preview-row small{font-family:var(--mono);font-size:11px;color:var(--muted)}
 .duty-preview .pchip{cursor:default}
 
-.pchip.more{background:transparent;border:1px dashed var(--line-2);color:var(--ink-2);font-weight:600}
+/* A "+N" is a solid quiet chip: dashed means only an open place. */
+.pchip.more{background:var(--subtle);border:1px solid var(--line);color:var(--ink-2);font-weight:600}
 .pchip.more:hover{border-color:var(--accent);color:var(--accent-text)}
 .wk-toggle strong{white-space:normal;overflow:visible;line-height:1.3}
 .wk-toggle strong.clamp-2{overflow:hidden}
@@ -4194,7 +4195,7 @@ b.tl-more{color:var(--accent-text)}
 /* A session brought into view on the week grid (a link, the panel's subject, arrow keys) stops below its sticky day header
    and group heading (their real heights, planner_week.ts stickTops), never under them. */
 .wk-grid :is([data-session],[data-rk]){scroll-margin-top:calc(var(--wk-head-h,56px) + var(--wk-group-h,0px) + 8px)}
-.wk-cell.is-explained::before{content:'Open in panel';display:block;font-size:10.5px;font-weight:700;color:var(--accent-text);margin-bottom:2px}
+.wk-cell.is-explained::before{content:'Open in panel';display:block;font-size:10.5px;font-weight:700;color:var(--accent-text);margin-bottom:2px;margin-inline-end:var(--wk-clear);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wk-panel-body>.page-tabs-wrap{gap:10px}
 .wk-tab,.why{display:flex;flex-direction:column;gap:10px;min-width:0}
 .why-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -5805,7 +5806,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .dt-group-folds{display:flex;gap:6px;padding:8px 0 0 0}
 .dt-group-folds[hidden]{display:none}
 /* People a person display leaves out of a session: one quiet "+N", red with ! when one of them breaks a rule. */
-.pchip.others{background:none;border:1px dashed var(--line-2);color:var(--ink-2);font-weight:600;justify-content:center}
+.pchip.others{background:var(--subtle);border:1px solid var(--line);color:var(--ink-2);font-weight:600;justify-content:center}
 .pchip.others.issue{border-color:var(--err);color:var(--err-text)}
 /* Month: a band says how many groups had nothing that week instead of drawing their empty lanes. */
 .wk-corner .mo-idle{display:block;font:400 10.5px var(--font);color:var(--muted);margin-top:2px}

@@ -56,6 +56,9 @@ def test_why_tab_explains_everyone_and_acts_with_undo(browser, live_server, h):
         expect(page.locator('.is-explained')).to_have_count(1)
         expect(page.locator(f'.wk-cell.is-explained[data-session~="{night["id"]}"]')).to_have_count(1)
         assert page.locator('.wk-cell.is-explained').evaluate("n => getComputedStyle(n, '::before').content") == '"Open in panel"'
+        # The label clears the cell's selection box and issue marker, as the cell's first line does (#2270).
+        assert page.locator('.wk-cell.is-explained').evaluate(
+            "n => getComputedStyle(n, '::before').marginInlineEnd") != '0px'
         # The ring says it; the panel header does not repeat "highlighted on the schedule" (frontend audit S-10).
         expect(panel.locator('.wk-panel-head')).not_to_contain_text('highlighted on the schedule')
         # Every group with its count, as the API sorts them; leave never says why.
