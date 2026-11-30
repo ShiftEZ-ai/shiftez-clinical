@@ -720,9 +720,9 @@
     "sha256": "2feab38d7dbe01914afcaa77568f7748b591e82d754391b98d3afda7105d41c0",
     "review": "Update only the name and edit revision of untouched seeded pager rows. Requires confirmation of this revision after a verified backup. Restore the verified backup and its compatible image if rollback is needed."
   },
-  "0159_service_location_codes": {
+  "0161_service_location_codes": {
     "class": "additive",
-    "sha256": "9ea53b676b9e03181d180f0c84b97678b9260658484115d49e2f15532e066049",
+    "sha256": "d57e87b96b917074340099198f832e6b5837615773aa8f3ff8aac387f405ab0d",
     "review": "Adds an optional short code to services and locations with an empty default and preserves every existing row without a backfill."
   }
 }
