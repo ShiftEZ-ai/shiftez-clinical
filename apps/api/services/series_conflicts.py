@@ -37,8 +37,9 @@ def cancel_actions(db, actor, conflicts):
             m.Workspace.id.in_(workspace_ids)))} if workspace_ids else {}
     series = {row.id: row for row in db.execute(select(m.RecurringSeries.id, m.RecurringSeries.revision).where(
         m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.id.in_(series_ids)))} if series_ids else {}
-    current = dict(db.execute(select(m.Publication.workspace_id, m.Publication.effective_until).where(
-        m.Publication.current.is_(True), m.Publication.workspace_id.in_(workspace_ids))).all()) if virtual and workspace_ids else {}
+    current = dict(db.execute(current_publications(db, {w.department_id for w in workspaces.values()},
+        workspace_ids=workspace_ids, as_query=True).with_only_columns(
+        m.Publication.workspace_id, m.Publication.effective_until).order_by(None)).all()) if virtual and workspace_ids else {}
     zone = db.get(m.Organisation, actor.organisation_id).timezone if current else None
     by_occurrence, cancellable = {}, {}
     coordinator, admin = actor.permits('coordinator'), actor.permits('admin')
@@ -214,7 +215,7 @@ def preview_many(db, actor, items, *, disclose=True):
                 for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable'))}
     if frozen_ids:
         evidence = dict(db.execute(select(m.Publication.workspace_id, m.Publication.snapshot['shifts']).where(
-            m.Publication.current.is_(True), m.Publication.workspace_id.in_(frozen_ids))).all())
+            m.Publication.id.in_([pub.id for pub in pubs if pub.workspace_id in frozen_ids]))).all())
         by_workspace = {}
         for row in stored:
             by_workspace.setdefault(row['workspace_id'], []).append(row)

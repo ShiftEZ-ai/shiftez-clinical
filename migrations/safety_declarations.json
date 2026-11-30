@@ -710,6 +710,16 @@
     "sha256": "a3e70259840574baba7c0b7ee498e1a1aeac2e299feb06927434c44267c172cc",
     "review": "Adds partial unique indexes for active calendar feeds and live validation and generation jobs. Read-only preflight checks retained duplicates and the migration preserves existing rows."
   },
+  "0159_context_draft": {
+    "class": "additive",
+    "sha256": "6115f258850a6fb2c029da2bab0cafc20f1a0b426d1339921ac931f8bfe5b187",
+    "review": "Adds a nullable link to a preceding draft and an index without updating existing rows."
+  },
+  "0160_seeded_pager_name": {
+    "class": "destructive",
+    "sha256": "2feab38d7dbe01914afcaa77568f7748b591e82d754391b98d3afda7105d41c0",
+    "review": "Update only the name and edit revision of untouched seeded pager rows. Requires confirmation of this revision after a verified backup. Restore the verified backup and its compatible image if rollback is needed."
+  },
   "0159_service_location_codes": {
     "class": "additive",
     "sha256": "9ea53b676b9e03181d180f0c84b97678b9260658484115d49e2f15532e066049",

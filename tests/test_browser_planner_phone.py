@@ -415,7 +415,19 @@ def test_a_schedule_redraw_keeps_focus_on_the_same_control(browser, live_server,
     _draft_week(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
     try:
+        # A control focused the moment the page shows keeps focus: the page's own focus after its first paint does not
+        # take it (issue 2113). The help button is focused in the same task that marks the Schedule loaded.
+        page.evaluate("""() => {const seen = new MutationObserver(() => {
+            if (document.querySelector('#main')?.dataset.loadedView !== 'schedule') return;
+            seen.disconnect();
+            const help = document.querySelector('.topbar button[aria-label="How to read this schedule"]');
+            window.focusedOnLoad = !!help; help?.focus();});
+            seen.observe(document.body, {subtree: true, attributes: true, attributeFilter: ['data-loaded-view']});}""")
         navigate(page, 'planner')
+        # Callbacks run in the order they were asked for: this frame and task come after the page's own.
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => setTimeout(done)))')
+        assert page.evaluate('window.focusedOnLoad') is True
+        expect(page.get_by_role('button', name='How to read this schedule', exact=True)).to_be_focused()
         for control in (page.get_by_role('button', name='How to read this schedule', exact=True),
                         page.locator('.planner-toolbar').get_by_role('button', name=re.compile(r'^View settings'))):
             control.focus()
@@ -424,6 +436,15 @@ def test_a_schedule_redraw_keeps_focus_on_the_same_control(browser, live_server,
             page.wait_for_function('node => !node.isConnected', arg=old)
             expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
             expect(control).to_be_focused()
+        # A refresh that starts while the grid is off screen (another redraw still loading) rebuilds the frame (issue 2113).
+        help_button = page.get_by_role('button', name='How to read this schedule', exact=True)
+        help_button.focus()
+        old = help_button.element_handle()
+        page.evaluate("document.querySelector('#main .planner-main').remove()")
+        reconnect(page)
+        page.wait_for_function('node => !node.isConnected', arg=old)
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+        expect(help_button).to_be_focused()
     finally:
         context.close()
 
