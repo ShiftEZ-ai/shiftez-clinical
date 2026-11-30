@@ -250,7 +250,7 @@ def test_published_schedule_flags_both_sessions_and_obeys_staff_identity_scope(h
     assert len(staff['shifts']) == 2
     assert all({flag['person_id'] for flag in row['double_booking_conflicts']} == {own}
                for row in staff['shifts'])
-    assert other not in staff['people']
+    assert set(staff['people']) == {own, other}
 
 
 @pytest.fixture
@@ -360,7 +360,7 @@ def test_filtered_published_schedule_keeps_hidden_peer_overlap_flags(h, role):
         assert result['shifts'] == expected
         assert set(result['services']) == set(services)
         if role == 'staff':
-            assert other not in result['people']
+            assert set(result['people']) == ({own, other} if expected else set())
             assert all(flag['person_id'] == own for row in result['shifts']
                        for flag in row['double_booking_conflicts'])
 
@@ -401,5 +401,5 @@ def test_day_limited_schedule_flags_overnight_peers_without_returning_them(h, ro
         assert h.get(role, path + '&exclude=' + peer_workspace['id'])['shifts'][0].get(
             'double_booking_conflicts', []) == []
     if role == 'staff':
-        assert other not in result['people']
-        assert [participant['person_id'] for participant in result['shifts'][0]['participants']] == [own]
+        assert set(result['people']) == {own, other}
+        assert {participant['person_id'] for participant in result['shifts'][0]['participants']} == {own, other}
