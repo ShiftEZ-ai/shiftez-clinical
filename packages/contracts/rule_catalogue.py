@@ -18,7 +18,7 @@ FAMILIES = (('staffing', 'Staffing on a session'), ('workload', 'Workload over t
 LEVELS = ('mandatory', 'critical', 'high', 'medium', 'low')
 ADVISORY = LEVELS[1:]
 # The numbers a line can set, in the order checks read them (a quota's minimums, then maximums, then targets).
-NUMBER_ORDER = ('min', 'max', 'target', 'priority', 'session_priority', 'apply')
+NUMBER_ORDER = ('min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply')
 LINE_COMPARISONS = ('minimum', 'exact', 'maximum', 'range', 'target')
 
 
@@ -139,7 +139,7 @@ RULE_CATALOGUE = (
            {'min': [_slot('travel_buffer', 'minutes')]}),
     _entry('together_apart', 'together', 'Together or apart', 'Named people work the same days (or sessions), or not.', None,
            {'apply': [_slot('together_apart', advisory=True)]}, ADVISORY),
-    _entry('companion_cover', 'together', 'Companion cover', 'When named people are on duty, a session needs more people.', 'people',
+    _entry('companion_cover', 'together', 'Companion cover', 'Require companions when selected people are on duty.', 'people',
            {'min': [_slot('minimum_cover', 'minimum')], 'target': [_slot('minimum_cover', 'minimum', True)]}),
     _entry('protected_time', 'protected', 'Protected time', 'Academic and protected time: no duties.', None,
            {'apply': [_slot('restriction')]}),
@@ -206,7 +206,7 @@ FIRST = {
     'rest_after_series': (_line('apply', level='medium'), None, {'shift_succession': ['from_type_ids']}),
     'travel_between_places': (_line('min', 30), None, {'travel_buffer': ['from_location_id', 'to_location_id']}),
     'together_apart': (_line('apply', level='medium'), None, {'together_apart': ['mode', 'person_ids']}),
-    'companion_cover': (_line('min', 1), None, {'minimum_cover': ['when_person_ids']}),
+    'companion_cover': (_line('min', 1), None, {}),  # Either trigger form supplies the condition (schemas.py).
     'protected_time': (_line('apply'), None, {}), 'keep_off': (_line('apply'), None, {}),
     'allocation_order': (_line('session_priority', 1, 'medium'), {'allocation_preference': {'priority': 0}}, {}), 'preferences': (_line('priority', 1, 'medium'), None, {}),
     'overtime_offers': ({**_line('apply', level='medium'),
@@ -264,9 +264,13 @@ def _line_settings(entry):
     for kind in entry_kinds(entry):
         slots = [s for ss in entry['numbers'].values() for s in ss if s['kind'] == kind]
         taken = {s['field'] for s in slots} | {k for s in slots for k in s['fixed']}
+        # Only Preferred people offers a lead number. It is never a settings fallback.
+        taken.add('lead_priority')
         if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
             taken.add('first_trainee_places')
         out[kind] = [f for f in _MODELS[kind].model_fields if f != 'kind' and f not in taken]
+        if kind == 'minimum_cover' and entry['id'] != 'companion_cover':
+            out[kind] = [f for f in out[kind] if f not in {'when_conditions', 'companion_count'}]
     return out
 
 
@@ -283,6 +287,10 @@ for _e in RULE_CATALOGUE:
         _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups'}
         _e['setting_option_labels'] = {'comparison': {
             'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'}}
+    if _e['id'] == 'companion_cover':
+        _e['setting_labels'] = {'when_conditions': 'Who triggers cover', 'companion_count': 'Count companions'}
+        _e['setting_option_labels'] = {'companion_count': {
+            'session': 'Once per session', 'supervisor': 'For each selected supervisor'}}
     _kinds = set(entry_kinds(_e))
     _e['count_sides'] = (['where'] if _kinds & (WORKLOAD_COUNT_KINDS | {'forbidden_transition'}) else
                          ['who', 'where'] if _kinds & {'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly', 'together_apart'} else [])
@@ -305,6 +313,8 @@ _V2_SAME = ('team_leads', 'people_per_session', 'supervision', 'days_in_a_row', 
             'weekend_shape', 'shift_order', 'rest_after_series', 'travel_between_places', 'together_apart',
             'companion_cover', 'allocation_order', 'preferences', 'fair_share')
 _V2_ENTRIES = {id: deepcopy(CATALOGUE_BY_ID[id]) for id in _V2_SAME}
+_V2_ENTRIES['preferences']['numbers']['lead_priority'] = [_slot('allocation_preference', 'lead_priority', True)]
+_V2_ENTRIES['preferences']['default_settings'] = {'allocation_preference': {'priority': 0}}
 _V2_ENTRIES['allocation_order'].update(
     description='Which sessions are filled first. Mandatory places are filled in order within each week and place.',
     levels=list(LEVELS))
@@ -476,7 +486,7 @@ for _e in RULE_CATALOGUE_V2:
         # The opposite legacy priority is a fallback of the same obligation, not another source numeric slot.
         _e['line_settings']['allocation_preference'] += list(dict.fromkeys(
             slot['field'] for slots in _e['numbers'].values() for slot in slots
-            if slot['kind'] == 'allocation_preference' and slot['field']))
+            if slot['kind'] == 'allocation_preference' and slot['field'] in {'priority', 'session_priority'}))
     _kinds = set(entry_kinds(_e))
     _e['count_sides'] = (['where'] if _kinds & (WORKLOAD_COUNT_KINDS | {'forbidden_transition'}) else
                          ['who', 'where'] if _kinds & {'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly', 'together_apart'} else [])

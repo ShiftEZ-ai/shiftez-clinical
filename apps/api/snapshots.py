@@ -13,12 +13,12 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import json_value, record, records_many, rows_many, shift_link_rows
-from packages.domain.conditions import with_tags
+from packages.domain.conditions import has_session_lines, with_tags
 from packages.domain.time import aware, local_midnight
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
 from packages.domain.serialization import json_default
-from packages.domain.validation import ENGINE_VERSION, prepare_draft_type_safety
+from packages.domain.validation import ENGINE_VERSION, TYPE_LABEL_FIELDS, prepare_draft_type_safety
 from .settings import Settings, quota_policy_limit
 
 
@@ -160,7 +160,7 @@ def mapped_score_baseline(rows, published, details=None):
 
 
 def generation_role_bindings(db, workspace):
-    """Freeze only the dated, linked role facts used by a scheduling population."""
+    """Freeze only dated, linked role facts used by scheduling conditions."""
     binding, identity = m.RoleBinding, m.Identity
     rows = db.execute(select(identity.person_id, binding.role, binding.starts_on, binding.ends_on).join(
         identity, identity.id == binding.identity_id).where(
@@ -173,6 +173,10 @@ def generation_role_bindings(db, workspace):
     for person, role, starts, ends in rows:
         result[person].append({'role': role, 'starts_on': starts.isoformat(), 'ends_on': ends.isoformat() if ends else None})
     return dict(result)
+
+
+def companion_role_trigger(policy):
+    return has_session_lines(policy['definition']['rule'].get('when_conditions'), {'roles'})
 
 
 def publication_score_baseline(db, workspace, rows=None, own_publication=None):
@@ -242,6 +246,21 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
         shift.update(service_ids=sorted(services[sid]), participants=people[sid])
         result.append(shift)
     return result
+
+
+def project_draft_type_labels(db, workspace, rows):
+    """Show the current label on an unissued session without changing its captured type."""
+    from .services.schedule import LIVE
+
+    if not rows or workspace.status not in LIVE:
+        return rows
+    typ = m.AssignmentType
+    type_ids = {row['assignment_type_id'] for row in rows}
+    columns = (getattr(typ, field) for field in TYPE_LABEL_FIELDS)
+    labels = {row['id']: {field: row[field] for field in TYPE_LABEL_FIELDS} for row in db.execute(
+        select(typ.id, *columns).where(typ.id.in_(type_ids))).mappings()}
+    return [{**row, 'type_snapshot': {**row['type_snapshot'], **label}}
+            if (label := labels.get(row['assignment_type_id'])) is not None else row for row in rows]
 
 
 def shift_record(db, row) -> dict:
@@ -1295,7 +1314,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline)
+                                              validity_baseline=validity_baseline, operational=operational)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -1514,6 +1533,13 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
     result["_catalogue_v2_materialized"] = True
     # Tags a rule names read as their members today: whoever is tagged now is included.
     with_tags(result)
+    candidate_policies = [p for p in result['policies'] if p['definition']['rule'].get('id') == 'companion_cover'
+                          or p['definition']['rule'].get('when_conditions')]
+    if candidate_policies:
+        from packages.domain.conditions import active_rules
+        if any(companion_role_trigger(p) for p in active_rules(candidate_policies, context=result)):
+            result['staffing_role_bindings'] = (own_publication.snapshot.get('staffing_role_bindings', {})
+                if own_publication and not current_scheduling else generation_role_bindings(db, workspace))
     return (result, department_settings, org, department_ids, own_publication, baseline,
             live_inputs, department, captured_locations)
 
@@ -1591,8 +1617,9 @@ def line_trial_snapshot(before, workspace, policy, zone):
     trial = with_tags({'tags': before.get('tags'), 'policies': [policy]})['policies'][0]
     after['policies'] = [p for p in before['policies'] if p['id'] != ident] + [trial]
     if any(p['definition']['rule']['kind'] == 'balance_goal'
+           or 'staffing_role_bindings' not in before and companion_role_trigger(p)
            for p in active_rules([*previous, trial], context=after)):
-        return None  # A changed goal can need a different history window.
+        return None  # A changed rule can need history or dated role facts.
     quota = applicable_policies(after)
     window = snapshot_window(workspace, zone)
     lo, hi = _quota_window(*window, quota, zone)
@@ -1603,7 +1630,7 @@ def line_trial_snapshot(before, workspace, policy, zone):
     if quota:
         if len(after['shifts']) > MAX_SHIFTS or (not old_context and len(after['shifts']) != len(after['focus_ids'])):
             return None  # The normal builder limits the acquisition and records publication sources.
-        after['quota_context'] = {'start': lo.isoformat(), 'end': hi.isoformat(), 'complete': True,
+        after['quota_context'] = {**(old_context or {}), 'start': lo.isoformat(), 'end': hi.isoformat(), 'complete': True,
                                   'limit_exceeded': len({p['id'] for p in quota}) > after['quota_policy_limit']
                                   or len(quota) > MAX_ROWS, 'publications': (old_context or {}).get('publications', [])}
     else:
@@ -1665,6 +1692,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
                     current_goals: bool = False, current_generation_defaults: bool = False,
                     own_shifts: list[dict] | None = None,
+                    context_shifts: dict[str, dict] | None = None,
                     external_snapshot: dict | None = None, shared_inputs: dict | None = None,
                     scope_interval_cache: dict | None = None, include_fairness: bool = True,
                     include_objectives: bool = True, include_fairness_history: bool = True,
@@ -1762,6 +1790,13 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     publications, external = _snapshot_external_schedule(
         db, workspace, department_ids, lo, hi, org.timezone, MAX_SHIFTS + 1 if quota_policies else None,
         external_snapshot, result)
+    if context_shifts is not None:
+        from .errors import require
+        context = result.get('context_draft')
+        require(context is not None, 'INVALID_CONTEXT_DRAFT', 'Select the earlier draft as context first', 409)
+        require(all(row['id'] in context_shifts for row in external if row['workspace_id'] == context['id']),
+                'STALE_INPUTS', 'The proposal does not cover the current context inputs', 409)
+        external = [context_shifts[row['id']] if row['workspace_id'] == context['id'] else row for row in external]
     if own_publication is not None:
         own = frozen_series_states(own, own_publication)
     published = {p.workspace_id: p for p in publications}
@@ -1808,9 +1843,16 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     if quota_policies:
         used = {row["workspace_id"] for row in external}
         result["quota_context"]["limit_exceeded"] |= len(result["shifts"]) > MAX_SHIFTS
+        own_department = [p for p in publications if p.department_id == workspace.department_id]
         result["quota_context"]["publications"] = [
             {"publication_id": p.id, "sequence": p.sequence, "workspace_id": p.workspace_id}
-            for p in publications if p.department_id == workspace.department_id and p.workspace_id in used]
+            for p in own_department if p.workspace_id in used]
+        from .services.schedule import planned_publication_interval
+        result["quota_context"]["planned_publication_intervals"] = [
+            planned_publication_interval(p, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
+            for p in own_department]
+        if context := result.get('context_draft'):
+            result["quota_context"]["planned_publication_intervals"].append((context['starts_on'], context['ends_on']))
     from .services.planning_population import applied_population
     population = applied_population(db, workspace, result)
     if population is not ...:
@@ -1949,6 +1991,8 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['shifts'] = with_duty_ranks(data, result['shifts'])
     if 'score_baseline' in data:
         result['score_baseline'] = json_value(data['score_baseline'])
+    if 'staffing_role_bindings' in data:
+        result['staffing_role_bindings'] = json_value(data['staffing_role_bindings'])
     from packages.domain.fairness import SEMANTICS as fairness_semantics
     result['fairness_semantics'] = data.get('fairness_semantics', fairness_semantics)
     from packages.contracts.schemas import DEFAULT_FAIR_SHARE_WINDOW
