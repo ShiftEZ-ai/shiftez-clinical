@@ -337,6 +337,12 @@ def test_picking_another_set_while_one_draws_shows_the_set_picked(browser, live_
     for name, extra in (('Every day', {}), ('Weekdays only', {'weekdays': [0, 1, 2, 3, 4]})):
         h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name,
             'definition': {'planner': {'mode': 'week', 'range': 'week', 'week_start': 0, **extra}}})
+    held, hold = [], [True]
+
+    def release(match=lambda url: True):
+        for route in [r for r in held if match(r.request.url)]:
+            held.remove(route)
+            route.continue_()
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner'); settled(page)
@@ -364,18 +370,22 @@ def test_picking_another_set_while_one_draws_shows_the_set_picked(browser, live_
         expect(sets).to_have_count(4)
         expect(preview.locator('.export-page').first).to_be_visible()
         # Weekdays only, 5-18 Oct: its first week waits for its sessions while Weekdays only, 19-25 Oct, is picked.
-        held, hold = [], [True]
         page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: held.append(route) if hold[0] else route.continue_())
-        with page.expect_request(re.compile(r'/api/schedule/sessions\?start=2026-10-05&end=2026-10-10(&|$)')):
+        older = re.compile(r'/api/schedule/sessions\?start=2026-10-05&end=2026-10-10(&|$)')
+        with page.expect_request(older):
             sets.nth(2).click()
         sets.nth(3).click()
         expect(sets.nth(3)).to_have_attribute('aria-selected', 'true')
+        # The older set's read answers first, as in the failure; only then are the other reads let through.
+        with page.expect_response(older):
+            release(older.search)
         hold[0] = False
-        for route in held:
-            route.continue_()
+        release()
         # The Schedule behind the dialog ends on the picked set's week, and its page is previewed.
         expect(page.get_by_role('group', name='Schedule', exact=True)).to_contain_text(re.compile(r'Mon 19 Oct\W+Fri 23 Oct'))
         expect(preview.locator('.export-page').first).to_be_visible()
         expect(preview.locator('.export-wait')).to_have_count(0)
     finally:
+        hold[0] = False
+        release()
         context.close()
