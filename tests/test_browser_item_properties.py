@@ -23,7 +23,7 @@ LAYOUTS = [
     ('week-docked', DESKTOP, {'mode': 'week', 'range': 'week'}, CARD),  # beside the docked session panel (L7)
     ('month', DESKTOP, {'mode': 'week', 'range': 'month'}, CARD | {'duty'}),
     ('day', DESKTOP, {'mode': 'week', 'range': 'day'}, {'supervisor', 'code', 'time', 'duty', 'location', 'service', 'hours', 'people', 'lead'}),
-    ('people', DESKTOP, {'mode': 'person', 'range': '2weeks'}, CHIP),
+    ('people', DESKTOP, {'mode': 'person', 'range': '2weeks'}, CHIP | {'supervisor'}),  # ↳ on a trainee's duty
     ('timeline-people-month', DESKTOP, {'mode': 'timeline', 'range': 'month'}, CHIP | {'leave'}),  # the owner's screen
     ('timeline-services', DESKTOP, {'mode': 'timeline', 'range': 'week', 'rows': 'service', 'group_by': 'none'}, CHIP - {'lead', 'overtime', 'tags'} | {'people'}),
     ('phone-agenda', PHONE, {'mode': 'week', 'range': 'week'}, {'supervisor', 'rule', 'code', 'time', 'duty', 'location', 'service', 'hours', 'people', 'lead'}),

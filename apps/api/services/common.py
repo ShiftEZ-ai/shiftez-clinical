@@ -84,8 +84,10 @@ def visible_rota_name(db, actor, workspace_id, name):
     return rota_names(db, actor.roles, actor.person_id, {workspace_id: name})[workspace_id]
 
 
-def scoped(db, cls, object_id, actor, *, options=(), include_withdrawn=False):
+def scoped(db, cls, object_id, actor, *, options=(), include_withdrawn=False, department_people=None):
     require(bool(object_id), "TARGET_REQUIRED", "A target record is required")
+    if cls is m.Person:
+        return person_access(db, actor, object_id, department_people=department_people)
     row = (db.info.get('bulk', {}).get('relationship_references', {}).get((cls, object_id))
            or db.info.get('bulk_relationship_references', {}).get((cls, object_id))) if not options else None
     if row is not None:
@@ -96,8 +98,6 @@ def scoped(db, cls, object_id, actor, *, options=(), include_withdrawn=False):
                        execution_options={'include_withdrawn': include_withdrawn})
     require(row is not None and row not in db.deleted and (include_withdrawn or not getattr(row, 'withdrawn', False)),
             "NOT_FOUND", "Record not found", 404)
-    if isinstance(row, m.Person):
-        return person_access(db, actor, row.id)
     require(getattr(row, "department_id", None) == actor.department_id,
             "NOT_FOUND", "Record not found", 404)
     if isinstance(row, (m.DepartmentContent, m.Event, m.EventOccurrence)):

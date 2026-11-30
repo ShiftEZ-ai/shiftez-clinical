@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import patch
 
 import pytest
 
@@ -40,7 +41,18 @@ def test_the_quarantine_migration_is_an_accepted_move(monkeypatch):
     new_kf = (FIXTURES / "known_failures_after_quarantine.json").read_bytes()
     assert hashlib.sha256(new_q).hexdigest() == "b4c0f560339d4cccf48d3d6e0bac59ff8cf321e746fceee34a7db6c6b3ec5431"
     assert hashlib.sha256(new_kf).hexdigest() == "21a5511dde774fa6dd9d8ca4f40cb33c7c370ef93a47765c30d72b6070b7aae7"
-    policy.quarantine_change(b"[]\n", new_q, raw, new_kf)
+    import quarantine_evidence as history
+
+    # New unstable additions now need two citations. Keep the historical inputs immutable.
+    with pytest.raises(ValueError, match="at least two distinct CI run IDs"):
+        policy.quarantine_change(b"[]\n", new_q, raw, new_kf)
+    replay = json.loads(new_q)
+    for row in replay:
+        if row["reason"].startswith("unstable:"):
+            row["recovered_runs"] = ["123", "124"]
+    with patch.object(history, "require_recovery") as verify:
+        policy.quarantine_change(b"[]\n", json.dumps(replay), raw, new_kf, repository="example/repo")
+    assert {call.args[1] for call in verify.call_args_list} == {node for node, kind in expected.items() if kind == "unstable"}
     assert policy.removal_only(raw, new_kf)
     assert {row["nodeid"]: row["reason"].partition(":")[0] for row in json.loads(new_q)} == expected
     assert json.loads(new_kf) == {**source, "fails": [], "unstable": []}

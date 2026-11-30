@@ -1768,7 +1768,14 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         for(const w of [supervisors.wrap,balance.wrap,balanceDays.wrap,caps.wrap])w.classList.add('span-2');
         if(value==='allocation_preference')config.append(priority.wrap,sessionPriority.wrap,overtimePriority.wrap,relationship.wrap,supervisors.wrap,balance.wrap,balanceFields,modeFields,toGoal,note('Allocation priority ranks people within a session. Overtime priority ranks overtime candidates first; lower values mean last resort. Session priority considers matching sessions earlier; the highest combined employee score sets their order. Existing duties stay fixed and safety checks still apply.'));
         else config.append(caps.wrap,note('Selected caps must all be active before this permit can be used.'),note('Allows overtime suggestions only after regular candidates cannot improve the draft. The scope must cover the whole duty. Set overtime limits with a fixed-block quota counting only planned overtime; this setting never waives rest or clinical rules.'));
-        readRule=()=>value==='allocation_preference'?{kind:value,priority:Number(priority.input.value),session_priority:Number(sessionPriority.input.value),overtime_priority:Number(overtimePriority.input.value),supervisor_relationship:relationship.input.value,supervisor_ids:supervisors.values(),balance_by:balance.input.value,balance_weight:Number(balanceWeight.input.value),balance_window:balanceWindow.input.value,balance_window_days:Number(balanceDays.input.value),balance_target_mode:targetMode.input.value,balance_target_share:Number(targetShare.input.value)/100}:{kind:value,required_policy_ids:caps.values()};
+        const leadPriority=scope.rule?.kind==='allocation_preference'?scope.rule.lead_priority:undefined;
+        readRule=()=>value==='allocation_preference'?{
+          kind:value,priority:Number(priority.input.value),session_priority:Number(sessionPriority.input.value),overtime_priority:Number(overtimePriority.input.value),
+          ...(leadPriority===undefined?{}:{lead_priority:leadPriority}),
+          supervisor_relationship:relationship.input.value,supervisor_ids:supervisors.values(),balance_by:balance.input.value,
+          balance_weight:Number(balanceWeight.input.value),balance_window:balanceWindow.input.value,balance_window_days:Number(balanceDays.input.value),
+          balance_target_mode:targetMode.input.value,balance_target_share:Number(targetShare.input.value)/100,
+        }:{kind:value,required_policy_ids:caps.values()};
       }else if(value==='balance_goal'){
         severity.input.value='advisory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
         const partnerFields=personFields;
