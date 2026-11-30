@@ -398,7 +398,7 @@ def test_a_draw_whose_rota_read_fails_is_not_drawn_and_says_why(browser, live_se
     checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     downloads = []
-    page.on('download', downloads.append)
+    page.on('download', lambda download: downloads.append(download))
     try:
         navigate(page, 'planner'); settled(page)
         dialog, preview = open_export(page)
