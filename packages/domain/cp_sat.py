@@ -1839,7 +1839,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             fairness_denominator += weight * present
         parts['fairness'] = q.divide(fairness_numerator, fairness_denominator), q.positive(fairness_denominator)
         parts['preferences'] = add_score_preferences(target_model, target_data, choices, participants, pairings,
-                                                     overtime_choices, by_person, levels)
+                                                     overtime_choices, by_person, levels, leads=lead_terms)
         baseline = {}
         if stability:
             loss, present, baseline = stability_component(target_model, {**snapshot, '_check_budget': control.check},

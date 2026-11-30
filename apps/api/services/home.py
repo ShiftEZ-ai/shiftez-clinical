@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import load_only
 from apps.api import models as m
+from apps.api.auth import department_person
 from apps.api.serialization import record
 from apps.api.snapshots import cheap_fingerprints, inactive_series_shift_ids
 from packages.contracts.schemas import PERMISSIONS
@@ -27,7 +28,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 4
+_HOME_PROJECTION_VERSION = 5
 
 
 def _home_stamp(db, actor, now):
@@ -349,7 +350,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
     if can("admin", "credentialer"):
         from .people import active_people_on
         people = select(func.count()).select_from(m.Person).where(
-            m.Person.organisation_id == actor.organisation_id, active_people_on(today))
+            department_person(actor.organisation_id, dept), active_people_on(today))
         E = m.Eligibility
         add(55, "no_eligibility", db.scalar(people.where(~m.Person.id.in_(select(E.person_id).where(current(E))))) or 0)
     if can("admin", "coordinator"):
