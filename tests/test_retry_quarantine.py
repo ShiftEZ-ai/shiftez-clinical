@@ -243,7 +243,9 @@ def test_blocking():
 
 
 def test_summary_reports_flaky_and_quarantine_for_upload(wrapper, monkeypatch, tmp_path):
-    summary = tmp_path / "summary.md"
+    shard = tmp_path / "shard"
+    shard.mkdir()
+    summary = shard / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     monkeypatch.setenv("SHARD", "2")
@@ -251,25 +253,25 @@ def test_summary_reports_flaky_and_quarantine_for_upload(wrapper, monkeypatch, t
     output = tmp_path / "outputs"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     row = entry()
-    report = tmp_path / "junit-unit.xml"
+    report = shard / "junit-unit.xml"
     junit(report, '<skipped/>',
           '<properties><property name="fmuc_quarantine" value=' + quoteattr(json.dumps(row)) + '/></properties>')
-    previous = tmp_path / "junit-unit-retry.xml"
+    previous = shard / "junit-unit-retry.xml"
     previous.write_text('<testsuite><testcase name="old attempt"/></testsuite>', encoding="utf-8")
-    wrapper.summary(tmp_path)
+    wrapper.summary(shard)
     content = summary.read_text()
     assert "test_sample.py::test_retry" in content
     assert "expires 2026-11-15" in content
     assert "FLAKY" not in content and "old attempt" not in content and not output.exists()
-    assert json.loads((tmp_path / "shard.json").read_text()) == {
+    assert json.loads((shard / "shard.json").read_text()) == {
         "attempt": "1", "shard": "2", "suite": "unit", "quarantined": [{**row, "outcome": "skipped"}],
     }
-    assert sorted(path.name for path in tmp_path.iterdir()) == [
+    assert sorted(path.name for path in shard.iterdir()) == [
         previous.name, report.name, "shard.json", "summary.md",
     ]
     emitted = []
     monkeypatch.setattr(wrapper, "print", emitted.append, raising=False)
-    wrapper.durations(tmp_path)
+    wrapper.durations(shard)
     assert emitted == [report]
 
 
