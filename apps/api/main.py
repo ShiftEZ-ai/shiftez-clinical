@@ -1,5 +1,5 @@
 from .services import catalogue_proof_identity  # pins source before application modules are loaded
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 import copy
@@ -272,8 +272,9 @@ def create_app(settings: Settings | None = None, engine=None):
         client_aborted = False
         token = request.cookies.get(cookie_name)
         foreground = request.url.path.startswith("/api/") and request.url.path not in {"/api/events", "/api/pulse"}
-        # Debounced recurrence previews must not write session activity or renew cookies.
-        foreground = foreground and path not in {'/api/series/preview', '/api/series/{series_id}/preview'}
+        # Read-only previews must not write session activity or renew cookies.
+        foreground = foreground and path not in {
+            '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
         monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not monitor_webhook and request.headers.get("origin") != settings.public_origin:
             request.state.error_code = "ORIGIN_REJECTED"
@@ -1936,6 +1937,37 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db, write=True)
             return disclose_leave(db, actor, {**options(db, actor, value), 'provisional_page': False})
 
+    continuation_slot = Lock()
+
+    @app.post('/api/planner/continuation-preview', response_model=s.ContinuationPreview)
+    def continuation_preview(value: s.ContinuationPreviewInput, request: Request):
+        from .services.generation_reconciliation import (prepare_continuation, require_current_continuation,
+                                                          solve_continuation)
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
+        with ExitStack() as slot:
+            with transaction(reader) as db:
+                if not postgres:
+                    db.execute(text('BEGIN'))
+                actor = actor_for(request, db, write=True)
+                require_role(actor, 'coordinator')
+                require(settings.generation_engine == 'cp_sat', 'SOLVER_UNAVAILABLE',
+                        'Continuation checks require the constraint scheduler', 409)
+                require(continuation_slot.acquire(blocking=False), 'CHECK_BUSY',
+                        'Another continuation check is running; try again when it finishes', 429)
+                slot.callback(continuation_slot.release)
+                data, currency = prepare_continuation(db, actor, value)
+            status, solver_status = solve_continuation(data)
+            with transaction(reader) as db:
+                if not postgres:
+                    db.execute(text('BEGIN'))
+                current_actor = actor_for(request, db, write=True)
+                require((current_actor.identity_id, current_actor.department_id) == (actor.identity_id, actor.department_id),
+                        'PLANNER_CONTEXT_CHANGED', 'The signed-in department changed; check again', 409)
+                require_current_continuation(db, current_actor, value, currency)
+        return {'status': status, 'solver_status': solver_status,
+                'earlier_revision': value.earlier_revision, 'later_revision': value.later_revision}
+
     @app.post("/api/planner/issues/replace-preview")
     def issues_replace_preview(value: s.IssuePreviewInput, request: Request):
         from .services.issues import preview
@@ -2041,6 +2073,7 @@ def create_app(settings: Settings | None = None, engine=None):
                    start: s.date | None = None, end: s.date | None = None, current_only: bool = False,
                    archived: bool = False, include_archived: bool = False, archived_only: bool = False,
                    q: str = Query("", max_length=160), copy_starts_on: s.date | None = None,
+                   context_before: s.date | None = None,
                    search_options: s.SearchOptions | None = Depends(parse_search_options)):
 
         with transaction(engine) as db:
@@ -2050,13 +2083,24 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.workspace_reads import workspace_list_etag
             archived_only = archived_only or archived
             representation = [limit, offset, start, end, current_only, archived, include_archived, archived_only, q,
-                              copy_starts_on, search_options.model_dump(mode="json") if search_options else None]
+                              copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None]
             db.info['_request_parents'] = {}
             tag = workspace_list_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
+            if context_before is not None:
+                from .snapshots import context_draft_clauses
+                W = m.Workspace
+                choices = list(db.execute(select(W.id, W.name, W.starts_on, W.ends_on, W.status).where(
+                    W.department_id == actor.department_id, W.ends_on <= context_before,
+                    *context_draft_clauses()).order_by(W.ends_on.desc(), W.created_at.desc(), W.id).offset(offset)
+                    .limit(limit + 1)).mappings())
+                from .services.common import rota_names
+                names = rota_names(db, actor.roles, actor.person_id, {row['id']: row['name'] for row in choices[:limit]})
+                return {"workspaces": [{**row, "name": names[row['id']]} for row in choices[:limit]],
+                        "has_more": len(choices) > limit}
             # Keep the first page useful when a department retains years of rotas: current and
             # upcoming periods sort ahead of historical/far-future rows, while explicit filters
             # still expose the complete bounded history through offset/limit.
@@ -2518,8 +2562,10 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/rules-explained", response_model=s.DepartmentRulesExplainedResponse)
     def department_rules_explained(request: Request, group_by: Literal['question'] = 'question',
                                    at: s.date | None = Query(None), workspace_id: s.ID | None = Query(None),
-                                   baseline_id: s.ID | None = Query(None)):
-        """Explain department rules for a date without inventing a rota status."""
+                                   baseline_id: s.ID | None = Query(None),
+                                   rule_ids: list[s.ID | Literal['']] | None = Query(
+                                       None, max_length=s.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT)):
+        """Explain department rules for a date. Repeat rule_ids to scope the read, or pass rule_ids= for no rules."""
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, 'rules.read')
@@ -2527,7 +2573,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services import rule_catalogue
             day = at or rule_catalogue.independence.today(db, actor.department_id)
             return rule_catalogue.department_rules_explained(db, actor, day, workspace_id=workspace_id,
-                                                           baseline_id=baseline_id)
+                                                           baseline_id=baseline_id, rule_ids=rule_ids)
 
     @app.get('/api/workspaces/{workspace_id}/parts', response_model=s.WorkspacePartPage)
     def get_workspace_part(workspace_id: str, request: Request, response: Response,
@@ -2618,9 +2664,9 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.workspace_access import access_record
             from .services.rota_summary import workspace_validation, current_check
             from .workspace_baselines import attach as attach_baseline
-            can_undo, can_redo = edit_availability(db, actor, workspace) if actor.permits("coordinator") else (False, False)
+            undo, can_redo = edit_availability(db, actor, workspace)
             data = {"workspace": {**attach_baseline(db, workspace, record(workspace)),
-                                  "can_undo": can_undo,
+                                  **undo,
                                   "name": visible_rota_name(db, actor, workspace.id, workspace.name),
                                   "publication_id": publication_id,
                                   "allowed_actions": allowed_actions(db, actor, workspace, historical=historical,
@@ -2660,7 +2706,7 @@ def create_app(settings: Settings | None = None, engine=None):
             canonical = db.info.get('read_snapshots', {}).get(workspace.id)
             use_canonical = canonical is not None and workspace.status == 'draft'
             wishes = (canonical['wishes'] if use_canonical else snapshot_wishes(db, [workspace.department_id], workspace))
-            from .snapshots import project_series_shifts
+            from .snapshots import project_draft_type_labels, project_series_shifts
             from .services.series_conflicts import session_actions, finding_actions
             external_context = []
             if use_canonical:
@@ -2673,7 +2719,7 @@ def create_app(settings: Settings | None = None, engine=None):
             data.update(review_payload(db, workspace, actor, projected_shifts=None if use_canonical else projected))
             data["wishes"] = ([{k: v for k, v in row.items() if k != 'outcome_reasons'} for row in wishes]
                               if workspace.status == 'draft' else wishes)
-            data["shifts"] = projected
+            data["shifts"] = project_draft_type_labels(db, workspace, projected)
             from .services.people import duty_ranks
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone)
             data['shifts'] = session_actions(db, actor, data['shifts'])
@@ -2725,7 +2771,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require(actor.permits(*s.PERMISSIONS['publications.read_team']), 'NOT_FOUND', 'Publication not found', 404)
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
-                              if key != 'fairness_qualification'})
+                              if key not in {'fairness_qualification', 'staffing_role_bindings'}})
         from .auth import can_read_rules
         if not can_read_rules(actor) and 'leadership' in data:
             data['leadership']['policies'] = []

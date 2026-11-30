@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate  # noqa: F401
 from .test_browser_rule_catalogue import flag
-from .test_browser_rule_catalogue_v2 import reason, themed
+from .test_browser_rule_catalogue_v2 import line, reason, themed, v2_rule
 
 pytestmark = pytest.mark.browser
 VIEWS = [(1440, 'light'), (390, 'dark')]
@@ -35,14 +35,46 @@ def own_choice(pop, label, choice):
     pop.get_by_role('combobox', name=label, exact=True).select_option(label=choice)
 
 
-def propose_and_approve(page, h, entry, text):
+def propose_and_approve(page, h, entry, text, *, version=1):
     page.locator('.topbar').get_by_role('button', name=re.compile(r'^Propose \d+ change')).click()
     expect(page.get_by_role('dialog').get_by_label('I have read which lines give way and that is intended', exact=True)).to_have_count(0)
     reason(page, text, 'Propose')
     expect(page.locator('#main .rc-waiting')).to_contain_text('waiting for approval')
-    proposed = next(e for e in h.get('approver', '/api/rules/catalogue?include_hidden=true')['entries'] if e['id'] == entry)['proposed']
+    catalogue = h.get('approver', f'/api/rules/catalogue?version={version}&include_hidden=true')
+    proposed = next(e['proposed'] for e in catalogue['entries'] if e['id'] == entry)
     h.command('approver', 'policy.activate', {'reason': 'Independent review'}, proposed['id'], proposed['revision'])
     return proposed['definition']['rule']
+
+
+@pytest.mark.parametrize('width,theme', VIEWS)
+def test_next_day_line_saves_and_reloads_the_protected_side(browser, live_server, h, width, theme):
+    flag(h, legacy=False)
+    duty = h.seed['type']
+    transition = line({'apply': {'value': None, 'level': 'mandatory'}},
+                      settings={'forbidden_transition': {'from_type_ids': [duty], 'to_type_ids': [duty]}})
+    v2_rule(h, 'duty_spacing', [transition])
+    context, page = themed(browser, live_server, 'coordinator', width, theme)
+    try:
+        route = f"rules/duty_spacing/{transition['id']}"
+        navigate(page, route)
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        pop = page.locator('.rc-settings')
+        own_choice(pop, 'Protected side', 'Later')
+        pop.get_by_role('button', name='Keep', exact=True).click()
+        expect(pop).to_have_count(0)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('Later')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        rule = propose_and_approve(page, h, 'duty_spacing', 'Prefer the later duty', version=2)
+        [saved] = rule['lines']
+        assert saved['settings']['forbidden_transition']['protected_side'] == 'later'
+        assert saved['numbers']['apply']['level'] == 'mandatory'
+        page.reload()
+        navigate(page, route)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('Later')
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('width,theme', VIEWS)

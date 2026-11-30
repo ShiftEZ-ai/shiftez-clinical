@@ -524,7 +524,8 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'eligibility.restore': s.PERMISSIONS['eligibility.withdraw'],
              'programme_membership.withdraw': s.PERMISSIONS['catalogue.programmes'],
              'programme_membership.restore': s.PERMISSIONS['catalogue.programmes'],
-             'rotation.restore': s.PERMISSIONS['rotation.remove']}
+             'rotation.restore': s.PERMISSIONS['rotation.remove'],
+             'workspace.context': ('coordinator',)}
     expected = HEAD_ROLES | added
     assert registered == set(expected), sorted(registered ^ set(expected))
     role_changes = {**DELIBERATE_ROLE_CHANGES,

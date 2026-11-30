@@ -60,6 +60,56 @@ def test_preview_runs_actual_mutation_but_persists_no_row_or_receipt(h):
     assert counts()[3:6] == [before_counts[i]+1 for i in range(3,6)]
 
 
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize('staffed', [False, True], ids=['empty', 'one-person'])
+@pytest.mark.parametrize('preview_only', [False, True], ids=['save', 'preview'])
+def test_new_session_uses_setup_added_after_draft_capture(request, database, staffed, preview_only):
+    h = request.getfixturevalue(database)
+    draft = h.workspace()
+    starts_on = draft['starts_on']
+    place_type = h.configure('location_types', {'name': 'New place type', 'starts_on': starts_on})['record']
+    place = h.configure('locations', {'name': 'New place', 'starts_on': starts_on,
+                                      'location_type_id': place_type['id']})['record']
+    duty = h.configure('assignment_types', {'name': 'New duty', 'starts_on': starts_on,
+        'definition': {'allowed_location_type_ids': [place_type['id']]}})['record']
+    service = h.configure('services', {'name': 'New service', 'starts_on': starts_on})['record']
+    start, end = f'{starts_on}T08:00:00+03:00', f'{starts_on}T12:00:00+03:00'
+    person_id = h.seed['people'][0]
+    participants = [{'person_id': person_id, 'start': start, 'end': end}] if staffed else []
+    if staffed:
+        h.command('credentialer', 'eligibility.create', {
+            'person_id': person_id, 'service_id': service['id'], 'starts_on': starts_on})
+    payload = {'workspace_id': draft['id'], 'assignment_type_id': duty['id'], 'location_id': place['id'],
+               'service_ids': [service['id']], 'start': start, 'end': end, 'participants': participants}
+    drift_path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    drift = h.get('coordinator', drift_path)
+    assert ('duties', 'department') in {(row['source'], row['status']) for row in drift['changes']}
+
+    if preview_only:
+        response = h.client('coordinator').post('/api/planner/preview', json={
+            'kind': 'shift.create', 'expected_revision': draft['revision'], 'payload': payload})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result['preview'] and not result['committed']
+        assert result['impact']['counts'] == {'added': 1, 'removed': 0, 'changed': 0}
+        shift = result['impact']['changes'][0]['after']
+        detail = h.detail(draft)
+        assert detail['workspace']['revision'] == draft['revision']
+        assert detail['shifts'] == []
+    else:
+        saved = h.command('coordinator', 'shift.create', payload, revision=draft['revision'])
+        shift, = h.detail(draft)['shifts']
+        assert shift['id'] == saved['shift_id']
+
+    assert shift['assignment_type_id'] == duty['id']
+    assert shift['location_id'] == place['id']
+    assert shift['service_ids'] == [service['id']]
+    assert [row['person_id'] for row in shift['participants']] == ([person_id] if staffed else [])
+    after = h.get('coordinator', drift_path)
+    assert after['baseline']['snapshot_hash'] == drift['baseline']['snapshot_hash']
+    assert after['changes'] == drift['changes']
+
+
 def test_changed_inputs_block_apply_and_keep_preview_from_becoming_authority(h):
     w=h.shift(h.workspace())['workspace'];result,cmd=preview(h,w)
     h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],
