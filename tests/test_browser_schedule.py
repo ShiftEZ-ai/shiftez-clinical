@@ -488,8 +488,10 @@ def test_staff_schedule_distinguishes_a_real_vacancy_from_a_filled_duty(browser,
               target=report['id'], revision=report['revision'])
 
     window = h.get('staff', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
-    assert {s['id']: {p['person_id'] for p in s['participants']} for s in window['shifts']} == {
-        full['id']: {staff, colleague}, gap['id']: {staff, colleague}}
+    # The collection keeps its own-duty scope. The duty panel can open both assignees.
+    assert {s['id']: [p['person_id'] for p in s['participants']] for s in window['shifts']} == {
+        full['id']: [staff], gap['id']: [staff]}
+    assert all([p['person_id'] for p in s['colleagues']] == [colleague] for s in window['shifts'])
     assert not window['coverage'] and not window['findings'] and set(window['people']) == {staff, colleague}
 
     context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844} if phone else None)

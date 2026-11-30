@@ -501,7 +501,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
               if shift['id'] in visible_ids]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    representation = "sessions" if planner else "sessions-with-colleagues"
+    representation = "sessions" if planner else "sessions-with-duty-colleagues"
     tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, zone, organisation.input_revision,
                organisation.availability_revision, department.leave_reason_display,
                m.now().astimezone(ZoneInfo(zone)).date().isoformat(),
@@ -510,25 +510,23 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         return tag, None
     _prepare_collection_data(db, actor, shifts, filtering)
     shifts = _filter_shifts(shifts, filtering, collection_filter)
+    staff_participant_counts = {}
     if not planner:
-        # Expand the returned People list only. Filtering and flags still use the narrower staff projection.
+        # Resolve ranks for both lists together. Only the duty panel reads the extra assignees.
         colleague_fields = ('id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank')
         for shift in shifts:
-            own = next((p for p in shift['participants'] if p['person_id'] == actor.person_id), None)
-            if own is None:
+            visible = {p['person_id'] for p in shift['participants']}
+            if actor.person_id not in visible:
                 continue
-            participants = scheduled_participants[shift['id']]
-            assigned = {p['person_id'] for p in participants}
-            shown = []
-            for participant in participants:
-                if participant['person_id'] == actor.person_id:
-                    shown.append(own)
+            colleagues = []
+            for participant in scheduled_participants[shift['id']]:
+                if participant['person_id'] in visible:
                     continue
                 colleague = {key: participant[key] for key in colleague_fields if key in participant}
-                supervisor = participant.get('supervisor_person_id')
-                colleague['supervisor_person_id'] = supervisor if supervisor in assigned else None
-                shown.append(colleague)
-            shift['participants'] = shown
+                colleagues.append(colleague)
+            if colleagues:
+                staff_participant_counts[shift['id']] = len(shift['participants'])
+                shift['participants'] = shift['participants'] + colleagues
     from .people import duty_ranks
     shifts = duty_ranks(db, actor.department_id, shifts, zone)
     if planner:
@@ -543,6 +541,9 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         shifts = [{**row, 'staffing': {'on_duty': len({p['person_id'] for p in row['participants']}),
                     'places_open': by_session.get(row['id'], {}).get('places_open', 0)}} for row in shifts]
     person_ids = {p["person_id"] for s in shifts for p in s["participants"]}
+    for shift in shifts:
+        if (count := staff_participant_counts.get(shift['id'])) is not None:
+            shift['participants'], shift['colleagues'] = shift['participants'][:count], shift['participants'][count:]
     location_ids = {s["location_id"] for s in shifts}
     service_ids = {i for s in shifts for i in s["service_ids"]}
     Pe, L, Sv = m.Person, m.Location, m.Service

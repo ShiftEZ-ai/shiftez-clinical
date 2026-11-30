@@ -19,7 +19,9 @@ def test_staff_see_their_supervisor_and_planners_see_everyone(h):
     trainee, supervisor, other = paired_rota(h)
     window = '/api/schedule/sessions?start=2026-10-04&end=2026-10-05'
     staff = h.get('staff', window)
-    assert {p['person_id'] for p in staff['shifts'][0]['participants']} == {trainee, supervisor, other}
+    # Only the duty panel adds the other assignee to the existing Schedule and print pair.
+    assert {p['person_id'] for p in staff['shifts'][0]['participants']} == {trainee, supervisor}
+    assert [p['person_id'] for p in staff['shifts'][0]['colleagues']] == [other]
     assert set(staff['people']) == {trainee, supervisor, other}
     planner = h.get('coordinator', window)
     assert {p['person_id'] for p in planner['shifts'][0]['participants']} == {trainee, supervisor, other}

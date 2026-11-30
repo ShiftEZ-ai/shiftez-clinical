@@ -86,8 +86,10 @@ def test_current_external_rotations_match_planner_schedule_and_publication_witho
 
         staff = h.get('staff', path)
         own_rows = staff['snapshot']['shifts'] if path == publication_path else staff['shifts']
-        expected_people = {own, paired} if path == publication_path else {own, paired, other}
-        assert {person['person_id'] for row in own_rows for person in row['participants']} == expected_people
+        # Only the current duty panel carries the extra assignee. Staff flags still describe their own assignment.
+        assert {person['person_id'] for row in own_rows for person in row['participants']} == {own, paired}
+        assert {p['person_id'] for row in own_rows for p in row.get('colleagues', [])} == (
+            set() if path == publication_path else {other})
         service_name = staff.get('snapshot', staff)['services'][h.seed['services'][0]]['name']
         assert flags(own_rows) == {sid: [{**flag, 'session_name': service_name} for flag in rows if flag['person_id'] == own]
                                    for sid, rows in expected.items()}
