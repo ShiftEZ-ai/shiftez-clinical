@@ -32,7 +32,7 @@ def card_etag(db, actor, person, upcoming=3):
     ).where(m.Publication.department_id == actor.department_id, m.Publication.current.is_(True))).one()
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
     # The previous validator covered duties for unlinked staff, so those cards must revalidate once.
-    representation = "person-card" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
+    representation = "person-card-v2" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
     return revision_etag(
         representation, person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
         person.revision, tuple(contact_stamp), tuple(publication_stamp),

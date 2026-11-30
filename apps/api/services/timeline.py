@@ -197,8 +197,8 @@ def _light_data(db, actor, start, end, person_ids, group_by, layers):
     # Names for attachments and role labels are cheap and avoid a per-item lookup.
     related = {pid for row in data["mentorships"] for pid in (row["person_id"], row["mentor_id"])}
     related.update(row.get("mentor_id") for row in data["rotations"] if row.get("mentor_id"))
-    data["people"] = {row.id: record(row) for row in db.scalars(select(m.Person).where(
-        m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(related)))} if related else {}
+    data["people"] = {row.id: record(row) for row in db.scalars(bulk_selection._people_query(actor).where(
+        m.Person.id.in_(related)))} if related else {}
     from packages.domain.validation import index_person_rows
     data['_person_rows'] = index_person_rows(data)
     return data

@@ -10,7 +10,7 @@ from sqlalchemy import JSON, Text, cast, event, inspect, literal, or_, select, u
 from packages.contracts import schemas as s
 from packages.domain.recurrence import expand
 from apps.api import models as m
-from apps.api.auth import _local_today, require_permission, require_role, person_access
+from apps.api.auth import _local_today, department_person, require_permission, require_role, person_access
 from apps.api.errors import INTEGRITY_CONFLICT_MESSAGE, Problem, require
 from apps.api.serialization import record, json_value
 from .common import (CATALOGUES, PROGRAMME_CATALOGUES, scoped, expected, bump_inputs, history, history_many,
@@ -291,7 +291,7 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
     if kind == "recurring_series":
         people = set(value.definition.default_person_ids)
         known_people = (people & series_context['people'] if series_context is not None else
-            set(db.scalars(select(m.Person.id).where(m.Person.organisation_id == actor.organisation_id,
+            set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id),
                                                    m.Person.id.in_(people)))) if people else set())
         known_people -= {row.id for row in db.deleted if isinstance(row, m.Person)}
         require(known_people == people, 'NOT_FOUND', 'Person not found', 404)

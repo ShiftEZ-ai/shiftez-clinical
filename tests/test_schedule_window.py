@@ -14,7 +14,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services import events, schedule_view
 from packages.contracts import schemas as s
-from .governance_support import add_department_people, identity
+from .governance_support import add_department_people, identity, second_department
 from .test_event_calendar import event_row
 
 DAY4, DAY9 = ("2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"), ("2026-10-09T08:00:00+03:00", "2026-10-09T12:00:00+03:00")
@@ -362,6 +362,23 @@ def test_sessions_tag_changes_when_current_contact_or_catalogue_details_change(h
     assert fresh.status_code == 200 and fresh.headers['etag'] != contact_window.headers['etag']
     assert fresh.json()['people'][person['id']]['display_name'] == 'Corrected fictional name'
     assert client.get(path, headers={'if-none-match': fresh.headers['etag']}).status_code == 304
+
+
+def test_published_sessions_resolve_people_only_in_the_acting_department(h):
+    published_rota(h)
+    local, outside, _ = h.seed['people']
+    assert set(sessions(h)['people']) == {local, outside}
+
+    other = second_department(h)
+    identity(h, 'other_colleague', ['staff'], person=outside, department=other)
+    with transaction(h.app.state.engine, write=True) as db:
+        membership = db.scalars(select(m.Membership).where(m.Membership.person_id == outside,
+            m.Membership.department_id == h.seed['department_id'])).one()
+        db.delete(membership)
+    h.get('coordinator', f'/api/people/{outside}/card', status=404)
+    window = sessions(h)
+    assert set(window['people']) == {local}
+    assert any(p['person_id'] == outside for row in window['shifts'] for p in row['participants'])
 
 
 def _budget(seconds):

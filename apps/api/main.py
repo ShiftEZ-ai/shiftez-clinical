@@ -42,7 +42,7 @@ from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, keep_alive, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
-                   session_event, session_cookie_max_age, identifier_method, rotate_session)
+                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import DatabaseWriteTimeout, allow_long_idle, make_engine, transaction, retry_write, liveness_write, request_db_time_ms
 from .version import __version__, build
@@ -1371,7 +1371,6 @@ def create_app(settings: Settings | None = None, engine=None):
                 return policy_versions(db, actor, [record(row) for row in rows])
             return [record(row) for row in rows]
         query = select(cls.id, cls.heading, cls.cancelled) if kind == 'events' else select(cls)
-        from .auth import department_person
         query = query.where(department_person(actor.organisation_id, actor.department_id) if cls is m.Person
                             else cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
@@ -1465,7 +1464,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     m.AnnouncementReceipt.content_id.in_(select(m.DepartmentContent.id).where(
                         m.DepartmentContent.department_id == actor.department_id)))).one())
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v2", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       (catalogue_revision, input_revision, organisation_revision, availability_revision,
@@ -1643,7 +1642,6 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, *s.ROLE_NAMES)
-            from .auth import department_person
             from .services.independence import today
             from .services.people import active_people_on, current_people, visible_people
             day = today(db, actor.department_id)
@@ -2316,7 +2314,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     row = db.get(m.Identity, identity_id)
                     names[identity_id] = row.display_name if row else "Unknown"
                 return names[identity_id]
-            people = {p.id: p.display_name for p in db.scalars(select(m.Person).where(m.Person.organisation_id == actor.organisation_id))}
+            people = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
+                department_person(actor.organisation_id, actor.department_id))).all())
 
             def view(shift):
                 if shift is None:
