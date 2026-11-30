@@ -171,9 +171,9 @@ def test_stop_when_is_one_line_until_changed_and_a_run_sends_only_a_change(brows
         assert not clock.evaluate('(input) => input.checkValidity()')
         assert h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]['id'] == job['id']
         clock.fill('')
-        # Continue with fewest breaks warns that every break is a must-fix.
+        # Continue with fewest broken rules warns that every broken rule is a must-fix.
         stops.get_by_label('If rules conflict', exact=True).select_option('continue_flagged')
-        expect(stops.get_by_text('Every break is a must-fix and blocks publishing until fixed.')).to_be_visible()
+        expect(stops.get_by_text('Every broken rule is a must-fix and blocks publishing until fixed.')).to_be_visible()
         expect(line).to_contain_text(GENERATION_CONFLICT_CHOICES['continue_flagged'].lower())
         # The setup's one line says the changed conditions once the fields close.
         panel.locator('.auto-body > .rl-done').get_by_role('button', name='Done', exact=True).click()
@@ -239,6 +239,32 @@ def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, 
 
 
 @pytest.mark.parametrize('view,scheme', TWO)
+def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server, h, view, scheme):
+    """Each stage the engine searched, in its order, with the contract's name and stop words; Best proven only for a
+    proven stage; no worker count."""
+    w = h.shift(h.workspace(f"Stage receipt {view['width']} {scheme}"), people=[])['workspace']
+    stage = {'value': 0, 'stopped_without_improvement': False}
+    _stored(h, w, _stopped('time_limit', workers=8, objectives=[
+        {**stage, 'tier': 0, 'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {**stage, 'tier': 1, 'name': 'weighted', 'proven_optimal': False, 'search_status': 'FEASIBLE'}]), checkpoint=True)
+    context, page, panel = _open(browser, cp_server, h, w, view, scheme)
+    try:
+        receipt = panel.locator('.solver-receipt')
+        expect(receipt).to_have_count(1)
+        rows = receipt.locator('.stage-receipt li')
+        expect(rows).to_have_count(2)
+        for i, words in enumerate((('Required cover', GENERATION_STOP_REASONS['optimal'], 'Best proven'),
+                                   ('Schedule score', GENERATION_STOP_REASONS['time_limit'], 'A better one may exist'))):
+            for part in words:
+                expect(rows.nth(i)).to_contain_text(part)
+        expect(rows.nth(1)).not_to_contain_text('Best proven')
+        expect(receipt).not_to_contain_text('worker')
+        expect(receipt.locator('.badge').first).to_have_text(re.compile('^(OPTIMAL|FEASIBLE|INFEASIBLE|UNKNOWN)$'))
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('view,scheme', TWO)
 def test_a_run_continued_past_a_conflict_says_its_breaks(browser, cp_server, h, view, scheme):
     w = h.shift(h.workspace(f"Breaks {view['width']} {scheme}"), people=[])['workspace']
     shift = h.detail(w)['shifts'][0]['id']
@@ -249,7 +275,7 @@ def test_a_run_continued_past_a_conflict_says_its_breaks(browser, cp_server, h, 
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         review = panel.get_by_role('region', name='Review')
-        expect(review.locator('.auto-breaks')).to_have_text('Continued with 2 breaks · each must be fixed before publishing')
+        expect(review.locator('.auto-breaks')).to_have_text('Continued with 2 must fix · each blocks publishing until fixed')
         expect(panel.locator('.solver-receipt')).to_have_count(1)  # the run card's, not again in its review
         expect(panel.locator('.solver-receipt')).to_contain_text('Stop reason: ' + GENERATION_STOP_REASONS['plateau'])
     finally:
@@ -322,7 +348,7 @@ def test_a_rules_conflict_offers_each_cause_its_smallest_fix_and_two_choices(bro
         assert h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]['id'] == job['id']
         choices = panel.get_by_role('region', name='Rules conflict')
         expect(choices.get_by_role('button', name='Stop and fix rules', exact=True)).to_be_visible()
-        expect(choices).to_contain_text('Every break is a must-fix and blocks publishing until fixed.')
+        expect(choices).to_contain_text('Every broken rule is a must-fix and blocks publishing until fixed.')
         fill = choices.get_by_role('button', name='Fill everything else', exact=True)
         expect(fill).to_have_class(re.compile(r'\bprimary\b'))
         expect(panel.get_by_role('button', name='Fill everything else', exact=True)).to_have_count(1)  # one way on, not two
@@ -333,7 +359,7 @@ def test_a_rules_conflict_offers_each_cause_its_smallest_fix_and_two_choices(bro
             with _commands(page, 'job.continue') as continued:
                 press()  # no dialog: the press is the choice, recorded as the run's reason
             assert continued.value.post_data_json['target_id'] == job['id']
-            assert continued.value.post_data_json['payload'] == {'reason': 'Chosen: Fill everything else (flag every break)'}
+            assert continued.value.post_data_json['payload'] == {'reason': 'Chosen: Fill everything else (broken rules flagged Must fix)'}
             expect(page.get_by_role('dialog')).to_have_count(0)
             expect(panel.get_by_role('region', name='Rules conflict')).to_be_visible()  # the refused start leaves the card
         assert len(sent) == 2  # nothing started

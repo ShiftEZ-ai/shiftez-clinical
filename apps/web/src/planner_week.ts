@@ -5,7 +5,7 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead} from './side_panel.js';
-import {select,plural,phoneQuery,typeColour,rankColour,legend,MARKS,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
+import {select,plural,phoneQuery,typeColour,rankColour,legend,MARKS,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
 import {get,request,command,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom} from './planner_logic.js';
@@ -14,6 +14,7 @@ import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,dayTit
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
 import {teamView,teamProblem,teamLabel,teamIssue,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
 import {personPill} from './person_pill.js';
+import {timesOfDay,timeOfDayAt} from './times_of_day.js';
 import {issueMarker,issueGlyph,issueLabel,findingIssue,issueList,SEVERITY_WORDS,LEVEL_WORDS,type Issue as MarkIssue} from './issue_marker.js';
 import {mustWords} from './fix_list.js';
 import {routeHash} from './routes.js';
@@ -22,7 +23,7 @@ import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './pl
 import type {ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName} from './table_menu.js';
 import {namesHidden,personLink,fullNameOf} from './person_label.js';
-import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty} from './generated.js';
+import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
 import {leaveText,issueKey,findingNumbers,FINDING_WORDS} from './findings.js';
 import {clashMark,clashNote,clashTag,clashesOf} from './double_booking.js';
@@ -102,6 +103,8 @@ export interface WeekHooks {
   nextDuty?:()=>Promise<{label:string;go:()=>void}|null>;
   /** Places filled / needed per day and group (planners). Staff's own duties are partial data: no tallies (S-19). */
   tallies?:boolean;
+  /** The draft drawn from its window (its whole rota read on demand): no rota-wide hours or rest on a name's card. */
+  windowOnly?:boolean;
   /** Schedule: a published session shown around (or under) the draft opens read-only with this. */
   view?:(shift:Row)=>void;
   /** Shortcuts for a row, day or person. Each opens the canonical form, so settings are never copied into the grid. */
@@ -147,7 +150,7 @@ export type FillIssue={key:string;title:string;detail?:string;rule_id?:string;se
 type Panel={workspace:string;kind:'session'|'fill'|'person'|'help';shift?:string;assignment?:string;replace?:string;flash?:string;more?:boolean;q?:string;issue?:FillIssue;
   /** The session panel's tab (Session, Why or Rules) and what the Why tab looks at. */
   tab?:'session'|'why'|'rules';why?:WhyState;
-  /** The fill search took the focus when this panel first opened: a redraw (a live update, a finished check) never takes it again. */
+  /** The fill search's first focus is handled: the panel took it, or a linked replacement keeps it on the grid. */
   searched?:boolean;
   /** The revision this panel's own Assign saved: its result stays drawn while that revision is held, and the status slot
    *  says the whole-rota check behind it until that check settles. */
@@ -177,7 +180,7 @@ export const teamLayout=():TeamLayout=>{const f=propertiesOf(weekView.props).fin
 export const showAdvisory=(surface:ItemSurface='card')=>propertiesOf(weekView.props,surface).some(p=>p.key==='rule'&&p.on);
 /** A session's open-place findings: their marker sits beside its "1 open" place, every other one at the cell's top right. */
 const OPEN_PLACE_CODES=new Set(['COVERAGE_GAP','COVERAGE_TARGET','OPEN_EXTRA_COVER','DISTINCT_PERSON_GAP']);
-export const weekView={props:null as ViewProperty[]|null,/** Trainee rows a team shows before "+N more" (PlannerViewSettings.team_rows). */teamRows:PLANNER_TEAM_ROWS_DEFAULT as number,/** Staffing numbers shown (PlannerViewSettings.staffing; false hides them). */staffing:true,onlyOpen:false,onlyIssues:false,compact:false,/** Drawn for print: every person in a month's cells and every row of the List (no "+N more", no pages). */forPrint:false,groupBy:'service' as Dim|'none',/** Then by: a second session dimension inside each group (the view's `subgroup`). */thenBy:'none' as Dim|'none',sortBy:'time' as 'time'|'type'|'place'|'hours'|'code',colourBy:'type' as 'type'|'service'|'role'|'person'|'tag',
+export const weekView={props:null as ViewProperty[]|null,/** People's totals after the days (PlannerViewSettings.totals; null: Hours). */totals:null as PlannerTotal[]|null,/** Trainee rows a team shows before "+N more" (PlannerViewSettings.team_rows). */teamRows:PLANNER_TEAM_ROWS_DEFAULT as number,/** Staffing numbers shown (PlannerViewSettings.staffing; false hides them). */staffing:true,/** People × Days rows one line high (PlannerViewSettings.row_height 'same'); print always fits content. */sameRows:false,onlyOpen:false,onlyIssues:false,compact:false,/** Drawn for print: every person in a month's cells and every row of the List (no "+N more", no pages). */forPrint:false,groupBy:'service' as Dim|'none',/** Then by: a second session dimension inside each group (the view's `subgroup`). */thenBy:'none' as Dim|'none',sortBy:'time' as 'time'|'type'|'place'|'hours'|'code',colourBy:'type' as 'type'|'service'|'role'|'person'|'tag'|'time_of_day',
   /** Colour by tag: the viewer's tag ids in priority order (PlannerViewSettings.colour_tags); the first one a person holds wins. */colourTags:[] as string[],
   /** Each grouping level's own order (PlannerViewSettings.group_sort): [dimension, 'desc'] turns that level round. */groupSort:[] as SortKey[],
   /** Resized parts of a Schedule grid (PlannerViewSettings.widths: row_heading, date, cell), px. */widths:{} as Record<string,number>,
@@ -316,8 +319,9 @@ function highlightFocus(root:HTMLElement,workspace:string){
 export function toggleHelp(workspace:string,onOpen?:()=>void){panel=panel?.kind==='help'?null:{workspace,kind:'help'};if(panel)onOpen?.();redrawCurrent?.(undefined,true);}
 export const helpOpen=()=>panel?.kind==='help';
 /** Open a session's fill panel; with `replace`, to pick someone in place of that assignment; with `issue`, for that issue;
- *  with `q`, its search already set (one named person). */
-export function queueFill(workspace:string,shift:string,replace?:string,issue?:FillIssue,q?:string){panel={workspace,kind:'fill',shift,...(replace?{replace}:{}),...(issue?{issue}:{}),...(q?{q}:{})};}
+ *  with `q`, its search already set (one named person). A linked replacement focuses its person chip instead. */
+export function queueFill(workspace:string,shift:string,replace?:string,issue?:FillIssue,q?:string,focusSearch=true){
+  panel={workspace,kind:'fill',shift,...(replace?{replace}:{}),...(issue?{issue}:{}),...(q?{q}:{}),searched:!focusSearch};}
 export function closeWeekPanel(){stopAsking('panel');if(panel){panel=null;redrawCurrent?.(undefined,true);}}
 /** Resolve mode: step through every open place and blocking rule problem, in date order, one panel at a time. */
 export const resolve={active:false,workspace:'',current:'',skipped:new Set<string>(),
@@ -598,13 +602,6 @@ export function swipe(node:HTMLElement,period:Pick<Period,'page'|'has_previous'|
   node.addEventListener('pointercancel',()=>{swipeFrom=null;});
   return node;
 }
-/** Where a mouse rests: a redraw under it (a live refresh, a save) brings back the card it dropped (SI-49). */
-let pointer:{x:number;y:number}|null=null;
-if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('pointermove',e=>{pointer=e.pointerType==='mouse'?{x:e.clientX,y:e.clientY}:null;},{passive:true});
-function rehover(){
-  if(!pointer||document.querySelector('.hovercard'))return;
-  document.elementFromPoint(pointer.x,pointer.y)?.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:pointer.x,clientY:pointer.y}));
-}
 /** What changed since the grid was last drawn (per rota), so new names pop in and edited sessions pulse once. */
 let drawn:{workspace:string;shifts:Map<string,string>}|null=null;
 /** The grid is redrawn on every change: a control is found again by its class and name. */
@@ -625,9 +622,9 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     const had=document.activeElement instanceof HTMLElement&&root.contains(document.activeElement)?document.activeElement:null;
     const active=document.activeElement instanceof HTMLElement?document.activeElement:null;
     if(opener)panelOpener=opener;else if(panel&&active&&active!==document.body&&!active.closest('.wk-panel'))panelOpener=focusKey(active);
-    const next=build&&!panelOnly?build():root,hovering=!!document.querySelector('.hovercard');
+    const back=keepHover(),next=build&&!panelOnly?build():root;
     // One period navigator (SSOT): the Schedule moves it into its toolbar, so a redrawn view drops its own copy.
-    if(next!==root){const fresh=next.querySelector('.wk-nav');if(fresh&&!root.querySelector('.wk-nav'))fresh.remove();root.replaceWith(next);if(hovering)requestAnimationFrame(rehover);}
+    if(next!==root){const fresh=next.querySelector('.wk-nav');if(fresh&&!root.querySelector('.wk-nav'))fresh.remove();root.replaceWith(next);requestAnimationFrame(back);}
     else drawPanels();
     // Keyboard users keep their place: focus moves into a panel that opened, back to what opened it when it closes,
     // or else to the same control in the new grid.
@@ -722,22 +719,28 @@ export function colourRule(ctx:Context,days:readonly string[],key:Legend){
   const memberOf=new Map<string,Row>(),rankById=new Map((ctx.catalogues.categories||[]).map(c=>[c.id,c]));
   for(const r of ctx.catalogues.memberships||[])if(!memberOf.has(r.person_id)&&current(r))memberOf.set(r.person_id,r);
   const roleOf=(pid:string)=>{const m=memberOf.get(pid);return m?rankById.get(m.category_id):undefined;};
-  const hue=(s:Row)=>weekView.colourBy==='service'?colourOf(services.get(s.service_ids[0]),s.service_ids[0]):dutyColour(s);
+  // A duty's time of day: the department's band its local start falls in (times_of_day.ts), in the grids' own zone.
+  const times=timesOfDay(ctx.me.department),zone=ctx.me.organisation.timezone,partOf=(s:Row)=>timeOfDayAt(times,toLocal(s.start,zone).slice(11,16));
+  const hue=(s:Row)=>weekView.colourBy==='service'?colourOf(services.get(s.service_ids[0]),s.service_ids[0]):weekView.colourBy==='time_of_day'?partOf(s).colour:dutyColour(s);
   // Person tags (records and member links), indexed once per draw: chip marks and Colour by tag read it.
   const heldTags=personTags(ctx.catalogues),tagOf=(pid:string)=>priorityTag(heldTags.get(pid),weekView.colourTags);
   // Chips follow the person or their rank (its one tint, C21) when the view asks for it; otherwise the session's colour.
   const chipHue=(s:Row,pid:string)=>weekView.colourBy==='person'?colourOf(people.get(pid),pid):weekView.colourBy==='role'?rankColour(roleOf(pid)?.id||'')
     :weekView.colourBy==='tag'?(()=>{const t=tagOf(pid);return t?colourOf(t):'slate';})():hue(s);
   // `node`: the element drawn in that hue, stamped as its colour's key entry (dom.ts legend `mark`; every mark has one).
-  const enter=(node:Element,k:string,swatch:string,words:string)=>key.mark(node,k,swatch,words,0);
-  const seen=(s:Row,node:Element)=>{const c=hue(s);if(weekView.colourBy==='service'){const id=s.service_ids[0];enter(node,'c:s:'+id,'duty-'+c,labelOf(services.get(id))||'No service');}else enter(node,'c:t:'+s.assignment_type_id,'duty-'+c,s.type_snapshot.name);return c;};
+  const enter=(node:Element,k:string,swatch:string|HTMLElement,words:string)=>key.mark(node,k,swatch,words,0);
+  const seen=(s:Row,node:Element)=>{const c=hue(s);if(weekView.colourBy==='time_of_day'){const t=partOf(s);enter(node,'c:d:'+t.code,el('span',{class:`tod-code duty-${c}`,'aria-hidden':'true'},t.code),`${t.name} from ${t.start}`);}
+    else if(weekView.colourBy==='service'){const id=s.service_ids[0];enter(node,'c:s:'+id,'duty-'+c,labelOf(services.get(id))||'No service');}else enter(node,'c:t:'+s.assignment_type_id,'duty-'+c,s.type_snapshot.name);return c;};
   const seenChip=(s:Row,pid:string,node:Element)=>{
     if(!pid)return seen(s,node);
     if(weekView.colourBy==='person'){enter(node,'c:p','lg-people','Colour: one per person');return chipHue(s,pid);}
     if(weekView.colourBy==='tag'){const t=tagOf(pid);enter(node,'c:g:'+(t?.id||''),'duty-'+chipHue(s,pid),t?'#'+t.name:'No chosen tag');return chipHue(s,pid);}
     if(weekView.colourBy!=='role')return seen(s,node);
     const r=roleOf(pid),c=chipHue(s,pid);enter(node,'c:r:'+(r?.id||''),'duty-'+c,r?labelOf(r):'No rank');return c;};
-  return {hue,seen,seenChip,heldTags};
+  /** A chip's time-of-day code, drawn in its hue while Colour by is Time of day: colour is never the only cue. */
+  const codeMark=(s:Row,chip:Element)=>{if(weekView.colourBy!=='time_of_day'||!s.start||chip.querySelector(':scope>.tod-code'))return;
+    chip.prepend(el('span',{class:'tod-code','aria-hidden':'true'},partOf(s).code));};
+  return {hue,seen,seenChip,heldTags,codeMark};
 }
 export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks){
   const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation;
@@ -1148,7 +1151,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function personFacts(s:Row,pid:string):HTMLElement[]{
     let mine=facts.get(pid);if(!mine){mine=attendance(rota,pid);facts.set(pid,mine);}
     const f=workFacts(mine,s,dayOf,weekFrom),today=mine.filter(x=>x.s.id!==s.id&&dayOf(x.s)===dayOf(s));
-    return [line('info',`${f.week} h this week · ${f.rota} h this rota`,f.rest===null?'No earlier duty':f.rest>=48?`Off ${Math.round(f.rest/24)} days before`:`Rested ${Math.round(f.rest)} h`),
+    return [...hooks.windowOnly?[]:[line('info',`${f.week} h this week · ${f.rota} h this rota`,f.rest===null?'No earlier duty':f.rest>=48?`Off ${Math.round(f.rest/24)} days before`:`Rested ${Math.round(f.rest)} h`)],
       ...(today.length?[line('info','Also today',today.map(x=>`${x.s.type_snapshot.name} ${time(x.s)}`).join(' · '))]:[])];
   }
   /** Lock / Unlock this session: one click, Undo in the message (a person's right-click menu). */
@@ -1611,9 +1614,12 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   // One session panel (S-09): from a person or an open place, "Whole session" shows this panel's session mode.
   const details=state.kind==='session'?null:el('button',{type:'button',class:'link-button'},'Whole session');details?.addEventListener('click',()=>info.open({kind:'session',shift:shift.id}));
   const acts=state.kind==='session'?hooks.sessionActions?.(shift):undefined;
-  const more=acts?.more.length?el('button',{type:'button',class:'icon-button','aria-label':'More session actions','aria-haspopup':'menu','aria-expanded':'false','data-tip':'More session actions'},icon('dots')):null;
-  more?.addEventListener('click',()=>popover(more,(pop,close)=>pop.append(el('div',{class:'menu-list',role:'menu','aria-label':'More session actions'},
-    ...acts!.more.map(m=>menuItem(m.label,m.icon,()=>{close();info.close();m.run();})))),{label:'More session actions',placement:'above-start'}));
+  const more=acts?.more.length?el('button',{type:'button',class:'icon-button','aria-label':'More session actions','aria-haspopup':'menu','aria-expanded':'false','data-tip':'More session actions','data-panel-session':shift.id},icon('dots')):null;
+  // D-057: a redraw (a check landing, a save's refresh) replaces this panel; the open menu moves to the new panel's
+  // button for the same session and runs that draw's actions, and closes when the session's panel is gone.
+  const moreItems=()=>(acts?.more||[]).map(m=>({...m,run:()=>{info.close();m.run();}}));
+  if(more){menuSource(more,moreItems);
+    more.addEventListener('click',()=>openMenu(more,'More session actions',moreItems,{placement:'above-start',keep:`.wk-panel button[data-panel-session="${CSS.escape(shift.id)}"]`}));}
   // An accent edge says what opened the panel; the schedule rings the same session (the note shows when it does).
   // The shared panel head (SI-38): "Session 3 of 12" with ↑ ↓ through the sessions in view, in time order.
   const at=info.range.findIndex(s=>s.id===shift.id);

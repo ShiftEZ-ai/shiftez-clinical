@@ -350,12 +350,15 @@ def multipliers(db, department_id, people, settings, before=None):
     out = {pid: 1.0 for pid in people}
     if not people or not budget or cap <= 1:
         return out
+    from .schedule import current_publications
+    publication_ids = (current_publications(db, [department_id], end=before, as_query=True)
+                       .with_only_columns(m.Publication.id).order_by(None))
     ledger = m.WishLedger
     ranked = select(ledger.person_id, ledger.metric, ledger.value, ledger.period_start,
         func.dense_rank().over(partition_by=ledger.person_id, order_by=ledger.period_start.desc()).label('period_rank')).where(
             ledger.department_id == department_id, ledger.person_id.in_(list(people)),
             ledger.metric.in_(("wishes_granted", "wishes_declined")),
-            ledger.period_start < (before or date.max)).subquery()
+            ledger.period_start < (before or date.max), ledger.publication_id.in_(publication_ids)).subquery()
     rows = db.execute(select(ranked.c.person_id, ranked.c.metric, ranked.c.value, ranked.c.period_start)
                       .where(ranked.c.period_rank <= settings.wish_history_periods)
                       .order_by(ranked.c.period_start.desc()))
@@ -619,19 +622,22 @@ def _applied_reasons(db, workspace, data, wishes):
             if ordered(expected) == ordered(actual) and external(job.input_snapshot) == external(data) else None)
 
 
-def planner_effects(data, zone, *, external_shifts=()):
-    """Annotate the planner response, without scoring or changing stored wishes/assignments."""
+def planner_effects(data, zone, *, external_shifts=(), outcomes=True):
+    """Annotate the planner response, without scoring or changing stored wishes/assignments.
+
+    A date window passes outcomes=False: a draft outcome needs every session of the rota, a day effect only its own."""
     from collections import defaultdict
     from packages.domain.patterns import day_of, wish_day_effect, wish_days, wish_outcomes
     data['wishes'] = [dict(wish) for wish in data['wishes']]
     context = {**data, 'organisation': {'timezone': zone}, 'shifts': [*data['shifts'], *external_shifts]}
-    outcomes = wish_outcomes(context)
+    scored = wish_outcomes(context) if outcomes else None
     by_day = defaultdict(list)
     for wish in data['wishes']:
-        honoured, n = outcomes[wish['id']]
-        wish['draft_outcome'] = {
-            'outcome': 'granted' if honoured == 1 else 'declined' if honoured == 0 else 'partly',
-            'honoured_days': round(honoured * n), 'total_days': n}
+        if scored is not None:
+            honoured, n = scored[wish['id']]
+            wish['draft_outcome'] = {
+                'outcome': 'granted' if honoured == 1 else 'declined' if honoured == 0 else 'partly',
+                'honoured_days': round(honoured * n), 'total_days': n}
         for day in wish_days(wish, context):
             by_day[wish['person_id'], day].append(wish)
     for shift in data['shifts']:

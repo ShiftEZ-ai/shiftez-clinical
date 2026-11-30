@@ -623,7 +623,8 @@ def restart_app(page):
     """Start the app anew once a test's routes exist, until its page has loaded. sign_in's landing page (Home) has
     already asked for the app's shared reads (the rota list for the sidebar counts, the inbox, the catalogues); a page
     opened next joins such a read while it is on its way (api.ts) instead of asking again, so it would never pass
-    through routes added after it."""
+    through routes added after it. Its replies are also kept for a few seconds (WEB_KEPT_READS), so a page opened
+    again soon is answered from them: to route a page sign_in already drew, call this on another page first."""
     page.reload(wait_until="domcontentloaded")
     expect(page.locator("#main[data-loaded-view]")).to_have_count(1,timeout=PAGE_LOAD_MS)  # the same boot wait as sign_in
 
@@ -729,6 +730,10 @@ def pick_view(page, name):
             choose_radio(panel, "Range", days)
         close_popover(page)
         expect(page.locator("#schedule-view")).to_have_attribute("aria-label", f"{name} view")
+        # Each choice above redraws, and the layout's name shows before its Range is drawn (People over the Week's days,
+        # then over 2 weeks): wait for the last redraw, which takes data-loaded-view away when it starts and puts it back
+        # when it is shown. A popover opened on an earlier redraw belongs to another period and closes (dom.ts legend).
+        expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
     else:
         toolbar(bar, "Saved views").get_by_role("menuitemradio", name=name, exact=True).click()
         close_popover(page)
