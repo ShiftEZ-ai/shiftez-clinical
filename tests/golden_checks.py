@@ -514,6 +514,77 @@ def check_overtime_offer_dates(data, ids, spec):
     return {'assertions': {'validator', 'seed_robustness'}, 'bindings': {'offer': len(findings)}}
 
 
+@register_check
+def check_protected_transition(data, ids, spec):
+    from packages.domain.generation import generate as basic
+    from packages.domain.rule_lines import weakens_safety_rules
+    from tests.golden_safety import matching_errors, policy, resolve
+
+    expected = spec['expect']
+    rid, earlier, later, second_later, pid = (ids[key] for key in ('transition', 'earlier', 'later', 'second_later', 'person'))
+    all_duties = {**data, 'people': {pid: data['people'][pid]}}
+    data = {**all_duties, 'shifts': [s for s in all_duties['shifts'] if s['id'] != second_later],
+            'focus_ids': [sid for sid in all_duties['focus_ids'] if sid != second_later]}
+    both = copy.deepcopy(data)
+    place(both, later, [pid])
+    errors = matching_errors(both, rid, resolve(expected['validator'], ids))
+
+    unset = copy.deepcopy(data)
+    policy(unset, rid)['definition']['rule']['lines'][0]['settings']['forbidden_transition'].pop('protected_side')
+    assert not weakens_safety_rules(unset['policies'], data['policies'])
+    assert not weakens_safety_rules(data['policies'], unset['policies'])
+    explicit_none = copy.deepcopy(unset)
+    policy(explicit_none, rid)['definition']['rule']['lines'][0]['settings']['forbidden_transition']['protected_side'] = None
+
+    fixed = copy.deepcopy(both)
+    shift(fixed, earlier)['participants'][0]['fixed'] = True
+
+    def require_earlier(source):
+        source = copy.deepcopy(source)
+        shift(source, earlier)['type_snapshot']['definition']['requirements'][0]['minimum'] = 1
+        source['types'][ids['earlier_type']]['definition']['requirements'][0]['minimum'] = 1
+        return source
+
+    required = require_earlier(both)
+    two_counterparts = require_earlier(all_duties)
+    for sid in (later, second_later):
+        place(two_counterparts, sid, [pid])
+    conflicts = [row for row in finding_observations(evaluate(two_counterparts))
+                 if row['rule_id'] == rid and row['code'] == 'FORBIDDEN_TRANSITION']
+    assert {row['detail']['to_shift_id'] for row in conflicts} == {later, second_later}
+
+    def assignments(draft, want):
+        for key, people in resolve(want, ids).items():
+            assert [p['person_id'] for p in shift(draft, ids[key])['participants']] == people
+
+    def check(engine):
+        assignments(feasible(both, engine(both)), expected['movable'])
+        for source in (fixed, required):
+            result = engine(source)
+            assert not result['additions']
+            assert [row['shift_id'] for row in result['removals']] == [later]
+            assignments(feasible(source, result), expected['safe'])
+        old, blank, quiet = engine(unset), engine(explicit_none), engine(data)
+        for candidate, source in ((old, unset), (blank, explicit_none)):
+            assignments(feasible(source, candidate), expected['unset'])
+        assert (old['additions'], old['removals'], old['validation']) == (
+            blank['additions'], blank['removals'], blank['validation'])
+        assignments(feasible(data, quiet), expected['no_conflict'])
+        assert (quiet['additions'], quiet['removals']) == (old['additions'], old['removals'])
+        assert all(row['name'] != 'transition_protection' for row in quiet.get('objectives', []))
+        result = engine(two_counterparts)
+        assignments(feasible(two_counterparts, result), expected['two_counterparts']['assignments'])
+        if 'objectives' in result:
+            [row] = [row for row in result['objectives'] if row['name'] == 'transition_protection']
+            assert row['value'] == expected['two_counterparts']['cost']
+
+    check(lambda source: basic(source, 5))
+    for seed in expected['seed_robustness']['seeds']:
+        check(lambda source: solve(source, seed))
+    return {'assertions': {'movable', 'safe', 'unset', 'no_conflict', 'two_counterparts', 'validator', 'seed_robustness'},
+            'bindings': {'transition': len(errors)}}
+
+
 def check_scenario(data, ids, spec):
     checks = scenario_checks()
     name = spec.get('check')

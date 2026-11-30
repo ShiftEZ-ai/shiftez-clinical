@@ -2994,6 +2994,7 @@ class ForbiddenTransition(Schema):
     overtime_only: bool = False
     from_type_ids: list[ID] = Field(min_length=1, max_length=32)
     to_type_ids: list[ID] = Field(min_length=1, max_length=32)
+    protected_side: Literal['earlier', 'later'] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator('from_type_ids', 'to_type_ids')
     @classmethod
@@ -4492,6 +4493,8 @@ class QuotaProration(Schema):
     calendar_id: ID | None
     rounding: Literal['up'] = 'up'
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    window_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
 
 class FindingCause(Schema):
@@ -7980,6 +7983,7 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
 # ('fill:<group>:<order>') takes its group's name; the engine's first tiers are those groups' own stages.
 GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
     'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
+    'transition_protection': 'Protected duties',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
