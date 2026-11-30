@@ -871,6 +871,12 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     data['_person_dates_cache'] = {}
     data['_line_index_cache'] = {}
     data['_workload_normalization_cache'] = {}
+    order_rules = allocation_order_rules(data['policies'])
+    if any(p['definition']['severity'] == 'mandatory' for p in order_rules):
+        data['_order_kept_assignments'] = {
+            (s['id'], p['person_id']) for s in data['shifts'] for p in s['participants']
+            if s['id'] not in focus & selected or s['locked'] or period.get('base_publication_id')
+            or keep_assignment(data, s, p)}
     policies_by_id = {p['id']: p for p in data['policies']}
     counted_cover = {(p['id'], (p.get('template_line') or {}).get('line'), (p.get('template_line') or {}).get('slot'),
         p['definition']['severity'], p['definition'].get('strength', 'medium'), counting_key(p)): p
@@ -998,7 +1004,6 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         changed = wish_outcomes(trial, {pid: after})
         return sum(w['weight'] * (changed[w['id']][0] - before[w['id']][0])
                    for w in wishes if w['id'] in before)
-    order_rules = allocation_order_rules(data['policies'])
     trainee_order_rules = [p for p in order_rules if p['definition']['rule'].get('first_trainee_places')]
     first_place_ranks = {p['definition']['rule']['session_priority'] for p in trainee_order_rules}
     if first_place_ranks:

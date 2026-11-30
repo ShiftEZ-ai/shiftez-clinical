@@ -1068,6 +1068,10 @@ and a desktop window narrowed below it gets the same rule at once.
 - One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
   labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
   and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- Several views (*What*, in the order picked) times several date ranges (*Range › Choose dates*) are sets: with two or
+  more, the set list (view, dates, days shown of asked and why, images, progress) sits above the preview, its selected
+  row the one previewed, and Save writes one ZIP (department · first – last day) of numbered files with
+  `00 Contents.csv` first, accounting for every day asked; at most 24 sets.
 - A saved Schedule view keeps the settings last printed from it; Print from that view starts with them, before the
   session's settings and the personal and department presets.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
@@ -1075,6 +1079,7 @@ and a desktop window narrowed below it gets the same rule at once.
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
 - The Rules page prints every rule it lists opened to its lines, whatever is open on screen (Print and the browser's
   own print); its more menu also downloads the department's rules in plain words, one text file by question.
+- A scoped Rules sign-off pack uses the effective rules and their revisions for the selected day and source, with one fingerprint shared by print and text.
 
 ## Constraints
 

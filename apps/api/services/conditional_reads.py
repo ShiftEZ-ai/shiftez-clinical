@@ -5,10 +5,12 @@ import json
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 
+from apps.api.schema import supported_revision
+
 
 def revision_etag(kind, *values):
-    """Hash only bounded revision metadata for a representation validator."""
-    return '"' + hashlib.sha256(json.dumps([kind, *values], default=str, sort_keys=True,
+    """Hash the schema head and bounded revision metadata for a representation validator."""
+    return '"' + hashlib.sha256(json.dumps([kind, supported_revision(), *values], default=str, sort_keys=True,
                                              separators=(",", ":")).encode()).hexdigest()[:32] + '"'
 
 
