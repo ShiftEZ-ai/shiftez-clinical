@@ -400,7 +400,9 @@ def golden_case(tmp_path_factory, database_template):
             harness.command('admin', 'department.settings', {
                 **department_settings(harness), 'generation_defaults': compiled['generation_options']},
                 me['department']['id'], me['organisation']['revision'])
-            draft = harness.refresh_draft_baseline(harness.detail(compiled['workspace'])['workspace'])
+            draft = harness.detail(compiled['workspace'])['workspace']
+            if spec['inputs'].get('refresh_baseline', True):
+                draft = harness.refresh_draft_baseline(draft)
             data = harness.snapshot(draft)
             if spec['expect'].keys() & {'staleness', 'context_draft'}:
                 # These assertions also read or edit a related rota through the API.
