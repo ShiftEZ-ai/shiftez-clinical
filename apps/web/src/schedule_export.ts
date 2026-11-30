@@ -163,11 +163,13 @@ export function sliceRow(r:Cut,from:number[],room:number,force:boolean):{to:numb
   return moved?{to,height}:null;
 }
 type Plan={rows:number[];carry:number;first:boolean;postOnly?:boolean;parts?:Record<number,{from:number[];to:number[]}>};
-type Measured={copy:HTMLElement;container:HTMLElement|null;units:Unit[];heads:number;pre:number;post:number;heights:number[];cuts:Record<number,Cut>};
+type Measured={copy:HTMLElement;container:HTMLElement|null;units:Unit[];heads:number;pre:number;post:number;after:boolean;heights:number[];cuts:Record<number,Cut>};
 /** Rows to pages: the column header on each page (or the first), a group header never last on a page and repeated
  *  ("continued") above its rows on the next, a new page at each group when asked. A row taller than a page (with `cuts`)
- *  fills what is left of the page to its last whole unit and continues on the next pages, each day in its column. */
-export function plan(m:{units:{kind:Unit['kind']}[];heights:number[];pre:number;post:number;cuts?:Record<number,Cut>},budget:{first:number;next:number},repeat:boolean,breakAt:(i:number)=>boolean):Plan[]{
+ *  fills what is left of the page to its last whole unit and continues on the next pages, each day in its column.
+ *  What follows the rows (`post`) stays on the page with the last rows, which move to a next page to keep it; a page of
+ *  its own only for what is drawn there (`after`) and fits under no row, so a page with no rows is never drawn empty. */
+export function plan(m:{units:{kind:Unit['kind']}[];heights:number[];pre:number;post:number;after?:boolean;cuts?:Record<number,Cut>},budget:{first:number;next:number},repeat:boolean,breakAt:(i:number)=>boolean):Plan[]{
   const heads=m.units.findIndex(u=>u.kind!=='head'),nHead=heads<0?m.units.length:heads;
   const headH=m.heights.slice(0,nHead).reduce((a,b)=>a+b,0);
   const pages:Plan[]=[];let cur!:Plan,used=0,group=-1;
@@ -176,30 +178,33 @@ export function plan(m:{units:{kind:Unit['kind']}[];heights:number[];pre:number;
   const room=()=>(cur.first?budget.first:budget.next)-used;
   open(true);
   for(let i=nHead;i<m.units.length;i++){
-    const u=m.units[i],h=m.heights[i],r=m.cuts?.[i];
+    const u=m.units[i],h=m.heights[i],r=m.cuts?.[i],tail=i===m.units.length-1?m.post:0;
     if(r&&h>budget.next){
       if(cur.rows.length&&breakAt(i)){open(false);carry();}
       let from=r.cells.map(()=>0);
+      const done=(to:number[])=>to.every((t,c)=>t>=r.cells[c].length);
       for(;;){
         // An empty page (or one of group headers alone) always takes a part; a header left alone moves with it.
-        const fresh=cur.rows.every(j=>m.units[j].kind==='group'),s=sliceRow(r,from,room(),fresh);
+        const fresh=cur.rows.every(j=>m.units[j].kind==='group');let s=sliceRow(r,from,room(),fresh);
+        // The part that ends the view leaves room for what follows it, or stops a unit earlier (forced: it stays).
+        if(s&&tail&&done(s.to)&&s.height+tail>room())s=sliceRow(r,from,room()-tail,false)||(fresh?s:null);
         if(!s){const g=cur.rows.pop()!;
           if(m.units[g].kind==='group'){open(false);cur.rows.push(g);used+=m.heights[g];}else{cur.rows.push(g);open(false);carry();}
           continue;}
         cur.rows.push(i);(cur.parts??={})[i]={from,to:s.to};used+=s.height;
-        if(s.to.every((t,c)=>t>=r.cells[c].length))break;
+        if(done(s.to))break;
         from=s.to;open(false);carry();
       }
       continue;
     }
     const withNext=u.kind==='group'&&m.units[i+1]?.kind==='row'&&!(m.cuts?.[i+1]&&m.heights[i+1]>budget.next)?m.heights[i+1]:0;
-    if(cur.rows.length&&(breakAt(i)||h+withNext>room())){
+    if(cur.rows.length&&(breakAt(i)||h+withNext+tail>room())){
       open(false);
       if(u.kind!=='group')carry();
     }
     cur.rows.push(i);used+=h;if(u.kind==='group')group=i;
   }
-  if(m.post>0&&used+m.post>(cur.first?budget.first:budget.next)&&cur.rows.length)pages.push({rows:[],carry:-1,first:false,postOnly:true});
+  if(m.after&&m.post>0&&used+m.post>(cur.first?budget.first:budget.next)&&cur.rows.length)pages.push({rows:[],carry:-1,first:false,postOnly:true});
   return pages;
 }
 /** Lays a copy out at the body's width and zoom (off screen, as print lays it out) and measures its rows as drawn on
@@ -237,7 +242,9 @@ function measure(copy:HTMLElement,width:number,host:HTMLElement,zoom=1,room=0):M
   host.replaceChildren(el('section',{class:'export-page export-sheet'},body));
   const container=[...copy.querySelectorAll<HTMLElement>(PAGED)].filter(n=>!n.parentElement?.closest(PAGED)).sort((a,b)=>b.offsetHeight-a.offsetHeight)[0]||null;
   const top=copy.getBoundingClientRect().top,bottom=copy.getBoundingClientRect().bottom;
-  if(!container)return {copy,container,units:[],heads:0,pre:bottom-top,post:0,heights:[],cuts:{}};
+  if(!container)return {copy,container,units:[],heads:0,pre:bottom-top,post:0,after:false,heights:[],cuts:{}};
+  // Drawn after the rows (not only padding): from the rows' container up to the copy, a later sibling with a height.
+  let after=false;for(let n:HTMLElement=container;n!==copy&&!after;n=n.parentElement!)for(let s=n.nextElementSibling;s&&!after;s=s.nextElementSibling)after=s.getBoundingClientRect().height>0;
   const units=unitsOf(container);
   const heights=units.map((u,i)=>(units[i+1]?.top??u.bottom)-u.top);
   // A row taller than a page (`room`, less the column header it repeats under) is cut where it may continue.
@@ -247,7 +254,7 @@ function measure(copy:HTMLElement,width:number,host:HTMLElement,zoom=1,room=0):M
   if(container instanceof HTMLTableElement){container.querySelectorAll<HTMLElement>('thead th').forEach(th=>th.style.setProperty('width',th.getBoundingClientRect().width/zoom+'px'));container.classList.add('fixed-cols');}
   else{const cols=getComputedStyle(container).gridTemplateColumns;if(cols&&cols!=='none')container.style.setProperty('grid-template-columns',cols);}
   units.forEach((u,i)=>u.owners.forEach(o=>o.dataset.xi=String(i)));container.dataset.xc='';
-  return {copy,container,units,heads:heads<0?units.length:heads,pre:units.length?units[0].top-top:0,post:units.length?bottom-units.at(-1)!.bottom:0,heights,cuts};
+  return {copy,container,units,heads:heads<0?units.length:heads,pre:units.length?units[0].top-top:0,post:units.length?bottom-units.at(-1)!.bottom:0,after,heights,cuts};
 }
 /** One page's copy: the rows it holds, what comes before the rows on the first page, what comes after on the last. */
 function pageCopy(m:Measured,p:Plan,last:boolean,repeat:boolean):HTMLElement{

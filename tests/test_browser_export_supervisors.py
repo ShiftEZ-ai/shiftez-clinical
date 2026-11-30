@@ -129,8 +129,11 @@ def test_a_team_taller_than_a_page_continues_on_the_next_page_never_shrunk(brows
         zoom.fill('200'); zoom.dispatch_event('change')
         dialog.get_by_role('radiogroup', name='Margins').get_by_role('radio', name='Wide', exact=True).click()
         pages = preview.locator('.export-page')
+        # The pages drawn at the last choice (Wide margins, 20 mm), counted once the summary says the same count.
+        expect(preview.locator('.export-doc')).to_have_attribute('style', re.compile(r'--pm:\s*20mm'))
         expect(pages.nth(1)).to_be_visible()
         count = pages.count()
+        expect(dialog.locator('.export-summary')).to_contain_text(f'{count} pages')
         # Never shrunk to fit: every page keeps the chosen zoom.
         assert {float(b.evaluate("b=>getComputedStyle(b).zoom")) for b in preview.locator('.export-body').all()} == {2.0}
         # Every trainee once, on whole lines; the supervisor's line on each page, never alone at a page's end.
