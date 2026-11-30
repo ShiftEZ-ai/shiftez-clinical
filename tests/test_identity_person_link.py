@@ -62,15 +62,18 @@ def test_a_link_changes_to_another_person_and_refuses_a_repeat(h):
     assert [row[1:] for row in audit_rows(h, target)] == [(first, None), (second, first), (None, second)]
 
 
-def test_a_person_linked_to_another_active_sign_in_is_refused(h):
+def test_a_person_linked_to_another_sign_in_is_refused_until_that_link_is_removed(h):
     staff_person = h.get("staff", "/api/me")["person_id"]
     target = identity(h, "second_staff", ["staff"])
     refused = link(h, target, staff_person, status=409)["error"]
-    assert refused["code"] == "PERSON_LINKED" and "already linked to another active sign-in" in refused["message"]
+    assert refused["code"] == "PERSON_LINKED" and "already linked to another sign-in" in refused["message"]
     assert next(i for i in h.get("admin", "/api/access")["identities"] if i["id"] == target)["person_id"] is None
-    # A disabled sign-in no longer holds the person.
+    # A disabled sign-in still holds the person, so enabling it again can never give the person two working sign-ins.
     staff = h.seed["identities"]["staff"]
     h.command("admin", "identity.disable", {"reason": "Left the department"}, staff, 1)
+    assert link(h, target, staff_person, status=409)["error"]["code"] == "PERSON_LINKED"
+    # Removing that link first frees the person.
+    assert link(h, staff, None, "Wrong sign-in for this person")["record"]["person_id"] is None
     assert link(h, target, staff_person)["record"]["person_id"] == staff_person
 
 

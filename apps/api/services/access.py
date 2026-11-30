@@ -433,10 +433,10 @@ def access_command(db, actor, command, settings):
             person_access(db, actor, value.person_id)
             # The person row lock serializes concurrent links of one person, across departments too.
             db.execute(select(m.Person.id).where(m.Person.id == value.person_id).with_for_update())
-            require(db.scalar(select(m.Identity.id).where(m.Identity.person_id == value.person_id, m.Identity.id != row.id,
-                                                          m.Identity.disabled.is_(False)).limit(1)) is None,
-                    "PERSON_LINKED", "This person is already linked to another active sign-in. "
-                    "Remove that link or disable that sign-in first", 409)
+            # Disabled sign-ins count too: enabling one again must never give a person two working sign-ins.
+            require(db.scalar(select(m.Identity.id).where(m.Identity.person_id == value.person_id, m.Identity.id != row.id)
+                              .limit(1)) is None,
+                    "PERSON_LINKED", "This person is already linked to another sign-in. Remove that link first", 409)
         previous = row.person_id
         row.person_id, row.revision = value.person_id, row.revision + 1
         return {"record": record(row, exclude=("password_hash",)), "previous_person_id": previous}
