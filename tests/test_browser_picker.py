@@ -291,11 +291,14 @@ def test_a_group_option_is_reached_and_chosen_by_keyboard(browser, live_server, 
         context.close()
 
 
-def synthetic_people(h):
-    """Ten people added out of name order, one of them in lower case. None holds a rank, so they share one group."""
+def synthetic_people(h, *, ranked=False):
+    """Ten people added out of name order, one in lower case, all in the same picker group."""
     name = lambda n: f'synthetic person {n}' if n == 3 else f'Synthetic person {n}'
     for n in (7, 10, 2, 9, 1, 4, 8, 3, 6, 5):
-        h.configure('people', {'display_name': name(n)})
+        person = h.configure('people', {'display_name': name(n)})['record']
+        if ranked:
+            h.command('coordinator', 'membership.create', {'person_id': person['id'],
+                'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
     return [name(n) for n in range(1, 11)]
 
 
@@ -321,13 +324,22 @@ def test_the_participant_picker_lists_people_by_name_whatever_order_they_were_ad
 
 
 def test_the_invite_profile_picker_lists_people_by_name_whatever_order_they_were_added(users_file, browser, live_server, h):
-    expected = synthetic_people(h)
+    expected = synthetic_people(h, ranked=True)
+    unranked = 'Synthetic person without a rank'
+    h.configure('people', {'display_name': unranked})
     context, page = sign_in(browser, live_server, 'admin')
     try:
+        page.route('**/api/admin/auth-config', h.route_json('admin', '/api/admin/auth-config',
+            lambda config: {**config, 'issuer': 'https://identity.example.test'}))
         navigate(page, 'access/people')
-        page.get_by_role('button', name='Invite person', exact=True).click()
-        page.get_by_role('dialog').get_by_label('Their staff profile', exact=True).click()
-        assert listed(page.locator('.picker')) == expected
+        for action in ('Invite person', 'Add institutional sign-in'):
+            page.get_by_role('button', name=action, exact=True).click()
+            page.get_by_role('dialog').get_by_label('Their staff profile', exact=True).click()
+            picker = page.locator('.picker')
+            assert listed(picker) == expected
+            expect(picker.get_by_role('option', name=unranked, exact=True)).to_have_count(0)
+            page.keyboard.press('Escape')
+            page.keyboard.press('Escape')
     finally:
         context.close()
 

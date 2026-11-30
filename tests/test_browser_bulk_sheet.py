@@ -859,7 +859,7 @@ def test_a_staged_switch_off_previews_with_the_armed_confirm(browser, live_serve
     if direct == 'zero':
         no_light_path(h)
     taylor = h.seed['people'][2]
-    active = lambda: next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == taylor)['active']
+    active = lambda: next(p for p in h.get('admin', '/api/catalogues?people_scope=department')['people'] if p['id'] == taylor)['active']
     context, page = sign_in(browser, live_server, 'admin')
     try:
         main, grid = open_sheet(page, 'People')

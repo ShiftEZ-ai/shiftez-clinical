@@ -3,6 +3,7 @@ name), a multiple choice shows the chips that fit then "+N", the shared picker k
 in a dialog sizes its columns to their content. Checked on key screens for several roles, desktop and phone, light
 and dark."""
 import re
+from datetime import date
 
 import pytest
 from playwright.sync_api import expect
@@ -96,7 +97,11 @@ def test_shared_picker_in_a_line_grid_summary_search_clear_keyboard_and_scale(br
     ranks = make_ranks(h)
     person = h.configure('people', {'display_name': LONG_NAME})['record']['id']
     with transaction(h.app.state.engine, write=True) as db:  # department scale: 150 people to choose from
-        db.add_all([m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Scale person {n:03d}') for n in range(150)])
+        people = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Scale person {n:03d}') for n in range(150)]
+        db.add_all(people)
+        db.flush()
+        db.add_all(m.Membership(department_id=h.seed['department_id'], person_id=p.id,
+            category_id=h.seed['category'], starts_on=date(2020, 1, 1)) for p in people)
     lines_rule(h, ranks, person)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -139,7 +144,7 @@ def test_shared_picker_in_a_line_grid_summary_search_clear_keyboard_and_scale(br
         who.focus()
         page.keyboard.press('ArrowDown')
         expect(picker.get_by_role('listbox')).to_be_visible()
-        expect(picker.get_by_role('option')).to_have_count(len(h.get('coordinator', '/api/catalogues')['people']) + 1)
+        expect(picker.get_by_role('option')).to_have_count(len(h.get('coordinator', '/api/catalogues?people_scope=department')['people']) + 1)
         page.keyboard.type('Scale person 149')
         expect(picker.get_by_role('option')).to_have_count(1)
         page.keyboard.press('Enter')

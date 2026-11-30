@@ -1,7 +1,7 @@
 """Database adapter for the domain's current people facts; no stored values are changed."""
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from apps.api import models as m
 from apps.api.serialization import record
@@ -11,6 +11,27 @@ from packages.domain.validation import person_active_on
 
 def active_people_on(day):
     return func.coalesce(person_active_on(m.Person.active, m.Person.inactive_from, day), False)
+
+
+def current_department_member(department_id, day):
+    membership = m.Membership
+    return active_people_on(day) & select(membership.id).where(
+        membership.department_id == department_id, membership.person_id == m.Person.id,
+        membership.withdrawn.is_(False), membership.starts_on <= day,
+        membership.ends_on.is_(None) | (membership.ends_on > day)).exists()
+
+
+def department_affiliation(department_id):
+    identities = select(m.Identity.id).where(m.Identity.person_id == m.Person.id).correlate(m.Person)
+    return or_(
+        select(m.DefinitionHistory.id).where(m.DefinitionHistory.department_id == department_id,
+            m.DefinitionHistory.kind == 'people', m.DefinitionHistory.object_id == m.Person.id).exists(),
+        select(m.Membership.id).where(m.Membership.department_id == department_id,
+            m.Membership.person_id == m.Person.id).exists(),
+        select(m.RoleBinding.id).where(m.RoleBinding.department_id == department_id,
+            m.RoleBinding.identity_id.in_(identities)).exists(),
+        select(m.Session.id).where(m.Session.department_id == department_id,
+            m.Session.identity_id.in_(identities)).exists())
 
 
 def period_records(db, department_id, first, last):

@@ -61,7 +61,7 @@ def test_access_page_lists_every_role_through_the_shared_rule():
     # No second copy of the rule in the page, and every role picker starts from the contract's ROLE_NAMES.
     assert 'EXPLICIT_ROLES' not in app
     assert "const manages=(r:string)=>!grantRefusal(r,me!.roles);" in app
-    assert 'inviteDialog(peopleChoices(ctx()),refresh,roleChoices(ROLE_NAMES))' in app
+    assert 'inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES))' in app
     assert len(re.findall(r'roleForm\(form,roleChoices\(ROLE_NAMES', app)) == 2  # Give a role: one person, several
     assert 'grantable(' not in app
 

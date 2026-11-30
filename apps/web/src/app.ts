@@ -1601,7 +1601,8 @@ async function loadLists(full=false){
   const held=catalogues._versions as unknown as Record<string,string>|undefined;
   // Until the deferred lists are held, a refresh stays lean too (only what changed in the lean set).
   const lean=!full&&!hydrated()?'boot=true':'';
-  const reply=await background<Catalogues>('/api/catalogues?'+[held?'known='+Object.values(held).join(','):'',lean].filter(Boolean).join('&'));
+  const peopleScope=may('membership.create')?'people_scope=department':'';
+  const reply=await background<Catalogues>('/api/catalogues?'+[held?'known='+Object.values(held).join(','):'',lean,peopleScope].filter(Boolean).join('&'));
   // A role whose people catalogue withholds contacts reads them from the authorised directory, joined by id: the one
   // place every People consumer (list, panel, redraw, Ctrl K) reads. Never staff numbers, e-mail or the editable title.
   if(reply.people?.some(p=>!('work_phone' in p))){
@@ -8642,17 +8643,19 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   const access=await data;const identities:Row[]=access.identities;
   const accounts:Record<string,Row>=access.accounts||{};
   const admin=permits(CAPABILITY.ADMIN),fullAccess=admin||may('access.system_roles');
-  const invite=admin&&access.accounts_enabled?button('Invite person',()=>inviteDialog(peopleChoices(ctx()),refresh,roleChoices(ROLE_NAMES)),'primary'):null;
-  const onboard=admin&&access.accounts_enabled?button('Onboard staff',()=>onboardingPanel(rows('people'),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
-  target.append(sectionHead('People who can sign in','',invite,onboard,!admin?null:button('Add institutional sign-in',()=>void institutionalSignIn(),access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'})));
+  const activePeople=async()=>(await get<Catalogues>('/api/catalogues?include=people',{fresh:true})).people;
+  const invite=admin&&access.accounts_enabled?button('Invite person',async()=>inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES)),'primary'):null;
+  const onboard=admin&&access.accounts_enabled?button('Onboard staff',async()=>onboardingPanel(await activePeople(),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
+  target.append(sectionHead('People who can sign in','',invite,onboard,!admin?null:button('Add institutional sign-in',institutionalSignIn,access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'})));
   /** An institutional sign-in is for the one provider this server is set up with (/api/admin/auth-config, the issuer
    *  identity.bind checks against): shown, not typed. Without one there is nothing to bind to: the settings say how. */
   async function institutionalSignIn(){
     const cfg=await get<AuthConfigStatus>('/api/admin/auth-config').catch(e=>{reportError(e);return null;});if(!cfg)return;
     if(!cfg.issuer){showDialog('Institutional sign-in is not set up','',(body,close)=>body.append(note('This server has no institutional sign-in provider yet, so no one can be added this way.','warning'),
       el('div',{class:'actions'},button('Open sign-in settings',()=>{close();navigate('configuration/sign_in');},'primary'))));return;}
+    const choices=peopleChoices(ctx(),await activePeople());
     formDialog('Add an institutional sign-in','Type the user ID exactly as your organisation’s identity service gives it. The sign-in has no access until it is given a role.',form=>{
-    const issuer=field('Sign-in provider','url',cfg.issuer!,{required:true,readonly:true}),subject=field('User ID (subject)','text','',{required:true}),display=field('Name shown in the app','text','',{required:true}),person=select('Their staff profile',peopleChoices(ctx()),'',false,'None (not on rotas)'),reason=area('Reason');reason.input.required=true;
+    const issuer=field('Sign-in provider','url',cfg.issuer!,{required:true,readonly:true}),subject=field('User ID (subject)','text','',{required:true}),display=field('Name shown in the app','text','',{required:true}),person=select('Their staff profile',choices,'',false,'None (not on rotas)'),reason=area('Reason');reason.input.required=true;
     form.append(issuer.wrap,...(cfg.institutional_enabled===false?[note('Institutional sign-in is switched off in the sign-in settings: this person can sign in once it is on.','info')]:[]),subject.wrap,display.wrap,person.wrap,reason.wrap);return async()=>{await command('identity.bind',{issuer:cfg.issuer,subject:subject.input.value,display_name:display.input.value,person_id:person.input.value||null,reason:reason.input.value});await refresh();};
   });}
   // Who gives or revokes a role comes from the server permission contract.

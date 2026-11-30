@@ -21,6 +21,7 @@ from packages.domain.time import aware, local_midnight
 from packages.domain.validation import ancestor_ids, index_person_rows
 from .common import CATALOGUES
 from .independence import today
+from .people import department_affiliation
 from .staff_import import match_key, match_people
 
 MAX_CANDIDATES = s.BULK_LIMITS["resolve_candidates"]
@@ -67,16 +68,8 @@ def _private_columns(actor, collection):
 
 def _people_query(actor):
     # A person in another department of the organisation must not appear in pasted-name diagnostics.
-    identities = select(m.Identity.id).where(m.Identity.person_id == m.Person.id).correlate(m.Person)
-    return select(m.Person).where(m.Person.organisation_id == actor.organisation_id, or_(
-        select(m.DefinitionHistory.id).where(m.DefinitionHistory.department_id == actor.department_id,
-            m.DefinitionHistory.kind == "people", m.DefinitionHistory.object_id == m.Person.id).exists(),
-        select(m.Membership.id).where(m.Membership.department_id == actor.department_id,
-            m.Membership.person_id == m.Person.id).exists(),
-        select(m.RoleBinding.id).where(m.RoleBinding.department_id == actor.department_id,
-            m.RoleBinding.identity_id.in_(identities)).exists(),
-        select(m.Session.id).where(m.Session.department_id == actor.department_id,
-            m.Session.identity_id.in_(identities)).exists()))
+    return select(m.Person).where(m.Person.organisation_id == actor.organisation_id,
+                                  department_affiliation(actor.department_id))
 
 
 def collection_readers(collection):

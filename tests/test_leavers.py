@@ -67,7 +67,8 @@ def test_anonymised_leaver_is_absent_from_other_directory_and_people_reads(reque
     person = h.configure("people", original)["record"]
     for field, value in CONTACT_VALUES.items():
         set_contact(h, person["id"], field, value)
-    person = next(row for row in h.get("admin", "/api/catalogues")["people"] if row["id"] == person["id"])
+    managed = "/api/catalogues?include=people&people_scope=department"
+    person = next(row for row in h.get("admin", managed)["people"] if row["id"] == person["id"])
     person = h.configure("people", {"display_name": person["display_name"], "active": False},
                          person["id"], person["revision"])["record"]
     h.command("admin", "person.anonymise", {"reason": "Remove synthetic leaver details"}, person["id"], person["revision"])
@@ -77,13 +78,17 @@ def test_anonymised_leaver_is_absent_from_other_directory_and_people_reads(reque
     assert_details_absent(directory, original)
 
     if role in CATALOGUE_READ_ROLES:
-        row = next(row for row in h.get(role, "/api/catalogues?include=people")["people"] if row["id"] == person["id"])
+        people = h.get(role, "/api/catalogues?include=people")["people"]
+        assert person["id"] not in {row["id"] for row in people}
+        assert_details_absent(people, original)
+    if role == "coordinator":
+        row = next(row for row in h.get(role, managed)["people"] if row["id"] == person["id"])
         former_label = f"Former staff member {person['id'][:8]}"
         assert row["display_name"] == former_label
         assert all(row.get(field, "") == "" for field in leavers.ANONYMISED_FIELDS)
         assert_details_absent(row, original, former_label=former_label)
 
-    admin_row = next(row for row in h.get("admin", "/api/catalogues")["people"] if row["id"] == person["id"])
+    admin_row = next(row for row in h.get("admin", managed)["people"] if row["id"] == person["id"])
     assert admin_row["display_name"] == f"Former staff member {person['id'][:8]}"
     assert all(admin_row.get(field, "") == "" for field in leavers.ANONYMISED_FIELDS)
 

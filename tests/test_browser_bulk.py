@@ -80,7 +80,7 @@ def test_admin_removes_a_leavers_personal_details(browser, live_server, h):
         expect(page.get_by_text(re.compile(r"Personal details removed"))).to_be_visible()
         # The list redraws with the new name (scoped to the list: the results panel may name the record too).
         expect(page.locator("#main .dt-table tbody tr", has_text="Former staff member")).to_have_count(1)
-        after = next(p for p in h.get("admin", "/api/catalogues")["people"] if p["id"] == person["id"])
+        after = next(p for p in h.get("admin", "/api/catalogues?people_scope=department")["people"] if p["id"] == person["id"])
         assert after["display_name"].startswith("Former staff member") and after["staff_number"] == ""
         # Only for switched-off people, and only admins see it: picking an active person (the list shows Active and
         # Inactive) takes the action away.

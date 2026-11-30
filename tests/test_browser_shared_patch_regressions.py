@@ -155,7 +155,7 @@ def test_153_same_initial_codes_and_saved_override_are_unique_and_stable_in_ui(b
         while previous.count() and previous.is_enabled():
             previous.click()
         assert read_codes() == first
-        assert next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == explicit['id'])['short_code'] == 'FAE'
+        assert next(p for p in h.get('admin', '/api/catalogues?people_scope=department')['people'] if p['id'] == explicit['id'])['short_code'] == 'FAE'
     finally:
         context.close()
 

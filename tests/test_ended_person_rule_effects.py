@@ -64,7 +64,7 @@ def test_removing_wholly_ended_person_line_needs_no_check_including_safety(backe
     review = h.get('approver', f"/api/policies/{pending['id']}/review")
     assert review['effect'] == [] and review['ready'] and not review['requires_acknowledgement']
     if count == 1:
-        person = next(row for row in h.get('approver', '/api/catalogues?include=people')['people']
+        person = next(row for row in h.get('coordinator', '/api/catalogues?include=people&people_scope=department')['people']
                       if row['id'] == h.seed['people'][0])
         assert review['summary'] == (f"No check needed: {person['display_name']} left on "
             f"{date.fromisoformat(end) - timedelta(days=1)} and has no later placements.")

@@ -109,6 +109,7 @@ def test_programme_lead_plans_and_notes(browser, live_server, all_roles):
         page.get_by_role("button", name="Plan rotations", exact=True).click()
         dialog = page.get_by_role("dialog", name="Plan rotations")
         dialog.get_by_label("Cohort", exact=True).select_option(second["id"])
+        expect(dialog.get_by_role('checkbox', name='Fictional second trainee', exact=True)).to_be_checked()
         dialog.get_by_label("First block starts", exact=True).fill("2027-02-01")
         dialog.get_by_label("Rotation type", exact=True).select_option(types[1]["id"])
         dialog.get_by_role("button", name="Plan rotations").click()
@@ -246,7 +247,7 @@ def test_coordinator_lead_approves_only_their_trainees_requests(browser, live_se
     with transaction(h.app.state.engine) as db:
         director = db.get(m.Identity, h.seed["identities"]["programme_lead"]).person_id
     identity(h, "coordinator_lead", ["coordinator", "programme_lead"], person=director)
-    names = {p["id"]: p["display_name"] for p in h.get("admin", "/api/catalogues")["people"]}
+    names = {p["id"]: p["display_name"] for p in h.get("admin", "/api/catalogues?people_scope=department")["people"]}
     for pid, on in ((trainee, "2026-10-04"), (outsider, "2026-10-05")):
         h.command("coordinator", "request.create", {"person_id": pid, "kind": "leave", "start": on + "T09:00:00+03:00",
                                                     "end": on + "T10:00:00+03:00", "private_reason": "Fictional confidential request"})

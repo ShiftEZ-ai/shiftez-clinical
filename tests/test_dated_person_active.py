@@ -389,7 +389,7 @@ def test_undo_imported_person_sets_dated_inactive_state_and_history(h):
         expected = _local_today(db, h.seed['department_id']).isoformat()
     undone = h.command('coordinator', 'staff_import.undo', {'reason': 'Undo dated import'},
                       batch['id'], batch['revision'])
-    person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == person_id)
+    person = next(p for p in h.get('admin', '/api/catalogues?people_scope=department')['people'] if p['id'] == person_id)
     assert person['active'] is False and person['inactive_from'] == expected
     with transaction(h.app.state.engine) as db:
         history = db.scalar(select(m.DefinitionHistory).where(
@@ -529,7 +529,7 @@ def test_people_reads_and_counts_change_at_department_midnight(h, dated_people, 
     cutoff = local_midnight(date(2026, 10, 6), zone)
     workspace = h.workspace()
     summary_path = f'/api/workspaces/{workspace["id"]}/summary'
-    path = '/api/catalogues?include=people'
+    path = '/api/catalogues?include=people&people_scope=department'
     previous, summary_etag = None, None
     for instant, active in ((cutoff - timedelta(seconds=1), True), (cutoff, False)):
         freeze_clock(monkeypatch, instant)

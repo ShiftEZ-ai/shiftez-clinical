@@ -87,6 +87,8 @@ WorkspacePart = Literal['shifts', 'validation']
 EDIT_DELTA_LIMITS = {'shifts': 100, 'findings': 200, 'coverage': 200}
 
 
+PeopleCatalogueScope = Literal['active', 'department', 'organisation']
+
 # Every catalogue reader must declare its audience; unknown kinds never default open.
 CATALOGUE_READS: dict[str, dict[str, str]] = {
     **{kind: {'permission': 'catalogue.read'} for kind in (

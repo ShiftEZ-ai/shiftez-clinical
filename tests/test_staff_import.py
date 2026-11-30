@@ -51,7 +51,7 @@ def setup_catalogue(h):
 
 
 def catalogues(h):
-    return h.get("admin", "/api/catalogues")
+    return h.get("admin", "/api/catalogues?people_scope=department")
 
 
 def preview(h, text, role="coordinator", name="Staff list"):

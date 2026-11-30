@@ -54,14 +54,15 @@ def test_non_rotation_catalogues_keep_the_2000_row_bound(h):
 
 def test_edits_show_immediately_and_unchanged_reads_are_not_resent(h):
     client = h.client('coordinator')
-    first = client.get('/api/catalogues')
+    path = '/api/catalogues?people_scope=department'
+    first = client.get(path)
     tag = first.headers['etag']
-    assert client.get('/api/catalogues', headers={'If-None-Match': tag}).status_code == 304
+    assert client.get(path, headers={'If-None-Match': tag}).status_code == 304
     person = h.configure('people', {'display_name': 'Cache Newcomer'})['record']
-    after = client.get('/api/catalogues', headers={'If-None-Match': tag})
+    after = client.get(path, headers={'If-None-Match': tag})
     assert after.status_code == 200 and any(p['id'] == person['id'] for p in after.json()['people'])
     h.command('coordinator', 'catalogue.bulk_update', {'catalogue': 'people', 'items': [{'id': person['id'], 'revision': person['revision']}], 'set': {'display_name': 'Cache Renamed'}, 'reason': 'Rename'})
-    names = {p['id']: p['display_name'] for p in client.get('/api/catalogues').json()['people']}
+    names = {p['id']: p['display_name'] for p in client.get(path).json()['people']}
     assert names[person['id']] == 'Cache Renamed'
 
 
@@ -153,9 +154,10 @@ def test_boot_and_hydrated_catalogues_keep_permissions(h, role):
 
 
 def test_boot_catalogues_keep_live_edits(h):
-    initial = h.get('admin', '/api/catalogues?boot=true')
+    path = '/api/catalogues?boot=true&people_scope=department'
+    initial = h.get('admin', path)
     person = h.configure('people', {'display_name': 'Boot newcomer'})['record']
-    changed = h.get('admin', '/api/catalogues?boot=true&known=' + ','.join(initial['_versions'].values()))
+    changed = h.get('admin', path + '&known=' + ','.join(initial['_versions'].values()))
     assert any(p['id'] == person['id'] for p in changed['people'])
     assert changed['_versions']['people'] != initial['_versions']['people']
 

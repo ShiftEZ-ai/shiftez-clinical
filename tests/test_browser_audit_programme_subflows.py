@@ -134,7 +134,9 @@ def test_programme_lead_phone_attachment_picker_done_preserves_dirty_close(brows
     people = h.get('admin', '/api/catalogues')['people']
     # Exactly enough options to use the existing >7 searchable-picker path; no department-scale fixture needed.
     for index in range(max(0, 8 - len(people))):
-        h.configure('people', {'display_name': f'Fictional picker person {index}'})
+        person = h.configure('people', {'display_name': f'Fictional picker person {index}'})['record']
+        h.command('coordinator', 'membership.create', {'person_id': person['id'],
+            'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
     people = {p['id']: p['display_name'] for p in h.get('programme_lead', '/api/catalogues')['people']}
     trainee, mentor = h.seed['people'][:2]
     before = h.get('programme_lead', '/api/catalogues')['mentorships']

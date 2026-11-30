@@ -93,13 +93,21 @@ export function leadBlock(ctx:Context,typeId:string,personId:string,day:string){
  *  order the People collection groups by), No rank last. The one picker draws a single choice flat with the rank on
  *  the row and a multiple choice in rank sections in that order, so a whole rank can be picked at once (picker.ts).
  *  A person with two current ranks takes the first in that order. */
-export function peopleChoices(ctx:Context){
+export function peopleChoices(ctx:Context,people:Row[]=all(ctx,'people')){
   const day=today(ctx),ranks=all(ctx,'categories'),place=new Map(ranks.map((r,i)=>[r.id,i])),rank=new Map<string,number>();
   for(const m of all(ctx,'memberships')){const at=place.get(m.category_id);if(activeOn(m,day)&&at!==undefined&&at<(rank.get(m.person_id)??ranks.length))rank.set(m.person_id,at);}
   // Searchable by code, staff number, rota names and tags too.
-  const person=new Map(all(ctx,'people').map(p=>[p.id,p]));
-  return options(all(ctx,'people')).map(o=>{const p=person.get(o.value),at=rank.get(o.value)??ranks.length;return {...o,group:at<ranks.length?labelOf(ranks[at]):'No rank',groupOrder:at,hint:String(p?.short_code||''),
+  const person=new Map(people.map(p=>[p.id,p]));
+  return options(people).map(o=>{const p=person.get(o.value),at=rank.get(o.value)??ranks.length;return {...o,group:at<ranks.length?labelOf(ranks[at]):'No rank',groupOrder:at,hint:String(p?.short_code||''),
     keywords:[p?.staff_number,...((p?.aliases||[]) as string[]),...((p?.tags||[]) as string[])].filter(Boolean).join(' ')};}).sort(byLabel);
+}
+export function programmePeople(memberships:Row[],known:Row[]){
+  const byId=new Map(known.map(p=>[p.id,p])),people=new Map<string,Row>();
+  for(const m of memberships){
+    const person=byId.get(m.person_id);
+    if(person||m.person_name)people.set(m.person_id,person||{id:m.person_id,display_name:m.person_name});
+  }
+  return [...people.values()];
 }
 function lookup(ctx:Context,kind:'people',id:string):PersonRow|undefined;
 function lookup(ctx:Context,kind:string,id:string):Row|undefined;
@@ -242,10 +250,11 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     // Records that belong to one person (mentorship, programme membership, rotation) are created for many people at
     // once: pick them all, and one record is saved for each. Editing a saved record keeps its one person.
     let who='';
-    const personField=(value:string)=>{
+    const personField=(value:string,people?:Row[])=>{
       // Full width in both modes so the fields after it always pair up.
-      if(row){const one=select('Person',peopleChoices(ctx),value);one.wrap.classList.add('span-2');return {wrap:one.wrap,ids:()=>[one.input.value],names:()=>[one.input.selectedOptions[0]?.textContent||''],get:()=>one.input.value};}
-      const many=multi('People',peopleChoices(ctx),[],'Choose one or more people');many.wrap.classList.add('span-2');forEachPerson=many;return {wrap:many.wrap,ids:many.values,names:many.labels,get:()=>who};
+      const choices=peopleChoices(ctx,people);
+      if(row){const one=select('Person',choices,value);one.wrap.classList.add('span-2');return {wrap:one.wrap,ids:()=>[one.input.value],names:()=>[one.input.selectedOptions[0]?.textContent||''],get:()=>one.input.value};}
+      const many=multi('People',choices,[],'Choose one or more people');many.wrap.classList.add('span-2');forEachPerson=many;return {wrap:many.wrap,ids:many.values,names:many.labels,get:()=>who};
     };
     let forEachPerson:{values:()=>string[];labels:()=>string[]}|null=null;
     let clashes:ReturnType<typeof liveClashCheck>|null=null;
@@ -319,7 +328,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       value=()=>({person_id:person.get(),programme_id:programme.input.value,starts_on:start.input.value,ends_on:end.input.value,
         external:external.input.checked,home_programme:external.input.checked?home.input.value:''});
     }else if(kind==='rotations'){
-      const person=personField(row?.person_id||''),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||''),service=select('Primary service (optional)',options(all(ctx,'services')),row?.service_id||'',false);
+      const trainees=programmePeople(all(ctx,'programme_memberships'),all(ctx,'people'));
+      const person=personField(row?.person_id||'',trainees),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||''),service=select('Primary service (optional)',options(all(ctx,'services')),row?.service_id||'',false);
       const rotationType=select('Rotation type',options(all(ctx,'rotation_types')),row?.rotation_type_id||'',false);
       const available=select('Department availability',[{value:'true',label:'Internal rotation · may assign eligible duties'},{value:'false',label:'External rotation · unavailable for departmental duties'}],String(row?.department_available??true));
       available.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,cohort.wrap,rotationType.wrap,service.wrap,available.wrap,dates);
@@ -2003,6 +2013,7 @@ function audienceFields(ctx:Context,given?:Row){
     {key:'capability_ids',label:'Skill',choices:options(all(ctx,'capabilities'))},
     // Tags by record (a person's tags follow them); older notices may name a tag as text.
     {key:'tags',label:'Tag',choices:tagChoices(ctx,'tags'),creatable:true},
+    // Editors use the department management list, which includes recipients with access and no current rank.
     {key:'person_ids',label:'Person',choices:[...peopleChoices(ctx),...tagChoices(ctx,'person_ids')]},
   ];
   // The flat form: roles or named people always count; the other groups together narrow it.

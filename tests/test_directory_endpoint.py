@@ -61,6 +61,8 @@ def test_directory_and_people_catalogue_have_role_safe_projections(h, role):
         'work_phone': '+966 11 000 0000', 'work_extension': '1234', 'work_email': 'projection@example.test',
         'pager': '4417', 'staff_number': 'PRIVATE-002', 'short_code': 'FPT', 'rota_name': 'Private rota',
         'rota_aliases': ['Private alias'], 'tags': ['private-tag'], 'colour': 'blue'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': active['id'],
+        'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
 
     directory = h.get(role, '/api/directory')['people']
     public = {'id', 'display_name', 'given_name', 'family_name', 'title', 'directory_section', 'directory_order'}

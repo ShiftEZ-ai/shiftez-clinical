@@ -128,6 +128,10 @@ AUDIT_ACTION_CATALOGUE['department.score_check_refused'] = {
     'noun': 'score-check enablement', 'plural': 'score-check enablement',
     'group': 'access', 'colour': 'slate', 'verb': 'was refused',
 }
+AUDIT_ACTION_CATALOGUE['person.organisation_read'] = {
+    'noun': 'organisation people catalogue', 'plural': 'organisation people catalogues',
+    'group': 'access', 'colour': 'slate', 'verb': 'read',
+}
 AUDIT_ACTION_CATALOGUE['command.refused'] = {
     'noun': 'Refused changes', 'plural': 'Refused changes',
     'group': 'access', 'colour': 'slate', 'verb': 'was refused a change',

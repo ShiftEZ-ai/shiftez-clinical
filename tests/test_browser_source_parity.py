@@ -571,7 +571,7 @@ def test_person_rota_name_and_aliases_save_and_are_searchable(browser, live_serv
         shot(page, f'person-rota-names-{theme}')
         dialog.get_by_role('button', name=re.compile('^Save')).click()
         expect(dialog).to_have_count(0, timeout=15000)
-        saved = next(r for r in h.get('admin', '/api/catalogues')['people'] if r['id'] == person['id'])
+        saved = next(r for r in h.get('admin', '/api/catalogues?people_scope=department')['people'] if r['id'] == person['id'])
         assert saved['rota_name'] == 'Dr F. Alias (Paeds)' and saved['rota_aliases'] == ['FALIAS, consultant', 'Fictional A.']
         navigate(page, 'people')
         page.get_by_role('searchbox').first.fill('FALIAS')

@@ -1,5 +1,5 @@
 """Bounded read projections and deterministic query/payload budgets."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 import json
 import time
@@ -89,7 +89,10 @@ def test_people_projection_cannot_reuse_manager_contacts(h):
         seeded['id'], seeded['revision'])['record']
     missing = h.configure('people', {'display_name': 'No employee number', 'staff_number': ''})['record']
     def read(role, target=person):
-        return next(p for p in h.get(role, '/api/catalogues?include=people')['people'] if p['id'] == target['id'])
+        path = '/api/catalogues?include=people'
+        if target == missing:
+            path += '&people_scope=department'
+        return next(p for p in h.get(role, path)['people'] if p['id'] == target['id'])
     assert read('coordinator')['staff_number'] == 'staff-secret'
     assert read('credentialer')['current_category_ids'] == [h.seed['category']]
     assert any(r['person_id'] == person['id'] for r in
@@ -146,7 +149,11 @@ def test_jobs_list_pages_without_loading_proposals(h):
 @pytest.mark.cpu_budget
 def test_warm_projected_catalogue_cpu_budget(h):
     with transaction(h.app.state.engine, write=True) as db:
-        db.add_all(m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Person {i}') for i in range(150))
+        people = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Person {i}') for i in range(150)]
+        db.add_all(people)
+        db.flush()
+        db.add_all(m.Membership(department_id=h.seed['department_id'], person_id=p.id,
+            category_id=h.seed['category'], starts_on=date(2020, 1, 1)) for p in people)
     client = h.client('coordinator')
     client.get('/api/catalogues?include=people')
     started = time.process_time()
