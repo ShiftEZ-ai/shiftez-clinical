@@ -15,6 +15,7 @@ from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 from packages.domain.quotas import METRIC_VERSION as QUOTA_METRIC_VERSION
 from packages.domain.time import aware, local_midnight
 from tests.governance_support import identity
+from tests.test_backend_reads_scale import insert_read_policies, read_department, scale_read_quota
 from tests.test_rule_templates import activate, propose
 from tests.test_performance_budget import python_budget
 
@@ -179,6 +180,8 @@ def person_workload_scale(scale_harness):
         db.add_all(peers)
         db.flush()
         people = h.seed['people'] + [p.id for p in peers]
+        db.add_all(m.Membership(department_id=department.id, person_id=peer.id,
+                                category_id=h.seed['category'], starts_on=date(2020, 1, 1)) for peer in peers)
         typ = db.get(m.AssignmentType, h.seed['type'])
         shifts = []
         for index in range(500):
@@ -199,6 +202,7 @@ def person_workload_scale(scale_harness):
                                        'timezone': organisation.timezone, 'metric_version': 'scheduled-v2'}))
         actor = Actor(h.seed['identities']['coordinator'], department.id, organisation.id, 'Synthetic reader',
                       frozenset({'coordinator'}), None, str(uuid.uuid4()))
+    insert_read_policies(h, [scale_read_quota(h, w)])
     statements = []
     def count_statement(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
@@ -215,7 +219,10 @@ def person_workload_scale(scale_harness):
 
 def test_department_scale_workload_read_has_a_fixed_query_and_runtime_budget(person_workload_scale):
     result, statements, _ = person_workload_scale
-    assert periods(result)['this_month']['totals']['duties'] == 4
+    month = periods(result)['this_month']
+    assert month['totals']['duties'] == 4
+    assert month['complete'] and any(row['comparison'] == 'minimum' and row['actual'] == 4
+                                     for row in month['quotas'])
     assert len(statements) <= 32, 'Workload must batch department records rather than query per person or duty'
     assert sum('publications.snapshot' in statement for statement in statements) == 1, (
         'Select the workload context without fetching large publication payloads twice')
@@ -231,7 +238,6 @@ def test_department_scale_workload_read_has_a_fixed_query_and_runtime_budget_cpu
 def test_department_scale_workload_bounds_duty_applicability(scale_harness, monkeypatch, backend):
     from apps.api.snapshots import workspace_shifts
     from packages.domain import validation
-    from tests.test_backend_reads_scale import read_department
 
     h = scale_harness(backend)
     w = read_department(h)
@@ -249,5 +255,11 @@ def test_department_scale_workload_bounds_duty_applicability(scale_harness, monk
 
     monkeypatch.setattr(validation, 'workload_matches', counted)
     result = periods(h.get('coordinator', endpoint(person, workspace_id=w['id'])))
-    assert result['this_rota']['limits']
+    rota = result['this_rota']
+    assert rota['limits']
+    assert rota['complete'] and any(
+        row['person_id'] == person and row['line_id'] and row['comparison'] == 'minimum' and row['actual'] > 0
+        and row['starts_on'] < rota['starts_on'] < row['ends_on']
+        and 'proration' in row and 0 < row['amount'] < row['proration']['configured_amount']
+        for row in rota['quotas'])
     assert 0 < calls <= 2_000, f'{calls} duty applicability checks for one person with 1,000 department rules'

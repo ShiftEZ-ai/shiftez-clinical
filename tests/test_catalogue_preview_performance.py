@@ -323,7 +323,7 @@ def spread_department(h):
         people = db.scalar(select(func.count()).select_from(m.Membership)
                            .where(m.Membership.department_id == first.department_id))
         rules = db.scalar(select(func.count()).select_from(m.Policy).where(m.Policy.department_id == first.department_id))
-        assert (people, len(shifts), rules, len(workspaces)) == (163, 768, 1004, 40)
+        assert (people, len(shifts), rules, len(workspaces)) == (163, 768, 1005, 40)
         return first.id
 
 
