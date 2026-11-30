@@ -31,3 +31,17 @@ def test_a_repeated_name_is_told_apart_by_its_row_and_never_guessed(client_modul
     assert same(client_modules, key('input:checkbox', 'Select session', 's3'), found[:1]) == 0
     # No row to tell them apart: not guessed either (Design Lead on 99adb216e).
     assert same(client_modules, key('button', 'Open'), [key('button', 'Open'), key('button', 'Open')]) == -1
+
+
+def test_a_control_renamed_by_the_redraw_is_found_as_the_only_one_of_its_kind_in_its_row(client_modules):
+    # A rota check landing renames a focused duty chip (it now breaks a rule); its row is its assignment (issue 2072).
+    had = key('button', 'Person B, Clinic session, absent', 'a2')
+    found = [key('button', 'Person A, Clinic session', 'a1'), key('button', 'Person B, Clinic session, breaks a rule: Leave', 'a2')]
+    assert same(client_modules, had, found) == 1
+    # Never guessed: two of its kind in the row, none in its row, no row, or another kind.
+    assert same(client_modules, had, found + [key('button', 'Remove', 'a2')]) == -1
+    assert same(client_modules, key('button', 'Gone', 'a3'), found) == -1
+    assert same(client_modules, key('button', 'Gone'), [key('button', 'Open')]) == -1
+    assert same(client_modules, key('a', 'Gone', 'a2'), found) == -1
+    # A control that kept its name still wins over a renamed one in its row.
+    assert same(client_modules, key('button', 'Person A, Clinic session', 'a2'), found) == 0

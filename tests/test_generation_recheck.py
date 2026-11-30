@@ -96,6 +96,49 @@ def test_own_duty_precheck_keeps_limits_without_department_reports(h, monkeypatc
     assert shift['participants'] == []
 
 
+def test_own_duty_precheck_and_recheck_use_their_own_allocation_order_context(h):
+    from uuid import uuid4
+    from tests.golden_checks import place
+    from tests.greedy_reference_trials import own_duty_blocked as reference_precheck
+    from tests.test_rule_catalogue_api import propose
+
+    duty = h.configure('assignment_types', {
+        'name': 'Requested place', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0, 'target': 1, 'maximum': 1}]},
+    })['record']['id']
+    workspace = h.workspace(start='2027-01-04', end='2027-01-08')
+    first = h.shift(workspace, '2027-01-04T08:00:00+03:00', '2027-01-04T12:00:00+03:00',
+                    people=[], typ=duty)
+    later = h.shift(first['workspace'], '2027-01-05T08:00:00+03:00', '2027-01-05T12:00:00+03:00',
+                    people=[], typ=duty)
+    proposal = propose(h, 'allocation_order', [
+        {'id': str(uuid4()), 'weekdays': [weekday], 'starts_on': '2027-01-01',
+         'numbers': {'session_priority': {'value': rank, 'level': 'mandatory'}}}
+        for weekday, rank in ((0, 20), (1, 10))
+    ], catalogue_version=2)['record']
+    h.command('approver', 'policy.activate', {'reason': 'Independent synthetic approval', 'acknowledge_unresolved': True},
+              proposal['id'], proposal['revision'])
+    data = h.snapshot(later['workspace'])
+    early, late = sorted(data['shifts'], key=lambda shift: shift['start'])
+    pid = h.seed['people'][0]
+    place(data, late['id'], [pid])
+    participant = late['participants'].pop()
+    recheck = generation.Recheck(data)
+
+    for precheck in (generation.own_duty_blocked, reference_precheck):
+        assert not precheck(recheck.prepared, late, participant, [], {})
+        assert not late['participants']
+
+    late['participants'].append(participant)
+    result = recheck.trial([late], [pid])
+    assert [(f['code'], f['shift_id']) for f in finding_observations(result)
+            if f['code'] == 'ALLOCATION_ORDER'] == [('ALLOCATION_ORDER', late['id'])]
+    recheck.accept(result)
+    place(data, early['id'], [pid])
+    result = recheck.trial([early], [pid])
+    assert not [f for f in finding_observations(result) if f['code'] == 'ALLOCATION_ORDER']
+
+
 @pytest.mark.parametrize('seed', range(6))
 def test_every_trial_decides_as_a_whole_check_would(h, monkeypatch, seed):
     rng = Random(seed)

@@ -75,6 +75,19 @@ def test_type_versions_undo_stale_and_effective_dates(pg):
     assert not pg.get('staff', f"/api/people/{pg.seed['people'][1]}/card")['contacts']
 
 
+def audit_contains_sample_pager(rows):
+    # A pager can also occur inside an identifier or timestamp without leaking a value.
+    audit = re.sub(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b', '', json.dumps(rows), flags=re.I)
+    return re.search(r'(?<![0-9A-Za-z.])441[78](?![0-9A-Za-z])', audit) is not None
+
+
+def test_audit_pager_check_distinguishes_values_from_ids():
+    row = {'actor_id': '00000000-4417-4418-8000-000000000001'}
+    assert not audit_contains_sample_pager([row])
+    assert audit_contains_sample_pager([{**row, 'reason': 'pager-4417'}])
+    assert audit_contains_sample_pager([{**row, 'detail': {'value': 4418}}])
+
+
 def test_value_validation_undo_override_and_mirror(pg):
     typ = next(t for t in pg.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'pager')
     person = pg.seed['people'][0]
@@ -99,9 +112,7 @@ def test_value_validation_undo_override_and_mirror(pg):
     assert undo(pg, cleared)['record']['value'] == '4417'
     with transaction(pg.app.state.engine) as db:
         assert db.get(m.Person, person).pager == restored['value']
-        audit = json.dumps([record(r) for r in db.scalars(select(m.AuditEvent))])
-        # Whole values only: timestamps (.441793) and ids may contain the same digits.
-        assert not re.search(r'(?<![0-9A-Za-z.])441[78](?![0-9A-Za-z])', audit)
+        assert not audit_contains_sample_pager([record(r) for r in db.scalars(select(m.AuditEvent))])
     set_value(pg, typ, '4420', pg.seed['people'][1], role='staff', status=403)
 
 
@@ -153,7 +164,7 @@ def test_open_contact_defaults_require_a_chosen_role_when_restricted(pg):
 
 
 @pytest.mark.parametrize('role', s.ROLE_NAMES)
-def test_seeded_mcd_pager_dials_directly_without_one_tap(pg, role):
+def test_seeded_pager_dials_directly_without_one_tap(pg, role):
     identity(pg, f'pager_reader_{role}', [role])
     person = pg.seed['people'][1]
     with transaction(pg.app.state.engine, write=True) as db:
@@ -265,6 +276,11 @@ def test_migration_retains_all_existing_data(session_limits_database):
             return {name: list(db.execute(table.select().order_by(*table.primary_key.columns)))
                     for name, table in old.tables.items() if name != 'alembic_version'}
     before = snapshot()
+    command.upgrade(cfg, '0159_context_draft')
+    with transaction(engine) as db:
+        pager = db.scalars(select(m.ContactType).where(m.ContactType.legacy_field == 'pager')).one()
+        default = next(t for t in s.DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'pager')
+        assert pager.name != default['name']
     command.upgrade(cfg, 'head')
     assert without_installation_admin_backfill(snapshot()) == before
     with transaction(engine) as db:
@@ -287,6 +303,61 @@ def test_migration_retains_all_existing_data(session_limits_database):
         path = Path(f'migrations/versions/{revision}.py')
         assert safety.classification(path) == expected_class and not safety.declaration_errors(path)
     engine.dispose()
+
+
+def test_seeded_pager_name_upgrade_preserves_edits_and_is_idempotent(session_limits_database):
+    from importlib import import_module
+
+    from alembic import command
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from apps.api.db import make_engine
+    from scripts.manage import alembic_config
+
+    url = session_limits_database
+    config = alembic_config(url)
+    revision = '0160_seeded_pager_name'
+    pager_id = next(t['id'] for t in s.DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'pager')
+    command.upgrade(config, '0159_context_draft')
+    engine = make_engine(url)
+
+    def snapshot():
+        typ = m.ContactType
+        with engine.connect() as db:
+            return {department_id: (name, row_revision)
+                    for department_id, name, row_revision in db.execute(
+                        select(typ.department_id, typ.name, typ.revision).where(typ.id == pager_id))}
+
+    try:
+        with transaction(engine, write=True) as db:
+            organisation = m.Organisation(name='Synthetic organisation', timezone='UTC')
+            db.add(organisation)
+            db.flush()
+            department_ids = []
+            for name, row_revision in (('Seeded label', 1), ('Custom label', 2), ('Pager', 1)):
+                department = m.Department(organisation_id=organisation.id, name='Synthetic department')
+                db.add(department)
+                db.flush()
+                contacts.seed(db, department.id)
+                db.flush()
+                pager = db.get(m.ContactType, (department.id, pager_id))
+                pager.name = name
+                pager.revision = row_revision
+                department_ids.append(department.id)
+
+        untouched, edited, current = department_ids
+        before = {untouched: ('Seeded label', 1), edited: ('Custom label', 2), current: ('Pager', 1)}
+        assert snapshot() == before
+        command.upgrade(config, revision)
+        after = {**before, untouched: ('Pager', 2)}
+        assert snapshot() == after
+
+        with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+            import_module(f'migrations.versions.{revision}').upgrade()
+        assert snapshot() == after
+    finally:
+        engine.dispose()
 
 
 def test_person_card_published_team_and_draft_boundary(pg):

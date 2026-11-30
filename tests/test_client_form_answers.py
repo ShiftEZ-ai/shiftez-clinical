@@ -13,6 +13,7 @@ for(const k of ['HTMLInputElement','HTMLSelectElement','HTMLTextAreaElement','HT
   globalThis[k]=class extends N{};Object.defineProperty(globalThis[k].prototype,'value',VAL);}
 for(const k of ['setCustomValidity','scrollIntoView','setSelectionRange','blur'])N.prototype[k]=function(){};
 N.prototype.checkValidity=N.prototype.reportValidity=()=>true;N.prototype.getClientRects=()=>[];
+Object.defineProperty(N.prototype,'options',{get(){return this.querySelectorAll('option');}});
 N.prototype.showModal=function(){this.open=true;this.attrs.open='';};N.prototype.close=function(){this.open=false;delete this.attrs.open;};
 N.prototype.insertBefore=function(n,ref){if(!ref)return this.appendChild(n);ref.before(n);return n;};
 Object.defineProperty(N.prototype,'validity',{get(){return {valid:true};}});
@@ -50,11 +51,27 @@ const ask=async clear=>{
   held.at(-1)(json({publications:[],drafts:[{name:'Other draft'}],suggested_name:'Rota from the answer'}));await settle();
   return {dates:dates.length,drawn:dlg.textContent.includes('Also being planned for these days: Other draft'),
     named:dlg.querySelectorAll('input').some(i=>i.value==='Rota from the answer')};};
-const whole=await ask(false),cleared=await ask(true);
-console.log(JSON.stringify({whole,cleared,failures}));process.exit(0);""")
+const whole=await ask(false);
+const earlierDraftsLoaded=document.querySelectorAll('dialog').at(-1).querySelectorAll('select')
+  .some(select=>!select.disabled&&select.options.some(option=>option.textContent==='Published rotas only'));
+const cleared=await ask(true);
+console.log(JSON.stringify({whole,cleared,earlierDraftsLoaded,failures}));process.exit(0);""")
     assert got['whole'] == {'dates': 2, 'drawn': True, 'named': True}, got  # the same answer for dates still whole is drawn
     assert got['cleared'] == {'dates': 2, 'drawn': False, 'named': False}, got
-    assert got['failures'] == []
+    assert got['earlierDraftsLoaded'] and got['failures'] == [], got
+
+
+def test_earlier_draft_picker_reports_a_failed_read(client_modules):
+    got = run(client_modules, r"""
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
+globalThis.fetch=async()=>new Response(JSON.stringify({error:{code:'EARLIER_DRAFTS_UNAVAILABLE',
+  message:'Could not load earlier drafts.'}}),{status:400,headers:{'Content-Type':'application/json'}});
+const f=await import(FORMS);
+f.draftContextForm({starts_on:'2026-10-04'},()=>{});
+await settle();
+const notified=document.querySelector('#toast-tray')?.textContent.includes('Could not load earlier drafts.')??false;
+console.log(JSON.stringify({notified,failures}));process.exit(0);""")
+    assert got == {'notified': True, 'failures': []}, got
 
 
 def test_check_against_rotas_keeps_its_answer_over_a_pending_debounced_check(client_modules):

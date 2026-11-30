@@ -47,7 +47,7 @@ from .commands import execute, authorize_receipt, logged_command_kind, command_r
 from .db import DatabaseWriteTimeout, allow_long_idle, make_engine, transaction, retry_write, liveness_write, request_db_time_ms
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
-from .errors import Problem, problem_payload, require, safe_message, INTEGRITY_CONFLICT_MESSAGE, validation_issues
+from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, projection_json_value
 from .services.leave_disclosure import disclose_leave
@@ -378,8 +378,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.exception_handler(IntegrityError)
     async def integrity_error(request, exc):
-        request.state.error_code = "INTEGRITY_CONFLICT"
-        return JSONResponse({"error": {"code": "INTEGRITY_CONFLICT", "message": INTEGRITY_CONFLICT_MESSAGE}, "correlation_id": request.state.correlation_id}, status_code=409)
+        refusal = integrity_problem(exc)
+        request.state.error_code = refusal.code
+        return JSONResponse({"error": {"code": refusal.code, "message": refusal.message},
+                             "correlation_id": request.state.correlation_id}, status_code=refusal.status)
 
     @app.exception_handler(PoolTimeout)
     @app.exception_handler(OperationalError)
@@ -2039,6 +2041,7 @@ def create_app(settings: Settings | None = None, engine=None):
                    start: s.date | None = None, end: s.date | None = None, current_only: bool = False,
                    archived: bool = False, include_archived: bool = False, archived_only: bool = False,
                    q: str = Query("", max_length=160), copy_starts_on: s.date | None = None,
+                   context_before: s.date | None = None,
                    search_options: s.SearchOptions | None = Depends(parse_search_options)):
 
         with transaction(engine) as db:
@@ -2048,13 +2051,24 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.workspace_reads import workspace_list_etag
             archived_only = archived_only or archived
             representation = [limit, offset, start, end, current_only, archived, include_archived, archived_only, q,
-                              copy_starts_on, search_options.model_dump(mode="json") if search_options else None]
+                              copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None]
             db.info['_request_parents'] = {}
             tag = workspace_list_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
+            if context_before is not None:
+                from .snapshots import context_draft_clauses
+                W = m.Workspace
+                choices = list(db.execute(select(W.id, W.name, W.starts_on, W.ends_on, W.status).where(
+                    W.department_id == actor.department_id, W.ends_on <= context_before,
+                    *context_draft_clauses()).order_by(W.ends_on.desc(), W.created_at.desc(), W.id).offset(offset)
+                    .limit(limit + 1)).mappings())
+                from .services.common import rota_names
+                names = rota_names(db, actor.roles, actor.person_id, {row['id']: row['name'] for row in choices[:limit]})
+                return {"workspaces": [{**row, "name": names[row['id']]} for row in choices[:limit]],
+                        "has_more": len(choices) > limit}
             # Keep the first page useful when a department retains years of rotas: current and
             # upcoming periods sort ahead of historical/far-future rows, while explicit filters
             # still expose the complete bounded history through offset/limit.
@@ -2516,8 +2530,10 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/rules-explained", response_model=s.DepartmentRulesExplainedResponse)
     def department_rules_explained(request: Request, group_by: Literal['question'] = 'question',
                                    at: s.date | None = Query(None), workspace_id: s.ID | None = Query(None),
-                                   baseline_id: s.ID | None = Query(None)):
-        """Explain department rules for a date without inventing a rota status."""
+                                   baseline_id: s.ID | None = Query(None),
+                                   rule_ids: list[s.ID | Literal['']] | None = Query(
+                                       None, max_length=s.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT)):
+        """Explain department rules for a date. Repeat rule_ids to scope the read, or pass rule_ids= for no rules."""
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, 'rules.read')
@@ -2525,7 +2541,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services import rule_catalogue
             day = at or rule_catalogue.independence.today(db, actor.department_id)
             return rule_catalogue.department_rules_explained(db, actor, day, workspace_id=workspace_id,
-                                                           baseline_id=baseline_id)
+                                                           baseline_id=baseline_id, rule_ids=rule_ids)
 
     @app.get('/api/workspaces/{workspace_id}/parts', response_model=s.WorkspacePartPage)
     def get_workspace_part(workspace_id: str, request: Request, response: Response,
@@ -2568,7 +2584,13 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/workspaces/{workspace_id}/review")
     @app.get("/api/workspaces/{workspace_id}")
     def get_workspace(workspace_id: str, request: Request, response: Response, view: s.WorkspaceDetailView = 'full'):
-        with transaction(engine) as db:
+        # One snapshot: the ETag, the body and any projection the read stores describe the same committed state,
+        # never a tag from before a check and a body (or stored projection) from after it, or the reverse.
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
+        with transaction(reader) as db:
+            if not postgres:
+                db.execute(text('BEGIN'))
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             if view == 'compact':
