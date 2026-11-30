@@ -46,6 +46,21 @@ def check_quota_proration(data, ids, spec):
         structural['required'], structural['available'], True)
     assert result['status'] == 'requirements_conflict', result
 
+    weekend = expected['weekend_minimum']
+    weekend_work = change_basis(structural['basis'])
+    [policy] = [p for p in weekend_work['policies'] if p['id'] == rule]
+    [line] = policy['definition']['rule']['lines']
+    line['ends_on'] = weekend['line_ends_on']
+    line['settings']['block_quota'].update(metric='weekends', weekend_start=weekend['weekend_start'], weekend_days=1)
+    line['numbers']['min']['value'] = weekend['amount']
+    row = observed(weekend_work)
+    assert row['metric'] == 'weekends', row
+    assert row['amount'] == weekend['amount'] and not row.get('proration'), row
+    result = generate(weekend_work, 5, workers=1, feasibility_only=True)
+    assert result['status'] == expected['counterfactual']['on'], result
+    candidate = feasible(weekend_work, result)
+    assert person in {p['person_id'] for p in shift(candidate, sessions[0])['participants']}
+
     counted = set()
     for seed in expected['seed_robustness']['seeds']:
         result = solve(data, seed, feasibility_only=True)

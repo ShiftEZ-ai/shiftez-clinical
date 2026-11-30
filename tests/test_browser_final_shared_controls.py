@@ -214,7 +214,7 @@ def test_closed_export_ignores_late_host_draw_and_preserves_replacement_dialog(b
             window.exportProbe={draws:0,restores:0};const p=window.exportProbe;
             const source={title:'Fictional late preview',period:'Fixture week',department:'Fictional department',
                 status:'Draft',draft:true,by:'Fictional coordinator',filters:[],view:document.querySelector('#schedule-view').cloneNode(true)};
-            exportDialog({views:[],rota:true,canShare:true,restore:()=>p.restores++,draw:()=>{p.draws++;
+            exportDialog({views:[],days:['2026-10-05','2026-10-11'],rota:true,canShare:true,restore:()=>p.restores++,draw:()=>{p.draws++;
                 return new Promise(resolve=>window.finishExport=()=>resolve([source]));}});}''')
         page.wait_for_function('() => exportProbe.draws===1')
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
@@ -249,7 +249,7 @@ def test_export_close_and_open_navigation_preserve_explicit_list_and_real_csv(br
         expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'List view')
         expect(page.locator('#schedule-view [data-session]')).to_have_count(2)
         dialog, _ = open_export(page)
-        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='CSV' if width <= 720 else 'Data (CSV)', exact=True).click()
         expect(dialog.get_by_role('button', name='Save CSV', exact=True)).to_be_enabled()
         capture(page, tmp_path, f'export-csv-{width}-{scheme}')
         with page.expect_download() as download:
