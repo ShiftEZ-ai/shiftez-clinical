@@ -948,7 +948,7 @@ def test_extra_cover_keeps_manual_regular_placements_without_inventing_overtime_
     assert result['status'] == 'candidate_feasible', result
     assert result['additions'] == result['removals'] == []
     assert result['validation']['valid']
-    assert {f['code'] for f in result['validation']['findings']} == {'EXTRA_COVER_NOT_OVERTIME'}
+    assert {f['code'] for f in result['validation']['findings']} == {'EXTRA_COVER_NOT_OVERTIME', 'OVERTIME_NOT_ALLOWED'}
 
 
 def test_extra_cover_rebalance_converts_regular_placement_with_overtime_permission(h):

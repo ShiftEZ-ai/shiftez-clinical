@@ -2664,9 +2664,9 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.workspace_access import access_record
             from .services.rota_summary import workspace_validation, current_check
             from .workspace_baselines import attach as attach_baseline
-            can_undo, can_redo = edit_availability(db, actor, workspace) if actor.permits("coordinator") else (False, False)
+            undo, can_redo = edit_availability(db, actor, workspace)
             data = {"workspace": {**attach_baseline(db, workspace, record(workspace)),
-                                  "can_undo": can_undo,
+                                  **undo,
                                   "name": visible_rota_name(db, actor, workspace.id, workspace.name),
                                   "publication_id": publication_id,
                                   "allowed_actions": allowed_actions(db, actor, workspace, historical=historical,
@@ -2706,7 +2706,7 @@ def create_app(settings: Settings | None = None, engine=None):
             canonical = db.info.get('read_snapshots', {}).get(workspace.id)
             use_canonical = canonical is not None and workspace.status == 'draft'
             wishes = (canonical['wishes'] if use_canonical else snapshot_wishes(db, [workspace.department_id], workspace))
-            from .snapshots import project_series_shifts
+            from .snapshots import project_draft_type_labels, project_series_shifts
             from .services.series_conflicts import session_actions, finding_actions
             external_context = []
             if use_canonical:
@@ -2719,7 +2719,7 @@ def create_app(settings: Settings | None = None, engine=None):
             data.update(review_payload(db, workspace, actor, projected_shifts=None if use_canonical else projected))
             data["wishes"] = ([{k: v for k, v in row.items() if k != 'outcome_reasons'} for row in wishes]
                               if workspace.status == 'draft' else wishes)
-            data["shifts"] = projected
+            data["shifts"] = project_draft_type_labels(db, workspace, projected)
             from .services.people import duty_ranks
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone)
             data['shifts'] = session_actions(db, actor, data['shifts'])
@@ -2771,7 +2771,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require(actor.permits(*s.PERMISSIONS['publications.read_team']), 'NOT_FOUND', 'Publication not found', 404)
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
-                              if key != 'fairness_qualification'})
+                              if key not in {'fairness_qualification', 'staffing_role_bindings'}})
         from .auth import can_read_rules
         if not can_read_rules(actor) and 'leadership' in data:
             data['leadership']['policies'] = []
