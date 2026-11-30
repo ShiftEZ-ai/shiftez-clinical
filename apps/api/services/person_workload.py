@@ -6,7 +6,6 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -167,10 +166,8 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         require(actor.permits(*READERS), 'FORBIDDEN', 'Drafts are visible to planners only', 403)
         chosen = scoped(db, m.Workspace, workspace_id, actor)
         require(chosen.status in {'draft', 'submitted', 'approved'}, 'VALUE_INVALID', 'Choose a current planning rota')
-    base = select(m.Publication, m.Workspace).join(m.Workspace, m.Workspace.id == m.Publication.workspace_id).options(
-        defer(m.Publication.snapshot), defer(m.Publication.validation)).where(
-        m.Publication.department_id == actor.department_id,
-        m.Publication.current.is_(True)).order_by(m.Publication.starts_on.desc()).limit(1)
+    base = current_publications(db, [actor.department_id], light=True, as_query=True).add_columns(m.Workspace)
+    base = base.order_by(None).order_by(m.Publication.starts_on.desc()).limit(1)
     context = db.execute(base.where(m.Publication.starts_on <= on,
                                    func.coalesce(m.Publication.effective_until, m.Publication.ends_on) > on)).first()
     context = context or db.execute(base).first()

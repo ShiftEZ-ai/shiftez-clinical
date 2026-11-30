@@ -15,6 +15,7 @@ from .notification_audiences import audience_definition
 from packages.domain.worker_contract import OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
+Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160)]
 Email = Annotated[str, StringConstraints(pattern=r"^[^@\s\"]+@[^@\s\"]+\.[^@\s\"]+$", max_length=254)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
@@ -2701,7 +2702,7 @@ def requirement_key(row: dict) -> tuple:
 class Supervision(Schema):
     trainee_category_ids: list[ID] = Field(min_length=1, max_length=100)
     capability_id: ID
-    trainees_per_supervisor: int = Field(ge=1, le=20)
+    trainees_per_supervisor: int | None = Field(ge=1, le=20)  # None = no cap; still required, so never omitted by accident
     require_pairing: bool = False
 
 
@@ -3042,7 +3043,7 @@ class TravelBuffer(Schema):
 
 def quota_target_amount(metric, amount):
     """Count targets use two decimal places, rounding a halfway value up; other quota units retain their precision."""
-    if amount is not None and metric in ('duties', 'lead_turns'):
+    if amount is not None and metric in ('duties', 'lead_turns', 'weekends'):
         return float(Decimal(str(amount)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
     return amount
 
@@ -3059,7 +3060,7 @@ class BlockQuota(Schema):
     starts_on: date
     ends_on: date | None = None
     repeat: bool = False
-    metric: Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns"]
+    metric: Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
     # range: at least `amount` and at most `maximum_amount` (one rule; checked as a minimum and a maximum).
     comparison: Literal["maximum", "minimum", "target", "range"]
     amount: float = Field(ge=0, le=QUOTA_AMOUNT_MAX)
@@ -3081,6 +3082,8 @@ class BlockQuota(Schema):
         exclude_if=lambda value: value == DEFAULT_QUOTA_PRORATION_BASIS)
     reference_days: int = Field(default=28, ge=1, le=366, strict=True)
     rounding: Literal['down', 'nearest', 'up'] = 'nearest'
+    weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
+    weekend_days: int = Field(default=WEEKEND_DAYS_DEFAULT, ge=1, le=3, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
 
     @model_validator(mode="after")
     def bounded_meaning(self):
@@ -3115,9 +3118,10 @@ class BlockQuota(Schema):
                 raise ValueError('The target must lie within the minimum and maximum')
         elif self.target_strength is not None:
             raise ValueError('A target strength needs a target')
-        if self.metric in ("duties", "lead_turns"):
+        if self.metric in ("duties", "lead_turns", "weekends"):
             if self.comparison != 'target' and not all(float(x or 0).is_integer() for x in (self.amount, self.maximum_amount)):
-                raise ValueError("Duty quota bounds require a whole-number amount")
+                raise ValueError("Duty quota bounds require a whole-number amount" if self.metric != "weekends"
+                                 else "Weekend quota bounds require a whole-number amount")
             if self.comparison == 'target':
                 self.amount = quota_target_amount(self.metric, self.amount)
             self.target_amount = quota_target_amount(self.metric, self.target_amount)
@@ -3189,6 +3193,7 @@ class AllocationPreference(Schema):
     kind: Literal["allocation_preference"]
     priority: int = Field(ge=-100, le=MAX_SCORE_INPUT, strict=True)
     session_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
+    first_trainee_places: bool = Field(default=False, strict=True)
     overtime_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     supervisor_relationship: Literal['any', 'mentor'] = 'any'
     supervisor_ids: list[ID] = Field(default_factory=list, max_length=100)
@@ -3201,6 +3206,8 @@ class AllocationPreference(Schema):
 
     @model_validator(mode='after')
     def selected_supervisor_group(self):
+        if self.first_trainee_places and not self.session_priority:
+            raise ValueError('First trainee places require a session rank')
         if self.balance_by == 'supervisor_group' and not self.supervisor_ids:
             raise ValueError('Select supervisors for grouped exposure balancing')
         return self
@@ -3259,7 +3266,7 @@ class SpreadEvenly(Schema):
     """A bounded distribution rule; supervision is the first supported holder kind."""
     kind: Literal['spread_evenly']
     holder: Literal['supervisors'] = 'supervisors'
-    within: Literal['session'] = 'session'
+    within: Literal['session', 'calendar_week'] = 'session'
     mode: Literal['levelled', 'maximum_gap'] = 'levelled'
     maximum_gap: int = Field(default=1, ge=0, le=100, strict=True)
 
@@ -4141,8 +4148,16 @@ class PolicyDefinition(Schema):
             raise ValueError(SAFETY_MANDATORY_REASON)
         if isinstance(self.rule, SHAPE_RULES) and (self.severity != 'advisory' or self.exception_allowed):
             raise ValueError('Run, days-off, weekend, succession and together/apart rules are advisory preferences')
-        if isinstance(self.rule, (AllocationPreference, AllocationOvertime)) and (self.severity != "advisory" or self.exception_allowed):
-            raise ValueError("Allocation settings are advisory and never grant safety exceptions")
+        if isinstance(self.rule, (AllocationPreference, AllocationOvertime)):
+            ordered_line = (isinstance(self.rule, AllocationPreference)
+                            and context.get('resolved_catalogue_line') and self.rule.session_priority != 0)
+            if self.exception_allowed or self.severity == 'mandatory' and not ordered_line:
+                raise ValueError('Only a ranked Allocation order line may be mandatory')
+            if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_relationship == 'mentor'):
+                raise ValueError('A mandatory Allocation order line ranks sessions independently of the supervisor')
+        if (isinstance(self.rule, AllocationPreference) and self.rule.first_trainee_places
+                and not context.get('resolved_catalogue_line')):
+            raise ValueError('Set first trainee places on an Allocation order line')
         if isinstance(self.rule, BalanceGoal):
             if self.severity != 'advisory' or self.exception_allowed:
                 raise ValueError('A balance goal is advisory, with no exceptions')
@@ -5148,6 +5163,7 @@ class WorkspaceInput(Schema):
     replaces_publication_id: ID | None = None
     urgency: Literal["routine", "urgent"] = "routine"
     urgency_reason: str = Field(default="", max_length=500)
+    context_draft_id: ID | None = None
     source_workspace_id: ID | None = None
     source_revision: int | None = Field(default=None, ge=1)
     baseline: WorkspaceBaselineScope | None = None
@@ -5504,6 +5520,10 @@ class Decision(Schema):
 
 class JobCancelInput(Decision):
     only_if_queued: bool = False
+
+
+class WorkspaceContextInput(Decision):
+    context_draft_id: ID | None
 
 
 class WorkspaceValidation(Decision):
@@ -5898,8 +5918,13 @@ class ExplainedPeopleTable(Schema):
     rows: list[ExplainedPeopleRow] = Field(default_factory=list, max_length=10000)
 
 
+# Keep a full catalogue selection within a bounded query string.
+DEPARTMENT_EXPLAINED_RULE_ID_LIMIT = 160
+
+
 class DepartmentExplainedRule(Schema):
     rule_id: ID
+    revision: int = Field(ge=1)
     catalogue_id: str | None = None
     question_group: str
     safety: bool
@@ -5918,6 +5943,7 @@ class DepartmentRulesExplainedResponse(Schema):
     rules: list[DepartmentExplainedRule] = Field(default_factory=list, max_length=2000)
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
     people_table: ExplainedPeopleTable | None = None
+    fingerprint: Sha256
 
 
 class RulesExplainedResponse(Schema):
@@ -6735,7 +6761,6 @@ AI_PROVIDER_KINDS = get_args(AiProviderKind)
 AI_REASONING_VALUES = ('none', 'low', 'medium', 'high')
 AiReasoning = Literal['none', 'low', 'medium', 'high'] | Annotated[int, Field(ge=1, le=1_000_000, strict=True)]
 FileReference = Annotated[str, StringConstraints(min_length=1, max_length=300)]
-Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 # Raw uploads: 10 MiB/file, 20 MiB/batch; the JSON upload endpoint allows 28 MiB including base64 and metadata.
 BRANDING_IMAGE_FORMATS = {'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WEBP'}
 BRANDING_IMAGE_LIMITS = MEDIA_LIMITS
@@ -8208,6 +8233,20 @@ class GenerationApply(Schema):
     removal_indexes: list[int] | None = Field(default=None, max_length=20000)
 
 
+class ContinuationPreviewInput(Schema):
+    proposal: GenerationApply
+    earlier_revision: int = Field(ge=1)
+    later_workspace_id: ID
+    later_revision: int = Field(ge=1)
+
+
+class ContinuationPreview(Schema):
+    status: Literal['feasible', 'requirements_conflict', 'inconclusive']
+    solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN']
+    earlier_revision: int
+    later_revision: int
+
+
 class TagDefinition(Schema):
     label: Annotated[str, StringConstraints(pattern=r"^[A-Z0-9+!]{1,6}$")]
     name: Annotated[str, StringConstraints(min_length=1, max_length=40)]
@@ -9584,6 +9623,7 @@ class PlannerLayers(Schema):
     leave: bool = Field(default=True, strict=True)
     mine: bool = Field(default=False, strict=True)
     mode: Literal['edit', 'side', 'overlay'] = 'edit'
+    rotations: bool = Field(default=True, strict=True)
 
 
 PLANNER_LAYER_DEFAULTS = PlannerLayers().model_dump()
@@ -9775,7 +9815,7 @@ class PrintSettings(Schema):
     page_break: Literal["none", "group", "week", "month"] = "none"
     range: Literal["view", "week", "2weeks", "month", "rota"] = "view"
     view_id: ID | None = None
-    format: Literal["print", "png", "csv"] = "print"
+    format: Literal["print", "png", "csv", "text"] = "print"
     # Optional additions keep legacy preset JSON unchanged; renderers apply the generated defaults.
     image_dpi: Literal[tuple(PRINT_IMAGE_DPI)] | None = Field(default=None, exclude_if=lambda value: value is None)
     wrap: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)

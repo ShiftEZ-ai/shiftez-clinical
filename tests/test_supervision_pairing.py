@@ -175,3 +175,37 @@ def test_supervision_extra_places_require_complete_capacity_configuration():
                      'overflow_maximum': 1, 'overflow_category_ids': [rank]}):
         with pytest.raises(ValidationError):
             SupervisionLimit.model_validate({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1, **invalid})
+
+
+def test_duty_type_without_trainee_cap_saves_and_keeps_named_qualified_supervision(h):
+    import copy
+    first, supervisor, second = h.seed['people'][:3]
+    supervision = {'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+                   'require_pairing': True}
+    # The cap stays required: leaving it out is refused, and only an explicit empty value means no cap.
+    h.configure('assignment_types', {'name': 'Omitted cap', 'starts_on': '2020-01-01',
+                                     'definition': {'supervision': supervision}}, status=422)
+    typ = h.configure('assignment_types', {'name': 'Uncapped training', 'starts_on': '2020-01-01',
+        'definition': {'supervision': {**supervision, 'trainees_per_supervisor': None}}})['record']
+    assert typ['definition']['supervision']['trainees_per_supervisor'] is None
+    stored = next(row for row in h.get('admin', '/api/catalogues')['assignment_types'] if row['id'] == typ['id'])
+    assert stored['definition']['supervision']['trainees_per_supervisor'] is None
+    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    people = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor}
+              for pid in (first, second)]
+    people.append({'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'})
+    result = h.shift(h.workspace(), typ=typ['id'], people=people)
+    assert result['validation']['valid'], result['validation']
+    data = h.snapshot(result['workspace'])
+    unpaired = copy.deepcopy(data)
+    next(p for p in unpaired['shifts'][0]['participants'] if p['person_id'] == second)['supervisor_person_id'] = None
+    assert 'SUPERVISION_PAIRING' in {f['code'] for f in evaluate(unpaired)['findings']}
+    unqualified = copy.deepcopy(data)
+    unqualified['grants'] = [g for g in data['grants'] if g['person_id'] != supervisor]
+    gap = [f for f in evaluate(unqualified)['findings'] if f['code'] == 'SUPERVISION_GAP']
+    assert gap and gap[0]['detail']['qualified_supervisors'] == 0
+    capped = copy.deepcopy(data)
+    for row in (capped['types'][typ['id']], capped['shifts'][0]['type_snapshot']):
+        row['definition']['supervision']['trainees_per_supervisor'] = 1
+    over = [f for f in evaluate(capped)['findings'] if f['code'] == 'SUPERVISOR_CAPACITY']
+    assert over and over[0]['detail']['maximum'] == 1 and over[0]['detail']['scheduled'] == 2

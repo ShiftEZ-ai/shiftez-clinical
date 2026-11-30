@@ -361,7 +361,7 @@ def _both(row, would, *, same=None, include_safety=False):
     return [x for x in found if x[2]]
 
 
-def explained_conflicts(data, *, starts_on=None, ends_on=None):
+def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     """Project the existing catalogue overlap/reach proof into Why conflicts.
 
     The overlap pairs and person reach come from the same helpers as the Rules
@@ -381,7 +381,8 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None):
     last = ends_on or date.fromisoformat(str(workspace['ends_on']))
     a, b = local_midnight(first, zone), local_midnight(last, zone)
     rows = [row for row in data.get('policies') or ()
-            if row.get('status') == 'active' and row.get('active', True)
+            if (rule_ids is None or row['id'] in rule_ids)
+            and row.get('status') == 'active' and row.get('active', True)
             and row.get('definition', {}).get('rule', {}).get('kind') == 'catalogue'
             and row.get('definition', {}).get('rule', {}).get('lines')]
     if not rows:
@@ -603,10 +604,10 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
     return {'columns': columns_out, 'rows': rows}
 
 
-def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id=None):
+def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id=None, rule_ids=None):
     """Common department-wide Why projection; no rota status is fabricated."""
     from datetime import timedelta
-    from packages.domain.rule_explainer import explain_rules
+    from packages.domain.rule_explainer import explain_rules, rule_set_fingerprint
     from packages.domain.validation import index_person_rows
     from packages.domain.time import local_midnight
     from apps.api.snapshots import shift_records
@@ -639,22 +640,32 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
                           'starts_on': day.isoformat(), 'ends_on': (day + timedelta(days=1)).isoformat(),
                           'status': None}, 'department': record(department)}
     from packages.domain.conditions import with_tags
+    source = ({'kind': 'snapshot', 'workspace_id': capture.workspace_id, 'baseline_id': capture.baseline_id}
+              if capture is not None else {'kind': 'live'})
     with _captured_projection() if capture is not None else nullcontext():
         data = with_tags(data)
         data['_person_rows'] = index_person_rows(data)
-        result = explain_rules(data, rota=False)
-        conflicts = explained_conflicts(data, starts_on=day, ends_on=day + timedelta(days=1))
-        people_table = _people_table(data, result['rules'], actor, lo, hi, captured=capture is not None)
-    return {'at': day, 'status': None, 'groups': _question_groups(),
-            'rules': [{'rule_id': rule['rule_id'], 'catalogue_id': rule.get('catalogue_id'),
-                       'question_group': _question_group_key(rule['question_group']),
-                       'safety': rule['safety'], 'level': rule['level'],
-                       'summary_sentence': rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
-                       'summary_short': rule.get('summary_short') or rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
-                       'unexplained': bool(rule.get('unexplained')),
-                       'line_ids': rule.get('line_ids') or []} for rule in result['rules']],
-            'conflicts': conflicts,
-            'people_table': people_table}
+        explained = explain_rules(data, rota=False)['rules']
+        people_table = None
+        selected = None
+        if rule_ids is None:
+            people_table = _people_table(data, explained, actor, lo, hi, captured=capture is not None)
+        else:
+            requested = set(rule_ids)
+            explained = [rule for rule in explained if rule['rule_id'] in requested]
+            selected = {rule['rule_id'] for rule in explained}
+        conflicts = explained_conflicts(data, starts_on=day, ends_on=day + timedelta(days=1), rule_ids=selected)
+        revisions = {policy['id']: policy.get('revision', 1) for policy in data['policies']}
+        rules = [{'rule_id': rule['rule_id'], 'revision': revisions[rule['rule_id']],
+                  'catalogue_id': rule.get('catalogue_id'), 'question_group': _question_group_key(rule['question_group']),
+                  'safety': rule['safety'], 'level': rule['level'],
+                  'summary_sentence': rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
+                  'summary_short': rule.get('summary_short') or rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
+                  'unexplained': bool(rule.get('unexplained')),
+                  'line_ids': rule.get('line_ids') or []} for rule in explained]
+        fingerprint = rule_set_fingerprint(source, day, rules)
+    return {'at': day, 'status': None, 'groups': _question_groups(), 'rules': rules,
+            'conflicts': conflicts, 'people_table': people_table, 'fingerprint': fingerprint}
 
 
 def _line_overlaps(row, would, *, outranked=None, both=None):
