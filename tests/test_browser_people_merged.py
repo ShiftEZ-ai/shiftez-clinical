@@ -56,7 +56,7 @@ TABS = {
 
 def contact(h):
     return h.configure('people', {'display_name': 'Fictional Colleague Contact', 'title': 'Registrar', 'directory_section': 'Urgent cover',
-                                  'work_phone': '+966 11 000 1234', 'work_extension': '4321 / 8765', 'staff_number': 'PRIVATE-77'})['record']
+                                  'work_phone': '+1 555 0124', 'work_extension': '4321 / 8765', 'staff_number': 'PRIVATE-77'})['record']
 
 
 def row(page, name):
@@ -173,17 +173,17 @@ def test_staff_find_configured_contact_by_number_and_open_the_card(browser, live
     person = contact(h)
     mobile = contact_type(h, name='Mobile', visibility={'mode': 'roles', 'roles': ['staff', 'admin']})
     private = contact_type(h, name='Private phone', visibility={'mode': 'self_and_admins'})
-    set_value(h, mobile, '+1 202 555 0144', person=person['id'])
-    set_value(h, private, '+1 202 555 0188', person=person['id'])
+    set_value(h, mobile, '+1 555 0144', person=person['id'])
+    set_value(h, private, '+1 555 0188', person=person['id'])
 
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport,
                             phone_notice=viewport is not None)
     try:
         navigate(page, 'people')
         search = page.get_by_role('searchbox', name='Search people', exact=True)
-        search.fill('12025550188')
+        search.fill('15550188')
         expect(page.get_by_role('heading', name='No matching people', exact=True)).to_be_visible()
-        search.fill('12025550144')
+        search.fill('15550144')
         found = row(page, person['display_name'])
         expect(found).to_be_visible()
         expect(page.locator('.app-footer .dt-count')).to_contain_text('1 of')
@@ -193,15 +193,15 @@ def test_staff_find_configured_contact_by_number_and_open_the_card(browser, live
         expect(settings.get_by_role('checkbox', name='Private phone', exact=True)).to_have_count(0)
         settings.get_by_role('checkbox', name='Mobile', exact=True).check()
         page.keyboard.press('Escape')
-        expect(found.get_by_text('+1 202 555 0144', exact=True)).to_be_visible()
+        expect(found.get_by_text('+1 555 0144', exact=True)).to_be_visible()
 
         found.locator('strong').first.click()
         panel = page.get_by_role('region', name=person['display_name'])
         open_contact_details(panel)
-        expect(panel.get_by_role('button', name='Copy Mobile +1 202 555 0144', exact=True)).to_be_visible()
-        call = panel.get_by_role('link', name=f"Call {person['display_name']}, Mobile +1 202 555 0144", exact=True)
-        expect(call).to_have_attribute('href', 'tel:+12025550144')
-        expect(panel).not_to_contain_text('+1 202 555 0188')
+        expect(panel.get_by_role('button', name='Copy Mobile +1 555 0144', exact=True)).to_be_visible()
+        call = panel.get_by_role('link', name=f"Call {person['display_name']}, Mobile +1 555 0144", exact=True)
+        expect(call).to_have_attribute('href', 'tel:+15550144')
+        expect(panel).not_to_contain_text('+1 555 0188')
         no_page_overflow(page)
     finally:
         context.close()
@@ -639,13 +639,13 @@ def test_a_directory_read_held_across_a_sign_in_never_shows_the_last_accounts_pe
           if (release === 'abort') held.reject(new TypeError('Failed to fetch'));
           else held.resolve(new Response(JSON.stringify({people: [person]}), {headers: {'Content-Type': 'application/json'}}));
         }""", {'release': release, 'person': {'id': person['id'], 'display_name': person['display_name'],
-                                            'work_phone': '+966 11 000 1234'}})
+                                            'work_phone': '+1 555 0124'}})
         page.evaluate('() => new Promise(requestAnimationFrame)')
         navigate(page, 'people')
         assert calls, 'B read its own directory'
         main = page.locator('#main')
         expect(main).to_have_attribute('data-loaded-view', 'people')
         expect(main).not_to_contain_text(person['display_name'])
-        expect(main).not_to_contain_text('+966 11 000 1234')
+        expect(main).not_to_contain_text('+1 555 0124')
     finally:
         context.close()

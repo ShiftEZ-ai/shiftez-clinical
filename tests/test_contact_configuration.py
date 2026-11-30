@@ -440,21 +440,21 @@ def test_hidden_values_do_not_leak_through_edits_or_retained_receipts(pg):
     person = pg.seed['people'][1]
     typ = next(t for t in pg.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'work_phone')
     key = str(uuid.uuid4())
-    set_value(pg, typ, '555018811', key=key)
+    set_value(pg, typ, '5550181', key=key)
     coordinator_key = str(uuid.uuid4())
     with transaction(pg.app.state.engine) as db:
         row = db.get(m.Person, person)
         rev = row.revision
     reply = pg.command('coordinator', 'catalogue.update', {'catalogue': 'people',
         'value': {'display_name': 'Synthetic changed name'}, 'reason': 'Synthetic name edit'}, person, rev, key=coordinator_key)
-    assert '555018811' in json.dumps(reply)
+    assert '5550181' in json.dumps(reply)
     pg.configure('contact_types', {**{k: typ[k] for k in s.ContactTypeInput.model_fields},
         'visibility': {'mode': 'self_and_admins'}}, typ['id'], typ['revision'])
     replay = pg.committed('coordinator', coordinator_key)
-    assert '555018811' not in json.dumps(replay)
+    assert '5550181' not in json.dumps(replay)
     changed = pg.configure('people', {'display_name': 'Synthetic second name'}, person, reply['record']['revision'], role='coordinator')
-    assert '555018811' not in json.dumps(changed)
-    set_value(pg, typ, '555018812', role='coordinator', status=403)
+    assert '5550181' not in json.dumps(changed)
+    set_value(pg, typ, '5550182', role='coordinator', status=403)
 
 
 def test_people_edit_persists_legacy_extension_after_catalogue_reload(h):
@@ -507,28 +507,28 @@ def test_preview_and_bulk_undo_respect_current_contact_visibility(pg):
     from tests.test_catalogue_preview import preview
     person = pg.seed['people'][1]
     typ = next(t for t in pg.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'work_phone')
-    set_value(pg, typ, '555018833')
+    set_value(pg, typ, '5550183')
     before = next(p for p in pg.get('admin', '/api/catalogues?include=people')['people'] if p['id'] == person)
     key = str(uuid.uuid4())
     result = pg.command('coordinator', 'catalogue.bulk_update', {'catalogue': 'people',
         'items': [{'id': person, 'revision': before['revision']}], 'set': {'title': 'Synthetic title'},
         'reason': 'Synthetic bulk edit'}, key=key)
-    assert result['previous_values'][0]['work_phone'] == '555018833'
+    assert result['previous_values'][0]['work_phone'] == '5550183'
     pg.configure('contact_types', {**{k: typ[k] for k in s.ContactTypeInput.model_fields},
         'visibility': {'mode': 'self_and_admins'}}, typ['id'], typ['revision'])
     command = {'kind': 'catalogue.update', 'target_id': person, 'expected_revision': result['records'][0]['revision'],
         'payload': {'catalogue': 'people', 'value': {'display_name': 'Synthetic preview'}, 'reason': 'Synthetic preview'}}
-    assert '555018833' not in json.dumps(preview(pg, command, role='coordinator'))
-    assert '555018833' not in json.dumps(pg.committed('coordinator', key))
+    assert '5550183' not in json.dumps(preview(pg, command, role='coordinator'))
+    assert '5550183' not in json.dumps(pg.committed('coordinator', key))
     from tests.test_bulk import preview as bulk_preview
-    assert '555018833' not in json.dumps(bulk_preview(pg, 'coordinator', {
+    assert '5550183' not in json.dumps(bulk_preview(pg, 'coordinator', {
         'item_kind': 'catalogue.update', 'common': {'catalogue': 'people'},
         'items': [{'target_id': person, 'expected_revision': result['records'][0]['revision'],
                    'changes': [{'field': 'title', 'value': 'Synthetic preview title'}]}],
         'reason': 'Synthetic bulk preview'}))
     response = pg.client('coordinator').post('/api/bulk/rows', json={'selection': {'collection': 'people'}})
     assert response.status_code == 200, response.text
-    assert '555018833' not in response.text
+    assert '5550183' not in response.text
 
 
 def test_contact_type_bulk_create_and_undo_use_the_existing_writer(pg):
@@ -545,10 +545,10 @@ def test_contact_type_bulk_create_and_undo_use_the_existing_writer(pg):
 def test_explicit_removal_hides_typed_contacts_without_rewriting_them(pg):
     person = pg.configure('people', {'display_name': 'Synthetic inactive contact', 'active': False})['record']
     typ = contact_type(pg, visibility={'mode': 'everyone'})
-    saved = set_value(pg, typ, '555018844', person['id'])['record']
+    saved = set_value(pg, typ, '5550184', person['id'])['record']
     pg.command('admin', 'person.anonymise', {'reason': 'Synthetic explicit removal'}, person['id'], person['revision'])
     assert not pg.get('admin', f"/api/people/{person['id']}/card")['contacts']
     directory = pg.get('admin', '/api/directory')
-    assert '555018844' not in json.dumps(directory)
+    assert '5550184' not in json.dumps(directory)
     with transaction(pg.app.state.engine) as db:
         assert record(db.get(m.PersonContact, saved['id'])) == saved

@@ -15,7 +15,7 @@ from tests.test_accounts import invite, users_file, with_users_file
 FIELDS = ("display_name", "title", "directory_section", "staff_number")
 CONTACT_VALUES = {
     "work_email": "leaver@example.test",
-    "work_phone": "+966 11 000 0000",
+    "work_phone": "+1 555 0103",
     "work_extension": "1234",
     "pager": "4321",
 }
