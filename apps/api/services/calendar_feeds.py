@@ -32,20 +32,23 @@ def feed_command(db, actor, command):
             m.EventType.id.in_(ids))))
         require(ids <= available, "NOT_FOUND", "Event type not found", 404)
         old.hidden_event_type_ids = sorted(ids)
+        old.detail = value.detail or old.detail
         old.revision += 1
-        return {"active": True, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids}
+        return {"active": True, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids,
+                "detail": old.detail}
     if old:
         old.revoked, old.revision = True, old.revision + 1
     if command.kind == "calendar_feed.revoke":
         return {"revoked": bool(old)}
     token = secrets.token_urlsafe(32)
     feed = m.CalendarFeed(department_id=actor.department_id, identity_id=actor.identity_id,
-        person_id=actor.person_id, token_hash=digest(token), hidden_event_type_ids=list(old.hidden_event_type_ids or []) if old else [])
+        person_id=actor.person_id, token_hash=digest(token), hidden_event_type_ids=list(old.hidden_event_type_ids or []) if old else [],
+        **({"detail": old.detail} if old else {}))
     db.add(feed)
     db.flush()
     # The secret is shown once; only its hash is stored.
     return {"created": True, "path": f"/calendar/{token}.ics", "revision": feed.revision,
-            "hidden_event_type_ids": feed.hidden_event_type_ids}
+            "hidden_event_type_ids": feed.hidden_event_type_ids, "detail": feed.detail}
 
 
 def feed_calendar(db, token):
@@ -63,7 +66,7 @@ def feed_calendar(db, token):
     feed.last_used_at = utc_now()
     department = db.get(m.Department, feed.department_id)
     return calendar_feed(publication_calendars(db, pubs, feed.person_id, zone),
-                          feed.person_id, f"{department.name} rota",
+                          feed.person_id, f"{department.name} rota", detail=feed.detail,
                           events=feed_events(db, feed, since))
 
 

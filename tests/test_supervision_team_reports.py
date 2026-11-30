@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
+from packages.contracts.schemas import PWA_DETAIL_LEVELS
 from packages.domain.reports import assignments_csv, calendar, calendar_feed, schedule_print
 from .governance_support import identity
 from .test_home_team_payload import supervision_type
@@ -28,7 +29,7 @@ def snapshot():
 def exports(data, person='s'):
     return [assignments_csv(data, 'p', 1), schedule_print(data, 1, True, stylesheet_url='/print.css'),
             calendar(data, 'p', 1, person, calendar_name='Synthetic department rota').replace('\r\n ', ''),
-            calendar_feed([(data, 1, datetime(2026, 10, 1, tzinfo=timezone.utc))], person, 'Synthetic feed').replace('\r\n ', '')]
+            calendar_feed([(data, 1, datetime(2026, 10, 1, tzinfo=timezone.utc))], person, 'Synthetic feed', detail='event_date').replace('\r\n ', '')]
 
 
 def test_team_summary_in_all_reports_retains_supervisor_column_and_attendance():
@@ -45,6 +46,23 @@ def test_team_summary_in_all_reports_retains_supervisor_column_and_attendance():
         assert all(name not in text for name in ('Dr X', 'Other synthetic', 'R1', 'R2', 'Supervisor:'))
         assert 'Synthetic duty' in text and 'Synthetic room' in text
         assert text.count('BEGIN:VEVENT') == 1
+
+
+@pytest.mark.parametrize('detail', PWA_DETAIL_LEVELS)
+def test_each_feed_detail_level_shows_only_its_own_fields_and_never_a_colleague(detail):
+    feed = calendar_feed([(snapshot(), 1, datetime(2026, 10, 1, tzinfo=timezone.utc))], 'a', 'Synthetic feed',
+                         detail=detail).replace('\r\n ', '')
+    duty = dict(line.split(':', 1) for line in feed.split('BEGIN:VEVENT\r\n')[1].split('\r\nEND:VEVENT')[0].split('\r\n'))
+    assert (duty['DTSTART'], duty['DTEND']) == ('20261004T050000Z', '20261004T090000Z')
+    assert duty['SUMMARY'] == {'generic': 'Duty', 'event': 'Synthetic duty', 'event_date': 'Synthetic duty'}[detail]
+    assert duty.get('LOCATION') == ('Synthetic room' if detail == 'event_date' else None)
+    assert ('role:' in duty['DESCRIPTION']) is (detail == 'event_date')
+    assert 'may take up to a day' in duty['DESCRIPTION']
+    assert all(name not in feed for name in ('Dr X', 'Other synthetic', 'R1', 'R2', 'Supervisor:'))
+    if detail == 'generic':
+        assert 'Synthetic duty' not in feed and 'Synthetic room' not in feed
+    with pytest.raises(KeyError):
+        calendar_feed([(snapshot(), 1, datetime(2026, 10, 1, tzinfo=timezone.utc))], 'a', 'Synthetic feed', detail='everything')
 
 
 def test_unknown_supervisor_uses_honest_fallback_and_reports_escape_names():
@@ -94,7 +112,9 @@ def test_supervisor_personal_exports_include_only_their_issued_trainees(pg):
         assert people[unrelated]['display_name'] not in text
     department_name = h.get('synthetic_supervisor', '/api/me')['department']['name']
     for role, own, other in (('synthetic_supervisor', supervisor, trainee), ('synthetic_trainee', trainee, supervisor)):
-        path = h.command(role, 'calendar_feed.create')['path']
+        created = h.command(role, 'calendar_feed.create')
+        path = created['path']
+        h.command(role, 'calendar_feed.settings', {'detail': 'event_date'}, revision=created['revision'])
         with TestClient(h.app, base_url=h.settings.public_origin) as client:
             feed = client.get(path)
         assert feed.status_code == 200

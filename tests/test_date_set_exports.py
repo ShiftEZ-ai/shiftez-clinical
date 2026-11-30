@@ -30,7 +30,7 @@ def test_date_markers_preserve_versioned_presence_in_static_and_subscribed_calen
         {'start': '2026-10-04T10:30:00+03:00', 'end': participant['end']}]
     before = copy.deepcopy(snapshot)
     for exported in (calendar(snapshot, publication['publication_id'], 1, participant['person_id']),
-                     calendar_feed([(snapshot, 1, '2026-10-03T06:00:00Z')], participant['person_id'], 'My duties')):
+                     calendar_feed([(snapshot, 1, '2026-10-03T06:00:00Z')], participant['person_id'], 'My duties', detail='event_date')):
         assert snapshot == before
         text = exported.replace('\r\n ', '')
         assert text.count('BEGIN:VEVENT') == expected_duties + 1

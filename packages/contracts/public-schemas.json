@@ -44755,6 +44755,23 @@
         "maxItems": 500,
         "title": "Hidden Event Type Ids",
         "type": "array"
+      },
+      "detail": {
+        "anyOf": [
+          {
+            "enum": [
+              "generic",
+              "event",
+              "event_date"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Detail"
       }
     },
     "title": "CalendarFeedSettingsInput",

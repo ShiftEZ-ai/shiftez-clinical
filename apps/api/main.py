@@ -3001,6 +3001,7 @@ def create_app(settings: Settings | None = None, engine=None):
             feed = active_feed(db, actor)
             return {"linked": bool(actor.person_id), "active": bool(feed), "created_at": feed.created_at.isoformat() if feed else None,
                     "revision": feed.revision if feed else None, "hidden_event_type_ids": feed.hidden_event_type_ids if feed else [],
+                    "detail": feed.detail if feed else None,
                     "last_used_at": feed.last_used_at.isoformat() if feed and feed.last_used_at else None}
 
     @app.get("/calendar/{token}.ics")

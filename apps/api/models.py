@@ -2047,6 +2047,7 @@ class CalendarFeed(Record, DepartmentRecord, Base):
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hidden_event_type_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    detail: Mapped[str] = mapped_column(String(16), default="generic", server_default="generic")
 
 
 class TableView(Record, DepartmentRecord, Base):

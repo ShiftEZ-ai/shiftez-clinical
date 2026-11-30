@@ -169,6 +169,27 @@ def test_staff_subscribe_to_their_calendar_and_stop_sharing(browser, live_server
         context.close()
 
 
+def test_staff_choose_how_much_their_calendar_shows_and_undo_it(browser, live_server, h):
+    me = h.get('staff', '/api/me')['person_id']
+    h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
+    h.command('staff', 'calendar_feed.create', {})
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        shows = page.get_by_role('radiogroup', name='Shows', exact=True)
+        expect(shows.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
+        shows.get_by_role('radio', name='Event and date', exact=True).click()
+        expect(page.get_by_text('Calendar shows: Event and date.')).to_be_visible()
+        expect(page.get_by_role('radio', name='Event and date', exact=True)).to_have_attribute('aria-checked', 'true')
+        assert h.get('staff', '/api/calendar-feed')['detail'] == 'event_date'
+        page.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.get_by_text('Undone.')).to_be_visible()
+        expect(page.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
+        assert h.get('staff', '/api/calendar-feed')['detail'] == 'generic'
+    finally:
+        context.close()
+
+
 def test_calendar_link_lost_response_retries_without_disclosing_secret(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'staff')
     lost = []

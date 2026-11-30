@@ -719,5 +719,10 @@
     "class": "destructive",
     "sha256": "2feab38d7dbe01914afcaa77568f7748b591e82d754391b98d3afda7105d41c0",
     "review": "Update only the name and edit revision of untouched seeded pager rows. Requires confirmation of this revision after a verified backup. Restore the verified backup and its compatible image if rollback is needed."
+  },
+  "0161_calendar_feed_detail": {
+    "class": "additive",
+    "sha256": "bc0b7628d40553f7926db9736d4f834f0609a63b8e0858b89517c2076cdffc16",
+    "review": "Adds a calendar link detail column with the private default without rewriting existing rows."
   }
 }

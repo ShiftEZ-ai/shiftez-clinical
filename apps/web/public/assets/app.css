@@ -2617,7 +2617,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .resolve-what{flex:1;min-width:0;color:var(--muted)}
 .resolve-button{white-space:nowrap}
 .subscription{display:flex;flex-direction:column;gap:10px}
-.subscription .subscription-apps,.subscription .subscription-link{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.subscription .subscription-apps,.subscription .subscription-link,.subscription .subscription-detail{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .subscription .feed-url{min-width:260px;flex:1 1 320px;font:12px var(--mono);padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--sub)}
 .toast.with-action{display:flex;align-items:center;gap:12px}
 /* maintenance: a message whose action is saving: the spinner in the message's own colour (as a busy button's). */

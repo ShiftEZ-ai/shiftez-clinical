@@ -93,7 +93,8 @@ import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimali
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
-import {notificationsPanel,notificationPolicyPage,unreadCount} from './notifications.js';
+import {notificationsPanel,notificationPolicyPage,unreadCount,DETAILS} from './notifications.js';
+import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
@@ -7041,13 +7042,24 @@ async function subscriptionPanel(){
       armed(menuItem('Stop sharing','close',async()=>{closePopover();await command('calendar_feed.revoke',{});await (box.isConnected||!feedDraw?draw:feedDraw)(null);settle();notify('Calendar link stopped.');},{'data-tip':'The link stops working; your calendar app keeps nothing new.'}))];
     more?.addEventListener('click',()=>{menu(more,'More link actions',items,{placement:'below-end',keep:'.subscription [aria-label="More link actions"]'});});
     const subscribe=state.active?null:button('Subscribe in my calendar',renew,'primary');
+    // How much each duty shows in the calendar app: the notification detail levels; the server's default is the least.
+    const shows:Record<string,string>={generic:'“Duty” and times',event:'Duty type and times',event_date:'Duty type, place, role and times'};
+    const redraw=()=>(box.isConnected||!feedDraw?draw:feedDraw)();
+    // A refusal is said by the shared save status; the redraw puts the choice back as stored.
+    const setDetail=(now:Row,to:string)=>command('calendar_feed.settings',{hidden_event_type_ids:now.hidden_event_type_ids,detail:to},undefined,now.revision)
+      .then(redraw,(e:unknown)=>{void redraw();throw e;});
+    const detail=state.active?el('div',{class:'subscription-detail'},el('span',{class:'muted',id:'feed-detail'},'Shows'),
+      segmented('Shows',DETAILS.map(d=>[d.value,d.label,{tip:shows[d.value]}]),state.detail,
+        v=>{const from=state.detail;void setDetail(state,v).then(()=>notify(`Calendar shows: ${DETAILS.find(d=>d.value===v)!.label}.`,'success',
+          {label:'Undo',run:()=>get<Row>('/api/calendar-feed').then(now=>setDetail(now,from)).then(()=>notify('Undone.'))}),()=>{});},
+        {labelledBy:'feed-detail',activation:'manual'})):null;
     box.replaceChildren(el('div',{class:'panel-row'},el('div',{},el('h2',{class:'panel-title'},'Calendar subscription'),
       el('small',{class:'muted'},url?'Shown once. Your calendar app fetches updates on its own schedule (minutes to a day).'
         :recovered&&state.active?'Your previous link cannot be shown again. Choose ⋯ › New link to replace it.'
         :state.active?`Subscribed${state.last_used_at?' · last refreshed '+formatDate(state.last_used_at,zone()):''}.`
         :'')),
       el('span',{class:'grow'}),...(link?[]:[subscribe||'',more||''])),
-      apps||'',link?el('div',{class:'subscription-link'},link,copy!,more!):'');
+      apps||'',link?el('div',{class:'subscription-link'},link,copy!,more!):'',detail||'');
   };
   feedDraw=draw;await draw();return box;
 }
