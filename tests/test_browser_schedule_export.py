@@ -389,3 +389,25 @@ def test_picking_another_set_while_one_draws_shows_the_set_picked(browser, live_
         hold[0] = False
         release()
         context.close()
+
+
+def test_a_phone_export_names_everyone_on_my_duties(browser, live_server, h):
+    """On a phone the own-duties list drops the reader's name ("the scope says it"); paper is read by others, so the
+    export names everyone on each duty in full, never "You"."""
+    mine, colleague = h.seed['people'][:2]
+    h.publish(h.shift(h.workspace(), people=[mine, colleague])['workspace'])
+    who = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
+    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844})
+    try:
+        navigate(page, 'schedule/week/2026-10-04')
+        item = page.locator('.ag-item').first
+        expect(item).to_contain_text(who[colleague])
+        expect(item).not_to_contain_text(who[mine])  # on screen the scope says it
+        dialog, preview = open_export(page)
+        body = preview.locator('.export-body').first
+        expect(body).to_contain_text(who[colleague])
+        expect(body).to_contain_text(who[mine])
+        expect(body).not_to_contain_text(re.compile(r'\bYou\b'))
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()
