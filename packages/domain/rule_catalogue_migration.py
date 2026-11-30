@@ -44,7 +44,8 @@ def entry_of(p):
     if kind in ('max_duties', 'max_hours'):
         return ('duties' if kind == 'max_duties' else 'hours') + ('_per_week' if rule.get('window', 'week') == 'week' else '_per_period')
     if kind in ('minimum_cover', 'maximum_participants'):
-        if kind == 'minimum_cover' and (rule.get('when_person_ids') or any((r.get('settings') or {}).get('when_person_ids') for r in d.get('per_person') or [])):
+        if kind == 'minimum_cover' and (rule.get('when_conditions') or rule.get('when_person_ids')
+                or any((r.get('settings') or {}).get('when_person_ids') for r in d.get('per_person') or [])):
             return 'companion_cover'
         scope = d['scope']
         people = (scope.get('person_id') or scope.get('person_ids') or scope.get('category_id') or scope.get('category_ids')
