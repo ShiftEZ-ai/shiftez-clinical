@@ -536,6 +536,14 @@ def resume_days(db, claim=None):
     return settings.generation_resume_days
 
 
+def stale_generation_compiler(snapshot):
+    from packages.domain.solver_rules import COMPILER_VERSION
+
+    version = snapshot.get('compiler_version')
+    return (snapshot.get('generation_engine') == 'cp_sat' and version != COMPILER_VERSION
+            and not (version is None and snapshot.get('_deferred_generation')))
+
+
 def search_spent(job, values):
     value = (values or {}).get('search_elapsed_seconds')
     if job.kind == 'generation' and isinstance(value, (int, float)) and value >= 0:
@@ -669,6 +677,15 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         old.status = "queued" if old.attempts < 3 else "failed"
         old.error_code = "WORKER_LEASE_EXPIRED"
         native_cp_sat = old.kind == "generation" and old.input_snapshot.get('generation_engine') == 'cp_sat'
+        if native_cp_sat and stale_generation_compiler(old.input_snapshot):
+            # A checkpoint from an older compiler cannot certify an incumbent.
+            old.status, old.error_code, old.completed_at = 'failed', 'STALE_SCHEDULER', m.now()
+            old.result = None
+            old.progress = job_progress_record(old.progress)
+            clear_generation_resume(db, job_id=old.id)
+            old.revision += 1
+            queue_generation_outcome(db, old)
+            continue
         validated = (old.result or {}) if native_cp_sat else {}
         checkpoint = {}
         if native_cp_sat and not validated_proposal(validated, old.input_fingerprint):
@@ -926,16 +943,16 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     if job.kind == "swap_audience":
         from apps.api.services.swaps import store_audience
         result = store_audience(db, job.input_snapshot, result, error)
-    if job.kind == 'generation':
+    if job.kind == 'generation' and error != 'STALE_SCHEDULER':
         result = coerce_diagnostic_candidate(job.input_snapshot, result)
-    if job.kind == 'generation' and not validated_proposal(result, job.input_fingerprint):
-        # A worker exception after an incumbent checkpoint must still leave a
-        # freshly validated review candidate; wording remains optional.
-        checkpoint_result = job.result or {}
-        if checkpoint_result.get('checkpointed'):
-            result = recover_checkpoint_candidate(job.input_snapshot, checkpoint_result)
-    if result is None and job.kind == 'generation' and validated_proposal(job.result, job.input_fingerprint):
-        result = job.result
+        if not validated_proposal(result, job.input_fingerprint):
+            # A worker exception after an incumbent checkpoint must still leave a
+            # freshly validated review candidate; wording remains optional.
+            checkpoint_result = job.result or {}
+            if checkpoint_result.get('checkpointed'):
+                result = recover_checkpoint_candidate(job.input_snapshot, checkpoint_result)
+        if result is None and validated_proposal(job.result, job.input_fingerprint):
+            result = job.result
     job.status = "failed" if error else "succeeded"
     job.completed_at = m.now()
     if job.kind == 'generation' and not error:
@@ -1339,6 +1356,8 @@ def prepare_deferred_generation(engine, claim, settings):
                 clear_generation_resume(db, workspace_id=workspace.id, keep_job_id=job.id)
                 record_supersessions(db, job)
 
+        require(not stale_generation_compiler(prior), 'STALE_SCHEDULER',
+                'The scheduler changed; start a fresh auto-schedule run', 409)
         if not deferred:
             organisation = db.get(m.Organisation, department.organisation_id)
             hint = (prior.get('input_manifest') or {}).get('dirty_hint') or {}
@@ -1353,9 +1372,6 @@ def prepare_deferred_generation(engine, claim, settings):
         options = s.GenerationOptions.model_validate(claim['input'].get('generation_options') or {})
         require(claim['input'].get('generation_engine', 'legacy') == settings.generation_engine,
                 'STALE_SCHEDULER', 'The scheduler changed; start a fresh auto-schedule run', 409)
-        if (claim['input'].get('generation_engine') == 'cp_sat'
-                and claim['input'].get('compiler_version') not in (None, COMPILER_VERSION)):
-            raise ValueError('Scheduler version changed; request a fresh job')
         snapshot = domain_snapshot(db, workspace,
                                    wish_debt_cap=options.scoring.wish_debt_cap,
                                    lead_balance=options.scoring.lead_balance)
