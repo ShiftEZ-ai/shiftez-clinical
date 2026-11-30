@@ -3,7 +3,7 @@
  *  place that reads, saves and resolves them; schedule_export.ts draws the dialog and the pages. */
 import {PRINT_IMAGE_DPI,PRINT_IMAGE_DPI_DEFAULT,type PrintSettings,type TableViewDefaults} from './generated.js';
 import {get} from './api.js';
-import {ownDefault} from './table_view.js';
+import {ownDefault} from './dom.js';
 
 /** `wrap` (the retired Long names choice, DL-014) may still be stored: it is read and ignored, and never written. */
 export type Print=Required<Omit<PrintSettings,'wrap'>>;

@@ -1,4 +1,4 @@
-import {phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,departmentToday,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,departmentToday,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -335,8 +335,6 @@ export const fetchViews=<D>(key:string):Promise<SavedView<D>[]>=>{
   // An app-wide read (not the page's): leaving the page must not abort it, or the next visit asks again.
   const turn=defaultsSet,views=background<{views:SavedView<D>[];defaults?:TableViewDefaults}>('/api/table-views?table='+encodeURIComponent(key)).then(r=>{if(turn===defaultsSet)viewDefaults.set(key,r.defaults||{});return r.views;});
   viewCache.set(key,{session:sessionKey(),views});views.catch(()=>viewCache.delete(key));return views;};
-/** The viewer's own default for the screen size in use: a person keeps one for a desktop and one for a phone. */
-export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
 /** The view a list opens with: the personal default for this screen size, else the department's; `null` is the
  *  built-in view and `undefined` no default chosen (the list keeps what this browser remembers). Read once views are fetched. */
 export function defaultView<D>(key:string,saved:SavedView<D>[]):SavedView<D>|null|undefined{

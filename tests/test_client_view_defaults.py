@@ -67,7 +67,7 @@ def test_a_person_s_own_default_is_the_one_for_the_screen_size_in_use(client_mod
               "const sent=[];globalThis.fetch=async(_,o)=>{sent.push(JSON.parse(o.body));"
               "return new Response(JSON.stringify({defaults:{}}),{status:200,headers:{'Content-Type':'application/json'}});};"
               "const d={personal_set:true,personal_view_id:'desk',phone_set:true,phone_view_id:'hand',department_set:true,department_view_id:'dept'};"
-              "const own=t.ownDefault(d);"
+              f"const own=(await import({json.dumps((client_modules / 'dom.js').as_uri())})).ownDefault(d);"
               "const views=['desk','hand','dept'].map(id=>({id,revision:1,name:id,definition:{},scope:'personal'}));"
               "const a=t.viewActions({key:'k',noun:'rows',saved:views,activeId:'dept',current:()=>({}),dirty:()=>false,done:()=>{},builtins:[]});"
               "await a.makeMine().catch(()=>{});"
