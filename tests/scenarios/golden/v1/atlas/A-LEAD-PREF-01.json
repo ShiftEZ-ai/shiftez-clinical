@@ -105,6 +105,7 @@
     "binding_rules": ["pref"],
     "preferred_lead": {"preferred": "p1", "alternate": "p0"},
     "score_item": {"label": "lead priority", "weight": 24},
+    "score_margin": 0.25,
     "mixed_levels": {"priority": "low", "lead_priority": "medium"},
     "concurrent_lead": "p1",
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}

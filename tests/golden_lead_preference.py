@@ -29,6 +29,20 @@ def check_lead_preference(data, ids, spec):
         [lead] = [p['person_id'] for p in people if p.get('team_lead')]
         return lead
 
+    def scored(draft):
+        validation = evaluate(draft)
+        assert validation['valid'], validation
+        return schedule_score(draft, validation)
+
+    def assert_margin(draft, selected_duty, other_duty, other_person):
+        alternative = copy.deepcopy(draft)
+        for duty_id in {selected_duty, other_duty}:
+            for person in shift(alternative, duty_id)['participants']:
+                person['team_lead'] = (duty_id, person['person_id']) == (other_duty, other_person)
+        better = scored(draft)['components']['preferences']['value']
+        worse = scored(alternative)['components']['preferences']['value']
+        assert better - worse >= spec['expect']['score_margin'], (better, worse)
+
     reversed_preference = copy.deepcopy(data)
     policy = next(p for p in reversed_preference['policies'] if p['id'] == ids['pref'])
     policy['definition']['rule']['lines'][0]['who']['conditions'][0]['values'] = [alternate]
@@ -37,8 +51,12 @@ def check_lead_preference(data, ids, spec):
     rule['definition']['rule']['lines'][0]['who']['conditions'][0]['values'] = [alternate]
     bindings = 0
     for seed in spec['expect']['seed_robustness']['seeds']:
-        assert leader(feasible(data, solve(data, seed))) == preferred
-        assert leader(feasible(reversed_preference, solve(reversed_preference, seed))) == alternate
+        selected = feasible(data, solve(data, seed))
+        assert leader(selected) == preferred
+        assert_margin(selected, sid, sid, alternate)
+        reversed_selected = feasible(reversed_preference, solve(reversed_preference, seed))
+        assert leader(reversed_selected) == alternate
+        assert_margin(reversed_selected, sid, sid, preferred)
         assert leader(feasible(fallback, solve(fallback, seed))) == alternate
         bindings += 1
     chosen = feasible(data, greedy(data, 5))
@@ -46,18 +64,18 @@ def check_lead_preference(data, ids, spec):
     assert leader(feasible(reversed_preference, greedy(reversed_preference, 5))) == alternate
     assert leader(feasible(fallback, greedy(fallback, 5))) == alternate
 
-    def lead_item(draft):
+    def lead_items(draft):
         policies = active_rules(draft['policies'], context=draft)
-        [item] = [item for item in allocation_score_items({**draft, 'policies': policies})
-                  if item['label'] == score_item['label']]
-        assert item['weight'] == score_item['weight'] and item['active']
-        return item['person_id'], item['loss']
+        items = [item for item in allocation_score_items({**draft, 'policies': policies})
+                 if item['label'] == score_item['label']]
+        assert all(item['weight'] == score_item['weight'] and item['active'] for item in items)
+        return {item['person_id']: item['loss'] for item in items}
 
-    assert lead_item(chosen) == (preferred, 0)
+    assert lead_items(chosen) == {preferred: 0}
     missed = copy.deepcopy(chosen)
     for person in shift(missed, sid)['participants']:
         person['team_lead'] = person['person_id'] == alternate
-    assert lead_item(missed) == (alternate, SCALE)
+    assert lead_items(missed) == {alternate: SCALE, preferred: SCALE}
     assert any(score_item['label'] in item['text'] and item['component'] == 'preferences'
                for item in schedule_score(missed, evaluate(missed))['why'])
 
@@ -82,5 +100,6 @@ def check_lead_preference(data, ids, spec):
     candidate = feasible(shared, solve(shared, spec['expect']['seed_robustness']['seeds'][0]))
     assert [p['person_id'] for duty in candidate['shifts'] for p in duty['participants'] if p.get('team_lead')] == [
         ids[spec['expect']['concurrent_lead']]]
-    return {'assertions': {'preferred_lead', 'seed_robustness', 'score_item', 'mixed_levels', 'concurrent_lead'},
+    assert_margin(candidate, second['id'], sid, alternate)
+    return {'assertions': {'preferred_lead', 'seed_robustness', 'score_item', 'mixed_levels', 'concurrent_lead', 'score_margin'},
             'bindings': {'pref': bindings}}

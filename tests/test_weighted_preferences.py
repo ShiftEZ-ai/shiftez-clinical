@@ -42,7 +42,7 @@ def _snapshot(shifts, rules=(), wishes=()):
 
 def _components(snapshot, *, fixed=(), overtime=(), pairings=None):
     model = cp_model.CpModel()
-    choices, participants, overtime_choices = {}, {}, {}
+    choices, participants, overtime_choices, leads = {}, {}, {}, {}
     by_person, commitments = defaultdict(list), defaultdict(list)
     for session in snapshot['shifts']:
         assigned = {p['person_id']: p for p in session['participants']}
@@ -55,6 +55,9 @@ def _components(snapshot, *, fixed=(), overtime=(), pairings=None):
             if session['id'] not in fixed:
                 model.add(choice == int(person in assigned))
             choices[key] = choice
+            if 'team_lead' in participant:
+                flag = leads[key] = model.new_bool_var('lead')
+                model.add(flag == int(participant['team_lead']))
             start, end = aware(participant['start']), aware(participant['end'])
             if key in overtime:
                 regular, extra = model.new_bool_var('regular'), model.new_bool_var('overtime')
@@ -81,7 +84,7 @@ def _components(snapshot, *, fixed=(), overtime=(), pairings=None):
         pairs[key] = model.new_bool_var('pair')
         model.add(pairs[key] == selected)
     loss, present = add_score_preferences(model, resolved, choices, participants, pairs, overtime_choices, by_person,
-                                          settings_of(snapshot.get('generation_options'))['strengths'])
+                                          settings_of(snapshot.get('generation_options'))['strengths'], leads=leads or None)
     assert model.validate() == ''
     solver = cp_model.CpSolver()
     solver.parameters.num_workers = 1
@@ -104,6 +107,25 @@ def test_multiple_wishes_mix_with_allocation_and_only_active_person_items():
     loss, _ = _components(snapshot)
     a, b = (10 + 1 / 3 + 2 + 3) / 16, (10 + 1.5 + 1.5) / 17  # Missed positive opportunities add 3 for A and 1.5 for B.
     assert loss == pytest.approx(0.7 * (a + b) / 2 + 0.3 * max(a, b), abs=0.000003)
+
+
+def test_lead_preference_steers_when_the_alternate_already_has_full_loss():
+    snapshot = _snapshot([shift('duty', 4, ['a', 'b'])], [
+        _rule('allocation', {'kind': 'allocation_preference', 'priority': 2}, 'low', {'person_id': 'a'}),
+        _rule('preferred_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': 8},
+              scope={'person_id': 'a'}),
+    ])
+    preferred, alternate = snapshot['shifts'][0]['participants']
+    preferred['team_lead'], alternate['team_lead'] = True, False
+    matched_loss, _ = _components(snapshot)
+
+    preferred['team_lead'], alternate['team_lead'] = False, True
+    missed_loss, _ = _components(snapshot)
+    assert missed_loss - matched_loss >= 0.25
+
+    alternate['team_lead'] = False
+    unled_loss, _ = _components(snapshot)
+    assert unled_loss == pytest.approx(matched_loss, abs=0.000001)
 
 
 @pytest.mark.parametrize('worked_day', [4, 5])

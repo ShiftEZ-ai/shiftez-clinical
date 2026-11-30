@@ -257,6 +257,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
             lead_ceilings = defaultdict(Fraction)
             for (sid, _), credit in credits.items():
                 lead_ceilings[sid] = max(lead_ceilings[sid], credit)
+            lead_duties = {sid: {sid} for sid in lead_ceilings}
             if '_leadership_cache' not in data:
                 leadership.prepare(data)
             # A different duty in the same group can supply the same required leader.
@@ -267,17 +268,33 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                         other = duty['id']
                         if other in focus and other in shifts:
                             lead_ceilings[other] = max(lead_ceilings[other], ceiling)
+                            lead_duties[sid].add(other)
             unit = lcm(*(value.denominator for value in credits.values()))
             lead_flags = ({key: int(p.get('team_lead', False)) for key, p in actual.items()}
                           if leads is None else leads)
             selected, missed, available = defaultdict(list), defaultdict(list), defaultdict(list)
+            leaders_by_duty = defaultdict(list)
             for (sid, pid), flag in lead_flags.items():
                 check()
                 if sid in lead_ceilings and (not isinstance(flag, int) or flag):
                     ceiling = int(lead_ceilings[sid] * unit)
+                    leaders_by_duty[sid].append(flag)
                     selected[pid].append(flag)
                     missed[pid].append((ceiling - int(credits.get((sid, pid), 0) * unit)) * flag)
                     available[pid].append(ceiling * flag)
+            duty_led = {sid: q.any(flags) for sid, flags in leaders_by_duty.items()}
+            target_led = {sid: q.any(duty_led.get(duty, 0) for duty in sorted(duties))
+                          for sid, duties in lead_duties.items()}
+            # A leader already at full preference loss cannot express a missed opportunity on their own.
+            for (sid, pid), credit in credits.items():
+                check()
+                choice = choices.get((sid, pid), 0)
+                leading = lead_flags.get((sid, pid), 0)
+                passed_over = q.minimum([choice, 1 - leading, target_led[sid]], 1)
+                if not isinstance(passed_over, int) or passed_over:
+                    selected[pid].append(passed_over)
+                    missed[pid].append(int(credit * unit) * passed_over)
+                    available[pid].append(int(lead_ceilings[sid] * unit) * passed_over)
             weight = max(lead_ceilings.values()) * strengths['medium']
             for pid, flags in selected.items():
                 add(pid, None, 'lead priority', weight, q.ratio(sum(missed[pid]), sum(available[pid])), q.any(flags))
