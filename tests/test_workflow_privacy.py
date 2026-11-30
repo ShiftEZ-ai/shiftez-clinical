@@ -202,7 +202,7 @@ class DefaultBranchTests(unittest.TestCase):
             "contents": "read", "packages": "write", "id-token": "write", "attestations": "write",
         })
         for name, job in jobs.items():
-            if name != "publish":
+            if name not in {"publish", "staging-handoff"}:
                 permissions = job.get("permissions", {})
                 self.assertTrue(permissions == "read-all" or
                                 (isinstance(permissions, dict) and set(permissions.values()) <= {"read"}))
@@ -242,6 +242,7 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertIn('docker buildx imagetools inspect --raw "$IMAGE@$digest"', public_push["run"])
         self.assertEqual(jobs["publish"]["outputs"], {
             "digest": "${{ steps.push.outputs.digest }}", "public-digest": "${{ steps.public_push.outputs.digest }}",
+            "public-image": "${{ steps.scan.outputs.public-image }}", "build-attempt": "${{ github.run_attempt }}",
         })
         self.assertEqual(attest["if"], f"steps.{public_push['id']}.outcome == 'success'")
         self.assertRegex(attest["uses"], r"^actions/attest-build-provenance@[0-9a-f]{40}$")
@@ -251,6 +252,28 @@ class DefaultBranchTests(unittest.TestCase):
             "push-to-registry": "true",
             "create-storage-record": "false",
         })
+
+    def test_staging_handoff_scopes_release_access_to_candidate_tags(self):
+        doc = yaml.load((self.REPO / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
+        handoff = doc["jobs"]["staging-handoff"]
+        self.assertEqual(handoff["needs"], "publish")
+        self.assertEqual(handoff["if"], (
+            "github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && contains(github.ref_name, '-rc.')"
+        ))
+        self.assertEqual(handoff["permissions"], {"contents": "write", "actions": "read"})
+        self.assertEqual(handoff["steps"][0], workflow_privacy.HOSTED_STEP)
+        self.assertEqual(handoff["steps"][1]["env"], {
+            "GH_TOKEN": "${{ github.token }}",
+            "GH_REPO": "${{ github.repository }}",
+            "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+            "IMAGE_REPOSITORY": "${{ needs.publish.outputs.public-image }}",
+            "DIGEST": "${{ needs.publish.outputs.public-digest }}",
+            "BUILD_ATTEMPT": "${{ needs.publish.outputs.build-attempt }}",
+        })
+        for job in doc["jobs"].values():
+            for step in job["steps"]:
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"^[\w./-]+@[0-9a-f]{40}$")
 
     def test_only_public_build_disables_install_time_bytecode(self):
         dockerfile = (self.REPO / "infra/Dockerfile").read_text(encoding="utf-8")
@@ -265,6 +288,128 @@ class DefaultBranchTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0)
                 self.assertIn("--require-hashes", result.stdout.splitlines())
                 self.assertEqual("--no-compile" in result.stdout.splitlines(), public == "1")
+
+
+def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_path):
+    repo = DefaultBranchTests.REPO
+    doc = yaml.load((repo / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)
+    script = doc["jobs"]["staging-handoff"]["steps"][1]["run"]
+    repository, tag, commit, annotated = "owner/repo", "v1.2.3-rc.4", "a" * 40, "b" * 40
+    ref = f"refs/tags/{tag}"
+    signer = f"{repository}/.github/workflows/image.yml"
+    digest = "sha256:" + "c" * 64
+    image = "ghcr.io/owner/repo-public"
+    asset = tmp_path / "handoff.json"
+    env = {
+        "GITHUB_REPOSITORY": repository, "GITHUB_SHA": commit,
+        "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2",
+        "DEFAULT_BRANCH": "main", "DIGEST": digest, "IMAGE_REPOSITORY": image, "RUNNER_TEMP": str(tmp_path),
+    }
+    ci = {"id": 51, "run_attempt": 3, "head_sha": commit, "head_branch": "release/v1.2.3",
+          "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
+          "status": "completed", "conclusion": "success"}
+    gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": commit,
+            "status": "completed", "conclusion": "success"}
+
+    def run_handoff(*, current_gate=gate, previous=None, prior_status="success", draft=False,
+                    ci_runs=(ci,), build_attempt="2", tag_name=tag, view_error="release not found"):
+        tag_ref = f"refs/tags/{tag_name}"
+        run_env = {
+            **env, "GITHUB_REF_NAME": tag_name, "GITHUB_REF": tag_ref,
+            "GITHUB_WORKFLOW_REF": f"{signer}@{tag_ref}", "BUILD_ATTEMPT": build_attempt,
+        }
+        writes = []
+
+        def command(args, **kwargs):
+            tool, endpoint, *_ = args[1:]
+            if tool == "api":
+                prefix = f"repos/{repository}/"
+                assert endpoint.startswith(prefix)
+                return json.dumps({
+                    f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
+                    f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}},
+                    f"actions/workflows/ci.yml/runs?event=push&head_sha={commit}&per_page=100": [
+                        {"workflow_runs": ci_runs}],
+                    "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
+                    "actions/runs/21/attempts/1": {"status": "completed", "conclusion": prior_status},
+                }[endpoint.removeprefix(prefix)])
+            if endpoint == "download":
+                assert previous is not None
+                return json.dumps(previous)
+            writes.append(tuple(args[1:]))
+            return ""
+
+        def view(args, **kwargs):
+            assert args[:4] == ["gh", "release", "view", tag_name]
+            if previous is None and not draft:
+                return SimpleNamespace(returncode=1, stderr=view_error + "\n")
+            assets = [] if previous is None else [{"name": asset.name}]
+            release = {"assets": assets, "isDraft": draft, "isImmutable": not draft, "isPrerelease": True}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(release))
+
+        with patch.dict(os.environ, run_env, clear=True), patch.object(subprocess, "check_output", command), \
+                patch.object(subprocess, "run", side_effect=view) as release_view:
+            try:
+                exec(script, {})
+            except SystemExit as error:
+                return error.code, writes, release_view.call_count
+        return 0, writes, release_view.call_count
+
+    bad_gate = {**gate, "conclusion": "failure"}
+    result, writes, views = run_handoff(current_gate=bad_gate)
+    assert "ci-gate did not complete successfully" in result
+    assert writes == [] and views == 0 and not asset.exists()
+
+    for excluded in ({"head_branch": "feature"}, {"head_repository": {"full_name": "fork/repo"}}):
+        assert run_handoff(ci_runs=({**ci, **excluded},)) == (
+            "No protected branch CI run for the peeled tag commit", [], 0,
+        )
+
+    for status, conclusion in (("completed", "failure"), ("in_progress", None)):
+        newer = {**ci, "id": 52, "created_at": "2026-01-01T00:01:00Z", "status": status, "conclusion": conclusion}
+        assert run_handoff(ci_runs=(ci, newer)) == ("CI run 52 did not complete successfully", [], 0)
+
+    assert run_handoff(build_attempt="1") == (
+        "The image was attested in an earlier attempt. Rerun all jobs.", [], 0,
+    )
+    assert run_handoff(tag_name="v1.2.3-rc.04") == (
+        "Expected a release-candidate tag and its workflow ref", [], 0,
+    )
+    assert run_handoff(view_error="HTTP 403: forbidden") == ("Could not read the release: HTTP 403: forbidden", [], 1)
+    assert not asset.exists()
+
+    result, writes, views = run_handoff()
+    assert result == 0 and views == 1
+    assert writes == [
+        ("release", "create", tag, "--verify-tag", "--draft", "--prerelease", "--title", tag, "--notes", ""),
+        ("release", "upload", tag, str(asset)),
+        ("release", "edit", tag, "--draft=false", "--prerelease"),
+    ]
+    record = json.loads(asset.read_text())
+    assert record["created_at"].endswith("+00:00")
+    assert {key: value for key, value in record.items() if key != "created_at"} == {
+        "schema_version": 1, "tag": tag, "commit": commit, "image_repository": image, "digest": digest,
+        "source_repository": repository, "workflow_path": ".github/workflows/image.yml",
+        "workflow_ref": f"{signer}@{ref}", "run_id": 21, "run_attempt": 2,
+        "attestation": {"signer_workflow": signer, "signer_ref": ref},
+        "gate": {"job_id": 61, "run_id": 51, "run_attempt": 3},
+    }
+
+    assert run_handoff(draft=True) == (0, [
+        ("release", "upload", tag, str(asset)),
+        ("release", "edit", tag, "--draft=false", "--prerelease"),
+    ], 1)
+
+    previous = {**record, "run_attempt": 1}
+    assert run_handoff(previous=previous) == (0, [], 1)
+    assert run_handoff(previous=previous, draft=True) == (0, [
+        ("release", "upload", tag, str(asset), "--clobber"),
+        ("release", "edit", tag, "--draft=false", "--prerelease"),
+    ], 1)
+    result, writes, views = run_handoff(previous={**previous, "digest": "sha256:" + "d" * 64})
+    assert "different digest" in result and writes == [] and views == 1
+    result, writes, views = run_handoff(previous=previous, prior_status="failure")
+    assert "immutable" in result and writes == [] and views == 1
 
 
 def test_public_publish_stops_on_scan_failure_or_config_mismatch(tmp_path):
