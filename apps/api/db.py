@@ -213,7 +213,7 @@ def _unresolved_snapshot_input(session, row, related):
 def snapshot_input_listener_classes():
     """Expose the canonical class/category map for structural guards."""
     from .snapshots import snapshot_input_specs
-    return {cls: category for _name, cls, category, *_ in snapshot_input_specs()}
+    return {spec.model: spec.category for spec in snapshot_input_specs()}
 
 
 def _snapshot_attribute_changes(row, name, old, new, exclusions):
@@ -308,7 +308,7 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
     from . import models as m
     from .snapshots import snapshot_input_specs
     from sqlalchemy.orm.attributes import NO_VALUE
-    specs = {cls: (category, exclusions) for _name, cls, category, _scope, _shape, exclusions in snapshot_input_specs()}
+    specs = {spec.model: (spec.category, spec.exclusions) for spec in snapshot_input_specs()}
     general, availability, audience, related = set(), set(), set(), {}
     for row in (*session.new, *session.dirty, *session.deleted):
         if isinstance(row, (m.Department, m.Organisation, m.RoleBinding, m.SelfApprovalPermission)):
@@ -367,10 +367,11 @@ def stamp_snapshot_input_statement(execution):
             SelfApprovalPermission.__tablename__):
         session.info.get('_request_parents', {}).clear()
         session.info.get('_request_authority', {}).clear()
-    spec = next((spec for spec in snapshot_input_specs() if spec[1].__tablename__ == getattr(table, 'name', None)), None)
+    spec = next((spec for spec in snapshot_input_specs()
+                 if spec.model.__tablename__ == getattr(table, 'name', None)), None)
     if spec is None:
         return
-    _name, cls, category, _scope, _shape, exclusions = spec
+    cls, category, exclusions = spec.model, spec.category, spec.exclusions
     # These SQLAlchemy 2.1 DML value containers have no public inspection API.
     from sqlalchemy.orm.attributes import NO_VALUE
     values = {getattr(key, 'key', key): value for key, value in (

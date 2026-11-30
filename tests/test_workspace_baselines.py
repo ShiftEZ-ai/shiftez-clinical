@@ -424,7 +424,7 @@ def test_retired_live_safety_revision_is_not_added_to_draft_overlay(h):
     assert policy["id"] not in {row["id"] for row in snapshot["policies"]}
 
 
-def test_resource_pool_is_live_for_drafts_and_stale_but_published_evidence_stays_frozen(h):
+def test_resource_pool_tightening_is_live_but_published_evidence_stays_frozen(h):
     from .test_resources_calendars import pool, typ
 
     resource = pool(h, capacity=2)
@@ -657,15 +657,138 @@ def test_refresh_preview_apply_and_conflict_decision(h):
     assert applied["workspace"]["revision"] == created["revision"] + 1
 
 
+def assert_department_drift(h, draft, source):
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    assert [(change["source"], change["status"]) for change in preview["changes"]] == [(source, "department")]
+
+
+@pytest.mark.parametrize("key,group", [
+    ("operating_calendars", "calendars"), ("date_sets", "calendars"),
+    ("categories", "duties"), ("capabilities", "duties"), ("programmes", "calendars"),
+    ("rotation_types", "calendars"), ("cohorts", "calendars"), ("tags", "calendars"),
+    ("resource_pools", "duties"),
+])
+def test_draft_configuration_rows_keep_their_values_until_refresh(h, key, group):
+    from .test_resources_calendars import calendar, pool, update
+
+    if key == "operating_calendars":
+        original = calendar(h)
+        changes = {"definition": {**original["definition"], "week": []}}
+        field = "definition"
+    elif key == "date_sets":
+        original = h.configure(key, {"name": "Synthetic dates", "entries": []})["record"]
+        changes = {"entries": [{"name": "Synthetic closed day", "first_day": "2026-10-04", "last_day": "2026-10-04"}]}
+        field = "entries"
+    elif key == "resource_pools":
+        original = pool(h, capacity=2)
+        changes = {"capacity": 3}
+        field = "capacity"
+    else:
+        value = {"name": "Synthetic captured definition", "starts_on": "2026-01-01"}
+        if key == "tags":
+            value = {"name": value["name"], "labels": ["services"]}
+        if key == "cohorts":
+            programme = h.configure("programmes", value)["record"]
+            value.update(programme_id=programme["id"], ends_on="2027-01-01")
+        original = h.configure(key, value)["record"]
+        changes = {"name": "Synthetic revised definition"}
+        field = "name"
+
+    draft = h.workspace("Captured catalogue")
+    ident = original["id"]
+    before = h.snapshot(draft)[key][ident][field]
+    changed = update(h, key, original, **changes)
+    assert changed[field] != before
+    assert h.snapshot(draft)[key][ident][field] == before
+    assert_department_drift(h, draft, group)
+    refreshed = h.refresh_draft_baseline(draft)
+    assert h.snapshot(refreshed)[key][ident][field] == changed[field]
+
+
+@pytest.mark.parametrize("field,group", [
+    ("weekend_days", "calendars"), ("operating_calendar_id", "calendars"), ("wish_settings", "score"),
+])
+def test_draft_department_defaults_keep_their_values_until_refresh(h, field, group):
+    from .test_resources_calendars import calendar
+    from .test_staff_wishes import department_settings
+
+    value = {"weekend_days": [0, 1], "wish_settings": {"types": {"prefer_off": {"may_repeat": False}}}}
+    if field == "operating_calendar_id":
+        value[field] = calendar(h)["id"]
+    draft = h.workspace("Captured department settings")
+    before = h.snapshot(draft)["department"][field]
+    changed = h.command("admin", "department.settings", {**department_settings(h), field: value[field]},
+                        h.seed["department_id"], h.get("admin", "/api/me")["organisation"]["revision"])["department"][field]
+    assert changed != before
+    assert h.snapshot(draft)["department"][field] == before
+    assert_department_drift(h, draft, group)
+    assert h.snapshot(h.refresh_draft_baseline(draft))["department"][field] == changed
+
+
+def test_draft_tag_members_keep_captured_services_and_follow_people(h):
+    from .test_tags import members
+
+    tag = h.configure("tags", {"name": "Synthetic mixed tag", "labels": ["people", "services"]})["record"]
+    person1, person2 = h.seed["people"][:2]
+    service1, service2 = h.seed["services"][:2]
+    tag = members(h, tag, add=[("people", person1), ("services", service1)])["record"]
+    draft = h.workspace("Captured service tags")
+    tag = members(h, tag, add=[("people", person2)], remove=[("people", person1)])["record"]
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    assert not preview["changes"]
+    members(h, tag, add=[("services", service2)], remove=[("services", service1)])
+    assert h.snapshot(draft)["tags"][tag["id"]]["members"] == {"people": [person2], "services": [service1]}
+    assert_department_drift(h, draft, "calendars")
+    refreshed = h.refresh_draft_baseline(draft)
+    assert h.snapshot(refreshed)["tags"][tag["id"]]["members"] == {"people": [person2], "services": [service2]}
+
+
+def test_draft_follows_live_rank_memberships_without_drift(h):
+    rank = h.configure("categories", {"name": "Synthetic additional rank", "starts_on": "2026-01-01"})["record"]
+    draft = h.workspace("Live person facts")
+    person = h.seed["people"][0]
+    assert not any(row["category_id"] == rank["id"] for row in h.snapshot(draft)["memberships"])
+    h.command("coordinator", "membership.create", {
+        "person_id": person, "category_id": rank["id"], "starts_on": "2026-10-04",
+    })
+    assert any(row["person_id"] == person and row["category_id"] == rank["id"]
+               for row in h.snapshot(draft)["memberships"])
+    assert not h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")["changes"]
+
+
+def test_draft_follows_live_leave_without_drift(h):
+    draft = h.shift(h.workspace("Live leave"))["workspace"]
+    person = h.seed["people"][0]
+    assert not any(row["person_id"] == person for row in h.snapshot(draft)["availability"])
+    leave = h.command("coordinator", "availability.record", {
+        "person_id": person, "kind": "recorded_leave", "start": "2026-10-04T08:00:00+03:00",
+        "end": "2026-10-04T12:00:00+03:00", "private_reason": "Synthetic leave",
+    })["record"]
+    assert leave["id"] in {row["id"] for row in h.snapshot(draft)["availability"]}
+    assert not h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")["changes"]
+
+
+def test_draft_follows_live_closures_without_drift(h):
+    draft = h.shift(h.workspace("Live place closure"))["workspace"]
+    closure = h.command("coordinator", "closure.create", {
+        "location_id": h.seed["locations"][0], "start": "2026-10-04T08:00:00+03:00",
+        "end": "2026-10-04T12:00:00+03:00", "reason": "Synthetic maintenance closure",
+    })["record"]
+    assert closure["id"] in {row["id"] for row in h.snapshot(draft)["closures"]}
+    validation = h.lifecycle(draft, "validate")["validation"]
+    assert any(row["code"] == "LOCATION_CLOSED" for row in validation["findings"])
+    assert not h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")["changes"]
+
+
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
-def test_baseline_freezes_settings_but_keeps_department_row_live(h):
+def test_baseline_freezes_settings_but_keeps_department_metadata_live(h):
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])
         department.generation_defaults = {"scoring": {"wish_debt_cap": 2, "wish_budget_points": 10}}
         department.display_settings = {"autoschedule_animation": {"mode": "off"}}
     h.command("staff", "wish.create", {"person_id": h.seed["people"][0], "kind": "prefer_off",
         "first_day": "2026-10-05", "last_day": "2026-10-05", "points": 1})
-    draft = h.workspace("Frozen settings, live calendar")
+    draft = h.workspace("Captured settings and calendar")
     before = h.snapshot(draft)
     frozen = before["generation_options"]
     assert before["wishes"]
@@ -685,8 +808,8 @@ def test_baseline_freezes_settings_but_keeps_department_row_live(h):
     assert snapshot["generation_options"] == frozen
     assert snapshot["wishes"] == before["wishes"]
     assert snapshot["fairness_strengths"] == before["fairness_strengths"]
-    assert snapshot["department"]["weekend_days"] == [0, 1]
-    assert snapshot["department"]["operating_calendar_id"] == calendar_id
+    assert snapshot["department"]["weekend_days"] == before["department"]["weekend_days"]
+    assert snapshot["department"]["operating_calendar_id"] == before["department"]["operating_calendar_id"]
     assert snapshot["department"]["name"] == "Live department name"
     # Captured generation defaults are exposed alongside the captured display settings.
     assert snapshot["department"]["generation_defaults"] == frozen
@@ -696,14 +819,16 @@ def test_baseline_freezes_settings_but_keeps_department_row_live(h):
         from apps.api.services.jobs import baseline_generation_context
         workspace = db.get(m.Workspace, draft["id"])
         assert snapshot["department"] == {**record(db.get(m.Department, workspace.department_id)),
-            "generation_defaults": before["department"]["generation_defaults"],
-            "display_settings": before["department"]["display_settings"]}
+            **{field: before["department"][field] for field in (
+                "generation_defaults", "display_settings", "weekend_days", "operating_calendar_id")}}
         defaults, _ = baseline_generation_context(db, workspace)
         assert defaults.scoring.wish_debt_cap == frozen["scoring"]["wish_debt_cap"]
         assert domain_snapshot(db, workspace, operational=True)["generation_options"] == frozen
         current = domain_snapshot(db, workspace, current_scheduling=True)
         assert current["generation_options"]["scoring"]["wish_debt_cap"] == 7
         assert current["department"]["generation_defaults"] == current["generation_options"]
+        assert current["department"]["weekend_days"] == [0, 1]
+        assert current["department"]["operating_calendar_id"] == calendar_id
         goals = domain_snapshot(db, workspace, current_goals=True)
         assert goals["department"]["generation_defaults"] == goals["generation_options"] == frozen
         assert goals["fairness_strengths"] == snapshot["fairness_strengths"]
@@ -731,8 +856,8 @@ def test_legacy_draft_settings_follow_live_department(h):
 
 
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
-def test_live_department_changes_do_not_drift_frozen_settings(h):
-    draft = h.workspace("Live calendar drift")
+def test_calendar_setting_changes_only_drift_the_calendars_group(h):
+    draft = h.workspace("Calendar settings drift")
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])
         department.weekend_days = [0, 1]
@@ -741,7 +866,7 @@ def test_live_department_changes_do_not_drift_frozen_settings(h):
         baseline = latest(db, workspace.id)
         current = snapshot_inputs(db, db.get(m.Organisation, h.seed["organisation_id"]))
         _, _, changes = _diff(baseline, workspace, current)
-        assert not {item["source"] for item in changes} & {"score", "auto", "display"}
+        assert {item["source"] for item in changes} == {"calendars"}
 
 
 def test_rules_change_says_whether_a_mandatory_rule_is_in_it(h):
@@ -787,13 +912,16 @@ def test_rules_change_label_reads_catalogue_strengths_safety_and_other_rule_inpu
     assert changed(advisory, {**advisory, "revision": 2}) is False
     assert changed(advisory, legacy("max_hours", "mandatory")) is True
     assert changed(advisory, legacy("restriction", "advisory")) is True  # a safety kind binds whatever it stores
-    # Any other frozen rules input changing is not known to be advisory; a live one (exceptions) is never drift.
-    assert changed(advisory, advisory, type_lead_ownership={"type": "lead"}) is True
-    assert changed(advisory, advisory, exceptions=[{"id": "exception"}]) is False
+    # Other captured rules input changes are treated as mandatory. Live changes do not cause drift.
+    assert changed(advisory, advisory, policy_seed_lines=[{"id": "new seed"}]) is True
+    assert changed(advisory, advisory, type_lead_ownership={"type": "lead"}) is False
+    exception = {"id": "exception", "policy_id": "rule"}
+    assert changed(advisory, advisory, exceptions=[exception]) is False
+    safety = legacy("restriction", "mandatory")
+    assert changed(safety, safety, exceptions=[exception]) is True
 
 
-def test_department_frozen_fields_and_live_complement_are_exhaustive(monkeypatch):
-    from types import SimpleNamespace
+def test_department_frozen_fields_and_live_complement_are_exhaustive():
     from apps.api import workspace_baselines as baselines
     frozen = set().union(*baselines.DEPARTMENT_SETTING_FIELDS.values())
     fields = set(m.Department.__mapper__.column_attrs.keys())
@@ -811,14 +939,12 @@ def test_department_frozen_fields_and_live_complement_are_exhaustive(monkeypatch
                                    for field in columns}
 
     assert_partition(fields)
-    future_columns = fields | {"future_department_setting"}
-    monkeypatch.setattr(baselines, "m", SimpleNamespace(Department=SimpleNamespace(
-        __mapper__=SimpleNamespace(column_attrs=dict.fromkeys(future_columns)))))
-    assert_partition(future_columns)
+    assert baselines.live_department_settings({"future_department_setting": "unclassified"}) == {}
 
 
 @pytest.mark.parametrize("field,groups", [
-    ("generation_defaults", {"score", "auto"}), ("display_settings", {"display"}),
+    ("generation_defaults", {"score", "auto"}), ("display_settings", {"display"}), ("wish_settings", {"score"}),
+    ("weekend_days", {"calendars"}), ("operating_calendar_id", {"calendars"}),
 ])
 def test_department_setting_drift_is_limited_to_its_groups(field, groups):
     from apps.api.workspace_baselines import DEPARTMENT_SETTING_FIELDS, _drift_group_hash
@@ -859,6 +985,7 @@ def test_deferred_generation_keeps_frozen_display_and_score_settings(h):
         department.generation_defaults = {"scoring": {"wish_debt_cap": 2}}
         department.display_settings = {"autoschedule_animation": {"mode": "off"}}
     draft = h.shift(h.workspace("Frozen run settings"), people=[])["workspace"]
+    weekend_days = h.snapshot(draft)["department"]["weekend_days"]
     job = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
                     revision=draft["revision"])["job"]
     with transaction(h.app.state.engine, write=True) as db:
@@ -875,4 +1002,4 @@ def test_deferred_generation_keeps_frozen_display_and_score_settings(h):
         assert snapshot["generation_options"]["scoring"]["wish_debt_cap"] == 2
         assert snapshot["generation_defaults"]["scoring"]["wish_debt_cap"] == 2
         assert GenerationOptions.model_validate(snapshot["department"]["generation_defaults"]).model_dump(mode="json") == snapshot["generation_options"]
-        assert snapshot["department"]["weekend_days"] == [0, 1]
+        assert snapshot["department"]["weekend_days"] == weekend_days

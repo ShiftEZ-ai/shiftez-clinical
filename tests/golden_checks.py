@@ -142,6 +142,9 @@ def check_rest(data, ids, spec):
 @register_check
 def check_cover(data, ids, spec):
     sid, rid = ids['cover_shift'], ids['cover']
+    opening = spec['expect']['captured_opening']
+    assert finding(spec['_before_refresh'], opening['code'], ids[opening['session']], opening['person'], None)
+    assert not finding(data, opening['code'], ids[opening['session']], opening['person'], None)
     at = copy.deepcopy(data)
     place(at, sid, [ids[key] for key in spec['expect']['boundary']['at_people']])
     assert len(shift(at, sid)['participants']) == spec['expect']['boundary']['minimum']
@@ -162,7 +165,7 @@ def check_cover(data, ids, spec):
         hits = expected_findings(off, ids, spec['expect']['counterfactual'], 'cover')
         assert hits, 'scenario not sensitive'
         bound.update((f['shift_id'], f['start'], f['end']) for f in hits)
-    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness'},
+    return {'assertions': {'counterfactual', 'boundary', 'validator', 'captured_opening', 'seed_robustness'},
             'bindings': {'cover': len(bound)}}
 
 

@@ -5,8 +5,10 @@ import uuid
 from collections import defaultdict
 from collections.abc import Mapping
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
+from dataclasses import dataclass
 from datetime import date, timedelta
 from operator import itemgetter
+from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import and_, false, func, or_, select, tuple_
 from sqlalchemy.engine import RowMapping
@@ -29,6 +31,28 @@ class DomainSnapshot(dict):
         self.read_quality = read_quality if read_quality is not None else {}
 
 
+@dataclass(frozen=True)
+class SnapshotInputBaseline:
+    classification: Literal['captured', 'captured_safety', 'live']
+    groups: tuple[str, ...] = ()
+    # On split model rows, each field names its capture groups; an empty tuple is live.
+    fields: Mapping[str, tuple[str, ...]] | None = None
+    live_validity: bool = False
+    live_member_kinds: frozenset[str] = frozenset()
+    safety_exceptions_only: bool = False
+    overlay: Literal['openings', 'operational', 'qualification'] | None = None
+
+
+class SnapshotInputSpec(NamedTuple):
+    key: str
+    model: type
+    category: str
+    scope: str | None
+    shape: str | None
+    exclusions: frozenset[str]
+    baseline: SnapshotInputBaseline
+
+
 # One registry owns the tables that can change a prepared snapshot's inputs.
 # ``shape`` describes how the row is projected by ``_snapshot_inputs``; rows
 # with ``shape=None`` are read by the live domain-snapshot stages below.
@@ -37,72 +61,145 @@ class DomainSnapshot(dict):
 # same registry, so a new source cannot silently escape invalidation.
 SNAPSHOT_INPUT_SOURCE_SPECS = (
     # Shared department catalogue and governed records.
-    ('operating_calendars', m.OperatingCalendar, 'general', 'department', 'keyed', frozenset()),
-    ('resource_pools', m.ResourcePool, 'general', 'department', 'keyed', frozenset()),
-    ('categories', m.Category, 'general', 'department', 'keyed', frozenset()),
-    ('capabilities', m.Capability, 'general', 'department', 'keyed', frozenset()),
-    ('location_types', m.LocationType, 'general', 'department', 'keyed', frozenset()),
-    ('locations', m.Location, 'general', 'department', 'keyed', frozenset()),
-    ('services', m.Service, 'general', 'department', 'keyed', frozenset()),
-    ('types', m.AssignmentType, 'general', 'department', 'keyed', frozenset()),
-    ('programmes', m.Programme, 'general', 'department', 'keyed', frozenset()),
-    ('rotation_types', m.RotationType, 'general', 'department', 'keyed', frozenset()),
-    ('cohorts', m.Cohort, 'general', 'department', 'keyed', frozenset()),
-    ('memberships', m.Membership, 'general', 'department', 'listed', frozenset()),
-    ('eligibilities', m.Eligibility, 'general', 'department', 'listed', frozenset()),
-    ('grants', m.CapabilityGrant, 'general', 'department', 'listed', frozenset()),
-    ('closures', m.LocationClosure, 'general', 'department', 'listed', frozenset()),
-    ('policies', m.Policy, 'general', 'department', 'listed', frozenset()),
-    ('exceptions', m.PolicyException, 'general', 'department', 'listed', frozenset()),
-    ('recurring_series', m.RecurringSeries, 'general', 'department', 'listed', frozenset()),
-    ('programme_memberships', m.ProgrammeMembership, 'general', 'department', 'listed', frozenset()),
-    ('mentorships', m.Mentorship, 'general', 'department', 'listed', frozenset()),
-    ('scheduling_facts', m.SchedulingFact, 'general', 'department', 'scheduling', frozenset()),
-    ('catalogue_conversions', m.CatalogueConversion, 'general', 'department', 'scheduling', frozenset()),
-    ('type_lead_ownership', m.TypeLeadOwnership, 'general', 'department', 'scheduling', frozenset()),
-    ('policy_seed_lines', m.PolicySeedLine, 'general', 'department', 'scheduling', frozenset()),
-    ('source_bindings', m.RuleSourceBinding, 'general', 'department', 'scheduling', frozenset()),
-    ('date_sets', m.DateSet, 'general', 'department', 'date_set', frozenset()),
-    ('tags', m.Tag, 'general', 'department', 'tag', frozenset()),
-    ('tag_members', m.TagMember, 'general', 'department', 'tag_member', frozenset()),
-    ('people', m.Person, 'general', 'organisation', 'people', frozenset()),
-    ('departments', m.Department, 'general', 'organisation', 'departments', frozenset({'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
-        *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS)})),
-    ('programme_calendar_entries', m.ProgrammeCalendarEntry, 'general', 'department', None, frozenset()),
-    ('rotations', m.Rotation, 'general', 'department', None, frozenset()),
+    SnapshotInputSpec('operating_calendars', m.OperatingCalendar, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='openings')),
+    SnapshotInputSpec('resource_pools', m.ResourcePool, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured_safety', ('duties',), live_validity=True, overlay='operational')),
+    SnapshotInputSpec('categories', m.Category, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('duties',))),
+    SnapshotInputSpec('capabilities', m.Capability, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('duties',))),
+    SnapshotInputSpec('location_types', m.LocationType, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('duties',), live_validity=True)),
+    SnapshotInputSpec('locations', m.Location, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured_safety', ('duties',), live_validity=True)),
+    SnapshotInputSpec('services', m.Service, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('duties',), live_validity=True)),
+    SnapshotInputSpec('types', m.AssignmentType, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured_safety', ('duties',), live_validity=True)),
+    SnapshotInputSpec('programmes', m.Programme, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',))),
+    SnapshotInputSpec('rotation_types', m.RotationType, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',))),
+    SnapshotInputSpec('cohorts', m.Cohort, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',))),
+    SnapshotInputSpec('memberships', m.Membership, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
+    SnapshotInputSpec('eligibilities', m.Eligibility, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
+    SnapshotInputSpec('grants', m.CapabilityGrant, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
+    SnapshotInputSpec('closures', m.LocationClosure, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('calendars',), overlay='operational')),
+    SnapshotInputSpec('policies', m.Policy, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('captured_safety', ('rules',))),
+    SnapshotInputSpec('exceptions', m.PolicyException, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('captured_safety', ('rules',), safety_exceptions_only=True)),
+    SnapshotInputSpec('recurring_series', m.RecurringSeries, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('captured', ('duties',))),
+    SnapshotInputSpec('programme_memberships', m.ProgrammeMembership, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
+    SnapshotInputSpec('mentorships', m.Mentorship, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
+    SnapshotInputSpec('scheduling_facts', m.SchedulingFact, 'general', 'department', 'scheduling', frozenset(),
+        SnapshotInputBaseline('live', ('rules',))),
+    SnapshotInputSpec('catalogue_conversions', m.CatalogueConversion, 'general', 'department', 'scheduling', frozenset(),
+        SnapshotInputBaseline('captured', ('rules',))),
+    SnapshotInputSpec('type_lead_ownership', m.TypeLeadOwnership, 'general', 'department', 'scheduling', frozenset(),
+        SnapshotInputBaseline('live', ('rules',))),
+    SnapshotInputSpec('policy_seed_lines', m.PolicySeedLine, 'general', 'department', 'scheduling', frozenset(),
+        SnapshotInputBaseline('captured', ('rules',))),
+    SnapshotInputSpec('source_bindings', m.RuleSourceBinding, 'general', 'department', 'scheduling', frozenset(),
+        SnapshotInputBaseline('captured', ('rules',))),
+    SnapshotInputSpec('date_sets', m.DateSet, 'general', 'department', 'date_set', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='openings')),
+    SnapshotInputSpec('tags', m.Tag, 'general', 'department', 'tag', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',))),
+    SnapshotInputSpec('tag_members', m.TagMember, 'general', 'department', 'tag_member', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',), live_member_kinds=frozenset({'people'}))),
+    SnapshotInputSpec('people', m.Person, 'general', 'organisation', 'people', frozenset(),
+        SnapshotInputBaseline('live', ('people',))),
+    SnapshotInputSpec('departments', m.Department, 'general', 'organisation', 'departments', frozenset({
+        'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
+        *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS),
+    }),
+        SnapshotInputBaseline('captured', fields={
+            'generation_defaults': ('score', 'auto'), 'wish_settings': ('score',), 'display_settings': ('display',),
+            'weekend_days': ('calendars',), 'operating_calendar_id': ('calendars',),
+            **dict.fromkeys((
+                'id', 'revision', 'created_at', 'organisation_id', 'name', 'catalogue_revision',
+                'ai_enabled', 'score_check_enabled', 'bulk_settings', 'leave_reason_display', 'swap_offer_window_days',
+                'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers', 'swap_review_route_id',
+                'swap_auto_prepare', 'swap_auto_publish', 'policy_retire_approvals_required', 'session_idle_minutes',
+                'session_max_hours', 'session_idle_unlimited', 'session_max_unlimited', 'announcement_send_time',
+                'announcement_auto_reminder_days', 'announcement_reminder_interval_hours', 'event_horizon_days',
+                'event_receipt_window_days', 'events_checked_on', 'email_settings',
+            ), ()),
+        })),
+    SnapshotInputSpec('programme_calendar_entries', m.ProgrammeCalendarEntry, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('rotations', m.Rotation, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
     # Other rotas read only these lifecycle/input fields for external schedule
     # and wish-budget context; all writer metadata remains excluded.
     # `validation` stamps only when a settled rota's stored `wishes` reservation
     # changes (db._wish_reservation_changes); other check saves do not.
-    ('workspaces', m.Workspace, 'general', 'department', None, frozenset({
+    SnapshotInputSpec('workspaces', m.Workspace, 'general', 'department', None, frozenset({
         'access_version_id', 'name', 'origin', 'content_revision', 'created_by', 'last_edited_by',
         'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
         'urgency_reason', 'target_overrides', 'rule_adjustments', 'accepted_issues', 'archived_by',
         'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
-        'id', 'revision', 'created_at', 'department_id', 'validation'})),
-    ('planning_group_versions', m.PlanningGroupVersion, 'general', 'department', None, frozenset()),
+        'id', 'revision', 'created_at', 'department_id', 'validation'}),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('planning_group_versions', m.PlanningGroupVersion, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
     # Live stages that are part of the domain input even though they are not
     # copied into the shared catalogue projection above.
-    ('organisation', m.Organisation, 'general', 'organisation', None, frozenset({'revision', 'input_revision', 'availability_revision'})),
-    ('publications', m.Publication, 'general', 'department', None, frozenset()),
-    ('staff_wishes', m.StaffWish, 'general', 'department', None, frozenset()),
-    ('wish_overrides', m.WishOverride, 'general', 'department', None, frozenset()),
-    ('rotation_attachments', m.RotationAttachment, 'general', None, None, frozenset()),
-    ('fairness_ledger', m.FairnessLedger, 'general', 'department', None, frozenset()),
-    ('wish_ledger', m.WishLedger, 'general', 'department', None, frozenset()),
+    SnapshotInputSpec('organisation', m.Organisation, 'general', 'organisation', None,
+        frozenset({'revision', 'input_revision', 'availability_revision'}),
+        SnapshotInputBaseline('live', fields=dict.fromkeys((
+            'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
+        ), ()))),
+    SnapshotInputSpec('publications', m.Publication, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('staff_wishes', m.StaffWish, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('wish_overrides', m.WishOverride, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('rotation_attachments', m.RotationAttachment, 'general', None, None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('fairness_ledger', m.FairnessLedger, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('wish_ledger', m.WishLedger, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
     # Leave/absence and protected-time inputs use the separate availability
     # revision so consumers can invalidate the narrower availability layer.
-    ('availability', m.Availability, 'availability', 'department', None, frozenset()),
-    ('requests', m.RequestRecord, 'availability', 'department', None, frozenset()),
-    ('publication_changes', m.PublicationChangeList, 'availability', 'department', None, frozenset()),
-    ('role_bindings', m.RoleBinding, 'availability', 'department', None, frozenset()),
-    ('identities', m.Identity, 'availability', 'person', None, frozenset({
-        'revision', 'created_at', 'issuer', 'subject', 'subject_normalized', 'display_name', 'password_hash', 'last_sign_in_at'})),
-    ('availability_patterns', m.AvailabilityPattern, 'availability', 'department', None, frozenset()),
-    ('events', m.Event, 'availability', 'department', None, frozenset()),
-    ('event_occurrences', m.EventOccurrence, 'availability', 'department', None, frozenset()),
-    ('announcement_receipts', m.AnnouncementReceipt, 'availability', None, None, frozenset({'revision', 'delivered_at', 'read_at', 'acknowledged_at'})),
+    SnapshotInputSpec('availability', m.Availability, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('requests', m.RequestRecord, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('publication_changes', m.PublicationChangeList, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('role_bindings', m.RoleBinding, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('identities', m.Identity, 'availability', 'person', None, frozenset({
+        'revision', 'created_at', 'issuer', 'subject', 'subject_normalized', 'display_name', 'password_hash', 'last_sign_in_at'}),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('availability_patterns', m.AvailabilityPattern, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('events', m.Event, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('event_occurrences', m.EventOccurrence, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('announcement_receipts', m.AnnouncementReceipt, 'availability', None, None, frozenset({'revision', 'delivered_at', 'read_at', 'acknowledged_at'}),
+        SnapshotInputBaseline('live')),
 )
+
+
+SNAPSHOT_INPUT_BASELINE = {
+    **{spec.key: spec.baseline for spec in SNAPSHOT_INPUT_SOURCE_SPECS},
+    'department_ids': SnapshotInputBaseline('live'),
+}
 
 
 def snapshot_input_specs():
@@ -823,8 +920,8 @@ SCHEDULING_ORDER = {'scheduling_facts': (m.SchedulingFact.created_at, m.Scheduli
 
 
 def scheduling_sources(department_ids, when=None):
-    sources = {name: (cls, cls.department_id.in_(department_ids)) for name, cls, _category, _scope, shape, _exclusions
-               in SNAPSHOT_INPUT_SOURCE_SPECS if shape == 'scheduling'}
+    sources = {spec.key: (spec.model, spec.model.department_id.in_(department_ids))
+               for spec in SNAPSHOT_INPUT_SOURCE_SPECS if spec.shape == 'scheduling'}
     if when is None:
         active = select(m.CatalogueConversion.id).where(m.CatalogueConversion.department_id.in_(department_ids),
                                                        m.CatalogueConversion.status == 'active')
@@ -1112,16 +1209,15 @@ def _snapshot_inputs(db, org):
     """Shared current records for a read-only batch of snapshots in one transaction."""
     department_ids = snapshot_department_ids(db, org.id)
     result = {"organisation": record(org)}
-    keyed = {name: cls for name, cls, _category, _scope, shape, _exclusions in SNAPSHOT_INPUT_SOURCE_SPECS if shape == 'keyed'}
-    listed = {name: cls for name, cls, _category, _scope, shape, _exclusions in SNAPSHOT_INPUT_SOURCE_SPECS if shape == 'listed'}
-    sources = {name: (cls, cls.department_id.in_(department_ids)) for name, cls, _category, scope, shape, _exclusions
-               in SNAPSHOT_INPUT_SOURCE_SPECS if scope == 'department' and shape in {'keyed', 'listed'}}
+    keyed = [spec.key for spec in SNAPSHOT_INPUT_SOURCE_SPECS if spec.shape == 'keyed']
+    listed = [spec.key for spec in SNAPSHOT_INPUT_SOURCE_SPECS if spec.shape == 'listed']
+    sources = {spec.key: (spec.model, spec.model.department_id.in_(department_ids))
+               for spec in SNAPSHOT_INPUT_SOURCE_SPECS
+               if spec.scope == 'department' and spec.shape in {'keyed', 'listed', 'date_set', 'tag', 'tag_member'}}
     sources['people'] = (m.Person, m.Person.organisation_id == org.id)
     sources['departments'] = (m.Department, m.Department.organisation_id == org.id)
     sources.update(scheduling_sources(department_ids))
     sources['policies'] = (m.Policy, _snapshot_policy_where(db, department_ids, sources['source_bindings'][1]))
-    sources.update({name: (cls, cls.department_id.in_(department_ids)) for name, cls, _category, scope, shape, _exclusions
-                    in SNAPSHOT_INPUT_SOURCE_SPECS if scope == 'department' and shape in {'date_set', 'tag', 'tag_member'}})
     # A pager number is a contact detail, not a scheduling input: the rota snapshot leaves it out.
     acquired = records_many(db, sources, exclude={'people': ('pager',)},
         order_by={**SCHEDULING_ORDER, 'eligibilities': (m.Eligibility.created_at, m.Eligibility.seq, m.Eligibility.id),
@@ -1238,7 +1334,7 @@ def _draft_catalogue_refs(db, workspace):
 
 
 def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_overrides,
-                      current_scheduling, mandatory_rules, current_mandatory, shared_inputs,
+                      current_scheduling, mandatory_rules, current_mandatory, current_openings, shared_inputs,
                       scope_interval_cache, rule_map_bindings, current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False):
     if current_goals:
@@ -1314,7 +1410,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline)
+                                              validity_baseline=validity_baseline, current_openings=current_openings)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -1553,7 +1649,7 @@ def _edit_snapshot_context(db, workspace, sources, options):
     refs = _draft_catalogue_refs(db, workspace) if draft[0] is not None else None
     refs_key = tuple(tuple(ids) for ids in refs) if refs is not None else None
     key = (refs_key, options['operational'], options['mandatory_rules'], options['current_mandatory'],
-           options['live_memberships'])
+           options['live_memberships'], options['current_openings'])
     held = sources.get('context')
     if held is not None and held[0] == key:
         result, department_settings = pickle.loads(held[1])
@@ -1690,6 +1786,7 @@ def _checked_place_capacity(shifts, captured, live, issued):
 def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
                     lead_balance: str | None = None, fact_overrides: list[dict] | None = None,
                     current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
+                    current_openings: bool = False,
                     current_goals: bool = False, current_generation_defaults: bool = False,
                     own_shifts: list[dict] | None = None,
                     context_shifts: dict[str, dict] | None = None,
@@ -1703,7 +1800,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
                    current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
-                   current_mandatory=current_mandatory, shared_inputs=shared_inputs,
+                   current_mandatory=current_mandatory, current_openings=current_openings, shared_inputs=shared_inputs,
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
                    live_memberships=live_memberships)

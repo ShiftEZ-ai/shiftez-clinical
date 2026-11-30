@@ -128,15 +128,17 @@ def test_rules_reach_tag_members_in_the_validator_and_follow_membership(h):
     w = h.shift(h.workspace(), service=0)['workspace']
     w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', service=1, seed_restricted=True)['workspace']
 
-    def blocked():
-        found = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']['validation']['findings']
-        days = {s['id']: s['start'][:10] for s in h.detail(w)['shifts']}
+    def blocked(workspace):
+        detail = h.detail(workspace)
+        found = h.lifecycle(detail['workspace'], 'validate')['validation']['findings']
+        days = {s['id']: s['start'][:10] for s in detail['shifts']}
         return sorted(days[f['shift_id']] for f in found if f.get('rule_id') == rule['id'])
-    assert blocked() == ['2026-10-05']
+    assert blocked(w) == ['2026-10-05']
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.TagMember(department_id=h.seed['department_id'], tag_id=tag_id, kind='services', member_id=h.seed['services'][0]))
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
-    assert blocked() == ['2026-10-04', '2026-10-05']
+    assert blocked(w) == ['2026-10-05']
+    assert blocked(h.refresh_draft_baseline(w)) == ['2026-10-04', '2026-10-05']
 
 
 def members(h, tag, add=(), remove=(), role='coordinator', status=200):

@@ -38,6 +38,8 @@ def test_demo_explicitly_selects_its_configured_working_days_without_inference(h
     workspace = h.workspace()
     assert h.snapshot(workspace)['department']['operating_calendar_id'] == selected
     settings(h, operating_calendar_id=None)
+    assert h.snapshot(workspace)['department']['operating_calendar_id'] == selected
+    workspace = h.refresh_draft_baseline(workspace)
     snapshot = h.snapshot(workspace)
     assert snapshot['operating_calendars'] and snapshot['department']['operating_calendar_id'] is None
 
@@ -55,8 +57,11 @@ def test_calendar_selection_is_audited_invalidates_inputs_preserves_omissions_an
     assert saved['department']['operating_calendar_id'] == chosen['id']
     assert saved['department']['revision'] == before['department']['revision'] + 1
     assert saved['organisation']['input_revision'] == before['organisation']['input_revision'] + 1
-    assert h.detail(workspace)['current_fingerprint'] != old_fingerprint
-    assert h.snapshot(workspace)['department']['operating_calendar_id'] == chosen['id']
+    assert h.detail(workspace)['current_fingerprint'] == old_fingerprint
+    assert h.snapshot(workspace)['department']['operating_calendar_id'] == original
+    refreshed = h.refresh_draft_baseline(workspace)
+    assert h.detail(refreshed)['current_fingerprint'] != old_fingerprint
+    assert h.snapshot(refreshed)['department']['operating_calendar_id'] == chosen['id']
     omitted = settings(h)
     assert omitted['department'] == saved['department']
     assert omitted['organisation']['input_revision'] == saved['organisation']['input_revision']
@@ -156,7 +161,7 @@ def test_weekend_changes_invalidate_inputs_only_when_the_default_is_used_and_und
     assert saved['previous']['weekend_days'] == before['department']['weekend_days']
     assert saved['department']['weekend_days'] == [5, 6]
     assert saved['organisation']['input_revision'] == before['organisation']['input_revision'] + (not selected_calendar)
-    assert (h.detail(workspace)['current_fingerprint'] != old_fingerprint) == (not selected_calendar)
+    assert h.detail(workspace)['current_fingerprint'] == old_fingerprint
     restored = settings(h, **saved['previous'])
     assert restored['department']['weekend_days'] == before['department']['weekend_days']
     assert restored['organisation']['input_revision'] == saved['organisation']['input_revision'] + (not selected_calendar)
@@ -164,16 +169,15 @@ def test_weekend_changes_invalidate_inputs_only_when_the_default_is_used_and_und
 
 
 @pytest.mark.parametrize('selected_calendar', [True, False])
-def test_weekend_changes_preserve_only_approvals_with_an_explicit_working_calendar(h, selected_calendar):
+def test_weekend_default_changes_preserve_approvals_with_captured_settings(h, selected_calendar):
     if not selected_calendar:
         settings(h, operating_calendar_id=None)
     workspace = h.shift(h.workspace())['workspace']
     workspace = h.lifecycle(h.lifecycle(workspace, 'submit')['workspace'], 'approve', 'approver')['workspace']
     settings(h, weekend_days=[5, 6])
-    if selected_calendar:
-        assert h.lifecycle(workspace, 'publish')['workspace']['status'] == 'published'
-    else:
-        assert h.lifecycle(workspace, 'publish', status=409)['error']['code'] == 'STALE_APPROVAL'
+    published = h.lifecycle(workspace, 'publish')
+    assert published['workspace']['status'] == 'published'
+    assert h.get('coordinator', f"/api/publications/{published['publication_id']}")['snapshot']['department']['weekend_days'] == [4, 5]
 
 
 def test_migration_preserves_existing_departments_without_choosing_a_calendar(tmp_path):

@@ -400,6 +400,8 @@ def golden_case(tmp_path_factory, database_template):
             harness.command('admin', 'department.settings', {
                 **department_settings(harness), 'generation_defaults': compiled['generation_options']},
                 me['department']['id'], me['organisation']['revision'])
+            if 'captured_opening' in spec['expect']:
+                spec = {**spec, '_before_refresh': harness.snapshot(compiled['workspace'])}
             draft = harness.refresh_draft_baseline(harness.detail(compiled['workspace'])['workspace'])
             data = harness.snapshot(draft)
             if spec['expect'].keys() & {'staleness', 'context_draft'}:

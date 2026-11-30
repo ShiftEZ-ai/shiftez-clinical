@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from apps.api.errors import Problem
 from apps.api.services.planning import series_occurrences
 from packages.contracts.schemas import SeriesDefinition
 from packages.domain.resources import closed_intervals, date_set_closes, check_calendar
@@ -200,9 +201,13 @@ def test_legacy_template_snapshot_without_operating_calendars_keeps_occurrences(
         'workspace': {'starts_on': '2026-10-04', 'ends_on': '2026-10-05'}}
     before = deepcopy(snapshot)
     series = SimpleNamespace(location_id='site', assignment_type_id='duty')
-    assert series_occurrences(snapshot, series, definition, date(2026, 10, 4), date(2026, 10, 5)) == [
+    dates = date(2026, 10, 4), date(2026, 10, 5)
+    assert series_occurrences(snapshot, series, definition, *dates) == [
         {'start': aware('2026-10-04T08:00:00+03:00'), 'end': aware('2026-10-04T12:00:00+03:00')}]
     assert snapshot == before
+    with pytest.raises(Problem) as error:
+        series_occurrences({**snapshot, 'resource_pools': {}}, series, definition, *dates)
+    assert (error.value.code, error.value.details) == ('RESOURCE_UNKNOWN', {'resource_pool_id': 'pool'})
 
 
 def test_calendar_validator_uses_date_sets_and_explicit_dated_override(h):
@@ -213,7 +218,8 @@ def test_calendar_validator_uses_date_sets_and_explicit_dated_override(h):
     definition['overrides'] = [{'on': '2026-10-04', 'label': 'Approved replacement opening',
         'windows': [{'start_time': '08:00', 'end_time': '12:00'}]}]
     update(h, 'operating_calendars', calendar, definition=definition)
-    assert h.lifecycle(result['workspace'], 'validate')['validation']['valid']
+    assert not h.lifecycle(result['workspace'], 'validate')['validation']['valid']
+    assert h.lifecycle(h.refresh_draft_baseline(result['workspace']), 'validate')['validation']['valid']
 
 
 def test_dated_overrides_win_during_template_generation(h):

@@ -1,4 +1,4 @@
-"""Department working-day facts remain live without refreshing draft settings."""
+"""Draft working-day settings change only when their captured defaults are refreshed."""
 import pytest
 
 from apps.api import models as m, snapshots
@@ -21,37 +21,40 @@ def fixture(h, setting):
 
 @BACKENDS
 @SETTINGS
-def test_live_working_days_change_the_draft_prorated_minimum(request, backend, setting):
+def test_refreshed_working_days_change_the_draft_prorated_minimum(request, backend, setting):
     h = request.getfixturevalue(backend)
     draft, policy, replacement = fixture(h, setting)
     settings(h, **{setting: replacement})
     checked = h.lifecycle(draft, "validate")["validation"]
+    assert rows_for(checked, policy)["minimum"]["amount"] == 2
+    checked = h.lifecycle(h.refresh_draft_baseline(draft), "validate")["validation"]
     assert rows_for(checked, policy)["minimum"]["amount"] == (3 if setting == "weekend_days" else 6)
 
 
 @BACKENDS
 @SETTINGS
-def test_live_working_days_change_the_draft_fingerprint(request, backend, setting):
+def test_refreshed_working_days_change_the_draft_fingerprint(request, backend, setting):
     h = request.getfixturevalue(backend)
     draft, _, replacement = fixture(h, setting)
     before = h.detail(draft)["current_fingerprint"]
     settings(h, **{setting: replacement})
-    assert h.detail(draft)["current_fingerprint"] != before
+    assert h.detail(draft)["current_fingerprint"] == before
+    assert h.detail(h.refresh_draft_baseline(draft))["current_fingerprint"] != before
 
 
 @BACKENDS
 @SETTINGS
-def test_live_working_days_do_not_require_a_refresh_decision(request, backend, setting):
+def test_working_day_defaults_drift_only_in_calendars(request, backend, setting):
     h = request.getfixturevalue(backend)
     draft, _, replacement = fixture(h, setting)
     settings(h, **{setting: replacement})
     preview = h.command("coordinator", "workspace.baseline.refresh.preview", {}, draft["id"], draft["revision"])
-    assert not {row["source"] for row in preview["changes"]} & {"score", "auto", "display"}
+    assert [(row["source"], row["status"]) for row in preview["changes"]] == [("calendars", "department")]
 
 
 @BACKENDS
 @SETTINGS
-def test_live_working_days_make_a_warm_draft_check_stale(request, backend, setting, monkeypatch):
+def test_refreshed_working_days_make_a_warm_draft_check_stale(request, backend, setting, monkeypatch):
     h = request.getfixturevalue(backend)
     draft, _, replacement = fixture(h, setting)
     draft = h.lifecycle(draft, "validate")["workspace"]
@@ -63,4 +66,5 @@ def test_live_working_days_make_a_warm_draft_check_stale(request, backend, setti
             warm.setattr(snapshots, "domain_snapshot", lambda *a, **kw: pytest.fail("Warm check rebuilt its snapshot"))
             assert snapshots.fingerprints(db, [workspace])[workspace.id] == token
     settings(h, **{setting: replacement})
-    assert not h.detail(draft)["workspace"]["validation_current"]
+    assert h.detail(draft)["workspace"]["validation_current"]
+    assert not h.detail(h.refresh_draft_baseline(draft))["workspace"]["validation_current"]

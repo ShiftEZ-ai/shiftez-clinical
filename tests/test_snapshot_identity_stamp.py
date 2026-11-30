@@ -79,9 +79,9 @@ def test_extra_role_that_changes_blocking_attendance_advances_draft_inputs(backe
 
 
 def test_identity_exclusions_are_exactly_the_metadata_not_read_by_protected_facts():
-    spec = next(spec for spec in snapshots.snapshot_input_specs() if spec[1] is m.Identity)
+    spec = next(spec for spec in snapshots.snapshot_input_specs() if spec.model is m.Identity)
     # person_role_context selects the join key and person link, filtered by enabled state.
-    assert set(m.Identity.__table__.columns.keys()) - spec[-1] == {'id', 'person_id', 'disabled'}
+    assert set(m.Identity.__table__.columns.keys()) - spec.exclusions == {'id', 'person_id', 'disabled'}
 
 
 def test_sign_in_password_and_preferences_do_not_stamp_any_organisation(backend, tmp_path):

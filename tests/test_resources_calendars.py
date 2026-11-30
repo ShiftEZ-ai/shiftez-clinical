@@ -85,7 +85,9 @@ def test_closed_holiday_then_replacement_opening_changes_validation(h):
     result=h.shift(h.workspace());assert 'CALENDAR_CLOSED' in codes(result)
     definition=copy.deepcopy(cal['definition']);definition['overrides'][0]['windows']=[{'start_time':'08:00','end_time':'12:00'}]
     update(h,'operating_calendars',cal,definition=definition)
-    result=h.lifecycle(result['workspace'],'validate');assert result['validation']['valid']
+    assert 'CALENDAR_CLOSED' in codes(h.lifecycle(result['workspace'],'validate'))
+    refreshed = h.refresh_draft_baseline(result['workspace'])
+    assert h.lifecycle(refreshed,'validate')['validation']['valid']
 
 
 def test_unattached_closed_calendar_has_no_inert_global_authority(h):
@@ -130,7 +132,8 @@ def test_clinic_calendar_blocks_duties_and_is_preserved_in_publication(h):
     h.lifecycle(result['workspace'], 'submit', status=422)
     update(h, 'operating_calendars', cal, definition={'timezone': 'Asia/Riyadh',
         'week': [{'weekday': 6, 'windows': [{'start_time': '08:00', 'end_time': '12:00'}]}]})
-    published = h.publish(result['workspace'])
+    h.lifecycle(result['workspace'], 'submit', status=422)
+    published = h.publish(h.refresh_draft_baseline(result['workspace']))
     with transaction(h.app.state.engine) as db:
         snapshot = db.get(m.Publication, published['publication_id']).snapshot
         assert snapshot['services'][service['id']]['mode'] == 'virtual'
@@ -186,7 +189,8 @@ def test_calendar_parent_intersection_and_overnight_midnight_exclusive(h):
     assert result['validation']['valid']
     definition=copy.deepcopy(cal['definition']);definition['week'][1]['windows']=[]
     update(h,'operating_calendars',cal,definition=definition)
-    changed=h.lifecycle(result['workspace'],'validate')
+    assert h.lifecycle(result['workspace'],'validate')['validation']['valid']
+    changed=h.lifecycle(h.refresh_draft_baseline(result['workspace']),'validate')
     assert 'CALENDAR_CLOSED' in codes(changed)
     gaps=[f for f in changed['validation']['findings'] if f['code']=='CALENDAR_CLOSED']
     assert gaps[0]['start']=='2026-10-04T21:00:00+00:00'

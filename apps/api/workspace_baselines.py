@@ -11,7 +11,7 @@ from . import models as m
 from .errors import require
 from .serialization import generation_defaults_record, json_value, record
 from .settings import Settings
-from .snapshots import snapshot_hash, snapshot_inputs, snapshot_input_specs
+from .snapshots import SNAPSHOT_INPUT_BASELINE, snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.validation import TYPE_LABEL_FIELDS
@@ -30,34 +30,27 @@ SOURCE_DEPENDENCIES = {
     "receipts": (),
     "display": (),
 }
-SOURCE_KEYS = {
-    "people": {"people", "memberships", "eligibilities", "grants", "rotations", "programme_memberships", "mentorships"},
-    "duties": {"types", "services", "locations", "location_types", "categories", "capabilities", "resource_pools", "recurring_series"},
-    "calendars": {"operating_calendars", "closures", "date_sets", "programmes", "rotation_types", "cohorts", "tags", "tag_members"},
-    "rules": {"policies", "exceptions", "scheduling_facts", "type_lead_ownership", "policy_seed_lines", "source_bindings", "catalogue_conversions"},
-    "score": {"departments"},
-    "auto": {"departments"},
-    "receipts": set(),
-    "display": {"departments"},
-}
-# S4 owns these settings; every other Department model column follows live.
+_DEPARTMENT_FIELDS = SNAPSHOT_INPUT_BASELINE["departments"].fields
 DEPARTMENT_SETTING_FIELDS = {
-    "score": ["generation_defaults"],
-    "auto": ["generation_defaults"],
-    "display": ["display_settings"],
+    source: fields for source in SOURCE_NAMES
+    if (fields := [field for field, groups in _DEPARTMENT_FIELDS.items() if source in groups])
 }
+SOURCE_KEYS = {source: {key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if source in spec.groups}
+               | ({"departments"} if source in DEPARTMENT_SETTING_FIELDS else set())
+               for source in SOURCE_NAMES}
 CAPTURED_GENERATION_STATES = frozenset({"draft", "submitted", "approved"})
 ALWAYS_KEYS = {"organisation", "departments", "department_ids"}
 LIVE_SAFETY_KINDS = frozenset(s.NEVER_OVERRIDDEN)
 ZERO_LIMIT_KINDS = frozenset({"max_duties", "max_hours", "max_consecutive_days", "max_consecutive_weekends", "block_quota"})
-LIVE_QUALIFICATION_KEYS = ("memberships", "eligibilities", "grants", "rotations", "programme_memberships", "mentorships")
-LIVE_QUALIFICATION_DEFINITIONS = ("programmes", "rotation_types", "cohorts", "tags", "tag_members", "capabilities", "categories")
-LIVE_OPERATIONAL_KEYS = ("operating_calendars", "closures", "date_sets", "resource_pools")
-LIVE_OVERLAY_KEYS = LIVE_QUALIFICATION_KEYS + LIVE_QUALIFICATION_DEFINITIONS + LIVE_OPERATIONAL_KEYS
-# Governed/listed rules stay captured; keyed Effective catalogues follow live validity.
+LIVE_DRIFT_KEYS = frozenset(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.classification == "live")
+LIVE_QUALIFICATION_KEYS = tuple(key for key, spec in SNAPSHOT_INPUT_BASELINE.items()
+                                if key in LIVE_DRIFT_KEYS and spec.overlay == "qualification")
+_OPERATIONAL_KEYS = tuple(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.overlay == "operational")
+_OPENING_KEYS = tuple(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.overlay == "openings")
+LIVE_OPERATIONAL_KEYS = tuple(key for key in _OPERATIONAL_KEYS if key in LIVE_DRIFT_KEYS)
+_LIVE_TAG_MEMBER_KINDS = SNAPSHOT_INPUT_BASELINE["tag_members"].live_member_kinds
 LIVE_VALIDITY_FIELDS = tuple(m.Effective.__annotations__)
-LIVE_VALIDITY_SOURCES = {key: cls for key, cls, _category, _scope, shape, _excluded in snapshot_input_specs()
-                         if shape == "keyed" and issubclass(cls, m.Effective) and key not in LIVE_OVERLAY_KEYS}
+LIVE_VALIDITY_SOURCES = {spec.key: spec.model for spec in snapshot_input_specs() if spec.baseline.live_validity}
 
 
 def _rule_shape(policy, kind):
@@ -611,12 +604,15 @@ def frozen_department_settings(payload, department_id, sources=DEPARTMENT_SETTIN
 
 
 def live_department_settings(department):
-    frozen = {field for fields in DEPARTMENT_SETTING_FIELDS.values() for field in fields}
-    return {field: department[field] for field in m.Department.__mapper__.column_attrs.keys()
-            if field not in frozen and field in department}
+    return {field: department[field] for field, groups in _DEPARTMENT_FIELDS.items() if not groups and field in department}
 
 
-LIVE_DRIFT_KEYS = frozenset({*LIVE_OVERLAY_KEYS, "people", "exceptions", "scheduling_facts", "_baseline_availability"})
+def _tag_members(tag, *, live):
+    return {kind: ids for kind, ids in tag.get("members", {}).items() if (kind in _LIVE_TAG_MEMBER_KINDS) == live}
+
+
+def _safety_policy_ids(policies):
+    return {row.get("id") for row in policies if s.safety_rule(row.get("definition") or {})}
 
 
 def _drift_group_hash(payload, source):
@@ -626,6 +622,13 @@ def _drift_group_hash(payload, source):
 
 def _drift_group(payload, source):
     value = {key: item for key, item in group_payload(payload, source).items() if key not in LIVE_DRIFT_KEYS}
+    if "tags" in value:
+        value["tags"] = {ident: {**tag, "members": _tag_members(tag, live=False)} for ident, tag in value["tags"].items()}
+    if "exceptions" in value:
+        safety_ids = _safety_policy_ids(value.get("policies") or [])
+        captured = [row for row in value.pop("exceptions") if row.get("policy_id") in safety_ids]
+        if captured:
+            value["exceptions"] = captured
     for key in LIVE_VALIDITY_SOURCES:
         if key in value:
             ignored = (*LIVE_VALIDITY_FIELDS, "revision", *(TYPE_LABEL_FIELDS if key == "types" else ()))
@@ -686,7 +689,7 @@ def _current_safety_inputs(db, workspace, organisation, current):
 
 
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
-                       current_mandatory=False, validity_baseline=None):
+                       current_mandatory=False, validity_baseline=None, current_openings=False):
     """Overlay live facts; rows can share nested values, so callers must copy before writing."""
     def rows(value):
         return value.values() if isinstance(value, dict) else value or []
@@ -701,10 +704,15 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     organisation = db.get(m.Organisation, department.organisation_id)
     current = _current_safety_inputs(db, workspace, organisation, current)
     result = dict(frozen)
-    for key in LIVE_OPERATIONAL_KEYS:
+    captured_state = workspace.status in CAPTURED_GENERATION_STATES
+    # The final publication gate and issued-rota checks still resolve current openings.
+    operational_keys = LIVE_OPERATIONAL_KEYS if captured_state else _OPERATIONAL_KEYS
+    if current_openings or not captured_state:
+        operational_keys += _OPENING_KEYS
+    for key in operational_keys:
         if current.get(key) is not None:
             result[key] = current[key]
-    if workspace.status not in {"draft", "submitted", "approved"}:
+    if not captured_state:
         result["_live_safety_staleness"] = {
             key: sorted_rows(current.get(key, []))
             for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
@@ -805,15 +813,8 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                                 frozen_by_id[source_id].get("definition") or {})
                             and _catalogue_destination_at_least_as_strict(frozen_by_id[source_id], policy)}
     frozen_policies = [policy for policy in frozen_policies if policy.get("id") not in converted_source_ids]
-    # Time settings are live scheduling facts, including inside an existing draft.
-    live_organisation = current.get("organisation") or {}
-    result["organisation"] = {
-        **(result.get("organisation") or {}),
-        "input_revision": live_organisation.get("input_revision", organisation.input_revision),
-        "availability_revision": live_organisation.get("availability_revision", organisation.availability_revision),
-        "timezone": live_organisation.get("timezone", organisation.timezone),
-        "week_start": live_organisation.get("week_start", organisation.week_start),
-    }
+    result["organisation"] = current["organisation"]
+    result["department_ids"] = current.get("department_ids", result.get("department_ids", []))
     live_departments = {row["id"]: row for row in rows(current.get("departments"))}
     result["departments"] = {ident: {**row, **live_department_settings(live_departments.get(ident, row))}
                              for ident, row in (result.get("departments") or {}).items()}
@@ -829,7 +830,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                 before = captured.get(ident)
                 # Referenced rows may already come from live. Read the previous
                 # limits from the verified capture before comparing them.
-                if key == "locations" and ident in live:
+                if key in {"locations", "resource_pools"} and ident in live:
                     after["capacity"] = min((before or row)["capacity"], live[ident]["capacity"])
                 if key == "types" and before is not None and ident in live:
                     fields = ("requirements", "supervision")
@@ -909,17 +910,15 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         value = current.get(key, result.get(key, []))
         # The shared projection already orders clinic eligibility by creation.
         result[key] = value if key == "eligibilities" else sorted_rows(value)
-    for key in LIVE_QUALIFICATION_DEFINITIONS:
-        value = current.get(key)
-        if value is not None:
-            values = value.values() if isinstance(value, dict) else value
-            result[key] = ({row.get("id"): row for row in values}
-                           if key in {"programmes", "rotation_types", "cohorts", "tags", "capabilities", "categories"}
-                           else value)
+    # Tag definitions and rota configuration memberships travel together in the projection.
+    live_tags = current.get("tags") or {}
+    result["tags"] = {ident: {**tag, "members": {**_tag_members(tag, live=False),
+                                                **_tag_members(live_tags.get(ident, {}), live=True)}}
+                      for ident, tag in (result.get("tags") or {}).items()}
     # Person exceptions and scheduling facts are live data. A safety policy's
     # frozen exception is retained so an approved exception can never waive a
     # NEVER_OVERRIDDEN rule inside an existing draft.
-    safety_ids = {row.get("id") for row in result["policies"] if s.safety_rule(row.get("definition") or {})}
+    safety_ids = _safety_policy_ids(result["policies"])
     frozen_exceptions = result.get("exceptions") or []
     live_exceptions = current.get("exceptions") or []
     result["exceptions"] = [row for row in frozen_exceptions if row.get("policy_id") in safety_ids]
@@ -1357,8 +1356,7 @@ def refresh(db, actor, command):
             if source in DEPARTMENT_SETTING_FIELDS:
                 for ident in merged.get("departments", {}):
                     merged["departments"][ident].update(frozen_department_settings(draft, ident, [source]))
-                continue
-            for key in SOURCE_KEYS[source]:
+            for key in SOURCE_KEYS[source] - {"departments"}:
                 if key in draft:
                     merged[key] = deepcopy(draft[key])
     workspace = db.get(m.Workspace, command.target_id)
