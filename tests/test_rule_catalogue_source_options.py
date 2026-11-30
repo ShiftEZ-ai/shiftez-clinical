@@ -115,6 +115,10 @@ def test_source_options_changed_matches_previous_comparison_after_memo_fill(h):
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_rules_source_reads_real_catalogue_v2_and_legacy_rules(h):
     legacy = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    api = '/api/rules-explained'
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    source = f'{api}?at={day}'
+    first_live = h.get('coordinator', source)
     draft = h.workspace('Captured rules')
     later = h.policy({'kind': 'max_hours', 'hours': 6, 'window': 'day'})
     catalogue = '/api/rules/catalogue?version=2&include_hidden=true'
@@ -129,14 +133,31 @@ def test_rules_source_reads_real_catalogue_v2_and_legacy_rules(h):
         assert fair_share['definition']['rule']['catalogue_version'] == 2
         assert fair_share['definition']['rule']['lines']
 
-    api = '/api/rules-explained'
-    live_ids = {row['rule_id'] for row in h.get('coordinator', api)['rules']}
-    selected = f'{api}?workspace_id={draft["id"]}'
-    explained = h.get('coordinator', f'{selected}&baseline_id={captured["source"]["baseline_id"]}')
+    after = h.get('coordinator', source)
+    assert after['fingerprint'] != first_live['fingerprint']
+    live_ids = {row['rule_id'] for row in after['rules']}
+    selected = f'{source}&workspace_id={draft["id"]}'
+    captured_path = f'{selected}&baseline_id={captured["source"]["baseline_id"]}'
+    explained = h.get('coordinator', captured_path)
     captured_ids = {row['rule_id'] for row in explained['rules']}
     assert {legacy['id'], later['id']} <= live_ids
     assert legacy['id'] in captured_ids
     assert later['id'] not in captured_ids
+    first_scope = f'&rule_ids={legacy["id"]}'
+    second_scope = f'&rule_ids={later["id"]}'
+    captured_scope = h.get('coordinator', captured_path + first_scope + second_scope)
+    assert captured_scope == h.get('coordinator', selected + second_scope + first_scope)
+    assert captured_scope['rules'] == [row for row in explained['rules'] if row['rule_id'] == legacy['id']]
+    [rule] = captured_scope['rules']
+    assert rule['revision'] == legacy['revision']
+    assert captured_scope['people_table'] is None
+    assert captured_scope['conflicts'] == []
+    same_live_scope = h.get('coordinator', source + first_scope)
+    assert same_live_scope['rules'] == captured_scope['rules']
+    assert same_live_scope['fingerprint'] != captured_scope['fingerprint']
+    both_live = h.get('coordinator', source + first_scope + second_scope)
+    assert {row['rule_id'] for row in both_live['rules']} == {legacy['id'], later['id']}
+    assert both_live['fingerprint'] == h.get('coordinator', source + second_scope + first_scope)['fingerprint']
     stale = h.get('coordinator', f'{selected}&baseline_id={uuid4()}', status=409)
     assert stale['error']['code'] == 'RULES_SNAPSHOT_UNAVAILABLE'
 
@@ -282,6 +303,14 @@ def test_captured_catalogue_retains_independently_approved_workload_fact(h):
     assert saved_line['numbers']['max']['value'] == 2
     assert saved_line['measure'] == 'duties'
     assert saved_line['period']['kind'] == 'calendar_week'
+
+    source = f'/api/rules-explained?at={captured["day"]}&workspace_id={draft["id"]}'
+    scope = f'&rule_ids={original["id"]}&rule_ids={successor["id"]}'
+    explained = h.get('coordinator', source + scope)
+    [rule] = explained['rules']
+    assert rule['rule_id'] == original['id']
+    assert rule['revision'] == original['revision']
+    assert rule['line_ids'] == [saved_line['id']]
 
 
 @pytest.mark.parametrize('approval', ['current-week', 'current-day', 'stale-week'])
