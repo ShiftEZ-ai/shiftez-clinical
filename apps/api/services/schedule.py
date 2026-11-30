@@ -22,6 +22,12 @@ def until(pub):
     return pub.effective_until or pub.ends_on
 
 
+def planned_publication_interval(pub, before=None):
+    """Return the publication's effective date range, clipped by a replacement draft."""
+    end = until(pub)
+    return pub.starts_on.isoformat(), (min(end, before) if before else end).isoformat()
+
+
 def zone_of(db, department_id):
     return db.get(m.Organisation, db.get(m.Department, department_id).organisation_id).timezone
 
