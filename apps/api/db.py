@@ -248,6 +248,20 @@ def _wish_reservation_changes(row, name, old, new):
     return old is NO_VALUE or new is NO_VALUE or _wish_reservation(old) != _wish_reservation(new)
 
 
+def _unread_draft_archive_change(session, row, changed):
+    from . import models as m
+
+    if (not isinstance(row, m.Workspace) or changed != ['archived_at']
+            or 'status' in inspect(row).unloaded or row.status != 'draft'):
+        return False
+    # Legacy rows can still have a publication, and wishes and linked drafts can read this row.
+    with session.no_autoflush:
+        return not session.scalar(select(or_(
+            exists().where(m.Publication.__table__.c.workspace_id == row.id),
+            exists().where(m.WishOverride.__table__.c.workspace_id == row.id),
+            exists().where(m.Workspace.__table__.c.context_draft_id == row.id))))
+
+
 def _unread_status_change(session, row, changed):
     """Other rotas read a rota's status only in snapshot_wishes' settled reservation, over each reader's wish-budget
     window: [period start of its first day, period end of its last day), as snapshot_wishes computes it. A status-only
@@ -323,6 +337,8 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         if _notice_receipt(row):
             continue
         category, exclusions = spec
+        if isinstance(row, m.Workspace) and row in session.new and row.status in (None, 'draft'):
+            continue  # A new draft has no published sessions or settled wish reservation.
         state = inspect(row)
         if row in session.dirty and row not in session.deleted:
             changed = [attribute.key for attribute in state.attrs
@@ -330,7 +346,8 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
                        if attribute.history.has_changes() and (
                            _snapshot_attribute_changes(row, attribute.key, old, getattr(row, attribute.key), exclusions)
                            or _wish_reservation_changes(row, attribute.key, old, getattr(row, attribute.key)))]
-            if not changed or _unread_status_change(session, row, changed):
+            if (not changed or _unread_status_change(session, row, changed)
+                    or _unread_draft_archive_change(session, row, changed)):
                 continue
         if isinstance(row, m.Organisation) and row in session.new and row.id is None:
             row.id = m.uid()

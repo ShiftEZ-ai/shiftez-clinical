@@ -541,10 +541,13 @@ def test_my_duties_personal_read_is_scoped_and_detached_lookahead_stops(browser,
 
 
 def test_rota_month_with_an_empty_draft_says_there_is_nothing_to_fill(browser, live_server, h):
-    """D-161: a coordinator's unchecked draft is explained once in Needs you, not repeated in the month strip or footer."""
+    """An empty draft has no staffing progress or missing minimum to report, even when its check is current."""
     start = month_start(local_today(), 1)
-    h.workspace('Empty next-month draft', start.isoformat(), month_start(local_today(), 2).isoformat())
+    draft = h.workspace('Empty next-month draft', start.isoformat(), month_start(local_today(), 2).isoformat())
     h.workspace('Last month draft', month_start(local_today(), -1).isoformat(), month_start(local_today()).isoformat())
+    strip = h.get('coordinator', f'/api/home/rotas?start={start}&end={month_start(local_today(), 2)}')['workspaces']
+    health = next(row['health'] for row in strip if row['id'] == draft['id'])
+    assert health['fresh'] and health['summary']['session_count'] == 0
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'home')
