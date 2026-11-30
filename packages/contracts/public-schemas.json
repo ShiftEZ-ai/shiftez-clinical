@@ -5860,6 +5860,31 @@
             "title": "When Person Ids",
             "type": "array"
           },
+          "when_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "category_ids",
+              "roles",
+              "tags"
+            ]
+          },
+          "companion_count": {
+            "default": "session",
+            "enum": [
+              "session",
+              "supervisor"
+            ],
+            "title": "Companion Count",
+            "type": "string"
+          },
           "credit_conditions": {
             "anyOf": [
               {
@@ -19055,6 +19080,31 @@
             "maxItems": 100,
             "title": "When Person Ids",
             "type": "array"
+          },
+          "when_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "category_ids",
+              "roles",
+              "tags"
+            ]
+          },
+          "companion_count": {
+            "default": "session",
+            "enum": [
+              "session",
+              "supervisor"
+            ],
+            "title": "Companion Count",
+            "type": "string"
           },
           "credit_conditions": {
             "anyOf": [
@@ -80606,6 +80656,98 @@
         "title": "ReadinessGroup",
         "type": "object"
       },
+      "ReadinessShortfall": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "RECURRING_SESSIONS_ENDED",
+              "SUPERVISED_MINIMUM_SHORTFALL",
+              "PERSON_MINIMUM_SHORTFALL"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "rule_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Rule Ids",
+            "type": "array"
+          },
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "series_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Series Ids",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "required": {
+            "title": "Required",
+            "type": "number"
+          },
+          "possible": {
+            "title": "Possible",
+            "type": "number"
+          }
+        },
+        "required": [
+          "code",
+          "rule_ids",
+          "person_ids",
+          "assignment_type_ids",
+          "series_ids",
+          "starts_on",
+          "ends_on",
+          "metric",
+          "required",
+          "possible"
+        ],
+        "title": "ReadinessShortfall",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -80779,6 +80921,13 @@
           "$ref": "#/$defs/ReadinessGroup"
         },
         "title": "Groups",
+        "type": "array"
+      },
+      "shortfalls": {
+        "items": {
+          "$ref": "#/$defs/ReadinessShortfall"
+        },
+        "title": "Shortfalls",
         "type": "array"
       },
       "check_action": {
@@ -81808,6 +81957,98 @@
         "title": "ReadinessGroup",
         "type": "object"
       },
+      "ReadinessShortfall": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "RECURRING_SESSIONS_ENDED",
+              "SUPERVISED_MINIMUM_SHORTFALL",
+              "PERSON_MINIMUM_SHORTFALL"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "rule_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Rule Ids",
+            "type": "array"
+          },
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "series_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Series Ids",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "required": {
+            "title": "Required",
+            "type": "number"
+          },
+          "possible": {
+            "title": "Possible",
+            "type": "number"
+          }
+        },
+        "required": [
+          "code",
+          "rule_ids",
+          "person_ids",
+          "assignment_type_ids",
+          "series_ids",
+          "starts_on",
+          "ends_on",
+          "metric",
+          "required",
+          "possible"
+        ],
+        "title": "ReadinessShortfall",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -81981,6 +82222,13 @@
           "$ref": "#/$defs/ReadinessGroup"
         },
         "title": "Groups",
+        "type": "array"
+      },
+      "shortfalls": {
+        "items": {
+          "$ref": "#/$defs/ReadinessShortfall"
+        },
+        "title": "Shortfalls",
         "type": "array"
       },
       "check_action": {
