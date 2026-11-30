@@ -365,3 +365,64 @@ def test_choosing_adding_and_removing_dates_are_settings_so_escape_closes(browse
         expect(page.get_by_text('Not saved.')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_picking_another_set_while_one_draws_shows_the_set_picked(browser, live_server, h):
+    # Issue 2242: a set of two weekly pages still drawing when another set is picked stops before its next page,
+    # so its redraw never replaces the picked set's (which then copied no view).
+    checked_rota(h)
+    for name, extra in (('Every day', {}), ('Weekdays only', {'weekdays': [0, 1, 2, 3, 4]})):
+        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name,
+            'definition': {'planner': {'mode': 'week', 'range': 'week', 'week_start': 0, **extra}}})
+    held, hold = [], [True]
+
+    def release(match=lambda url: True):
+        for route in [r for r in held if match(r.request.url)]:
+            held.remove(route)
+            route.continue_()
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('button', name=re.compile('^What:')).click()
+        choices = page.locator('.picker')
+        choices.get_by_role('option', name='Every day', exact=True).check()
+        choices.get_by_role('option', name='Weekdays only', exact=True).check()
+        choices.get_by_role('option', name='Current view', exact=True).uncheck()
+        page.keyboard.press('Escape')
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dialog.get_by_label('Page break', exact=True).select_option(label='Each week')
+
+        def dates(label, first, last):
+            group = dialog.get_by_role('group', name=label, exact=True)
+            for field, day in (('First day', first), ('Last day', last)):
+                group.get_by_label(field, exact=True).fill(day)
+                group.get_by_label(field, exact=True).press('Tab')
+        dates('Dates', '2026-10-05', '2026-10-18')
+        expect(preview.locator('.export-page').first).to_be_visible()
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates('Dates 2', '2026-10-19', '2026-10-25')
+        # Sets: Every day × each dates, then Weekdays only × each dates; the first is the one drawn so far.
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(4)
+        expect(preview.locator('.export-page').first).to_be_visible()
+        # Weekdays only, 5-18 Oct: its first week waits for its sessions while Weekdays only, 19-25 Oct, is picked.
+        page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: held.append(route) if hold[0] else route.continue_())
+        older = re.compile(r'/api/schedule/sessions\?start=2026-10-05&end=2026-10-10(&|$)')
+        with page.expect_request(older):
+            sets.nth(2).click()
+        sets.nth(3).click()
+        expect(sets.nth(3)).to_have_attribute('aria-selected', 'true')
+        # The older set's read answers first, as in the failure; only then are the other reads let through.
+        with page.expect_response(older):
+            release(older.search)
+        hold[0] = False
+        release()
+        # The Schedule behind the dialog ends on the picked set's week, and its page is previewed.
+        expect(page.get_by_role('group', name='Schedule', exact=True)).to_contain_text(re.compile(r'Mon 19 Oct\W+Fri 23 Oct'))
+        expect(preview.locator('.export-page').first).to_be_visible()
+        expect(preview.locator('.export-wait')).to_have_count(0)
+    finally:
+        hold[0] = False
+        release()
+        context.close()
