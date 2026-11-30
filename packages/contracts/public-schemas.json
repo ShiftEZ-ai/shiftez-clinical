@@ -96001,7 +96001,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -98237,7 +98238,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
