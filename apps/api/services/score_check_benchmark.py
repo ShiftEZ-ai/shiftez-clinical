@@ -20,13 +20,13 @@ from packages.domain.time import aware
 from packages.domain.validation import place_capacity_inputs
 from . import jobs, planning
 from .common import expected, scoped
+from .schedule import current_publications
 
 READ_ROLES = ('coordinator', 'approver', 'programme_lead', 'auditor')
 
 
 def _baseline(db, actor, workspace):
-    publications = list(db.scalars(select(m.Publication).where(
-        m.Publication.department_id == actor.department_id, m.Publication.current.is_(True),
+    publications = list(db.scalars(current_publications(db, [actor.department_id], as_query=True).where(
         m.Publication.starts_on == workspace.starts_on, m.Publication.ends_on == workspace.ends_on)))
     require(len(publications) <= 1, 'BENCHMARK_BASELINE',
             'The period has several publications; select an unambiguous amendment scope', 409)

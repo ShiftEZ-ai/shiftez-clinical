@@ -74,6 +74,10 @@ export function periodFor(view:SchedRange,anchor:string,weekStart:number,days=7)
   else if(view==='day'){first=anchor;length=1;}
   return {page:0,has_previous:true,has_next:true,unit:UNIT[view],label:first,weekStart,days:Array.from({length},(_,i)=>addDays(first,i))};
 }
+/** The days of `days` inside `span` (first and last day, both included); null keeps them all. */
+export const clipDays=(days:string[],span:readonly [string,string]|null)=>span?days.filter(d=>d>=span[0]&&d<=span[1]):days;
+/** Pages per week or month: the first day of each week or month holding one of `days`, in order. */
+export const chunkStarts=(days:string[],chunk:'week'|'month',weekStart:number)=>[...new Set(days.map(d=>chunk==='week'?weekOf(d,weekStart):d.slice(0,8)+'01'))];
 /** The anchor one period earlier (-1) or later (+1). */
 export function stepAnchor(view:SchedRange,anchor:string,dir:number,days=7){
   if(view==='year')return `${Number(anchor.slice(0,4))+dir}-${anchor.slice(5)}`.replace(/-02-29$/,'-02-28');

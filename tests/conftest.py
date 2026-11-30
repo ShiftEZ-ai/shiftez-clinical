@@ -402,8 +402,8 @@ def golden_case(tmp_path_factory, database_template):
                 me['department']['id'], me['organisation']['revision'])
             draft = harness.refresh_draft_baseline(harness.detail(compiled['workspace'])['workspace'])
             data = harness.snapshot(draft)
-            if 'staleness' in spec['expect']:
-                # Staleness assertions make live API edits after taking the snapshot.
+            if spec['expect'].keys() & {'staleness', 'context_draft'}:
+                # These assertions also read or edit a related rota through the API.
                 spec = {**spec, '_harness': harness}
             return check_scenario(data, compiled['ids'], spec)
         finally:
