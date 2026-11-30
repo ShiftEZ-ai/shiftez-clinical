@@ -5428,7 +5428,7 @@ button.tl-ag-item{cursor:pointer}
 .rp-name{display:flex;align-items:baseline;gap:8px}
 .rp-level{padding:0 5px;border:1px solid var(--line-2);border-radius:3px;font-size:9.5px}
 .rp-safety{display:inline-flex;align-items:center;gap:3px;font-size:10.5px}
-.rp-safety .icon{width:11px;height:11px}
+.rp-safety .icon{width:12px;height:12px}
 .rp-rev,.rp-fp{font:9.5px/1.4 var(--mono);color:var(--muted)}
 .rp-k{margin-top:4px;font-size:9.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
 .rp-def{display:grid;grid-template-columns:120px 1fr;gap:8px;font-size:12px}

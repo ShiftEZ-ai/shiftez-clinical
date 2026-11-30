@@ -54,6 +54,8 @@ def _pack(client_modules, runs):
     rules than the server's limit}) through a fresh host; the server stub returns the in-force rules among the ids asked
     for (all of them when no scope is sent), with a fingerprint of exactly the rules returned."""
     script = f"""globalThis.document={{cookie:''}};globalThis.window=globalThis;const asked=[];
+globalThis.addEventListener=()=>{{}};globalThis.location={{hash:''}};globalThis.history={{pushState(){{}},replaceState(){{}}}};
+globalThis.matchMedia=()=>({{matches:false,addEventListener(){{}}}});
 globalThis.fetch=async p=>{{const u=new URL(String(p),'http://x/'),scoped=u.searchParams.has('rule_ids'),ids=u.searchParams.getAll('rule_ids');
   asked.push({{ids:scoped?ids:null,workspace:u.searchParams.get('workspace_id')}});
   const rules=[{{rule_id:'r1',catalogue_id:'workload_limit',question_group:'a',safety:false,level:'mandatory',revision:3,
