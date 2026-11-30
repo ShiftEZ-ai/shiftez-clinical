@@ -25,7 +25,7 @@ def test_print_defaults_and_optional_definition_preserve_old_views():
     ('scale', ['fit_width', 'fit_page', 'actual', 'custom']), ('margins', ['narrow', 'normal', 'wide']),
     ('colour', ['colour', 'greyscale']), ('text_size', ['small', 'normal', 'large']),
     ('page_break', ['none', 'group', 'week', 'month']), ('range', ['view', 'week', '2weeks', 'month', 'rota']),
-    ('format', ['print', 'png', 'csv']),
+    ('format', ['print', 'png', 'csv', 'text']),
 ])
 def test_print_choices_are_explicit_and_round_trip(field, values):
     for value in values:
