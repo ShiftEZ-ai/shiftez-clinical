@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
-from packages.contracts.schemas import NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
 from .conditions import INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -99,6 +99,18 @@ def fact_policy(row):
             'definition': {'rule': {'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': version,
                                     'on': row.get('on', True), 'settings': {}, 'lines': [line]},
                            'exception_allowed': bool(data.get('exception_allowed', False))}}
+
+
+def overtime_offer_quota(fact, cap):
+    """One mandatory overtime-only count over the offer's scope, independent of its permission strength."""
+    policy = fact_policy(fact)
+    [line] = policy['definition']['rule']['lines']
+    body = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': cap,
+            'overtime': 'only', 'starts_on': policy['starts_on'], 'ends_on': policy['ends_on']}
+    definition = _edited_copy({'scope': scope_of(line), 'severity': 'mandatory', 'exception_allowed': False}, body)
+    return {**policy, 'id': str(uuid.uuid5(uuid.NAMESPACE_URL, f"overtime-offer-cap:{fact['id']}")),
+            'kind': 'block_quota', 'name': 'Overtime offer cap', 'definition': definition,
+            '_overtime_cap_fact_id': fact['id'], 'template_line': {'id': line['id'], 'line': 0, 'slot': 'max'}}
 
 
 def _line_identity(line, *, person=None):
@@ -412,6 +424,17 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
 def bound_policies(policies, context=None, *, read_quality=None):
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
     result = _bound_policies(policies, context)
+    if context and not context.get('_catalogue_v2_materialized'):
+        present = {p['id'] for p in result}
+        for fact in context.get('scheduling_facts') or ():
+            cap = (fact.get('data') or {}).get('overtime_duty_cap')
+            if (cap is None or fact['kind'] != 'overtime_offer' or fact.get('request_id')
+                    or fact.get('status') != 'active' or not fact.get('on', True)):
+                continue
+            quota = overtime_offer_quota(fact, cap)
+            if quota['id'] not in present:
+                result.append(quota)
+                present.add(quota['id'])
     from .fairness import legacy_semantics
     if context is None:
         return _complete_fair_share_goals(result, read_quality)
@@ -453,35 +476,60 @@ def safety_display_key(policy):
         for field, direction in limits.items()))
 
 
-def weakens_safety_rules(before, after):
+def mandatory_safety_copies(policies):
+    for copy in active_rules(policies):
+        definition = copy['definition']
+        if (safety_rule(definition) and definition.get('severity', 'mandatory') == 'mandatory'
+                and not copy.get('_advisory_catalogue_slot')):
+            yield copy
+
+
+def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=None):
     """Every effective safety obligation must still hold at least as strictly after an own decision."""
     from .rule_groups import _canonical_scope
     from .supervision_levelling import spread_gap
 
-    def obligations(policies):
-        for copy in active_rules(policies):
+    def scope_key(copy):
+        definition = copy['definition']
+        return json.dumps([copy.get('department_id'), definition.get('workspace_id'),
+                           definition['rule']['kind'], _canonical_scope(definition['scope'])], sort_keys=True)
+
+    def obligations(policies, *, also_session=False):
+        for copy in mandatory_safety_copies(policies):
             definition = copy['definition']
             rule = definition['rule']
             kind = rule['kind']
-            if not safety_rule(definition) or definition.get('severity', 'mandatory') != 'mandatory' or copy.get('_advisory_catalogue_slot'):
-                continue
             directions = SAFETY_STRICTNESS.get(kind, {})
             if kind == 'spread_evenly':
                 # Both spread modes enforce the same gap bound.
                 rule = {key: value for key, value in rule.items() if key != 'mode'}
                 rule['maximum_gap'] = spread_gap(copy)
                 directions = {'maximum_gap': 'min'}
-            shape = json.dumps([copy.get('department_id'), definition.get('workspace_id'),
-                                _canonical_scope(definition['scope']),
-                                {key: value for key, value in rule.items() if key not in directions}], sort_keys=True)
-            first = str(copy.get('starts_on') or '')
+            first = max(str(copy.get('starts_on') or ''), from_day or '')
             last = str(copy.get('ends_on') or '\uffff')
-            yield shape, first, last, rule, directions
+            if from_day is None or first < last:
+                required = [rule]
+                if also_session and kind == 'spread_evenly' and rule.get('within') == 'calendar_week':
+                    required.append({**rule, 'within': 'session'})
+                for obligation in required:
+                    shape = json.dumps({key: value for key, value in obligation.items()
+                                        if key not in directions}, sort_keys=True)
+                    yield scope_key(copy), shape, first, last, obligation, directions
 
+    scopes = set()
+    if matching_scopes_only:
+        for row in after:
+            definition = row['definition']
+            if definition['rule']['kind'] == 'catalogue':
+                definition = {**definition, 'rule': {**definition['rule'], 'on': True}}
+            scopes.update(scope_key(copy) for copy in active_rules([{**row, 'definition': definition, 'active': True}])
+                          if safety_rule(copy['definition']) and not copy.get('_advisory_catalogue_slot'))
     replacements = {}
-    for shape, first, last, rule, _ in obligations(after):
-        replacements.setdefault(shape, []).append((first, last, rule))
-    for shape, first, last, rule, directions in obligations(before):
+    for scope, shape, first, last, rule, _ in obligations(after, also_session=True):
+        replacements.setdefault((scope, shape), []).append((first, last, rule))
+    for scope, shape, first, last, rule, directions in obligations(before):
+        if matching_scopes_only and scope not in scopes:
+            continue
         def preserves(bounds):
             start, end, replacement = bounds
             return start <= first and end >= last and all(
@@ -489,9 +537,21 @@ def weakens_safety_rules(before, after):
                     replacement[field] >= rule[field] if direction == 'max' else replacement[field] <= rule[field])
                 for field, direction in directions.items())
 
-        if not any(map(preserves, replacements.get(shape, ()))):
+        if not any(map(preserves, replacements.get((scope, shape), ()))):
             return True
     return False
+
+
+def weakens_scheduling_fact_safety(before, after):
+    """Personal/calendar no-duties facts are restriction inputs, including bound safety primitives.
+
+    Workload counts, personal targets and overtime offers add no mandatory safety obligation.
+    """
+    if not before or not _safety_fact(before['data']):
+        return False
+    old = fact_policy({**before, 'status': 'active'})
+    new = [fact_policy({**after, 'status': 'active'})] if after else []
+    return weakens_safety_rules([old], new)
 
 
 def catalogue_display_policies(policies, context):
@@ -971,7 +1031,8 @@ def measure(rule, line, block=False):
         given = resolved_settings(k, settings.get(k, {}))
         out[k] = {f: given.get(f) for f in entry['line_settings'][k]
                   if not (k == 'balance_goal' and f in FAIR_SHARE_DIALS)
-                  and (block or k != 'block_quota' or f not in ('starts_on', 'ends_on'))}
+                  and (block or k != 'block_quota' or f not in ('starts_on', 'ends_on'))
+                  and (k != 'block_quota' or f != 'proration_basis' or given.get(f) != DEFAULT_QUOTA_PRORATION_BASIS)}
     return out
 
 
@@ -1027,7 +1088,9 @@ def _weekly_workload(kind, settings):
         metric = settings.get('metric')
         if (metric in ('duties', 'scheduled_hours') and not settings['assignment_type_ids']
                 and not settings['participation'] and not settings['prorate_partial_windows']
-                and not settings['prorate_department_days']):
+                and not settings['prorate_department_days']
+                and (settings.get('comparison') == 'maximum'
+                     or settings.get('proration_basis') == DEFAULT_QUOTA_PRORATION_BASIS)):
             return metric, settings['overtime']
     return None
 
@@ -1042,7 +1105,9 @@ def _group(rule, line, k, keys, *, default_partition=None):
     given = resolved_settings(kind, settings.get(kind, {}))
     counts = {f: given.get(f) for f in entry['line_settings'][kind]
               if not (kind == 'balance_goal' and f in FAIR_SHARE_DIALS)
-              and (kind != 'block_quota' or f not in ('starts_on', 'ends_on'))}
+              and (kind != 'block_quota' or f not in ('starts_on', 'ends_on'))
+              and (kind != 'block_quota' or f != 'proration_basis'
+                   or k != 'max' and given.get(f) != DEFAULT_QUOTA_PRORATION_BASIS)}
     if kind == 'allocation_overtime':
         counts.pop('volunteer_required', None)  # Volunteering changes permission, not the duty a line applies to.
     bindings = line.get('source_bindings') or {}
@@ -1102,7 +1167,8 @@ def outranking_by_number(policy):
             if tiers[n] > tiers[w]:
                 n, w = w, n
             level, higher = levels[n], levels[w]
-            if level is None or higher is None or (level == 'mandatory') == (higher == 'mandatory'):
+            order_place = entry['id'] == 'allocation_order' and k == 'session_priority'
+            if order_place or level is None or higher is None or (level == 'mandatory') == (higher == 'mandatory'):
                 out.setdefault((n, k), []).append(w)
     return {key: sorted(winners) for key, winners in sorted(out.items())}
 
@@ -1338,6 +1404,8 @@ def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
     if number.get('level', 'mandatory') is not None:
         return [(number.get('level', 'mandatory'), None)]
     fallback = 'medium' if slot['advisory'] or 'mandatory' not in entry['levels'] else 'mandatory'
+    if entry['id'] == 'allocation_order' and k == 'session_priority':
+        fallback = entry['default_line']['numbers'][k]['level']
     mine = sources[keys[n]]
     group_key = (id(broader.get((n, k))), mine['starts_on'], mine['ends_on'])
     if group_key not in groups:
@@ -1486,6 +1554,10 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         body.update(slot['fixed'])
         if slot['field']:
             body[slot['field']] = int(value) if float(value).is_integer() else value
+    if (body.get('first_trainee_places') and has_value(line, 'session_priority')
+            and not any(key == 'session_priority' for _, _, key in numbers)):
+        # A separately scored personal priority does not carry the supervised places.
+        del body['first_trainee_places']
     starts_on, ends_on = _later(policy.get('starts_on'), line.get('starts_on')), _earlier(policy.get('ends_on'), line.get('ends_on'))
     if kind == 'block_quota':
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.
