@@ -345,6 +345,12 @@ def check_weekly_limit(data, ids, spec):
         place(missing_minimum, session, [second])
     assert any(row.get('rule_id') == rid and row['code'] == expected['validator']['missing'] and row['person_id'] == first
                for row in finding_observations(evaluate(missing_minimum)))
+    adjusted_maximum = copy.deepcopy(missing_minimum)
+    place(adjusted_maximum, sid, [second])
+    findings = [row for row in finding_observations(evaluate(adjusted_maximum))
+                if row.get('rule_id') == rid and row['person_id'] == second]
+    assert [(row['code'], row['detail']['actual'], row['detail']['amount']) for row in findings] == [
+        (expected['validator']['adjusted_limit'], 3, 2)]
 
     shortfalls = quota_shortfalls(prepare_assignment_trials(data))
     assert not any(rid in row['rule_ids'] for row in shortfalls), shortfalls
@@ -366,7 +372,8 @@ def check_weekly_limit(data, ids, spec):
     broad_only = copy.deepcopy(data)
     for policy in broad_only['policies']:
         if policy['id'] == rid:
-            policy['definition']['rule']['lines'] = policy['definition']['rule']['lines'][:1]
+            lines = policy['definition']['rule']['lines']
+            policy['definition']['rule']['lines'] = [line for n, line in enumerate(lines) if line.get('_source_index', n) == 0]
     sessions = [ids[f's{index}'] for index in range(len(expected['assignment']))]
     bound = set()
     for seed in expected['seed_robustness']['seeds']:

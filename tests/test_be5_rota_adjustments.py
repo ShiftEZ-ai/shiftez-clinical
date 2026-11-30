@@ -99,8 +99,16 @@ def test_projection_retains_source_strength_precedence_and_dates_without_changin
     result = adjusted_rules(policy, [entry])
     assert policy == original
     copies = active_rules([result])
+    [minimum] = [p['definition']['rule'] for p in copies if p['template_line']['slot'] == 'min']
     maximum = [p for p in copies if (p.get('template_line') or {}).get('slot') == 'max']
     assert maximum and all(p['definition']['severity'] == 'advisory' and p['definition']['strength'] == 'high' for p in maximum)
+    assert (minimum['kind'], minimum['metric'], minimum['comparison'], minimum['amount']) == (
+        'block_quota', 'scheduled_hours', 'minimum', 1)
+    assert {p['definition']['rule']['amount'] for p in maximum} == {2, 4}
+    for p in maximum:
+        bound = p['definition']['rule']
+        assert bound == {**minimum, 'comparison': 'maximum', 'amount': bound['amount'],
+                         'starts_on': p['starts_on'], 'ends_on': p['ends_on']}
     assert all(p['template_line']['id'] == binding['id'] and p['template_line']['line'] == 0 for p in copies)
     assert any(p['starts_on'] == '2026-10-10' and p['ends_on'] == '2026-10-20' for p in maximum)
     assert any(p['ends_on'] == '2026-10-10' for p in maximum)
