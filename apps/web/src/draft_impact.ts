@@ -7,12 +7,16 @@ import type {Context} from './forms.js';
 import type {Row} from './types.js';
 import {findingNumbers} from './findings.js';
 
-export function previewFindings(ctx:Context,findings:Row[],shiftIds:string[]){
+// ponytail: the engine's overlap finding ends with the rota's next step (validation.py TIME_OVERLAP), matched as text;
+// once a finding carries its next step apart, drop this.
+const CANCEL_STEP=/; cancel one occurrence$/;
+/** `exchange`: a refused exchange changed nothing, so an overlap's "cancel one occurrence" is no next step there. */
+export function previewFindings(ctx:Context,findings:Row[],shiftIds:string[],exchange=false){
   const relevant=findings.filter(f=>shiftIds.includes(f.shift_id)),other=findings.filter(f=>!shiftIds.includes(f.shift_id));
   const rows=(items:Row[])=>table(['Person','When','Issue'],items.map(f=>[
     f.person_id?fullNameOf(ctx.catalogues.people.find(p=>p.id===f.person_id)):'Rota',
     f.start?dateUnits([formatDate(f.start,ctx.me.organisation.timezone)+' '+formatTime(f.start,ctx.me.organisation.timezone)]):'Period rule',
-    (f.severity==='error'?LEVEL_WORDS.must:LEVEL_WORDS.could)+': '+[f.message,findingNumbers(f)].filter(Boolean).join(' · ')]));
+    (f.severity==='error'?LEVEL_WORDS.must:LEVEL_WORDS.could)+': '+[exchange&&f.code==='TIME_OVERLAP'?String(f.message).replace(CANCEL_STEP,''):f.message,findingNumbers(f)].filter(Boolean).join(' · ')]));
   // Both shown under their own heading: the checks on the sessions changed first, then the rest of the rota's.
   return el('div',{},relevant.length?el('section',{class:'preview-findings'},el('h4',{},`Checks for changed sessions · ${relevant.length}`),rows(relevant)):null,
     other.length?el('section',{class:'preview-findings'},el('h4',{},`Other rota checks · ${other.length}`),rows(other)):null);
@@ -74,7 +78,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
       const ids=focus(),near=findings.filter(f=>ids.includes(f.shift_id)||ids.includes(f.detail?.overlap?.other_shift_id)),touching=near.length?near:findings;
       if(said)refused=body;
       // The server's refusal as sent (it names the blocker first); who and when are in the checks under it.
-      output.replaceChildren(note((error as Error).message,'error',error),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id))]:[]));}
+      output.replaceChildren(note((error as Error).message,'error',error),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id),JSON.parse(body).kind==='draft.swap')]:[]));}
   }
   // RUL-E04: PERSON_UNAVAILABLE names who only the fill panel's reason can admit (details.people, in the server's order);
   // this form has no reason, so it offers to save without them.
