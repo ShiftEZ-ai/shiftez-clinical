@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from .conditions import change_points, scope_matches_throughout
+from .conditions import change_points, cover_trigger_ids, scope_matches_throughout
 from .recurrence import inactive, series_candidate_allowed
 from .time import aware, local_midnight, overlaps
 
@@ -38,7 +38,7 @@ def selected_tier(data, policy, shift, a, b):
     a short free portion inside an absence or restriction cannot make a person available for the whole duty.
     """
     from .validation import (person_rows, qualified, restriction_blocks, rotation_blocks, valid_dates,
-                             effective_type_definition)
+                             effective_type_definition, is_trainee, participation_for)
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     order = rule.get('selection_order') or []
     cache = data.get('_staffing_selection_cache')
@@ -52,15 +52,20 @@ def selected_tier(data, policy, shift, a, b):
     hit = cache.get(key) if cache is not None else None
     if hit is not None and hit[0] is policy:
         return hit[1]
-    triggers = set(rule.get('when_person_ids', []))
+    paired = rule.get('companion_count') == 'supervisor'
     opportunities = _opportunities(data, policy, shift, a, b)
+    triggers = {} if paired else {peer['id']: cover_trigger_ids(data, rule, peer, data['people'])
+                                  for peer, _, _ in opportunities}
     selected = -1
     for index, conditions in enumerate(order):
         for peer, start, end in opportunities:
             typ = data['types'][peer['assignment_type_id']]
             definition = effective_type_definition(data, peer)
+            supervision = definition.get('supervision')
+            if paired and not supervision:
+                continue
             for pid in data['people']:
-                if pid in triggers or not series_candidate_allowed(data, peer, pid):
+                if pid in triggers.get(peer['id'], ()) or not series_candidate_allowed(data, peer, pid):
                     continue
                 points = change_points(data, pid, start, end)
                 for lo, hi in zip(points, points[1:] + [end]):
@@ -68,6 +73,8 @@ def selected_tier(data, policy, shift, a, b):
                             and scope_matches_throughout(data, scope, pid, peer, lo, hi)
                             and scope_matches_throughout(data, {'conditions': conditions}, pid, peer, lo, hi)
                             and qualified(data, pid, peer, definition, lo, hi)
+                            and (not paired or is_trainee(data, supervision, {
+                                'person_id': pid, 'participation': participation_for(data, pid, peer, lo, hi)}, lo, hi))
                             and not rotation_blocks(data, pid, lo, hi)
                             and not any(overlaps(lo, hi, aware(row['start']), aware(row['end']))
                                         for row in person_rows(data, 'availability', pid))

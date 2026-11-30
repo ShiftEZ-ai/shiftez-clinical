@@ -1,7 +1,8 @@
 """Golden witness for counting worked weekends in a workload block."""
 import copy
 
-from packages.domain.validation import evaluate, finding_observations
+from packages.domain.finding_causes import quota_shortfalls
+from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
 from tests.golden_checks import disabled, feasible, place, register_check, shift, solve
 
 
@@ -28,6 +29,20 @@ def check_weekend_block(data, ids, spec):
     only_one = copy.deepcopy(data)
     other = ids[expected['counterfactual']['assigned_to']]
     only_one['eligibilities'] = [entry for entry in only_one['eligibilities'] if entry['person_id'] != other]
+    # Two editable sessions share one weekend in the first block. The other person is ineligible.
+    readiness = copy.deepcopy(only_one)
+    readiness['shifts'] = [{**duty, 'participants': []} for duty in readiness['shifts'] if duty['id'] != open_session]
+    policy = next(p for p in readiness['policies'] if p['id'] == rule)
+    minimum = expected['readiness']['minimum']
+    policy['definition']['rule']['lines'][0]['numbers'] = {'min': {'value': minimum, 'level': 'mandatory'}}
+    shortfalls = quota_shortfalls(prepare_assignment_trials(readiness))
+    observed = {(r['code'], tuple(r['person_ids']), r['starts_on'], r['ends_on'], r['required'], r['possible'])
+                for r in shortfalls if rule in r['rule_ids']}
+    assert observed == {
+        (r['code'], (ids[r['person']],), r['starts_on'], r['ends_on'], r['required'], r['possible'])
+        for r in expected['readiness']['rows']
+    }, shortfalls
+
     off = disabled(only_one, rule)
     seeds = expected['seed_robustness']['seeds']
     for seed in seeds:
@@ -41,4 +56,5 @@ def check_weekend_block(data, ids, spec):
         candidate = feasible(off, solve(off, seed, feasibility_only=True))
         candidate['policies'] = copy.deepcopy(data['policies'])
         observe(candidate, 'broken')
-    return {'assertions': {'validator', 'counterfactual', 'seed_robustness'}, 'bindings': {'workload': len(seeds)}}
+    return {'assertions': {'validator', 'counterfactual', 'readiness', 'seed_robustness'},
+            'bindings': {'workload': len(seeds)}}

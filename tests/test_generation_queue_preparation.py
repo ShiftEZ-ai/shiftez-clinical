@@ -96,6 +96,33 @@ def test_unscoped_queue_does_not_load_shifts(h):
     assert statements == []
 
 
+def test_companion_roles_are_acquired_and_versioned_in_an_ordinary_draft(h):
+    from packages.domain.conditions import cover_trigger_ids
+    from packages.domain.input_manifest import feasibility_token
+
+    workspace = h.workspace()
+    person = h.seed['people'][0]
+    binding = {'identity_id': h.seed['identities']['staff'], 'role': 'credentialer',
+               'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'reason': 'Synthetic dated role'}
+    h.command('admin', 'role.grant', binding)
+    rule = {'kind': 'minimum_cover', 'minimum': 1, 'when_conditions': {
+        'conditions': [{'field': 'roles', 'values': [binding['role']]}]}}
+    h.policy(rule, workspace_id=workspace['id'])
+    workspace = h.refresh_draft_baseline(h.detail(workspace)['workspace'])
+    before = h.snapshot(workspace)
+    first = {'start': '2026-10-04T08:00:00+03:00'}
+    next_day = {'start': '2026-10-05T08:00:00+03:00'}
+    assert cover_trigger_ids(before, rule, first, [person]) == {person}
+    assert cover_trigger_ids(before, rule, next_day, [person]) == set()
+
+    h.command('admin', 'role.grant', {**binding, 'starts_on': binding['ends_on'], 'ends_on': None})
+    after = h.snapshot(workspace)
+    assert cover_trigger_ids(after, rule, next_day, [person]) == {person}
+    assert feasibility_token(before) != feasibility_token(after)
+    key = f"staffing_roles:{workspace['department_id']}"
+    assert set(after['input_manifest']['sources'][key]['facts']) == {'digest'}
+
+
 @pytest.mark.postgres
 @pytest.mark.parametrize('h', ['postgresql'], indirect=True)
 def test_generation_role_lookup_is_dated_and_read_only(h):

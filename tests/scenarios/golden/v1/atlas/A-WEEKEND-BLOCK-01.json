@@ -1,7 +1,7 @@
 {
   "id": "A-WEEKEND-BLOCK-01",
   "check": "check_weekend_block",
-  "revision": 1,
+  "revision": 2,
   "title": "Worked weekends in anchored blocks",
   "intent": "A person may work two sessions on the same weekend with a limit of one worked weekend per block.",
   "pressure": "Two fixed sessions share one weekend. Giving the same person a session on a later weekend breaks the cap.",
@@ -364,6 +364,35 @@
       "rule_on": "requirements_conflict",
       "open": "s2",
       "assigned_to": "p1"
+    },
+    "readiness": {
+      "minimum": 2,
+      "rows": [
+        {
+          "code": "PERSON_MINIMUM_SHORTFALL",
+          "person": "p0",
+          "starts_on": "2027-03-04",
+          "ends_on": "2027-03-31",
+          "required": 2,
+          "possible": 1
+        },
+        {
+          "code": "PERSON_MINIMUM_SHORTFALL",
+          "person": "p1",
+          "starts_on": "2027-03-04",
+          "ends_on": "2027-03-31",
+          "required": 2,
+          "possible": 0
+        },
+        {
+          "code": "PERSON_MINIMUM_SHORTFALL",
+          "person": "p1",
+          "starts_on": "2027-03-31",
+          "ends_on": "2027-04-10",
+          "required": 1,
+          "possible": 0
+        }
+      ]
     },
     "seed_robustness": {
       "seeds": [

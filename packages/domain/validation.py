@@ -20,7 +20,7 @@ from packages.contracts.schemas import (
 )
 from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change_points, conditions_match,
                          has_dated_person_lines, has_session_lines, necessary_person_values, scope_tree, selector_sources,
-                         counting_key, counting_views, scope_applies, scope_matches_throughout)
+                         counting_key, counting_views, cover_trigger_ids, scope_applies, scope_matches_throughout)
 from .patterns import SHAPE_KINDS, presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps
@@ -32,7 +32,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 49: bind finding causes and working-day quota amounts to validation results.
 # 50: bind conflict-aware supervision and its trial-cache dependencies to validation results.
 # 53: invalidate checks made without both parent capacity chains.
-ENGINE_VERSION = "manual-core-53"
+# 54: invalidate checks made without overtime permission for extra-cover placements.
+ENGINE_VERSION = "manual-core-54"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -141,6 +142,8 @@ def prepare_assignment_trials(data):
     read_quality = read_quality_for(data)
     snapshot_type = type(data) if getattr(data, 'read_quality', None) is not None else None
     data = dict(with_series_state(data, cache=True))
+    if '_overtime_originals' not in data:
+        data['_overtime_originals'] = {p['id']: p for p in data['policies']}
     policies = data.get('_active_policies')
     if policies is None:
         policies = active_rules(data['policies'], context=data, read_quality=read_quality)
@@ -176,8 +179,11 @@ def person_rows(data, name, person_id):
     return index[name].get(person_id, ())
 
 
+TYPE_LABEL_FIELDS = ("name", "short_code")
+
+
 def display_only_change(snapshot, current, *, live_staffing=False):
-    """Ignore colour and, for drafts that enforce them live, hard staffing values."""
+    """Ignore labels, colour and, where enforced live, hard staffing values."""
     if not snapshot:
         return False
     def core(r):
@@ -186,7 +192,8 @@ def display_only_change(snapshot, current, *, live_staffing=False):
             definition["requirements"] = [(row.get("from_minute", 0), row.get("to_minute"), row["target"])
                                           for row in definition.get("requirements") or () if row.get("target") is not None]
             definition.pop("supervision", None)
-        return {**{k: v for k, v in r.items() if k not in ("revision", "draft_safety")}, "definition": definition}
+        return {**{k: v for k, v in r.items() if k not in ("revision", "draft_safety", *TYPE_LABEL_FIELDS)},
+                "definition": definition}
     return core(snapshot) == core(current)
 
 
@@ -1440,7 +1447,7 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
     same-duty, non-circular counting semantics stay here for validation, greedy and CP-SAT.
     """
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
-    triggers = set(rule.get('when_person_ids', []))
+    triggers = cover_trigger_ids(data, rule, shift, choices) if rule.get('companion_count') != 'supervisor' else set()
     eligible = {pid: choice for pid, choice in choices.items() if pid not in triggers
                 and scope_matches_throughout(data, scope, pid, shift, a, b)}
     if rule.get('selection_order'):
@@ -1465,6 +1472,16 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
     return eligible if others >= minimum else independent
 
 
+def companion_population(data, rule, shift, a, b, available, supervision):
+    """A companion pair joins a selected qualified supervisor and an eligible trainee on this duty."""
+    if not supervision:
+        return set(), set()
+    triggers = cover_trigger_ids(data, rule, shift, available)
+    supervisors = {pid for pid in triggers if qualified_supervisor(data, shift, available[pid], a, b)}
+    trainees = {pid for pid, p in available.items() if is_trainee(data, supervision, p, a, b)}
+    return supervisors, trainees
+
+
 def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, available=None):
     """One line's distinct-person staffing observations, including triggers and permitted overflow."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
@@ -1476,8 +1493,28 @@ def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, ava
             presence[(peer['id'], p['person_id'])] if presence is not None else presence_intervals(p)))]
 
     if rule['kind'] == 'minimum_cover':
-        triggers = set(rule.get('when_person_ids', []))
-        if triggers and not triggers.intersection(p['person_id'] for peer in peers for p in present(peer)):
+        if rule.get('companion_count') == 'supervisor':
+            definition = effective_type_definition(data, shift)
+            if available is None:
+                available = rule_coverage_people(data, shift, a, b, presence=presence, definition=definition)
+            by_person = {p['person_id']: p for p in available}
+            supervisors, trainees = companion_population(data, rule, shift, a, b, by_person, definition.get('supervision'))
+            if not supervisors:
+                return []
+            pairs = defaultdict(dict)
+            for pid in trainees:
+                pairs[by_person[pid].get('supervisor_person_id')][pid] = 1
+            minimum = rule['minimum']
+            shortfalls = {}
+            for pid in sorted(supervisors):
+                count = len(staffing_credit(data, policy, shift, a, b, pairs.get(pid, {})))
+                if count < minimum:
+                    shortfalls[pid] = minimum - count
+            required = minimum * len(supervisors)
+            return [{'required': required, 'available': required - sum(shortfalls.values()),
+                     'supervisor_shortfalls': shortfalls}]
+        if (rule.get('when_person_ids') or rule.get('when_conditions')) and not any(
+                cover_trigger_ids(data, rule, peer, (p['person_id'] for p in present(peer))) for peer in peers):
             return []
         people = {pid for peer in peers for pid in staffing_credit(data, policy, peer, a, b,
             {p['person_id']: 1 for p in (available if available is not None and peer['id'] == shift['id'] else
@@ -1686,6 +1723,22 @@ def participation_start_day(participant, zone):
     return aware(participant["start"]).astimezone(ZoneInfo(zone)).date()
 
 
+def forbidden_transition_pairs(rule, rows, local, targets):
+    """Indexes of earlier and later participations in a prohibited next-day combination."""
+    following = defaultdict(list)
+    for j, (shift, _, start, *_) in enumerate(rows):
+        if shift.get('assignment_type_id') in rule['to_type_ids']:
+            following[start.astimezone(local).date()].append(j)
+    for i, (shift, participant, start, *_) in enumerate(rows):
+        if shift.get('assignment_type_id') not in rule['from_type_ids']:
+            continue
+        for j in following[start.astimezone(local).date() + timedelta(days=1)]:
+            later, next_participant = rows[j][:2]
+            if ((shift['id'] in targets or later['id'] in targets)
+                    and (not rule.get('overtime_only') or participant['overtime'] or next_participant['overtime'])):
+                yield i, j
+
+
 def is_open_extra_cover(definition):
     """Only the duty type's headcount minimum may remain advisory."""
     return definition.get('extra_cover', False) and definition.get('extra_cover_unfilled', 'open') == 'open'
@@ -1816,6 +1869,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     `trial_cache` reuses personal rule checks and quota attribution for unchanged duties. Rebuild it after any fact,
     rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
     `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison."""
+    from .generation import allocation_overtime_allowed
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
@@ -1832,6 +1886,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # check, or across the checks of one scheduling run that passes its own cache.
     # Immutable swap trials change participants only; their snapshot already projected recurring-session state.
     data = dict(data if '_active_policies' in data else with_series_state(data))
+    raw_policies = data['policies']
     person_shifts = (data.get('_partial') or {}).get('person_shifts')
     policies = data.get('_active_policies')
     if policies is None:
@@ -2135,25 +2190,35 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         add("TIME_OVERLAP", f"{' and '.join(names)} overlap; cancel one occurrence",
             conflict['shift_id'], conflict['person_id'], aware(conflict['start']), aware(conflict['end']),
             extra=detail)
-    from .fill_priority import mandatory_order_groups
-    cached_order = partial.get('mandatory_order_groups') if partial else None
-    ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
-                      else mandatory_order_groups(data, shifts, focus))
+    ordered_groups = ()
+    if partial is None or complete_partial or partial['shifts']:
+        from .fill_priority import mandatory_order_groups
+        cached_order = partial.get('mandatory_order_groups') if partial else None
+        ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
+                          else mandatory_order_groups(data, shifts, focus))
+    from .generation import assignment_fixed
+    kept_assignments = data.get('_order_kept_assignments', ())
     for tiers in ordered_groups:
         earlier_gap = None
         for rows in tiers:
             tier_gap = None
             for row in rows:
-                members = {p['person_id'] for p in shifts_by_id[row.shift_id]['participants']} & row.eligible
-                filled = sum(any(a <= row.start and row.end <= b for a, b in presence[row.shift_id, pid])
-                             for pid in members)
-                if filled > row.minimum and earlier_gap and (row.shift_id in focus or earlier_gap.shift_id in focus):
+                duty = shifts_by_id[row.shift_id]
+                present = {p['person_id']: p for p in duty['participants'] if p['person_id'] in row.eligible
+                           and any(a <= row.start and row.end <= b
+                                   for a, b in presence[row.shift_id, p['person_id']])}
+                if earlier_gap and (row.shift_id in focus or earlier_gap.shift_id in focus):
                     anchor = row if row.shift_id in focus else earlier_gap
                     if partial is None or complete_partial or anchor.shift_id in partial['shifts']:
-                        add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
-                            anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
-                            extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
-                if filled < row.required and (tier_gap is None or row.shift_id in focus):
+                        fixed = {pid for pid, p in present.items()
+                                 if duty['locked'] or assignment_fixed(duty, p)
+                                 or (row.shift_id, pid) in kept_assignments}
+                        if (len(fixed) > row.cover_allowance()
+                                or len(present) - len(fixed) > row.cover_allowance(fixed)):
+                            add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
+                                anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
+                                extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
+                if len(present) < row.required and (tier_gap is None or row.shift_id in focus):
                     tier_gap = row
             earlier_gap = earlier_gap or tier_gap
     non_session_found = len(findings)
@@ -2210,6 +2275,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             add("DUPLICATE_PARTICIPATION", "A session cannot contain the same person twice", sid)
         typ = data["types"][shift["assignment_type_id"]]
         definition = definitions[sid]
+        extra_cover = definition.get('extra_cover', False)
+        if extra_cover and person_ids and '_overtime_originals' not in data:
+            data['_overtime_originals'] = {p['id']: p for p in raw_policies}
         if setup_cache is None:
             validate_session_setup(data, shift, shifts, definition, add)
         else:
@@ -2258,9 +2326,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 add("REQUIREMENT_OUTSIDE_SHIFT", "A configured requirement interval extends outside this session", sid)
         for participant in shift["participants"]:
             pid, a, b = participant["person_id"], aware(participant["start"]), aware(participant["end"])
-            if definition.get('extra_cover', False) and not participant['overtime']:
-                add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
-                    sid, pid, a, b, severity='warning')
+            if extra_cover:
+                if not participant['overtime']:
+                    add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
+                        sid, pid, a, b, severity='warning')
+                if not allocation_overtime_allowed(data, shift, pid):
+                    add('OVERTIME_NOT_ALLOWED', 'This person has no overtime permission covering the full duty',
+                        sid, pid, a, b, severity='warning')
             if sid in focus and (a != start or b != end):
                 add('FULL_ASSIGNMENT_REQUIRED', 'Every person must book the complete assignment; configure a shorter duty instead', sid, pid, a, b)
             lead = leadership.summary(data, shift, a, b)
@@ -2623,25 +2695,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if kind == 'forbidden_transition':
                 # Compare start dates, not elapsed rest or adjacent list entries.
                 # An intervening duty cannot erase a prohibited next-day pair.
-                following = defaultdict(list)
-                for t, tp, c, d in entries:
-                    if t['assignment_type_id'] in rule['to_type_ids']:
-                        following[participation_start_day(tp, zone)].append((t, tp, c, d))
-                for s, sp, a, b in entries:
-                    if s['assignment_type_id'] not in rule['from_type_ids']:
-                        continue
-                    next_day = participation_start_day(sp, zone) + timedelta(days=1)
-                    for t, tp, c, d in following[next_day]:
-                        if s['id'] not in targets and t['id'] not in targets:
-                            continue
-                        if rule.get('overtime_only') and not (sp['overtime'] or tp['overtime']):
-                            continue
-                        exc = exception_for(data, policy, pid, a, d)
-                        add('RULE_EXCEPTION' if exc else 'FORBIDDEN_TRANSITION',
-                            'Approved exception applies' if exc else policy['name'],
-                            t['id'] if t['id'] in targets else s['id'], pid, a, d,
-                            'warning' if exc else severity, policy,
-                            {'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']})
+                for i, j in forbidden_transition_pairs(rule, entries, ZoneInfo(zone), targets):
+                    s, _, a, _ = entries[i]
+                    t, _, _, d = entries[j]
+                    exc = exception_for(data, policy, pid, a, d)
+                    add('RULE_EXCEPTION' if exc else 'FORBIDDEN_TRANSITION',
+                        'Approved exception applies' if exc else policy['name'],
+                        t['id'] if t['id'] in targets else s['id'], pid, a, d,
+                        'warning' if exc else severity, policy,
+                        {'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']})
                 for external in person_rows(data, 'availability', pid):
                     if external['kind'] != 'external_commitment':
                         continue

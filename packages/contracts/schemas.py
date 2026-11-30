@@ -2994,6 +2994,7 @@ class ForbiddenTransition(Schema):
     overtime_only: bool = False
     from_type_ids: list[ID] = Field(min_length=1, max_length=32)
     to_type_ids: list[ID] = Field(min_length=1, max_length=32)
+    protected_side: Literal['earlier', 'later'] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator('from_type_ids', 'to_type_ids')
     @classmethod
@@ -3052,6 +3053,7 @@ QUOTA_AMOUNT_MAX = 100_000
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
+QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
 
 
 class BlockQuota(Schema):
@@ -3060,7 +3062,7 @@ class BlockQuota(Schema):
     starts_on: date
     ends_on: date | None = None
     repeat: bool = False
-    metric: Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
+    metric: QuotaMetric
     # range: at least `amount` and at most `maximum_amount` (one rule; checked as a minimum and a maximum).
     comparison: Literal["maximum", "minimum", "target", "range"]
     amount: float = Field(ge=0, le=QUOTA_AMOUNT_MAX)
@@ -3158,11 +3160,44 @@ def _share_pair_errors(distribution, within, target_share):
     return errors
 
 
+COMPANION_TRIGGER_FIELDS = frozenset({'roles', 'category_ids', 'tags'})
+
+
+def _companion_errors(values):
+    trigger = values.get('when_conditions')
+    if trigger:
+        from packages.domain.conditions import absolute_values
+        try:
+            trigger = Conditions.model_validate(trigger)
+            only_fields(trigger, COMPANION_TRIGGER_FIELDS, 'Companion trigger')
+        except ValueError as error:
+            return [(('when_conditions',), 'value_error', str(error))]
+        for group in trigger.conditions:
+            for condition in group.conditions if isinstance(group, Conditions) else [group]:
+                if condition.field == 'roles' and set(absolute_values(condition) or []) - set(ROLE_NAMES):
+                    return [(('when_conditions',), 'value_error', 'Choose a known role')]
+    if trigger and values.get('when_person_ids'):
+        return [(('when_conditions',), 'value_error', 'Choose either conditions or the existing named trigger')]
+    if values.get('companion_count') == 'supervisor' and (not trigger or values.get('aggregation', 'assignment') != 'assignment'):
+        return [(('companion_count',), 'value_error', 'Counting per supervisor needs trigger conditions and per-session aggregation')]
+    return []
+
+
+def _companion_trigger_errors(values):
+    """A Companion cover line needs who triggers it, named people or conditions (catalogue needs cannot say "one of")."""
+    if values.get('when_conditions') or values.get('when_person_ids'):
+        return []
+    return [(('when_conditions',), 'value_error', 'Choose who triggers cover')]
+
+
 class MinimumCover(Schema):
     kind: Literal["minimum_cover"]
     aggregation: Literal['assignment', 'service_group'] = 'assignment'
     minimum: int = Field(ge=1, le=100)
     when_person_ids: list[ID] = Field(default_factory=list, max_length=100)
+    when_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-condition-fields': sorted(COMPANION_TRIGGER_FIELDS)})
+    companion_count: Literal['session', 'supervisor'] = Field(default='session', exclude_if=lambda value: value == 'session')
     credit_conditions: Conditions | None = None
     credit_minimum_others: int = Field(default=0, ge=0, le=100, strict=True)
     selection_order: list[Conditions] = Field(default_factory=list, max_length=20)
@@ -3170,7 +3205,9 @@ class MinimumCover(Schema):
 
     @model_validator(mode='after')
     def conditional_credit(self):
-        _setting_errors(_credit_pair_errors(self.credit_conditions, self.credit_minimum_others))
+        _setting_errors(_credit_pair_errors(self.credit_conditions, self.credit_minimum_others) + _companion_errors({
+            'when_conditions': self.when_conditions, 'when_person_ids': self.when_person_ids,
+            'companion_count': self.companion_count, 'aggregation': self.aggregation}))
         only_fields(self.credit_conditions, LEAD_FIELDS, 'Conditional credit')
         if self.credit_conditions is not None:
             check_count_bucket_budget(self.credit_conditions.model_dump(), 'Conditional credit')
@@ -3728,11 +3765,13 @@ def validate_catalogue_settings(entry, settings, prefix=()):
                 _prefix_setting_error(error, (*prefix, kind, name))
 
 
-def _catalogue_pair_errors(rule, entry):
-    """Check resolved pairs, allowing a line to complete or clear inherited settings."""
+def _catalogue_pair_errors(rule, entry, authoring=False):
+    """Check resolved pairs, allowing a line to complete or clear inherited settings. `authoring` (the rule check and
+    propose only) adds the Companion cover trigger, which stored rules from before it may lack."""
     from .rule_catalogue import slot_for_number
     guards = {
-        'minimum_cover': lambda values: _credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0)),
+        'minimum_cover': lambda values: (_credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0))
+                                         + _companion_errors(values)),
         'balance_goal': lambda values: _share_pair_errors(values.get('distribution', 'people'), values.get('within'), values.get('target_share', 0.5)),
     }
     errors = []
@@ -3747,7 +3786,10 @@ def _catalogue_pair_errors(rule, entry):
         for n, line in relevant or [(None, None)]:
             own = line.settings.get(kind, {}) if line else {}
             prefix = ('lines', n, 'settings', kind) if own else ('settings', kind)
-            errors.extend(((*prefix, *location), code, message) for location, code, message in guard({**base, **own}))
+            found = guard({**base, **own})
+            if kind == 'minimum_cover' and entry['id'] == 'companion_cover' and line and authoring:
+                found = found or _companion_trigger_errors({**base, **own})
+            errors.extend(((*prefix, *location), code, message) for location, code, message in found)
     _setting_errors(errors)
 
 
@@ -3831,7 +3873,7 @@ class CatalogueRule(Schema):
             validate_catalogue_settings(entry, self.settings, ('settings',))
             for n, line in enumerate(self.lines):
                 validate_catalogue_settings(entry, line.settings, ('lines', n, 'settings'))
-        _catalogue_pair_errors(self, entry)
+        _catalogue_pair_errors(self, entry, (info.context or {}).get('authoring', False))
         if self.id == 'team_leads':
             validate_catalogue_settings(entry, self.settings, ('settings',))
             for n, line in enumerate(self.lines):
@@ -5931,6 +5973,7 @@ class DepartmentExplainedRule(Schema):
     summary_short: str = ''
     unexplained: bool = False
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
+    person_exception_ids: list[ID]
 
 
 class DepartmentRulesExplainedResponse(Schema):
@@ -5942,6 +5985,7 @@ class DepartmentRulesExplainedResponse(Schema):
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
     people_table: ExplainedPeopleTable | None = None
     fingerprint: Sha256
+    person_exception_count: int = Field(ge=0, strict=True)
 
 
 class RulesExplainedResponse(Schema):
@@ -7937,6 +7981,7 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
 # ('fill:<group>:<order>') takes its group's name; the engine's first tiers are those groups' own stages.
 GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
     'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
+    'transition_protection': 'Protected duties',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
@@ -8156,6 +8201,19 @@ class ReadinessGroup(SolverExclusionCount):
     sample_person_ids: list[str]
 
 
+class ReadinessShortfall(Schema):
+    code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL']
+    rule_ids: list[ID]
+    person_ids: list[ID]
+    assignment_type_ids: list[ID]
+    series_ids: list[ID]
+    starts_on: date
+    ends_on: date
+    metric: QuotaMetric
+    required: float
+    possible: float
+
+
 class PeriodReadiness(Schema):
     workspace_id: ID
     fingerprint: str
@@ -8170,6 +8228,7 @@ class PeriodReadiness(Schema):
     basis: Literal['known_records_not_solver_proof'] = 'known_records_not_solver_proof'
     records_coverage: Literal['assigned_people_only', 'paged_duty_candidates'] = 'assigned_people_only'
     groups: list[ReadinessGroup]
+    shortfalls: list[ReadinessShortfall] = Field(default_factory=list)
     check_action: Literal['workspace.validate'] = 'workspace.validate'
 
 
@@ -8229,6 +8288,20 @@ class GenerationApply(Schema):
     # Apply only some suggestions (positions in the proposal's additions / removals); unset applies all.
     addition_indexes: list[int] | None = Field(default=None, max_length=20000)
     removal_indexes: list[int] | None = Field(default=None, max_length=20000)
+
+
+class ContinuationPreviewInput(Schema):
+    proposal: GenerationApply
+    earlier_revision: int = Field(ge=1)
+    later_workspace_id: ID
+    later_revision: int = Field(ge=1)
+
+
+class ContinuationPreview(Schema):
+    status: Literal['feasible', 'requirements_conflict', 'inconclusive']
+    solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN']
+    earlier_revision: int
+    later_revision: int
 
 
 class TagDefinition(Schema):
