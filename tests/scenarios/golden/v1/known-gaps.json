@@ -25,7 +25,6 @@
     "condition.person_ids",
     "condition.points",
     "condition.programme_ids",
-    "condition.roles",
     "condition.rota_ids",
     "condition.rotation_type_ids",
     "condition.service_ids",

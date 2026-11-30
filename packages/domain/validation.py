@@ -20,7 +20,7 @@ from packages.contracts.schemas import (
 )
 from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change_points, conditions_match,
                          has_dated_person_lines, has_session_lines, necessary_person_values, scope_tree, selector_sources,
-                         counting_key, counting_views, scope_applies, scope_matches_throughout)
+                         counting_key, counting_views, cover_trigger_ids, scope_applies, scope_matches_throughout)
 from .patterns import SHAPE_KINDS, presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps
@@ -1446,7 +1446,7 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
     same-duty, non-circular counting semantics stay here for validation, greedy and CP-SAT.
     """
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
-    triggers = set(rule.get('when_person_ids', []))
+    triggers = cover_trigger_ids(data, rule, shift, choices) if rule.get('companion_count') != 'supervisor' else set()
     eligible = {pid: choice for pid, choice in choices.items() if pid not in triggers
                 and scope_matches_throughout(data, scope, pid, shift, a, b)}
     if rule.get('selection_order'):
@@ -1471,6 +1471,16 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
     return eligible if others >= minimum else independent
 
 
+def companion_population(data, rule, shift, a, b, available, supervision):
+    """A companion pair joins a selected qualified supervisor and an eligible trainee on this duty."""
+    if not supervision:
+        return set(), set()
+    triggers = cover_trigger_ids(data, rule, shift, available)
+    supervisors = {pid for pid in triggers if qualified_supervisor(data, shift, available[pid], a, b)}
+    trainees = {pid for pid, p in available.items() if is_trainee(data, supervision, p, a, b)}
+    return supervisors, trainees
+
+
 def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, available=None):
     """One line's distinct-person staffing observations, including triggers and permitted overflow."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
@@ -1482,8 +1492,28 @@ def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, ava
             presence[(peer['id'], p['person_id'])] if presence is not None else presence_intervals(p)))]
 
     if rule['kind'] == 'minimum_cover':
-        triggers = set(rule.get('when_person_ids', []))
-        if triggers and not triggers.intersection(p['person_id'] for peer in peers for p in present(peer)):
+        if rule.get('companion_count') == 'supervisor':
+            definition = effective_type_definition(data, shift)
+            if available is None:
+                available = rule_coverage_people(data, shift, a, b, presence=presence, definition=definition)
+            by_person = {p['person_id']: p for p in available}
+            supervisors, trainees = companion_population(data, rule, shift, a, b, by_person, definition.get('supervision'))
+            if not supervisors:
+                return []
+            pairs = defaultdict(dict)
+            for pid in trainees:
+                pairs[by_person[pid].get('supervisor_person_id')][pid] = 1
+            minimum = rule['minimum']
+            shortfalls = {}
+            for pid in sorted(supervisors):
+                count = len(staffing_credit(data, policy, shift, a, b, pairs.get(pid, {})))
+                if count < minimum:
+                    shortfalls[pid] = minimum - count
+            required = minimum * len(supervisors)
+            return [{'required': required, 'available': required - sum(shortfalls.values()),
+                     'supervisor_shortfalls': shortfalls}]
+        if (rule.get('when_person_ids') or rule.get('when_conditions')) and not any(
+                cover_trigger_ids(data, rule, peer, (p['person_id'] for p in present(peer))) for peer in peers):
             return []
         people = {pid for peer in peers for pid in staffing_credit(data, policy, peer, a, b,
             {p['person_id']: 1 for p in (available if available is not None and peer['id'] == shift['id'] else
