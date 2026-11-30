@@ -122,7 +122,7 @@ import {PAGE_TABS,parseRoute,routeHash,ruleNotice,withoutPrototype} from './rout
 import {grantRefusal} from './role_grants.js';
 import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
-import {readinessRegion,requirementEvidence,currency,notCompared,SUPERSEDED,type Currency} from './planning_context.js';
+import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
 import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,safetyRetirement,SAFETY_RETIREMENT_NOTICE} from './rule_catalogue.js';
@@ -2885,10 +2885,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     // A live update or check redraws the page: an open Rota tools menu stays open on the new button.
     queueMicrotask(()=>adoptPopover('rota-tools:'+w.id,tools!));
     // Draft edits save at once: their Undo is always one press away, not only in a toast or the tools menu.
-    if(draft&&!w.archived_at){
-      const b=iconButton('Undo last edit','undo',()=>undoLast(),{class:'bare','data-tip':'Undo (Ctrl Z)','aria-keyshortcuts':'Control+Z Meta+Z'});
-      undoButton=reading?hold(b):w.can_undo===true?b:notYet(b,w.can_undo===false?NO_UNDO:'Undo availability is unknown');
-    }
+    if(draft&&!w.archived_at)undoButton=undoBarButton(w,reading);
     // SW3-A-06: after your own Undo (the server's can_redo), Redo sits beside it until the rota changes again. H-11: from
     // the Undo's own reply at once, not only once the draft has been read again (a minute under load).
     if(draft&&((draftData as {can_redo?:boolean}|null)?.can_redo||redoAfter?.id===w.id&&redoAfter.revision===w.revision))redoButton=hold(redoBarButton());
@@ -4655,7 +4652,8 @@ function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<Schedul
 }
 
 /** A finding's kind by its code alone ("Time overlap"; leave in the department's words): rule-less lists and run prechecks. */
-const findingCodeLabel=(f:Row)=>f.code==='UNAVAILABLE'?issueKind(f):plainCode(f.code)||String(f.code||'Warning').toLowerCase().replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
+const findingCodeLabel=(f:Row)=>f.code==='UNAVAILABLE'?issueKind(f):(SHORTFALL_WORDS as Record<string,string>)[f.code]
+  ||plainCode(f.code)||String(f.code||'Warning').toLowerCase().replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 // Run prechecks (job.progress.precheck_issues) by classification, blocking first, as the contract names them.
 const PRECHECK_GROUPS:[string,string,Tone][]=[['blocking',LEVEL_WORDS.must,'err'],['protected','Kept as they are','warn'],['unresolved','Not resolved yet','info'],['outside_scope','Outside these sessions','info']];
 /** What a run's checks found before its search: one line per code with its count and up to three sample sessions/rules. */
@@ -7881,8 +7879,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // The basic scheduler weighs only mandatory rules: what it leaves out is said before the run, not only in its result (RUL-E05).
   const NOT_WEIGHED:Record<string,string>={wishes:'dated wishes',work_patterns:'work patterns',fairness_targets:'fairness targets',advisory_limits:'advisory limits'};
   const notWeighed=((capability.not_applied||[]) as Row[]).map(x=>NOT_WEIGHED[x.input]||String(x.input).replaceAll('_',' '));
-  // What is recorded for the people already on the chosen sessions (on request; never blocks Run).
-  const recorded=editable?readinessRegion({workspace:w.id,name,zone:zone(),check:()=>void command('workspace.validate',{reason:'Routine rota check'},w.id,w.revision).then(()=>refresh()).catch(reportError),input:()=>{const t=runScope(),g=grouped()?st().group:null;return typeof t==='string'?t:
+  // Readiness uses the current run scope and remains a read-only action.
+  const recorded=editable?readinessRegion({workspace:w.id,name:(kind,id)=>kind==='people'?personName(id):name(kind,id),zone:zone(),check:()=>void command('workspace.validate',{reason:'Routine rota check'},w.id,w.revision).then(()=>refresh()).catch(reportError),input:()=>{const t=runScope(),g=grouped()?st().group:null;return typeof t==='string'?t:
     {expected_fingerprint:String(data.current_fingerprint),session_ids:t,...(g?{generation_scope:{conditions:g,protection:keeping()?'keep_existing' as const:'rebalance_selected' as const}}:{})};}}):null;
   // What changes what happens stays in sight above the setup's fields (D76: those open under Change): nothing to fill,
   // what the basic scheduler does not weigh, a group this scheduler cannot take, a choice kept on this device.
@@ -7958,7 +7956,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const panel=el('div',{class:'automatic-scheduling'},el('div',{class:'auto-head'},el('span',{class:'auto-icon','aria-hidden':'true'},icon('sparkle')),el('div',{},el('h2',{},'Auto-schedule'),sub),closeButton),body,foot);
   // Early findings change rarely: the same list keeps its node (and what was opened in it) across the run's reads.
   let early={key:'',node:null as HTMLElement|null};
-  const earlyIssues=(job:Row)=>{const found=Array.isArray(job.progress?.precheck_issues)?(job.progress.precheck_issues as Row[]).filter(i=>i&&typeof i==='object'&&i.code):[];if(!found.length)return '';
+  const earlyIssues=(job:Row)=>{const reported=job.progress?.precheck_issues??job.result?.precheck_issues;
+    const found=Array.isArray(reported)?(reported as Row[]).filter(i=>i&&typeof i==='object'&&i.code):[];if(!found.length)return '';
     const key=job.id+JSON.stringify(found);if(early.key!==key)early={key,node:precheckIssues(data,found)};return early.node!;};
     // reasons: the places a run found nobody can fill, kept on screen while the chosen "Fill everything else" runs.
   let active=false,review:Row|null=null,continuation:HTMLButtonElement|null=null,shortfall:Row|null=null,staleNote='',reasons:HTMLElement|null=null;
@@ -8297,6 +8296,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const current=currentDraft&&latest.status==='succeeded'&&!stale&&!discarded;
       const blocking:Row[]=!current?[]:(result?.issues||[]).length?result.issues:result?.status==='invalid_inputs'?(result.validation?.findings||[]).filter((f:Row)=>f.severity==='error'):[];
       const infeasible=current&&result?.status==='requirements_conflict';
+      if(infeasible)feedback.append(earlyIssues(latest));
       // Ran out of time (SR-25): not a failure. It continues from its saved preparation with twice the search time;
       // already at the department maximum it cannot, so it runs again from the start with the time you choose.
       const was=Number(latest.effective_options?.search_minutes)||AUTO_SCHEDULE_LIMITS.default_minutes,doubled=Math.min(was*2,maxMinutes);
@@ -8922,13 +8922,42 @@ function newVersion(later=()=>{}){
 window.addEventListener('online',()=>{if(me){reconnectQueued=true;void onPulse();}});
 // Offline: the live stream stops too (a late message must not say Connected); the 10-second check reopens it.
 window.addEventListener('offline',()=>{connectionInterrupted=true;reconnectQueued=false;stream?.close();stream=null;showConnection(false);});
-// Draft edits save straight away; their toast offers Undo (see the undo registry in api.ts). "Undo last edit" does the same.
-// The draft on screen names the revision (a stale one is refused: the conflict message says to reload).
 const NO_UNDO='Nothing left to undo';
+type UndoEdit={id:string;revision:number;own:boolean;author:string|null;label:string;at:string};
+const undoEdit=(w:Row):UndoEdit|null=>w.undo_edit?.revision===w.revision?w.undo_edit:null;
+const undoEditWords=(edit:UndoEdit)=>`${edit.own?'You':edit.author||'Another rota editor'} ${edit.label} · ${stamp(edit.at)}`;
+function undoBarButton(w:Row,reading=false){
+  let edit=undoEdit(w);
+  const b=iconButton('Undo last edit','undo',()=>edit&&undoLast(w,edit),{class:'bare','data-undo-edit':''});
+  if(reading)return notYet(b,WHOLE_LOADING);
+  if(w.can_undo!==true)return notYet(b,w.can_undo===false?NO_UNDO:'Undo availability is unknown');
+  const show=(next:UndoEdit)=>{
+    edit=next;
+    const label=`Undo last edit, ${undoEditWords(next)}`;
+    b.setAttribute('aria-label',label);
+    b.dataset.tip=next.own?`${label} (Ctrl Z)`:label;
+    if(next.own)b.setAttribute('aria-keyshortcuts','Control+Z Meta+Z');
+    b.removeAttribute('aria-disabled');
+  };
+  if(edit)show(edit);
+  else{
+    // Live edit notifications carry the revision without the reader's edit description.
+    b.setAttribute('aria-disabled','true');b.dataset.tip='Checking Undo availability…';
+    void rotaMeta(w.id,path=>get(path,{quiet:true,fresh:true})).then(({workspace})=>{
+      if(!b.isConnected)return;
+      const next=undoEdit(workspace);
+      if(next&&next.revision===w.revision)show(next);
+      else notYet(b,workspace.can_undo===false?NO_UNDO:'Undo availability is unknown');
+    },()=>{if(b.isConnected)notYet(b,'Undo availability is unknown');});
+  }
+  return armed(b,'Confirm Undo?',()=>!!edit&&!edit.own);
+}
 const draftOnScreen=async()=>scheduleCache.drafts.get(workspaceId)?.workspace||(plannerMemo?.id===workspaceId&&plannerMemo.window?.workspace)||(await rotaMeta(workspaceId)).workspace;
-async function undoLast(){
-  const w=await draftOnScreen(),done=[{kind:'workspace.undo',result:await command('workspace.undo',{reason:'Undo'},w.id,w.revision).catch(e=>{throw undoRefused(e);})}];
-  await applyUndone(done);notifyUndone(done,'Undone. The previous arrangement is back and checked again.');
+async function undoLast(w:Row,edit:UndoEdit){
+  const done=[{kind:'workspace.undo',result:await command('workspace.undo',{reason:'Undo',undo_of:edit.id},w.id,edit.revision).catch(e=>{throw undoRefused(e);})}];
+  const before='Undone. The rota is back to before ',after=` ${edit.label}.`;
+  await applyUndone(done);
+  notifyUndone(done,!edit.own&&edit.author?[before,edit.author,after]:before+(edit.own?'you':'another rota editor')+after);
 }
 // Its "Redone." message (the undo registry) offers Undo again.
 async function redoLast(){await redoDraft(redoAfter?.id===workspaceId&&knownRevision(workspaceId)===redoAfter.revision?redoAfter:await draftOnScreen());}
@@ -8952,16 +8981,17 @@ let seenActivity:number|null=null;
 /** The page's own saves whose pulses have not come yet, by the pulse value their replies named (several saves of what
  *  the value does not count, settings or rules, share one): each such pulse is already on screen (ownPulse in onPulse). */
 let ownSaves={activity:NaN,n:0};
-// Your own Undo's reply: Redo is offered on the rota it left, at that revision (any later change moves the revision),
-// in the bar already on screen at once: the redraw waits for the draft to be read again.
+// The command reply updates the visible Undo target and Redo before a full planner redraw can finish.
 window.addEventListener('rota-saved',e=>{const {kind,result}=(e as CustomEvent).detail||{},w=result?.workspace;
   if(!w?.id||plannerRota?.id!==w.id&&kind!=='workspace.undo')return;
-  // Any other change to the rota on screen (a Redo too) takes Redo off at once.
-  if(kind!=='workspace.undo'){document.querySelector('.planner-bar [data-shortcut="redo"]')?.remove();return;}
-  redoAfter={id:String(w.id),revision:Number(w.revision)};
-  const undo=plannerRota?.id===w.id?document.querySelector<HTMLButtonElement>('.planner-bar button[aria-label="Undo last edit"]'):null;
-  if(undo&&w.can_undo===false)notYet(undo,NO_UNDO);
-  if(undo&&!undo.parentElement!.querySelector('[data-shortcut="redo"]'))undo.after(redoBarButton());});
+  const undone=kind==='workspace.undo';
+  if(undone)redoAfter={id:String(w.id),revision:Number(w.revision)};
+  else document.querySelector('.planner-bar [data-shortcut="redo"]')?.remove();
+  const undo=plannerRota?.id===w.id?document.querySelector<HTMLButtonElement>('.planner-bar [data-undo-edit]'):null;
+  if(!undo||!undone&&!('undo_edit' in w))return;
+  const focused=document.activeElement===undo,next=undoBarButton(w);
+  undo.replaceWith(next);if(focused)focusQuietly(next);
+  if(undone&&!next.parentElement!.querySelector('[data-shortcut="redo"]'))next.after(redoBarButton());});
 // The page's own change: its reply names the pulse value it leads to, so that pulse does not refresh a second time.
 // The page's own edit (not a run: job.* commands drop the jobs read) keeps the last jobs read current, so the redraw
 // after it does not read the jobs again (PL-03).

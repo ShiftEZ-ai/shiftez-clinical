@@ -330,6 +330,9 @@ def check_supervision_capacity_scope(data, ids, spec):
 
 @register_check
 def check_weekly_limit(data, ids, spec):
+    from packages.domain.finding_causes import quota_shortfalls
+    from packages.domain.validation import prepare_assignment_trials
+
     expected = spec['expect']
     sid, first, second, rid = ids['s2'], ids['p0'], ids['p1'], ids['workload']
     broken = copy.deepcopy(data)
@@ -342,6 +345,23 @@ def check_weekly_limit(data, ids, spec):
         place(missing_minimum, session, [second])
     assert any(row.get('rule_id') == rid and row['code'] == expected['validator']['missing'] and row['person_id'] == first
                for row in finding_observations(evaluate(missing_minimum)))
+
+    shortfalls = quota_shortfalls(prepare_assignment_trials(data))
+    assert not any(rid in row['rule_ids'] for row in shortfalls), shortfalls
+    raised = copy.deepcopy(data)
+    readiness = expected['readiness']
+    policy = next(p for p in raised['policies'] if p['id'] == rid)
+    # Remove the ceilings in this counterfactual so the raised minimum is the only changed obligation.
+    policy['definition']['rule']['lines'] = policy['definition']['rule']['lines'][:1]
+    # The three-day rota prorates the configured weekly minimum before checking readiness.
+    policy['definition']['rule']['lines'][0]['numbers'] = {
+        'min': {'value': readiness['raised_minimum'], 'level': 'mandatory'}}
+    shortfalls = quota_shortfalls(prepare_assignment_trials(raised))
+    observed = {(row['code'], tuple(row['person_ids']), row['required'], row['possible'])
+                for row in shortfalls if rid in row['rule_ids']}
+    assert observed == {
+        (readiness['code'], (person,), readiness['required'], readiness['possible'])
+        for person in (first, second)}, shortfalls
 
     broad_only = copy.deepcopy(data)
     for policy in broad_only['policies']:
@@ -358,7 +378,7 @@ def check_weekly_limit(data, ids, spec):
         assert contrary['status'] == expected['counterfactual']['without_person_line'], contrary
         bound.update((session, first) for session in sessions if first in {
             p['person_id'] for p in shift(candidate, session)['participants']})
-    return {'assertions': {'validator', 'counterfactual', 'seed_robustness'}, 'bindings': {'workload': len(bound)}}
+    return {'assertions': {'validator', 'counterfactual', 'readiness', 'seed_robustness'}, 'bindings': {'workload': len(bound)}}
 
 
 @register_check
@@ -379,6 +399,79 @@ def check_overtime_cap(data, ids, spec):
         assert solve(excess, seed, feasibility_only=True)['status'] == expected['counterfactual']
         feasible(uncapped, solve(uncapped, seed, feasibility_only=True))
     return {'assertions': {'validator', 'counterfactual', 'seed_robustness'}, 'bindings': {'offer': len(findings)}}
+
+
+@register_check
+def check_companion_cover(data, ids, spec):
+    from packages.domain.generation import _generate as basic_generate
+    from packages.domain.time import aware
+    from packages.domain.validation import staffing_counts
+
+    expected = spec['expect']
+    sid, later, rid = ids['duty'], ids['later'], ids['strict']
+    trainee, supervisor = ids['p3'], ids['p1']
+
+    def rule_of(draft):
+        return next(p for p in draft['policies'] if p['id'] == rid)
+
+    def gaps(draft, shift_id):
+        return finding(draft, 'SCOPED_COVERAGE_GAP', shift_id, None, rid)
+
+    def check_one_pair(draft):
+        [gap] = gaps(draft, sid)
+        detail = gap['detail']
+        assert gap['severity'] == 'error'
+        assert {key: detail[key] for key in ('required', 'available')} == {
+            key: expected['validator'][key] for key in ('required', 'available')}
+        assert detail['supervisor_shortfalls'] == {supervisor: 1}
+        assert not gaps(draft, later)
+        duty = shift(draft, later)
+        [count] = staffing_counts(draft, rule_of(draft), duty, aware(duty['start']), aware(duty['end']))
+        assert {key: count[key] for key in ('required', 'available')} == {
+            key: expected['date_change'][key] for key in ('required', 'available')}
+
+    check_one_pair(data)
+    roles = copy.deepcopy(data)
+    role = expected['role_change']
+    roles['staffing_role_bindings'] = {ids['p0']: [{**role, 'ends_on': None}], supervisor: [role]}
+    rule_of(roles)['definition']['rule']['when_conditions'] = {
+        'conditions': [{'field': 'roles', 'values': [role['role']]}]}
+    check_one_pair(roles)
+    tags = copy.deepcopy(data)
+    for person in (ids['p0'], supervisor):
+        tags['people'][person]['tags'] = ['paired-cover']
+    rule_of(tags)['definition']['rule']['when_conditions'] = {
+        'conditions': [{'field': 'tags', 'values': ['paired-cover']}]}
+    assert gaps(tags, sid)[0]['detail']['supervisor_shortfalls'] == {supervisor: 1}
+    legacy = copy.deepcopy(data)
+    legacy_rule = rule_of(legacy)['definition']['rule']
+    legacy_rule.pop('when_conditions')
+    legacy_rule.pop('companion_count')
+    legacy_rule['when_person_ids'] = [ids['p0'], supervisor]
+    assert evaluate(legacy)['valid']
+
+    def check_pair(draft):
+        [added] = [p for p in shift(draft, sid)['participants'] if p['person_id'] == trainee]
+        assert added['supervisor_person_id'] == supervisor
+
+    wrong_pair = copy.deepcopy(data)
+    duty = shift(wrong_pair, sid)
+    place(wrong_pair, sid, [
+        *[{k: p.get(k) for k in ('person_id', 'participation', 'supervisor_person_id', 'fixed')} for p in duty['participants']],
+        {'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': ids['p0'], 'fixed': True}])
+    check_one_pair(wrong_pair)
+    blocked = copy.deepcopy(data)
+    blocked['eligibilities'] = [r for r in blocked['eligibilities'] if r['person_id'] != trainee]
+    for seed in expected['seed_robustness']['seeds']:
+        check_pair(feasible(data, solve(data, seed)))
+        assert solve(wrong_pair, seed, feasibility_only=True)['status'] == expected['counterfactual']
+        assert solve(blocked, seed, feasibility_only=True)['status'] == expected['counterfactual']
+    check_pair(feasible(roles, solve(roles, expected['seed_robustness']['seeds'][0])))
+    basic = basic_generate(data, 5)
+    assert basic['status'] == expected['basic']
+    check_pair(feasible(data, basic))
+    return {'assertions': {'validator', 'boundary', 'counterfactual', 'seed_robustness', 'basic', 'date_change', 'role_change'},
+            'bindings': {'strict': 1}}
 
 
 @register_check

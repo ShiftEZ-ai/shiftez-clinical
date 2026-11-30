@@ -13,6 +13,7 @@ from apps.api.services.rota_adjustments import adjustment_review_items, remove_r
 from apps.worker.main import claim_job, prepare_deferred_generation
 from packages.contracts import schemas as s
 from packages.domain.conditions import active_rules, scope_applies
+from packages.domain import rule_map
 from packages.domain.rule_map import weakens_safety
 from packages.domain.time import aware
 from .governance_support import identity
@@ -104,6 +105,80 @@ def test_projection_retains_source_strength_precedence_and_dates_without_changin
     assert any(p['starts_on'] == '2026-10-10' and p['ends_on'] == '2026-10-20' for p in maximum)
     assert any(p['ends_on'] == '2026-10-10' for p in maximum)
     assert any(p['starts_on'] == '2026-10-20' for p in maximum)
+
+
+@pytest.mark.parametrize('version', [1, 2])
+def test_a_stored_companion_rule_without_a_trigger_still_resolves_with_a_stricter_adjustment(version):
+    from packages.domain.solver_rules import definition_issues
+    # Rules stored before a trigger was required: snapshots, adjustments and the rule-check job keep reading them.
+    binding = line(numbers={'min': {'value': 1, 'level': 'mandatory'}})
+    policy = {'id': str(uuid4()), 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
+              'definition': {'rule': {'kind': 'catalogue', 'id': 'companion_cover',
+                                      'catalogue_version': version, 'lines': [binding]}}}
+    assert not definition_issues(policy['definition'])
+    whole = {'id': str(uuid4()), 'policy_id': policy['id'], 'mode': 'set', 'amount': 2, 'reason': 'Busier rota'}
+    scoped = {'id': str(uuid4()), 'policy_id': policy['id'], 'line_id': binding['id'], 'number': 'min', 'person_id': None,
+              'mode': 'set', 'amount': 2, 'starts_on': '2026-10-10', 'ends_on': '2026-10-20', 'reason': 'Busier weeks'}
+    # A safety rule is never adjusted as a whole (test_catalogue_safety_rules_refuse_rota_adjustments); a line may tighten.
+    assert weakens_safety(policy, whole) and adjusted_rules(copy.deepcopy(policy), [whole]) == policy
+    assert not weakens_safety(policy, scoped)
+    assert weakens_safety(policy, {**scoped, 'amount': 0}) and weakens_safety(policy, {**scoped, 'mode': 'off'})
+    for entry, minimum in ((whole, 1), (scoped, 2)):
+        copies = active_rules([adjusted_rules(copy.deepcopy(policy), [entry])])
+        assert copies and all(p['kind'] == 'minimum_cover' and p['definition']['severity'] == 'mandatory' for p in copies)
+        assert any(p['definition']['rule']['minimum'] == minimum for p in copies)
+
+
+def catalogue_policy(catalogue_id, version, binding, settings=None):
+    rule = {'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': version, 'lines': [binding], **(
+        {'settings': settings} if settings else {})}
+    return {'id': str(uuid4()), 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None, 'definition': {'rule': rule}}
+
+
+def line_entry(policy, binding, number, amount, person=None):
+    return {'id': str(uuid4()), 'policy_id': policy['id'], 'line_id': binding['id'], 'number': number, 'person_id': person,
+            'mode': 'set', 'amount': amount, 'starts_on': '2026-10-10', 'ends_on': '2026-10-20', 'reason': 'Busier weeks'}
+
+
+@pytest.mark.parametrize('catalogue_id,version,number,value,stricter', [
+    ('people_per_session', 1, 'max', 2, 1), ('people_per_session', 2, 'max', 2, 1), ('people_per_session', 1, 'min', 1, 2),
+    ('companion_cover', 1, 'min', 1, 2), ('companion_cover', 2, 'min', 1, 2), ('spread_evenly', 2, 'max', 2, 1)])
+def test_a_count_safety_line_tightens_for_everyone_but_never_for_one_person(catalogue_id, version, number, value, stricter):
+    binding = line(numbers={number: {'value': value, 'level': 'mandatory'}})
+    policy = catalogue_policy(catalogue_id, version, binding)
+    assert not weakens_safety(policy, line_entry(policy, binding, number, stricter))
+    # Split by person, everyone else keeps the original number without counting P: max 2, then P max 1, admits 3.
+    split = line_entry(policy, binding, number, stricter, person=str(uuid4()))
+    assert weakens_safety(policy, split) and adjusted_rules(copy.deepcopy(policy), [split]) == policy
+
+
+def test_a_scoped_safety_number_compares_only_in_a_known_direction_of_its_own_field(monkeypatch):
+    binding = line(numbers={'max': {'value': 2, 'level': 'mandatory'}})
+    cap = catalogue_policy('people_per_session', 1, binding)
+    assert not weakens_safety(cap, line_entry(cap, binding, 'max', 1))
+    assert weakens_safety(cap, line_entry(cap, binding, 'max', 3))
+    rest = line(numbers={'min': {'value': 12}})
+    rest_rule = catalogue_policy('rest_between_duties', 1, rest)
+    assert not weakens_safety(rest_rule, line_entry(rest_rule, rest, 'min', 14, person=str(uuid4())))
+    assert weakens_safety(rest_rule, line_entry(rest_rule, rest, 'min', 10))
+    supervisor = line(numbers={'max': {'value': 2}})
+    supervision = catalogue_policy('supervision', 1, supervisor, {'supervision_limit': {'mode': 'capacity'}})
+    assert weakens_safety(supervision, line_entry(supervision, supervisor, 'max', 1))  # No direction for this kind.
+    monkeypatch.setitem(rule_map.NUMBERS, 'maximum_participants', ('minimum', 'people', 'lower'))
+    assert weakens_safety(cap, line_entry(cap, binding, 'max', 1))  # The slot writes another field.
+
+
+def test_a_person_scoped_cap_on_a_count_safety_rule_is_refused_by_the_command(h):
+    binding = line(numbers={'max': {'value': 2}})
+    policy = approve(h, propose(h, 'people_per_session', [binding])['record'])
+    rota = h.shift(h.workspace())['workspace']
+    value = {**scoped_payload(policy, binding, h.seed['people'][0]), 'amount': 1}
+    refused = h.command('coordinator', 'workspace.rule_adjust', value, rota['id'], rota['revision'], status=409)
+    assert refused['error']['code'] == 'SAFETY_RULE'
+    assert h.detail(rota)['workspace']['rule_adjustments'] == []
+    rota = h.command('coordinator', 'workspace.rule_adjust', {**value, 'person_id': None}, rota['id'], rota['revision'])['workspace']
+    resolved = [p for p in active_rules(h.snapshot(rota)['policies']) if p['id'] == policy['id']]
+    assert resolved and any(p['definition']['rule']['maximum'] == 1 for p in resolved)
 
 
 def test_shared_rejection_helpers_preserve_other_rows_and_support_legacy_ids():
@@ -244,15 +319,6 @@ def test_mixed_catalogue_classifies_only_the_binding_slot_and_keeps_safety_lines
     assert any(p['definition']['rule']['kind'] == 'restriction' for p in active_rules([result]))
     unsafe = {**entry, 'line_id': protected['id'], 'number': 'apply', 'mode': 'off'}
     assert weakens_safety(policy, unsafe) and adjusted_rules(policy, [unsafe]) == policy
-
-
-def test_spread_safety_compares_the_whole_group():
-    binding = line(numbers={'max': {'value': 1, 'level': 'mandatory'}})
-    policy = {'id': str(uuid4()), 'definition': {'rule': {'kind': 'catalogue',
-              'catalogue_version': 2, 'id': 'spread_evenly', 'lines': [binding]}}}
-    adjustment = scoped_payload(policy, binding, str(uuid4()), amount=0)
-    assert weakens_safety(policy, adjustment)
-    assert not weakens_safety(policy, {**adjustment, 'person_id': None})
 
 
 def test_spread_adjustment_refuses_a_person_but_allows_the_whole_line(h):

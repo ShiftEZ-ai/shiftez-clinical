@@ -1,15 +1,17 @@
 """Independent witnesses for rolling Fair share and session-local supervision."""
 from collections import Counter
 from copy import deepcopy
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 from pydantic import ValidationError
 
-from apps.api.services.planning import adjusted_rules
+from apps.api.services.planning import adjusted_rules, scoped_adjusted_rule
 from packages.contracts.schemas import SpreadEvenly
 from packages.domain.rule_lines import weakens_safety_rules
+from packages.domain.rule_map import weakens_safety
 from packages.domain.validation import evaluate, finding_observations
-from tests.golden_checks import disabled, feasible, place, register_check, shift, solve
+from tests.golden_checks import disabled, feasible, finding, place, register_check, shift, solve
 from tests.golden_safety import policy
 
 
@@ -175,17 +177,17 @@ def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, load
 
     # Replay an adjustment saved when the same weekly rule was represented by a catalogue line.
     historical = expected['stored_person_adjustment']
-    line_id = weekly_id
-    kind, gap, settings = 'spread_evenly', detail['maximum_gap'], weekly_rule['definition']['rule']
+    line_id = str(uuid5(NAMESPACE_URL, f'{weekly_id}:line'))
+    settings = {key: weekly_rule['definition']['rule'][key] for key in ('holder', 'within', 'mode')}
     catalogue = {**weekly_rule, 'kind': 'catalogue', 'definition': {**weekly_rule['definition'], 'rule': {
-        'kind': 'catalogue', 'id': kind, 'catalogue_version': 2, 'lines': [{
-            'id': line_id, 'numbers': {'max': {'value': gap, 'level': 'mandatory'}},
+        'kind': 'catalogue', 'id': 'spread_evenly', 'catalogue_version': 2, 'lines': [{
+            'id': line_id, 'numbers': {'max': {'value': detail['maximum_gap'], 'level': 'mandatory'}},
             'where': {'conditions': [{'field': 'assignment_type_ids', 'values': [ids['duty_type']]}]},
-            'settings': {kind: {k: settings[k] for k in ('holder', 'within', 'mode')}},
+            'settings': {'spread_evenly': settings},
         }],
     }}}
     workspace = skewed['workspace']
-    adjustment = {'id': ids[historical['person']], 'policy_id': weekly_id, 'line_id': line_id,
+    adjustment = {'id': str(uuid5(NAMESPACE_URL, f'{line_id}:adjustment')), 'policy_id': weekly_id, 'line_id': line_id,
                   'number': 'max', 'mode': 'set', 'amount': historical['gap'], 'person_id': ids[historical['person']],
                   'starts_on': workspace['starts_on'], 'ends_on': workspace['ends_on']}
     projected = adjusted_rules(catalogue, [adjustment])
@@ -193,7 +195,7 @@ def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, load
     replayed = {**skewed, 'policies': [projected if p['id'] == weekly_id else p for p in skewed['policies']]}
     [replayed_finding] = breaches(replayed)
     assert replayed_finding['detail']['actual'] == detail['actual']
-    assert replayed_finding['detail']['maximum_gap'] == gap
+    assert replayed_finding['detail']['maximum_gap'] == detail['maximum_gap']
 
     partial = evaluate({**skewed, '_partial': {'shifts': {duties[1]}, 'people': set()}})
     assert any(f['rule_id'] == weekly_id and f['detail'].get('within') == 'calendar_week'
@@ -225,3 +227,57 @@ def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, load
     seed = expected['seed_robustness']['seeds'][0]
     assert weekly_totals(feasible(counterfactual, solve(counterfactual, seed))) == week['skewed']
     return 1
+
+
+@register_check
+def check_rota_adjustment(data, ids, spec):
+    expected = spec['expect']
+    rule_id, duty, outside = ids['cover'], ids['duty'], ids['outside']
+    tightened, cap = expected['tightened'], expected['person_cap']
+    line_id = next(row for row in spec['commands'] if row['key'] == 'cover')['payload']['lines'][0]['id']
+
+    def gaps(snapshot, sid):
+        return finding(snapshot, tightened['code'], sid, None, rule_id)
+
+    # The snapshot already carries the rota's stricter minimum on its dates only.
+    rule = policy(data, rule_id)
+    assert rule['rota_adjusted']
+    raised = [line for line in rule['definition']['rule']['lines']
+              if line['numbers'].get('min', {}).get('value') == tightened['required']]
+    assert [(line['starts_on'], line['ends_on']) for line in raised] == [(tightened['starts_on'], tightened['ends_on'])]
+    [gap] = gaps(data, duty)
+    assert (gap['detail']['required'], gap['detail']['available']) == (tightened['required'], tightened['available'])
+    assert not gaps(data, outside)
+    original = deepcopy(data)
+    for line in policy(original, rule_id)['definition']['rule']['lines']:
+        if line['numbers'].get('min', {}).get('value') == tightened['required']:
+            line['numbers']['min']['value'] = tightened['original']
+    assert not gaps(original, duty) and evaluate(original)['valid'], evaluate(original)
+
+    at = deepcopy(data)
+    place(at, duty, [ids[key] for key in expected['boundary']['at_people']])
+    assert not gaps(at, duty) and evaluate(at)['valid'], evaluate(at)
+
+    # A person cap on a count safety rule is refused, and a stored one never applies.
+    entry = {'id': str(uuid5(NAMESPACE_URL, spec['id'] + ':person-cap')), 'policy_id': rule_id, 'line_id': line_id,
+             'number': cap['number'], 'person_id': ids[cap['person']], 'mode': 'set', 'amount': cap['amount'],
+             'starts_on': cap['starts_on'], 'ends_on': cap['ends_on'], 'reason': 'Synthetic person cap'}
+    assert weakens_safety(rule, entry)
+    assert adjusted_rules(rule, [entry]) == rule
+    crowded = deepcopy(data)
+    place(crowded, outside, [ids[key] for key in cap['people']])
+    over = finding(crowded, cap['code'], outside, None, rule_id)
+    assert over
+    # Without the refusal, the split stops counting that person, so the same crowd passes the session maximum.
+    split = deepcopy(crowded)
+    split['policies'] = [scoped_adjusted_rule(row, entry) if row['id'] == rule_id else row for row in split['policies']]
+    assert not finding(split, cap['code'], outside, None, rule_id)
+
+    filled = set()
+    for seed in expected['seed_robustness']['seeds']:
+        candidate = feasible(data, solve(data, seed))
+        people = {p['person_id'] for p in shift(candidate, duty)['participants']}
+        assert len(people) == tightened['required'] and {ids['p0'], ids['p1']} <= people, people
+        filled.add(duty)
+    return {'assertions': {'tightened', 'boundary', 'person_cap', 'seed_robustness'},
+            'bindings': {'cover': len(filled) + len(over)}}
