@@ -122,7 +122,7 @@ import {PAGE_TABS,parseRoute,routeHash,ruleNotice,withoutPrototype} from './rout
 import {grantRefusal} from './role_grants.js';
 import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
-import {readinessRegion,requirementEvidence,currency,notCompared,SUPERSEDED,type Currency} from './planning_context.js';
+import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
 import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,safetyRetirement,SAFETY_RETIREMENT_NOTICE} from './rule_catalogue.js';
@@ -3295,8 +3295,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
         if(schedView==='people'){const leave=check('Leave and wishes',peopleView.leave);leave.input.addEventListener('change',()=>{peopleView.leave=leave.input.checked;void redraw();});
           // Rotations and protected time (on by default): what each person is placed on, read from the person timeline.
           const rotations=check('Rotations',peopleView.rotations);rotations.input.addEventListener('change',()=>{peopleView.rotations=rotations.input.checked;void redraw();});
-          panel.append(el('div',{class:'sd-layer'},leave.wrap),el('div',{class:'sd-layer'},rotations.wrap));}
-        if(me!.person_id){const m=check('My duties',mineOnly);m.input.addEventListener('change',()=>{mineOnly=m.input.checked;void redraw();});panel.append(el('div',{class:'sd-layer'},m.wrap));}
+          // Each switch's own label is its row (one row height, as the layers above), never a row around a row.
+          leave.wrap.classList.add('sd-layer');rotations.wrap.classList.add('sd-layer');panel.append(leave.wrap,rotations.wrap);}
+        if(me!.person_id){const m=check('My duties',mineOnly);m.input.addEventListener('change',()=>{mineOnly=m.input.checked;void redraw();});m.wrap.classList.add('sd-layer');panel.append(m.wrap);}
       }}},
     saved:()=>!activeView||activeView.can_edit===false?'none':views.dirty(activeView.definition)?'dirty':'clean',saveAs:a.saveAs,update:()=>a.update?.()||Promise.resolve(),duplicate:a.duplicate||undefined,reset:resetView,
     sync:()=>tbar.sync()};};
@@ -3339,7 +3340,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       if(draft&&fresh&&w.validation?.quota_report?.rows.some((r:Row)=>r.target_calculation))targetsBox.append(button('Adjust workload target',()=>formDialog('Adjust workload target','Changes apply only to this rota and require its independent approval.',form=>{
         const entries=w.validation!.quota_report!.rows.filter((r:Row)=>r.target_calculation);
         const selectedTarget=select('Employee and target',entries.map((r:Row,i:number)=>({value:String(i),label:r.display_name+' · '+r.policy_name})),'0');
-        const targetStep=(metric:Row['metric'])=>metric==='duties'||metric==='lead_turns'?'0.01':'any';
+        const targetStep=(metric:Row['metric'])=>metric==='duties'||metric==='lead_turns'||metric==='weekends'?'0.01':'any';
         const amount=field('Override target','number',entries[0].amount,{required:true,min:0,max:100000,step:targetStep(entries[0].metric)}),reason=area('Adjustment reason','');reason.input.required=true;reason.input.minLength=3;
         const reset=check('Use calculated default again',false);reset.input.disabled=entries[0].target_calculation.override_amount===undefined;
         selectedTarget.input.addEventListener('change',()=>{const r=entries[Number(selectedTarget.input.value)];amount.input.value=String(r.amount);amount.input.step=targetStep(r.metric);reset.input.checked=false;reset.input.disabled=r.target_calculation.override_amount===undefined;amount.input.disabled=false;});
@@ -4714,7 +4715,8 @@ function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<Schedul
 }
 
 /** A finding's kind by its code alone ("Time overlap"; leave in the department's words): rule-less lists and run prechecks. */
-const findingCodeLabel=(f:Row)=>f.code==='UNAVAILABLE'?issueKind(f):plainCode(f.code)||String(f.code||'Warning').toLowerCase().replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
+const findingCodeLabel=(f:Row)=>f.code==='UNAVAILABLE'?issueKind(f):(SHORTFALL_WORDS as Record<string,string>)[f.code]
+  ||plainCode(f.code)||String(f.code||'Warning').toLowerCase().replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 // Run prechecks (job.progress.precheck_issues) by classification, blocking first, as the contract names them.
 const PRECHECK_GROUPS:[string,string,Tone][]=[['blocking',LEVEL_WORDS.must,'err'],['protected','Kept as they are','warn'],['unresolved','Not resolved yet','info'],['outside_scope','Outside these sessions','info']];
 /** What a run's checks found before its search: one line per code with its count and up to three sample sessions/rules. */
@@ -4791,8 +4793,9 @@ function plannerScroll(){
 }
 // A published session (the published layer) opens read-only; set by the Schedule for the sessions it draws.
 let readOnlySession:(s:Row)=>void=()=>{};
-/** An undoable draft edit's optional note (OD-17): confirmAction's routine wording; routineReason fills an empty one. */
-const routineNote=()=>{const r=area('Change reason','',2);r.input.maxLength=500;r.input.placeholder='Optional note, recorded in the history';return r;};
+/** An undoable draft edit's optional note (OD-17); routineReason fills an empty one. Its forms have required fields, so
+ *  markFields' cue says it is optional: no placeholder says it again. */
+const routineNote=()=>{const r=area('Change reason','',2);r.input.maxLength=500;return r;};
 function copySelected(data:WorkspaceData){
   const ids=[...selected],first=data.shifts.filter(s=>selected.has(s.id)).map(s=>toLocal(s.start,zone()).slice(0,10)).sort()[0]||toLocal(new Date().toISOString(),zone()).slice(0,10);
   const shift=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);};
@@ -7939,8 +7942,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // The basic scheduler weighs only mandatory rules: what it leaves out is said before the run, not only in its result (RUL-E05).
   const NOT_WEIGHED:Record<string,string>={wishes:'dated wishes',work_patterns:'work patterns',fairness_targets:'fairness targets',advisory_limits:'advisory limits'};
   const notWeighed=((capability.not_applied||[]) as Row[]).map(x=>NOT_WEIGHED[x.input]||String(x.input).replaceAll('_',' '));
-  // What is recorded for the people already on the chosen sessions (on request; never blocks Run).
-  const recorded=editable?readinessRegion({workspace:w.id,name,zone:zone(),check:()=>void command('workspace.validate',{reason:'Routine rota check'},w.id,w.revision).then(()=>refresh()).catch(reportError),input:()=>{const t=runScope(),g=grouped()?st().group:null;return typeof t==='string'?t:
+  // Readiness uses the current run scope and remains a read-only action.
+  const recorded=editable?readinessRegion({workspace:w.id,name:(kind,id)=>kind==='people'?personName(id):name(kind,id),zone:zone(),check:()=>void command('workspace.validate',{reason:'Routine rota check'},w.id,w.revision).then(()=>refresh()).catch(reportError),input:()=>{const t=runScope(),g=grouped()?st().group:null;return typeof t==='string'?t:
     {expected_fingerprint:String(data.current_fingerprint),session_ids:t,...(g?{generation_scope:{conditions:g,protection:keeping()?'keep_existing' as const:'rebalance_selected' as const}}:{})};}}):null;
   // What changes what happens stays in sight above the setup's fields (D76: those open under Change): nothing to fill,
   // what the basic scheduler does not weigh, a group this scheduler cannot take, a choice kept on this device.
@@ -8016,7 +8019,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const panel=el('div',{class:'automatic-scheduling'},el('div',{class:'auto-head'},el('span',{class:'auto-icon','aria-hidden':'true'},icon('sparkle')),el('div',{},el('h2',{},'Auto-schedule'),sub),closeButton),body,foot);
   // Early findings change rarely: the same list keeps its node (and what was opened in it) across the run's reads.
   let early={key:'',node:null as HTMLElement|null};
-  const earlyIssues=(job:Row)=>{const found=Array.isArray(job.progress?.precheck_issues)?(job.progress.precheck_issues as Row[]).filter(i=>i&&typeof i==='object'&&i.code):[];if(!found.length)return '';
+  const earlyIssues=(job:Row)=>{const reported=job.progress?.precheck_issues??job.result?.precheck_issues;
+    const found=Array.isArray(reported)?(reported as Row[]).filter(i=>i&&typeof i==='object'&&i.code):[];if(!found.length)return '';
     const key=job.id+JSON.stringify(found);if(early.key!==key)early={key,node:precheckIssues(data,found)};return early.node!;};
     // reasons: the places a run found nobody can fill, kept on screen while the chosen "Fill everything else" runs.
   let active=false,review:Row|null=null,continuation:HTMLButtonElement|null=null,shortfall:Row|null=null,staleNote='',reasons:HTMLElement|null=null;
@@ -8355,6 +8359,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const current=currentDraft&&latest.status==='succeeded'&&!stale&&!discarded;
       const blocking:Row[]=!current?[]:(result?.issues||[]).length?result.issues:result?.status==='invalid_inputs'?(result.validation?.findings||[]).filter((f:Row)=>f.severity==='error'):[];
       const infeasible=current&&result?.status==='requirements_conflict';
+      if(infeasible)feedback.append(earlyIssues(latest));
       // Ran out of time (SR-25): not a failure. It continues from its saved preparation with twice the search time;
       // already at the department maximum it cannot, so it runs again from the start with the time you choose.
       const was=Number(latest.effective_options?.search_minutes)||AUTO_SCHEDULE_LIMITS.default_minutes,doubled=Math.min(was*2,maxMinutes);

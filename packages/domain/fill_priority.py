@@ -1,5 +1,5 @@
 """Configured fill stages over existing staffing and quota opportunities."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from math import gcd
 from typing import NamedTuple
@@ -121,8 +121,15 @@ class OrderedPlaces(NamedTuple):
     end: datetime
     policy: dict
     eligible: frozenset[str]
-    minimum: int
+    headcount: int
+    pools: tuple[tuple[frozenset[str], int], ...]
     required: int
+
+    def cover_allowance(self, fixed=frozenset()):
+        """Kept people use headcount and only the cover pools they can serve."""
+        # A shared candidate can be busy elsewhere, so later safety seats retain independent allowances.
+        pool_need = sum(max(0, size - len(pool & fixed)) for pool, size in self.pools)
+        return min(len(self.eligible) - len(fixed), max(self.headcount - len(fixed), pool_need))
 
 
 def _order_cover(data, shift, definition, a, b, coverage_rules):
@@ -131,7 +138,7 @@ def _order_cover(data, shift, definition, a, b, coverage_rules):
     from .validation import capabilities_for, coverage_eligible, staffing_credit
 
     eligible = frozenset(pid for pid in data['people'] if coverage_eligible(data, shift, definition, pid, a, b))
-    headcount, pools = 0, []
+    headcount, maximum, pools = 0, len(eligible), []
     start, end = aware(shift['start']), aware(shift['end'])
     for requirement in definition.get('requirements', ()):
         lo = start + timedelta(minutes=requirement.get('from_minute', 0))
@@ -139,6 +146,8 @@ def _order_cover(data, shift, definition, a, b, coverage_rules):
         if not overlaps(a, b, lo, hi):
             continue
         headcount = max(headcount, requirement['minimum'])
+        if requirement.get('maximum') is not None:
+            maximum = min(maximum, requirement['maximum'])
         clauses = [(frozenset(pid for pid in eligible if clause['capability_id'] in
                               capabilities_for(data, pid, shift, max(a, lo), min(b, hi))), clause['minimum'])
                    for clause in requirement.get('capabilities') or ()]
@@ -153,19 +162,56 @@ def _order_cover(data, shift, definition, a, b, coverage_rules):
         possible = {pid: 1 for pid in data['people'] if coverage_eligible(data, shift, definition, pid, lo, hi)}
         pools.append((frozenset(staffing_credit(data, policy, shift, lo, hi, possible)),
                       policy['definition']['rule']['minimum']))
-    return eligible, headcount, pools
+    return eligible, headcount, maximum, pools
 
 
-def _order_member_cover(coverage, members):
-    eligible, headcount, pools = coverage
-    eligible = eligible.intersection(members)
+def _member_pools(pools, eligible):
     required_by_pool = {}
     for pool, size in pools:
         covered = eligible.intersection(pool)
         if covered:
             required_by_pool[covered] = max(required_by_pool.get(covered, 0), min(size, len(covered)))
-    # Keep room for separate safety populations, even when neither can cover the other's seats.
-    return eligible, min(len(eligible), max(headcount, sum(required_by_pool.values())))
+    return tuple(required_by_pool.items())
+
+
+def _joint_order_cover(pools, cap, check):
+    """Fewest people meeting the pool minima, up to the duty's capacity."""
+    lower = min(cap, max((size for _, size in pools), default=0))
+    best = min(cap, sum(size for _, size in pools))
+    if lower == best:
+        return best
+    # A pool that contains a stricter pool adds no demand.
+    pools = tuple((pool, size) for pool, size in pools
+                  if not any(other < pool and need >= size for other, need in pools))
+    best = min(best, sum(size for _, size in pools))
+    if lower == best:
+        return best
+    by_person = defaultdict(list)
+    for index, (pool, _) in enumerate(pools):
+        for pid in pool:
+            by_person[pid].append(index)
+    shared = Counter(tuple(indices) for indices in by_person.values() if len(indices) > 1)
+    # The sum of remaining pool needs is an upper bound; a shared person can lower several at once.
+    states = {tuple(size for _, size in pools): 0}
+    for indices, count in sorted(shared.items()):
+        for needs, used in tuple(states.items()):
+            check()
+            if used + max(needs) >= best:
+                continue
+            remaining = list(needs)
+            for picked in range(1, count + 1):
+                if sum(remaining[index] > 0 for index in indices) < 2:
+                    break
+                for index in indices:
+                    remaining[index] = max(0, remaining[index] - 1)
+                total = used + picked
+                best = min(best, total + sum(remaining))
+                if best == lower:
+                    return best
+                residual = tuple(remaining)
+                if total + max(residual) < best and total < states.get(residual, best):
+                    states[residual] = total
+    return best
 
 
 def mandatory_order_groups(data, shifts, focus):
@@ -190,6 +236,7 @@ def mandatory_order_groups(data, shifts, focus):
 
     active_buckets = {bucket(s) for s in shifts if s['id'] in focus}
     groups = defaultdict(lambda: defaultdict(list))
+    joint_needs = {}
     for shift in sorted(shifts, key=lambda s: (s['start'], s['id'])):
         check()
         where = bucket(shift)
@@ -235,11 +282,19 @@ def mandatory_order_groups(data, shifts, focus):
         for (rule_id, rank), members in people.items():
             for (a, b), target in sorted(places.items()):
                 check()
-                eligible, minimum = _order_member_cover(cover[a, b], members)
-                if target or minimum:
+                eligible, headcount, maximum, pools = cover[a, b]
+                eligible = eligible & members
+                pools = _member_pools(pools, eligible)
+                if target or (eligible and headcount) or pools:
+                    cap = min(maximum, len(eligible))
+                    required = min(cap, max(target, headcount))
+                    if required < min(cap, sum(size for _, size in pools)):
+                        key = frozenset(pools), cap
+                        if key not in joint_needs:
+                            joint_needs[key] = _joint_order_cover(pools, cap, check)
+                        required = max(required, joint_needs[key])
                     groups[rule_id, where][rank].append(OrderedPlaces(
-                        shift['id'], a, b, sources[rule_id, rank], eligible, minimum,
-                        min(max(target, minimum), len(eligible))))
+                        shift['id'], a, b, sources[rule_id, rank], eligible, headcount, pools, required))
     return [tuple(group[rank] for rank in sorted(group, reverse=True)) for group in groups.values()
             if len(group) > 1 and any(row.shift_id in focus for rows in group.values() for row in rows)]
 
