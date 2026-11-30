@@ -275,7 +275,9 @@ def test_staff_see_only_their_own_published_duties(h):
     assert [s["start"][:10] for s in window["shifts"]] == ["2026-10-04", "2026-10-09"]
     first, shared = window["shifts"]
     assert [p["person_id"] for p in first["participants"]] == [a]
-    assert {p["person_id"] for p in shared["participants"]} == {a, b}
+    # The second assignee belongs to the shared-duty panel, with no separate Schedule row.
+    assert [p["person_id"] for p in shared["participants"]] == [a]
+    assert [p["person_id"] for p in shared["colleagues"]] == [b]
     assert (window["coverage"], window["findings"], set(window["people"])) == ([], [], {a, b})
     team = sessions(h)
     assert len(team["shifts"]) == 3 and len(team["shifts"][1]["participants"]) == 2 and team["coverage"]
@@ -304,10 +306,11 @@ def test_staff_shared_session_exposes_only_duty_and_directory_fields_for_colleag
     staff_window = sessions(h, 'staff')
     [duty] = staff_window['shifts']
     assert duty['id'] == shared['shift_id']
-    participants = {p['person_id']: p for p in duty['participants']}
-    assert set(participants) == {staff, colleague}
-    assert set(participants[colleague]) == {'id', 'person_id', 'start', 'end', 'segments', 'participation',
-                                          'supervisor_person_id', 'team_lead', 'overtime', 'rank'}
+    # The panel gets the colleague's permitted assignment fields through its own list.
+    assert [p['person_id'] for p in duty['participants']] == [staff]
+    [assignment] = duty['colleagues']
+    assert assignment['person_id'] == colleague
+    assert set(assignment) == {'id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank'}
     assert duty['attributes'] == {'staff_note': attributes['staff_note']}
     assert [field['key'] for field in duty['type_snapshot']['definition']['fields']] == ['staff_note']
     assert not duty.get('double_booking_conflicts') and not duty['absence_reports']

@@ -402,4 +402,6 @@ def test_day_limited_schedule_flags_overnight_peers_without_returning_them(h, ro
             'double_booking_conflicts', []) == []
     if role == 'staff':
         assert set(result['people']) == {own, other}
-        assert {participant['person_id'] for participant in result['shifts'][0]['participants']} == {own, other}
+        # The overlapping peer is hidden, and the visible duty's colleague is available only to the panel.
+        assert [p['person_id'] for p in result['shifts'][0]['participants']] == [own]
+        assert [p['person_id'] for p in result['shifts'][0]['colleagues']] == [other]
