@@ -129,7 +129,7 @@ def test_seed_defaults_and_legacy_fallback_are_role_configurable(pg):
 
 
 @pytest.mark.parametrize('role', s.ROLE_NAMES)
-def test_seeded_mcd_pager_dials_directly_without_one_tap(pg, role):
+def test_seeded_pager_dials_directly_without_one_tap(pg, role):
     identity(pg, f'pager_reader_{role}', [role])
     person = pg.seed['people'][1]
     with transaction(pg.app.state.engine, write=True) as db:
@@ -137,6 +137,21 @@ def test_seeded_mcd_pager_dials_directly_without_one_tap(pg, role):
     card = pg.get(f'pager_reader_{role}', f'/api/people/{person}/card')
     pager = next(contact for contact in card['contacts'] if contact['kind'] == 'pager')
     assert pager['dial_target'] == 'tel:4417'
+
+
+def test_a_new_department_seeds_the_generic_pager_name(pg):
+    default = next(t for t in s.DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'pager')
+    assert default['name'] == 'Pager'
+    with transaction(pg.app.state.engine, write=True) as db:
+        organisation = m.Organisation(name='Synthetic organisation', timezone='UTC')
+        db.add(organisation)
+        db.flush()
+        department = m.Department(organisation_id=organisation.id, name='Synthetic department')
+        db.add(department)
+        db.flush()
+        contacts.seed(db, department.id)
+        db.flush()
+        assert db.get(m.ContactType, (department.id, default['id'])).name == default['name']
 
 
 def test_action_off_overrides_the_kind_action_for_pager_phone_and_email(pg):
@@ -252,6 +267,8 @@ def test_migration_retains_all_existing_data(session_limits_database):
             expected = {k: value for k, value in default.items() if k not in {'id', 'visibility'}}
             expected['visibility'] = (default['visibility'] if row.legacy_field not in {'work_extension', 'work_email'}
                                       else {'mode': 'roles', 'roles': ['admin', 'coordinator']})
+            if row.legacy_field == 'pager':  # the default was renamed for new departments; a seeded row is never renamed
+                assert row.name != expected.pop('name')
             assert all(getattr(row, k) == value for k, value in expected.items())
     for revision, expected_class in (('0136_person_contacts', 'fill_only'),
                                      ('0137_display_settings', 'fill_only'),
