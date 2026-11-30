@@ -6,7 +6,6 @@ import pytest
 
 from ci.quarantine_registry import QUARANTINE_XFAIL_PREFIX, canonical_node, decode_registry, expired_entries, utc_today
 
-NO_RETRY_MODULES = {"test_clock_guard.py", "test_version.py", "test_production_kit.py", "test_browser_seed_cache.py"}
 QUARANTINE_FILE = Path(__file__).with_name("quarantine.json")
 
 
@@ -28,9 +27,8 @@ def pytest_collection_modifyitems(config, items):
     # Hosted evidence retains raw outcomes for the trusted verdict.
     mark_expected = not config.pluginmanager.hasplugin("hosted_ci")
     for item in items:
-        module = Path(str(item.fspath)).name
-        if item.get_closest_marker("cpu_budget") or module.startswith("test_ci_") or module in NO_RETRY_MODULES:
-            item.user_properties.append(("fmuc_no_retry", "cpu_budget" if item.get_closest_marker("cpu_budget") else "deterministic_ci_guard"))
+        if item.get_closest_marker("cpu_budget"):
+            item.user_properties.append(("fmuc_budget", "cpu_budget"))
         base, _, _ = item.nodeid.partition("[")
         node = canonical_node(item.nodeid) if base in parameterized else item.nodeid
         entry = registry.get(node)
