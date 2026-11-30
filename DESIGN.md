@@ -1088,10 +1088,12 @@ and a desktop window narrowed below it gets the same rule at once.
   switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
   taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the
   supervisor's line repeated, never shrunk.
-- The Rules page prints every rule it lists opened to its lines, whatever is open on screen (Print and the browser's
-  own print); its more menu also downloads the department's rules in plain words, one text file by question.
-- A scoped Rules sign-off pack uses the effective rules and their revisions for the selected day and source, with one fingerprint shared by print and text.
-- The Rules sign-off pack includes approved person exceptions in force on its day in the fingerprint and counts them in the title and review block when present.
+- The Rules page's *Print or export…* uses the same dialog for the rules its toolbar shows, in force for the day and
+  source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
+  with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
+  set's fingerprint, shared by print and text, which records nothing in the app. The fingerprint covers the approved
+  person exceptions in force on the day, and the title and Review count them when there are any. The browser's own
+  print still prints the list opened to its lines.
 
 ## Constraints
 

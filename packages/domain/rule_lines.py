@@ -484,6 +484,35 @@ def mandatory_safety_copies(policies):
             yield copy
 
 
+def protected_transition_sides(policies):
+    """Read the configured direction of each resolved transition line."""
+    sides = {}
+    for policy in policies:
+        rule = policy['definition']['rule']
+        if rule['kind'] == 'forbidden_transition' and rule.get('protected_side') is not None:
+            line = (policy.get('template_line') or {}).get('line')
+            sides[policy['id'], line] = rule['protected_side']
+    return sides
+
+
+def protected_transition_conflicts(sides, validation):
+    """Read directions only from mandatory conflicts between placements already in the rota."""
+    from .validation import finding_observations
+
+    protected = {}
+    for finding in finding_observations(validation):
+        if finding['code'] != 'FORBIDDEN_TRANSITION' or finding['severity'] != 'error':
+            continue
+        detail = finding['detail']
+        side = sides.get((finding['rule_id'], detail.get('line')))
+        if side is None:
+            continue
+        earlier, later = detail['from_shift_id'], detail['to_shift_id']
+        protected.setdefault((finding['person_id'], earlier, later), set()).add(
+            earlier if side == 'earlier' else later)
+    return {pair: next(iter(choices)) for pair, choices in protected.items() if len(choices) == 1}
+
+
 def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=None):
     """Every effective safety obligation must still hold at least as strictly after an own decision."""
     from .rule_groups import _canonical_scope
@@ -512,8 +541,9 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
                 if also_session and kind == 'spread_evenly' and rule.get('within') == 'calendar_week':
                     required.append({**rule, 'within': 'session'})
                 for obligation in required:
+                    # A transition preference has no bearing on the safety obligation.
                     shape = json.dumps({key: value for key, value in obligation.items()
-                                        if key not in directions}, sort_keys=True)
+                                        if key not in directions and key != 'protected_side'}, sort_keys=True)
                     yield scope_key(copy), shape, first, last, obligation, directions
 
     scopes = set()
