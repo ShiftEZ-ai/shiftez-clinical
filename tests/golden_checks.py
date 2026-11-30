@@ -167,6 +167,49 @@ def check_cover(data, ids, spec):
 
 
 @register_check
+def check_published_eligibility(data, ids, spec):
+    from packages.domain.rota_summary import rota_summary
+
+    h, expected = spec['_harness'], spec['expect']['publication']
+    draft, person = data['workspace'], ids['trainee']
+    start, end = expected['starts_at'], expected['ends_at']
+    # A bulk import can preserve an existing assignment with a check that must block submission.
+    h.command('coordinator', 'bulk.apply', {'reason': 'Import the existing assignment for review', 'items': [{
+        'item_kind': 'shift.create', 'target_id': draft['id'], 'expected_revision': draft['revision'], 'payload': {
+            'workspace_id': draft['id'], 'assignment_type_id': ids['duty'], 'location_id': ids['room'],
+            'service_ids': [ids['clinic']], 'start': start, 'end': end,
+            'participants': [{'person_id': person, 'start': start, 'end': end}]}}]})
+    detail = h.detail(draft)
+    [duty] = detail['shifts']
+    errors = h.lifecycle(detail['workspace'], 'submit', status=422)['error']
+    assert errors['code'] == 'VALIDATION_FAILED'
+    findings = list(finding_observations(errors['details']))
+    assert any(f['code'] == 'NOT_ELIGIBLE' and f['person_id'] == person and f['severity'] == 'error' for f in findings)
+    bound = [f for f in findings if f['code'] == 'SCOPED_COVERAGE_GAP'
+             and f['rule_id'] == ids['cover'] and f['shift_id'] == duty['id'] and f['severity'] == 'error']
+    assert bound
+
+    qualification = {'person_id': person, 'starts_on': expected['qualification_starts_on']}
+    h.command('admin', 'membership.create', {**qualification, 'category_id': ids['rank']})
+    h.command('credentialer', 'eligibility.create', {**qualification, 'service_id': ids['clinic']})
+    submitted = h.lifecycle(h.detail(draft)['workspace'], 'submit')['workspace']
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+    approval_check = h.detail(approved)['workspace']['validation']
+    issued = h.lifecycle(approved, 'publish')
+    path = '/api/publications/' + issued['publication_id']
+    publication = h.get('coordinator', path)
+    window = h.get('coordinator', f"/api/schedule/sessions?start={draft['starts_on']}&end={draft['ends_on']}")
+    operational = h.get('coordinator', path + '/coverage')['evaluation']
+    assert publication['snapshot']['shifts'][0]['id'] == window['shifts'][0]['id'] == duty['id']
+    assert window['summary']['must'] == 0
+    for check in (approval_check, publication['original_validation'], window, operational):
+        summary = rota_summary(check, compact=True)
+        assert summary['issues']['blocking'] == 0
+        assert summary['places_filled'] == summary['places_needed'] == expected['filled_places']
+    return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
+
+
+@register_check
 def check_interaction(data, ids, spec):
     sid, night = ids['early'], ids['night']
     data = copy.deepcopy(data)
@@ -402,6 +445,79 @@ def check_overtime_cap(data, ids, spec):
 
 
 @register_check
+def check_companion_cover(data, ids, spec):
+    from packages.domain.generation import _generate as basic_generate
+    from packages.domain.time import aware
+    from packages.domain.validation import staffing_counts
+
+    expected = spec['expect']
+    sid, later, rid = ids['duty'], ids['later'], ids['strict']
+    trainee, supervisor = ids['p3'], ids['p1']
+
+    def rule_of(draft):
+        return next(p for p in draft['policies'] if p['id'] == rid)
+
+    def gaps(draft, shift_id):
+        return finding(draft, 'SCOPED_COVERAGE_GAP', shift_id, None, rid)
+
+    def check_one_pair(draft):
+        [gap] = gaps(draft, sid)
+        detail = gap['detail']
+        assert gap['severity'] == 'error'
+        assert {key: detail[key] for key in ('required', 'available')} == {
+            key: expected['validator'][key] for key in ('required', 'available')}
+        assert detail['supervisor_shortfalls'] == {supervisor: 1}
+        assert not gaps(draft, later)
+        duty = shift(draft, later)
+        [count] = staffing_counts(draft, rule_of(draft), duty, aware(duty['start']), aware(duty['end']))
+        assert {key: count[key] for key in ('required', 'available')} == {
+            key: expected['date_change'][key] for key in ('required', 'available')}
+
+    check_one_pair(data)
+    roles = copy.deepcopy(data)
+    role = expected['role_change']
+    roles['staffing_role_bindings'] = {ids['p0']: [{**role, 'ends_on': None}], supervisor: [role]}
+    rule_of(roles)['definition']['rule']['when_conditions'] = {
+        'conditions': [{'field': 'roles', 'values': [role['role']]}]}
+    check_one_pair(roles)
+    tags = copy.deepcopy(data)
+    for person in (ids['p0'], supervisor):
+        tags['people'][person]['tags'] = ['paired-cover']
+    rule_of(tags)['definition']['rule']['when_conditions'] = {
+        'conditions': [{'field': 'tags', 'values': ['paired-cover']}]}
+    assert gaps(tags, sid)[0]['detail']['supervisor_shortfalls'] == {supervisor: 1}
+    legacy = copy.deepcopy(data)
+    legacy_rule = rule_of(legacy)['definition']['rule']
+    legacy_rule.pop('when_conditions')
+    legacy_rule.pop('companion_count')
+    legacy_rule['when_person_ids'] = [ids['p0'], supervisor]
+    assert evaluate(legacy)['valid']
+
+    def check_pair(draft):
+        [added] = [p for p in shift(draft, sid)['participants'] if p['person_id'] == trainee]
+        assert added['supervisor_person_id'] == supervisor
+
+    wrong_pair = copy.deepcopy(data)
+    duty = shift(wrong_pair, sid)
+    place(wrong_pair, sid, [
+        *[{k: p.get(k) for k in ('person_id', 'participation', 'supervisor_person_id', 'fixed')} for p in duty['participants']],
+        {'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': ids['p0'], 'fixed': True}])
+    check_one_pair(wrong_pair)
+    blocked = copy.deepcopy(data)
+    blocked['eligibilities'] = [r for r in blocked['eligibilities'] if r['person_id'] != trainee]
+    for seed in expected['seed_robustness']['seeds']:
+        check_pair(feasible(data, solve(data, seed)))
+        assert solve(wrong_pair, seed, feasibility_only=True)['status'] == expected['counterfactual']
+        assert solve(blocked, seed, feasibility_only=True)['status'] == expected['counterfactual']
+    check_pair(feasible(roles, solve(roles, expected['seed_robustness']['seeds'][0])))
+    basic = basic_generate(data, 5)
+    assert basic['status'] == expected['basic']
+    check_pair(feasible(data, basic))
+    return {'assertions': {'validator', 'boundary', 'counterfactual', 'seed_robustness', 'basic', 'date_change', 'role_change'},
+            'bindings': {'strict': 1}}
+
+
+@register_check
 def check_archived_history(data, ids, spec):
     expected = spec['expect']
     harness = spec['_harness']
@@ -439,6 +555,77 @@ def check_overtime_offer_dates(data, ids, spec):
         assert [(p['person_id'], p['overtime']) for p in shift(draft, ids['inside'])['participants']] == [(person, True)]
         assert shift(draft, ids['outside'])['participants'] == []
     return {'assertions': {'validator', 'seed_robustness'}, 'bindings': {'offer': len(findings)}}
+
+
+@register_check
+def check_protected_transition(data, ids, spec):
+    from packages.domain.generation import generate as basic
+    from packages.domain.rule_lines import weakens_safety_rules
+    from tests.golden_safety import matching_errors, policy, resolve
+
+    expected = spec['expect']
+    rid, earlier, later, second_later, pid = (ids[key] for key in ('transition', 'earlier', 'later', 'second_later', 'person'))
+    all_duties = {**data, 'people': {pid: data['people'][pid]}}
+    data = {**all_duties, 'shifts': [s for s in all_duties['shifts'] if s['id'] != second_later],
+            'focus_ids': [sid for sid in all_duties['focus_ids'] if sid != second_later]}
+    both = copy.deepcopy(data)
+    place(both, later, [pid])
+    errors = matching_errors(both, rid, resolve(expected['validator'], ids))
+
+    unset = copy.deepcopy(data)
+    policy(unset, rid)['definition']['rule']['lines'][0]['settings']['forbidden_transition'].pop('protected_side')
+    assert not weakens_safety_rules(unset['policies'], data['policies'])
+    assert not weakens_safety_rules(data['policies'], unset['policies'])
+    explicit_none = copy.deepcopy(unset)
+    policy(explicit_none, rid)['definition']['rule']['lines'][0]['settings']['forbidden_transition']['protected_side'] = None
+
+    fixed = copy.deepcopy(both)
+    shift(fixed, earlier)['participants'][0]['fixed'] = True
+
+    def require_earlier(source):
+        source = copy.deepcopy(source)
+        shift(source, earlier)['type_snapshot']['definition']['requirements'][0]['minimum'] = 1
+        source['types'][ids['earlier_type']]['definition']['requirements'][0]['minimum'] = 1
+        return source
+
+    required = require_earlier(both)
+    two_counterparts = require_earlier(all_duties)
+    for sid in (later, second_later):
+        place(two_counterparts, sid, [pid])
+    conflicts = [row for row in finding_observations(evaluate(two_counterparts))
+                 if row['rule_id'] == rid and row['code'] == 'FORBIDDEN_TRANSITION']
+    assert {row['detail']['to_shift_id'] for row in conflicts} == {later, second_later}
+
+    def assignments(draft, want):
+        for key, people in resolve(want, ids).items():
+            assert [p['person_id'] for p in shift(draft, ids[key])['participants']] == people
+
+    def check(engine):
+        assignments(feasible(both, engine(both)), expected['movable'])
+        for source in (fixed, required):
+            result = engine(source)
+            assert not result['additions']
+            assert [row['shift_id'] for row in result['removals']] == [later]
+            assignments(feasible(source, result), expected['safe'])
+        old, blank, quiet = engine(unset), engine(explicit_none), engine(data)
+        for candidate, source in ((old, unset), (blank, explicit_none)):
+            assignments(feasible(source, candidate), expected['unset'])
+        assert (old['additions'], old['removals'], old['validation']) == (
+            blank['additions'], blank['removals'], blank['validation'])
+        assignments(feasible(data, quiet), expected['no_conflict'])
+        assert (quiet['additions'], quiet['removals']) == (old['additions'], old['removals'])
+        assert all(row['name'] != 'transition_protection' for row in quiet.get('objectives', []))
+        result = engine(two_counterparts)
+        assignments(feasible(two_counterparts, result), expected['two_counterparts']['assignments'])
+        if 'objectives' in result:
+            [row] = [row for row in result['objectives'] if row['name'] == 'transition_protection']
+            assert row['value'] == expected['two_counterparts']['cost']
+
+    check(lambda source: basic(source, 5))
+    for seed in expected['seed_robustness']['seeds']:
+        check(lambda source: solve(source, seed))
+    return {'assertions': {'movable', 'safe', 'unset', 'no_conflict', 'two_counterparts', 'validator', 'seed_robustness'},
+            'bindings': {'transition': len(errors)}}
 
 
 def check_scenario(data, ids, spec):

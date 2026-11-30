@@ -14,6 +14,7 @@ from .settings import Settings
 from .snapshots import snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
 from packages.domain.generation_scope import selected_session_ids
+from packages.domain.validation import TYPE_LABEL_FIELDS
 
 
 BASELINE_SCHEMA_VERSION = 1
@@ -627,8 +628,8 @@ def _drift_group(payload, source):
     value = {key: item for key, item in group_payload(payload, source).items() if key not in LIVE_DRIFT_KEYS}
     for key in LIVE_VALIDITY_SOURCES:
         if key in value:
-            value[key] = {ident: {field: item for field, item in row.items()
-                                 if field not in (*LIVE_VALIDITY_FIELDS, "revision")}
+            ignored = (*LIVE_VALIDITY_FIELDS, "revision", *(TYPE_LABEL_FIELDS if key == "types" else ()))
+            value[key] = {ident: {field: item for field, item in row.items() if field not in ignored}
                           for ident, row in (value[key] or {}).items()}
     if source in DEPARTMENT_SETTING_FIELDS:
         value["departments"] = {ident: frozen_department_settings(payload, ident, [source])
@@ -685,7 +686,7 @@ def _current_safety_inputs(db, workspace, organisation, current):
 
 
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
-                       current_mandatory=False, validity_baseline=None):
+                       current_mandatory=False, validity_baseline=None, operational=False):
     """Overlay live facts; rows can share nested values, so callers must copy before writing."""
     def rows(value):
         return value.values() if isinstance(value, dict) else value or []
@@ -703,7 +704,21 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     for key in LIVE_OPERATIONAL_KEYS:
         if current.get(key) is not None:
             result[key] = current[key]
-    if workspace.status not in {"draft", "submitted", "approved"}:
+    draft = workspace.status in CAPTURED_GENERATION_STATES
+    if draft or operational:
+        # Current checks use dated qualifications even after a draft is issued.
+        for key in LIVE_QUALIFICATION_KEYS:
+            value = current.get(key, result.get(key, []))
+            # The shared projection already orders clinic eligibility by creation.
+            result[key] = value if key == "eligibilities" else sorted_rows(value)
+        for key in LIVE_QUALIFICATION_DEFINITIONS:
+            value = current.get(key)
+            if value is not None:
+                values = value.values() if isinstance(value, dict) else value
+                result[key] = ({row.get("id"): row for row in values}
+                                 if key in {"programmes", "rotation_types", "cohorts", "tags", "capabilities", "categories"}
+                                 else value)
+    if not draft:
         result["_live_safety_staleness"] = {
             key: sorted_rows(current.get(key, []))
             for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
@@ -904,17 +919,6 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         result["policy_seed_lines"] = []
     if "team_lead_requirement" in kinds:
         result["type_lead_ownership"] = current.get("type_lead_ownership", [])
-    for key in LIVE_QUALIFICATION_KEYS:
-        value = current.get(key, result.get(key, []))
-        # The shared projection already orders clinic eligibility by creation.
-        result[key] = value if key == "eligibilities" else sorted_rows(value)
-    for key in LIVE_QUALIFICATION_DEFINITIONS:
-        value = current.get(key)
-        if value is not None:
-            values = value.values() if isinstance(value, dict) else value
-            result[key] = ({row.get("id"): row for row in values}
-                           if key in {"programmes", "rotation_types", "cohorts", "tags", "capabilities", "categories"}
-                           else value)
     # Person exceptions and scheduling facts are live data. A safety policy's
     # frozen exception is retained so an approved exception can never waive a
     # NEVER_OVERRIDDEN rule inside an existing draft.

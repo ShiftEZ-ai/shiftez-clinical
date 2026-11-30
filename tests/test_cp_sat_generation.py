@@ -93,6 +93,23 @@ def test_repeating_wish_costs_fit_thousands_of_breaches_and_preserve_max_budget_
         ScoreModel(model).var(sum(terms) + factors[-2] * sum(breaches * repeats))
 
 
+def test_session_day_proration_completes_across_distinct_parallel_clinics(h):
+    from packages.domain.validation import evaluate
+    from tests.scheduler_departments import distinct_clinic_session_quota_department
+
+    data, policy_id, trainee = distinct_clinic_session_quota_department(h)
+    assert len(data['people']) == 150 and len(data['shifts']) == 532
+    first = data['shifts'][0]['start']
+    assert len({sid for duty in data['shifts'] if duty['start'] == first for sid in duty['service_ids']}) == 9
+    report = evaluate(data, quota_only=True, explain_findings=False)['quota_report']
+    assert report['complete'], report
+    amounts = {row['person_id']: row['amount'] for row in report['rows'] if row['policy_id'] == policy_id}
+    assert len(amounts) >= 149
+    assert {pid: amount for pid, amount in amounts.items() if amount} == {trainee: 1}
+    result = generate(data, 60, deterministic=True, feasibility_only=True)
+    assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, result
+
+
 def test_department_month_with_repeating_wishes_and_thousands_of_shape_breaches(h, monkeypatch):
     from datetime import timedelta
     from tests.scheduler_departments import START, department
