@@ -180,15 +180,18 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         })""")
         assert clamped == 0, 'the collapsed grid clamps its scroll'
         put_back(page, at)
-        # A clamp no size change reports (a transform takes the grid's range, every box keeping its size; on a loaded
-        # runner, a clamp landing after the size run that put the scroll back), then the range comes back with a size
-        # change: the clamp is heard as it happens, so the grid is put back (read at the next size run, it looked like a
-        # page scroll and ended the grid's put-back at the top).
+        # A clamp no size change reports (what the grid holds moves up out of its range, every box keeping its size; on a
+        # loaded runner, a clamp landing after the size run that put the scroll back), then the range comes back with a
+        # size change: the clamp is heard as it happens, so the grid is put back (read at the next size run, it looked
+        # like a page scroll and ended the grid's put-back at the top). A negative margin, not a transform: a scroller's
+        # range counts its content where layout put it, before any transform, so a transform clamps nothing. The
+        # scroller's height is held as it is, so its content moving up does not resize it.
         clamped = page.locator('.planner-main .wk-scroller').evaluate("""g => new Promise(done => {
           const frames = (n, then) => n ? requestAnimationFrame(() => frames(n - 1, then)) : then();
           const grid = g.firstElementChild;
-          grid.style.setProperty('transform', `translateY(-${g.scrollHeight - g.clientHeight}px)`);
-          frames(2, () => { const top = g.scrollTop; grid.style.removeProperty('transform');
+          g.style.setProperty('height', `${g.getBoundingClientRect().height}px`);
+          grid.style.setProperty('margin-top', `-${g.scrollHeight}px`);
+          frames(2, () => { const top = g.scrollTop; grid.style.removeProperty('margin-top'); g.style.removeProperty('height');
             grid.style.setProperty('padding-bottom', '1px'); done(top); });
         })""")
         assert clamped == 0, 'the grid moved up clamps its scroll'
