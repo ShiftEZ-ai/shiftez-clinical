@@ -286,3 +286,14 @@ def test_a_configuration_change_names_its_list_and_a_create_names_its_record(h):
     changed, created = events(h, 'action=catalogue')[:2]
     assert (created['action'], created['target_id'], created['detail']['catalogue']) == ('catalogue.create', made['id'], 'location_types')
     assert (changed['action'], changed['target_id'], changed['detail']['catalogue']) == ('catalogue.update', made['id'], 'location_types')
+
+
+@pytest.mark.parametrize('role,visible', [('operator', False), ('auditor', True)])
+def test_home_recent_changes_follow_the_audit_sign_in_scope(h, role, visible):
+    ident = str(uuid4())
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=clock_now(),
+            actor_id=h.seed['identities']['staff'], action='account.first_sign_in', target_id=str(uuid4()),
+            reason='Synthetic first sign-in', detail={}))
+    recent = h.get(role, '/api/home')['recent_changes']
+    assert any(row['id'] == ident for row in recent) is visible

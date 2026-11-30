@@ -18,7 +18,7 @@ from apps.api.snapshots import cheap_fingerprints, inactive_series_shift_ids
 from packages.contracts.schemas import PERMISSIONS
 from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
-from . import availability, independence, reviews, schedule, scheduling_facts, published_operational
+from . import audit_log, availability, independence, reviews, schedule, scheduling_facts, published_operational
 from .independence import person_key, my_actions, active_permissions
 from .common import neutral_rota_name, rota_names
 from apps.api.settings import Settings
@@ -380,7 +380,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
         grouped = select(E.id,
             func.count().over(partition_by=group).label("count"),
             func.row_number().over(partition_by=group, order_by=(E.created_at.desc(), E.seq.desc())).label("position"))\
-            .where(E.department_id == dept, E.action.not_like('auth.%'),
+            .where(E.department_id == dept, E.action.not_like('auth.%'), audit_log.authentication_read_scope(actor),
                    or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
         recent = [{**record(e, exclude=("detail",)), "actor_display_name": name, "count": count,
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')
