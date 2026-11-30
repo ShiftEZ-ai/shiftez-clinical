@@ -39,11 +39,13 @@ def test_a_rules_page_rebuilt_during_its_load_asks_once_per_explainer_url(browse
     context, page = sign_in(browser, live_server, 'coordinator')
     explained, conversions, catalogue, held, holding, moved = [], [], [], [], [True], [0]
     page.on('request', lambda r: (explained if '/rules-explained' in r.url else conversions if '/conversions' in r.url
-                                  else catalogue if '/api/rules/catalogue?' in r.url else []).append(r.url))
+                                  else catalogue if r.url.split('?', 1)[0].endswith('/api/rules/catalogue')
+                                  else []).append(r.url))
     page.route('**/api/rules-explained?**', lambda route: held.append(route) if holding[0] else route.continue_())
     live_pulse(page, 'workspace', moved)  # someone else changed a draft: the Rules page follows that scope
     try:
-        navigate(page, 'rules')
+        # Rules cannot finish loading until the held explainer response is released.
+        page.evaluate("location.hash = 'rules'")
         wait_held(page, held)
         # A rebuild while rules-explained is on its way (refreshes run one at a time: one is all that can start now).
         rebuild(page, catalogue, moved, 1)
@@ -51,8 +53,12 @@ def test_a_rules_page_rebuilt_during_its_load_asks_once_per_explainer_url(browse
         for route in held:
             route.continue_()
         expect_loaded(page, 'rules')
+        rules = page.locator('#main .rt')
+        drawn = rules.element_handle()
         rebuild(page, catalogue, moved, 2)  # answered: a rebuild by a draft change reads it from the kept answer
+        page.wait_for_function('e => !e.isConnected', arg=drawn)
         expect_loaded(page, 'rules')
+        rules.wait_for()
         assert explained and len(explained) == len(set(explained)), explained
         assert len(conversions) == len(set(conversions)), conversions
     finally:

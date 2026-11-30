@@ -6,7 +6,7 @@ import pytest
 
 from ci.quarantine_registry import QUARANTINE_XFAIL_PREFIX, canonical_node, decode_registry, expired_entries, utc_today
 
-NO_RETRY_MODULES = {"test_clock_guard.py", "test_version.py", "test_production_kit.py", "test_browser_seed_cache.py"}
+NO_RETRY_MODULES = {"test_clock_guard.py", "test_version.py", "test_production_kit.py", "test_seed_cache.py"}
 QUARANTINE_FILE = Path(__file__).with_name("quarantine.json")
 
 
