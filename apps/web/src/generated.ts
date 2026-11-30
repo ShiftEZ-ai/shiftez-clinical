@@ -1411,6 +1411,7 @@ export type DepartmentExplainedRule = {
   "summary_short"?: string;
   "unexplained"?: boolean;
   "line_ids"?: Array<string>;
+  "person_exception_ids": Array<string>;
 };
 
 export type DepartmentRulesExplainedResponse = {
@@ -1421,6 +1422,7 @@ export type DepartmentRulesExplainedResponse = {
   "conflicts"?: Array<ExplainedConflict>;
   "people_table"?: ExplainedPeopleTable | null;
   "fingerprint": string;
+  "person_exception_count": number;
 };
 
 export type DepartmentSettingsInput = {

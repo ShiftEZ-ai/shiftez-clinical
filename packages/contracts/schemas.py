@@ -5972,6 +5972,7 @@ class DepartmentExplainedRule(Schema):
     summary_short: str = ''
     unexplained: bool = False
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
+    person_exception_ids: list[ID]
 
 
 class DepartmentRulesExplainedResponse(Schema):
@@ -5983,6 +5984,7 @@ class DepartmentRulesExplainedResponse(Schema):
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
     people_table: ExplainedPeopleTable | None = None
     fingerprint: Sha256
+    person_exception_count: int = Field(ge=0, strict=True)
 
 
 class RulesExplainedResponse(Schema):

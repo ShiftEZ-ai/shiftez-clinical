@@ -19,7 +19,7 @@ from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, absol
 from .input_manifest import digest
 from .rule_map import rule_number
 from .time import local_midnight
-from .validation import index_person_rows, person_active_end, within_dates
+from .validation import exception_for, index_person_rows, person_active_end, within_dates
 
 logger = logging.getLogger(__name__)
 
@@ -872,13 +872,35 @@ def _authored_line_index(policies):
     return index
 
 
-def rule_set_fingerprint(source, day, rules):
-    """Identify the effective department rules independently of display order."""
-    return digest({'source': source, 'day': day, 'rules': [
+def rule_set_fingerprint(source, day, rules, *, data=None):
+    """Identify the effective department rules and return their approved person exception ids by rule."""
+    body = {'source': source, 'day': day, 'rules': [
         {'id': rule['rule_id'], 'revision': rule['revision'], 'strength': rule['level'],
          'line_ids': sorted(rule['line_ids'])}
         for rule in sorted(rules, key=lambda row: row['rule_id'])
-    ]})
+    ]}
+    exceptions = []
+    if data is not None and data['exceptions']:
+        organisation = data['organisation']
+        lo = local_midnight(day, organisation['timezone'])
+        hi = local_midnight(day + timedelta(days=1), organisation['timezone'])
+        rule_ids = {rule['rule_id'] for rule in rules}
+        policies = {policy['id']: policy for policy in data['policies'] if policy['id'] in rule_ids}
+        # Check each record so the fingerprint covers overlapping approvals as well.
+        for row in data['exceptions']:
+            policy = policies.get(row['policy_id'])
+            if policy is not None and exception_for({'organisation': organisation, 'exceptions': (row,)},
+                                                    policy, row['person_id'], lo, hi):
+                exceptions.append((row['id'], row['revision'], row['policy_id']))
+    exception_versions = []
+    exception_ids = {}
+    for exception_id, revision, rule_id in sorted(exceptions):
+        exception_versions.append((exception_id, revision))
+        exception_ids.setdefault(rule_id, []).append(exception_id)
+    if exception_versions:
+        body['person_exceptions'] = exception_versions
+    count = sum(len(ids) for ids in exception_ids.values())
+    return digest(body), count, exception_ids
 
 
 def explain_rules(data, *, who=None, where=None, rota=True):

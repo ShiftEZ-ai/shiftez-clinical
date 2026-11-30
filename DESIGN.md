@@ -1083,6 +1083,7 @@ and a desktop window narrowed below it gets the same rule at once.
 - The Rules page prints every rule it lists opened to its lines, whatever is open on screen (Print and the browser's
   own print); its more menu also downloads the department's rules in plain words, one text file by question.
 - A scoped Rules sign-off pack uses the effective rules and their revisions for the selected day and source, with one fingerprint shared by print and text.
+- The Rules sign-off pack includes approved person exceptions in force on its day in the fingerprint and counts them in the title and review block when present.
 
 ## Constraints
 
