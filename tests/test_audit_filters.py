@@ -297,3 +297,30 @@ def test_home_recent_changes_follow_the_audit_sign_in_scope(h, role, visible):
             reason='Synthetic first sign-in', detail={}, correlation_id=ident))
     recent = h.get(role, '/api/home')['recent_changes']
     assert any(row['id'] == ident for row in recent) is visible
+
+
+@pytest.mark.parametrize('role', ['operator', 'auditor'])
+def test_operator_reads_its_own_sign_ins_but_no_one_elses(h, role):
+    ids = h.seed['identities']
+    target = str(uuid4())
+    stamp = datetime(2026, 10, 4, 7, tzinfo=timezone.utc)
+    # (actor, session owner or None, action, owned by the operator)
+    rows = [(ids['operator'], ids['operator'], 'auth.sign_in', True),
+            (ids['operator'], None, 'account.first_sign_in', True),
+            (ids['admin'], ids['operator'], 'auth.session_revoke', True),
+            (ids['staff'], ids['staff'], 'auth.sign_in', False),
+            (ids['staff'], None, 'account.first_sign_in', False),
+            (ids['operator'], ids['staff'], 'auth.session_revoke', False)]
+    made = []
+    with transaction(h.app.state.engine, write=True) as db:
+        for actor, owner, action, own in rows:
+            ident = str(uuid4())
+            made.append((ident, own))
+            db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=stamp, actor_id=actor,
+                action=action, target_id=target, reason='Synthetic sign-in activity',
+                detail={'identity_id': owner} if owner else {}, correlation_id=ident))
+            db.flush()
+    expected = {ident for ident, own in made if own or role == 'auditor'}
+    assert {row['id'] for row in events(h, f'target_id={target}', role)} == expected
+    exported = list(csv.reader(io.StringIO(export(h, f'target_id={target}', role).text)))
+    assert {row[6] for row in exported[1:]} == expected

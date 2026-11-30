@@ -16,9 +16,12 @@ from packages.domain.time import aware
 
 
 def authentication_read_scope(actor):
-    """Staff sign-in activity requires an admin or auditor role for an operator."""
+    """An operator without an admin or auditor role reads only its own sign-in activity."""
     if actor.permits('operator') and not actor.permits('admin', 'auditor'):
-        return m.AuditEvent.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in'))
+        e = m.AuditEvent
+        # Session events name their session's owner; a first sign-in's actor is the person signing in.
+        owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
+        return or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in')), owner == actor.identity_id)
     return true()
 
 
