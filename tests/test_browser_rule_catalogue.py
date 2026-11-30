@@ -629,7 +629,7 @@ def test_rules_view_settings_offer_only_open_all_or_collapsed(browser, live_serv
         context.close()
 
 
-def test_the_browsers_print_opens_every_rule_and_print_or_export_makes_the_sign_off_pack(browser, live_server, h):
+def test_print_opens_every_rule_shown_to_its_lines_and_the_rules_download_in_plain_words(browser, live_server, h):
     flag(h)
     weekly(h)
     context, page = sign_in(browser, live_server, 'coordinator')
