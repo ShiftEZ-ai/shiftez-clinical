@@ -1190,9 +1190,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                   else str(command.payload.get("reason", command.kind))[:500])
         if command.kind == 'request.create' and command.payload.get('kind') == 'absence_report':
             reason = 'Absence reported'
-        if command.kind in {'workspace.approve', 'policy.activate', 'policy.activate_many'}:
-            approval_schema = (s.ReviewDecisionInput if command.kind == 'workspace.approve' else
-                               s.PolicyManyActivation if command.kind == 'policy.activate_many' else s.PolicyActivationDecision)
+        if command.kind == 'workspace.approve':
+            reason = s.ReviewDecisionInput.model_validate(command.payload).recorded_reason
+        if command.kind in {'policy.activate', 'policy.activate_many'}:
+            approval_schema = s.PolicyManyActivation if command.kind == 'policy.activate_many' else s.PolicyActivationDecision
             reason = approval_schema.model_validate(command.payload).reason
         request_decisions = {'request.decide': s.RequestDecision, 'request.decide_many': s.RequestManyDecision,
                              'availability_pattern.decide': s.PatternDecision}
