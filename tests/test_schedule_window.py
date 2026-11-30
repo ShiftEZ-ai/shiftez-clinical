@@ -14,7 +14,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services import events, schedule_view
 from packages.contracts import schemas as s
-from .governance_support import identity
+from .governance_support import add_department_people, identity, second_department
 from .test_event_calendar import event_row
 
 DAY4, DAY9 = ("2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"), ("2026-10-09T08:00:00+03:00", "2026-10-09T12:00:00+03:00")
@@ -364,6 +364,23 @@ def test_sessions_tag_changes_when_current_contact_or_catalogue_details_change(h
     assert client.get(path, headers={'if-none-match': fresh.headers['etag']}).status_code == 304
 
 
+def test_published_sessions_resolve_people_only_in_the_acting_department(h):
+    published_rota(h)
+    local, outside, _ = h.seed['people']
+    assert set(sessions(h)['people']) == {local, outside}
+
+    other = second_department(h)
+    identity(h, 'other_colleague', ['staff'], person=outside, department=other)
+    with transaction(h.app.state.engine, write=True) as db:
+        membership = db.scalars(select(m.Membership).where(m.Membership.person_id == outside,
+            m.Membership.department_id == h.seed['department_id'])).one()
+        db.delete(membership)
+    h.get('coordinator', f'/api/people/{outside}/card', status=404)
+    window = sessions(h)
+    assert set(window['people']) == {local}
+    assert any(p['person_id'] == outside for row in window['shifts'] for p in row['participants'])
+
+
 def _budget(seconds):
     """Coverage tracing (the CI pipeline) makes pure-Python work several times slower; budgets scale with it."""
     import coverage
@@ -409,8 +426,7 @@ def department_schedule_windows(scale_harness):
         w = db.get(m.Workspace, published["id"])
         org_id = db.get(m.Department, w.department_id).organisation_id
         extra = [m.Person(organisation_id=org_id, display_name=f"Synthetic person {i:03}") for i in range(147)]
-        db.add_all(extra)
-        db.flush()
+        add_department_people(h, db, extra)
         people = list(h.seed["people"]) + [p.id for p in extra]
         typ = db.get(m.AssignmentType, h.seed["type"])
         check = _big_month(db, w.id, people, typ, h.seed["locations"], h.seed["services"], date(2026, 10, 1), rng, "2026-09-30T00:00:00+00:00")

@@ -92,9 +92,10 @@ def test_staff_duty_reads_respect_the_linked_person(h, monkeypatch):
     session, = linked.get("/api/schedule/sessions", params=window).json()["shifts"]
     assert session["id"] == first["shift_id"]
     assert {row["person_id"] for row in session["participants"]} == {staff, supervisor}
-    linked_card = linked.get(card_path)
-    assert linked_card.status_code == 200 and linked_card.headers["etag"] == previous_linked_tag
-    assert linked.get(card_path, headers={"If-None-Match": previous_linked_tag}).status_code == 304
+    linked_card = linked.get(card_path, headers={"If-None-Match": previous_linked_tag})
+    # Department scoping also invalidates pre-scope cards cached by linked viewers.
+    assert linked_card.status_code == 200 and linked_card.headers["etag"] != previous_linked_tag
+    assert linked.get(card_path, headers={"If-None-Match": linked_card.headers["etag"]}).status_code == 304
     upcoming, = linked_card.json()["coming_up"]
     assert upcoming["id"] == first["shift_id"]
     assert {row["person_id"] for row in upcoming["team"]} == {staff, supervisor}
