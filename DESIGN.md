@@ -3,6 +3,18 @@
 The Design Lead owns this file, and edits land through a PR on green CI without review under the review policy in AGENTS.md. Engineering rules are in AGENTS.md, delivery rules in DELIVERY.md.
 Mockup names and numbers are illustrative only; nothing from them is seeded into the application.
 
+## Principles
+
+- Every screen, control and sentence earns its place; no taglines, helper text or secondary labels (errors,
+  empty-state next steps and accessible names are not secondary labels). Never show what is already obvious.
+- Collections share one toolbar: Saved view → period → Search → Filter → Group → Sort → View settings. One dropdown
+  behaviour. One-line footer (screen status left, general status right, +N overflow). No coloured side or edge bars.
+  Configuration lives together; auto-schedule options in one panel.
+- Decisions, primary actions, required fields and actionable conflicts stay visible; help never covers a defect.
+- Undo for changes, same-button confirm for destructive actions, unsaved-changes guard, keyboard access, visible
+  focus, colour never the only signal, light/dark/system themes, desktop and phone, WCAG 2.2 AA.
+- A major new screen starts from an approved mockup.
+
 ## Visual contract
 
 - Cool neutral surfaces (#F8FAFC page, white cards, slate text), one teal accent.
