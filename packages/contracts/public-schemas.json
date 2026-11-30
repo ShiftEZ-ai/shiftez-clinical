@@ -5181,6 +5181,22 @@
             "minItems": 1,
             "title": "To Type Ids",
             "type": "array"
+          },
+          "protected_side": {
+            "anyOf": [
+              {
+                "enum": [
+                  "earlier",
+                  "later"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Protected Side"
           }
         },
         "required": [
@@ -5859,6 +5875,31 @@
             "maxItems": 100,
             "title": "When Person Ids",
             "type": "array"
+          },
+          "when_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "category_ids",
+              "roles",
+              "tags"
+            ]
+          },
+          "companion_count": {
+            "default": "session",
+            "enum": [
+              "session",
+              "supervisor"
+            ],
+            "title": "Companion Count",
+            "type": "string"
           },
           "credit_conditions": {
             "anyOf": [
@@ -18596,6 +18637,22 @@
             "minItems": 1,
             "title": "To Type Ids",
             "type": "array"
+          },
+          "protected_side": {
+            "anyOf": [
+              {
+                "enum": [
+                  "earlier",
+                  "later"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Protected Side"
           }
         },
         "required": [
@@ -19055,6 +19112,31 @@
             "maxItems": 100,
             "title": "When Person Ids",
             "type": "array"
+          },
+          "when_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "category_ids",
+              "roles",
+              "tags"
+            ]
+          },
+          "companion_count": {
+            "default": "session",
+            "enum": [
+              "session",
+              "supervisor"
+            ],
+            "title": "Companion Count",
+            "type": "string"
           },
           "credit_conditions": {
             "anyOf": [
@@ -32249,6 +32331,14 @@
             "maxItems": 2000,
             "title": "Line Ids",
             "type": "array"
+          },
+          "person_exception_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Exception Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -32257,7 +32347,8 @@
           "question_group",
           "safety",
           "level",
-          "summary_sentence"
+          "summary_sentence",
+          "person_exception_ids"
         ],
         "title": "DepartmentExplainedRule",
         "type": "object"
@@ -32680,11 +32771,17 @@
         "pattern": "^[a-f0-9]{64}$",
         "title": "Fingerprint",
         "type": "string"
+      },
+      "person_exception_count": {
+        "minimum": 0,
+        "title": "Person Exception Count",
+        "type": "integer"
       }
     },
     "required": [
       "at",
-      "fingerprint"
+      "fingerprint",
+      "person_exception_count"
     ],
     "title": "DepartmentRulesExplainedResponse",
     "type": "object"
