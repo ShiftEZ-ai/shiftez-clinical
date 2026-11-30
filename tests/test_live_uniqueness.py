@@ -1,5 +1,8 @@
 """Database and application guarantees for live records."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date
+from threading import Barrier
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -183,7 +186,7 @@ def test_validation_conflict_recovers_live_work_or_refuses(pg, monkeypatch, winn
 
 
 @pytest.mark.postgres
-def test_live_heavy_slot_leaves_another_kind_queued(pg):
+def test_live_long_solve_slot_leaves_another_kind_queued(pg):
     engine = pg.app.state.engine
     workspace = pg.workspace()['id']
     pending = str(uuid4())
@@ -191,8 +194,39 @@ def test_live_heavy_slot_leaves_another_kind_queued(pg):
         db.execute(update(m.Job).where(m.Job.workspace_id == workspace, m.Job.kind == 'validation')
                    .values(status='cancelled'))
         db.execute(m.Job.__table__.insert().values(
-            **job_row(pg.seed, workspace, 'fill_options', status='running', started_at=m.now())))
-        db.execute(m.Job.__table__.insert().values(**job_row(pg.seed, workspace, 'feasibility', id=pending)))
+            **job_row(pg.seed, workspace, 'catalogue_proof', status='running', started_at=m.now())))
+        db.execute(m.Job.__table__.insert().values(**job_row(pg.seed, workspace, 'generation', id=pending)))
     assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         assert (db.get(m.Job, pending).status, db.get(m.Job, pending).attempts) == ('queued', 0)
+
+
+@pytest.mark.postgres
+def test_competing_interactive_claims_share_the_last_cpu_slot(pg):
+    settings = replace(pg.settings, worker_interactive_slots=1, worker_long_solve_slots=1, worker_cpu_cap=2)
+    engine = pg.app.state.engine.execution_options(rota_write_settings=settings)
+    workspace = pg.workspace()['id']
+    now = m.now()
+    with engine.begin() as db:
+        db.execute(update(m.Job).where(m.Job.workspace_id == workspace).values(status='cancelled'))
+        db.execute(m.Job.__table__.insert(), [
+            job_row(pg.seed, workspace, 'generation', status='running', started_at=now),
+            job_row(pg.seed, workspace, 'fill_options', status='queued', started_at=None),
+            job_row(pg.seed, workspace, 'feasibility', status='queued', started_at=None),
+        ])
+    contenders = Barrier(2)
+
+    def claim(kinds):
+        contenders.wait(timeout=30)
+        return worker.claim_pending(engine, kinds=kinds)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        fill = workers.submit(claim, worker.INTERACTIVE_KINDS)
+        check = workers.submit(claim, worker.CHECK_KINDS)
+        winner, = [value for value in (fill.result(timeout=30), check.result(timeout=30)) if value]
+    assert worker.claim_pending(engine) is None
+    with transaction(engine, write=True) as db:
+        running = set(db.scalars(select(m.Job.kind).where(m.Job.status == 'running')))
+        assert running == {'generation', winner['kind']}
+        db.get(m.Job, winner['id']).status = 'succeeded'
+    assert worker.claim_pending(engine)['kind'] == ({'feasibility', 'fill_options'} - {winner['kind']}).pop()

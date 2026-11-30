@@ -552,6 +552,14 @@ class SystemStatusFiles(Schema):
     alerts: list[str]
 
 
+class WorkerSlotUsage(Schema):
+    department_interactive_in_use: int
+    department_long_solve_in_use: int
+    interactive_limit: int
+    long_solve_limit: int
+    cpu_cap: int
+
+
 FeedbackKind = Literal["problem", "suggestion", "confusing", "question"]
 FeedbackStatus = Literal["new", "triaged", "in_progress", "fixed", "wont_fix", "duplicate"]
 FEEDBACK_KINDS = get_args(FeedbackKind)

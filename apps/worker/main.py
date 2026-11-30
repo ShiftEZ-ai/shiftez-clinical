@@ -37,6 +37,8 @@ from apps.api.errors import Problem
 from apps.api.services.generation_resume import (clear_generation_resume, prune_generation_resume, resume_current,
                                                  resume_expired, has_generation_checkpoint, generation_resume_available, may_run)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
+from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, SHORT_KINDS, active_slot_counts,
+                                         expired_lease)
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
 from packages.domain.validation import evaluate
@@ -48,8 +50,6 @@ from apps.process_memory import memory_probe as _memory_probe, release_memory
 
 log = logging.getLogger("rota.worker")
 
-_HEAVY_JOB_KINDS = ('generation', 'feasibility', 'catalogue_proof', 'swap_audience',
-                    'merge_preview', 'merge_apply', 'fill_options')
 _GENERATION_STAGE_KEYS = tuple(s.GENERATION_PROGRESS_STAGES)
 _GENERATION_SEARCH_STAGE_START = _GENERATION_STAGE_KEYS.index('finding')
 _GENERATION_SCORING_STAGE_START = _GENERATION_STAGE_KEYS.index('scoring')
@@ -72,10 +72,6 @@ def _preserve_generation_stage(previous, progress):
     if previous_index is not None and current_index is not None and current_index < previous_index:
         return {**progress, 'stage': previous_stage}
     return progress
-
-
-# The only kinds the interactive lane claims: short reads a planner waits on while a long main-loop job runs.
-INTERACTIVE_KINDS = frozenset({'fill_options', 'planner_preview'})
 
 
 class InteractiveWriteRefused(Problem):
@@ -625,7 +621,7 @@ def oldest_queued_job(engine):
 
 def job_available(db, *, recovering_worker=None, kinds=None):
     enabled = enabled_jobs() if kinds is None else enabled_jobs() & m.Job.kind.in_(kinds)
-    lost = func.coalesce(m.Job.heartbeat_at, m.Job.started_at) < m.now() - timedelta(seconds=JOB_LEASE_SECONDS)
+    lost = expired_lease(m.now(), seconds=JOB_LEASE_SECONDS)
     if recovering_worker is not None:
         lost = or_(lost, m.Job.worker_id == recovering_worker)
     return db.scalar(select(m.Job.id).where(enabled, or_(m.Job.status == 'queued',
@@ -642,14 +638,15 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
 def claim_job(db, *, recovering_worker=None, kinds=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
     require_current_schema(db)
+    settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
     enabled = enabled_jobs()
-    # The heavy-kind check below stays department-wide; only the lane's own candidates are narrowed.
     wanted = enabled if kinds is None else enabled & m.Job.kind.in_(kinds)
     # Bounded lease recovery after worker death; no lost running job remains forever.
-    lease_expired = func.coalesce(m.Job.heartbeat_at, m.Job.started_at) < m.now() - timedelta(seconds=JOB_LEASE_SECONDS)
+    now = m.now()
+    lease_expired = expired_lease(now, seconds=JOB_LEASE_SECONDS)
     lost = lease_expired if recovering_worker is None else or_(lease_expired, m.Job.worker_id == recovering_worker)
     expired = list(db.scalars(select(m.Job).where(wanted, m.Job.status == "running", lost).order_by(m.Job.created_at, m.Job.id)
-        .limit((db.get_bind().get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size)
+        .limit(settings.worker_batch_size)
         .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
     for old in expired:
         if old.kind == 'planner_preview':
@@ -721,10 +718,12 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         old.revision += 1
         queue_generation_outcome(db, old)
     queued = select(m.Job).where(wanted, m.Job.status == "queued")
-    # A feature can pause a live lease. Count it until expiry, across both worker lanes.
-    heavy = m.Job.kind.in_(_HEAVY_JOB_KINDS)
-    if db.scalar(select(m.Job.id).where(m.Job.status == "running", heavy, lease_expired.is_not(True)).limit(1)):
-        queued = queued.where(~heavy)
+    # Count paused features and other departments until their leases expire, under the same lock as the claim.
+    interactive_used, long_solve_used = active_slot_counts(db, now, lease_seconds=JOB_LEASE_SECONDS)
+    if interactive_used >= settings.worker_interactive_slots:
+        queued = queued.where(m.Job.kind.not_in(SHORT_KINDS))
+    if long_solve_used >= settings.worker_long_solve_slots:
+        queued = queued.where(m.Job.kind.in_(SHORT_KINDS))
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
     job = db.scalar(queued.order_by(m.Job.created_at, m.Job.id).limit(1)
@@ -1466,13 +1465,15 @@ def housekeeping(engine, settings):
 
 def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, recover_owned=False, kinds=None,
                 recovered=None):
-    """One pass of the main loop, or with `kinds` one claim of the interactive lane (no maintenance).
+    """One pass of the main loop, or with `kinds` one claim without maintenance.
 
     `recovered` is called once this pass's claim has committed, before the claimed job runs."""
     settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings.from_env()
     pass_engine = engine
     interactive = kinds is not None
-    lane = 'interactive' if interactive else 'main'
+    # Only the check lane uses the normal lease-fenced validation, proof and audience writers.
+    read_only_lane = interactive and kinds != CHECK_KINDS
+    lane = 'interactive' if read_only_lane else 'checks' if interactive else 'main'
     queued = {'job_id': None} if interactive else oldest_queued_job(engine)
     claim_first = interactive or (queued['job_id'] is not None
                                   and queued['queued_seconds'] >= settings.worker_claim_max_defer_seconds)
@@ -1689,7 +1690,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                            or bool(claim["input"].get("diagnostic_proposal")))
                 solver_started = time.monotonic()
                 result = (scheduler(claim["input"], progress=report, cancelled=stopped.is_set,
-                                    **({'workers': solver_workers, 'resume_state': claim.get('resume_state'),
+                                    **({'workers': min(solver_workers, settings.worker_cpus_per_long_solve),
+                                        'resume_state': claim.get('resume_state'),
                                         'checkpoint': checkpoint, 'search_control': search_control,
                                         '_diagnostic_continuation': diagnostic_continuation,
                                         '_candidate_evidence': candidate_evidence} if native_cp_sat else {}), **diagnostic)
@@ -1737,7 +1739,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                'line': origin.tb_lineno} if origin is not None else None})
                         result.update(generation_fix_lists_fallback(claim['input'], result))
             elif claim['kind'] == 'feasibility':
-                if interactive:
+                if read_only_lane:
                     # The proof row is written outside the guarded finish transaction.
                     raise InteractiveWriteRefused()
                 from packages.domain.feasibility import check
@@ -1754,7 +1756,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     actor = planner_actor_for(db, claim)
                     workspace = db.get(m.Workspace, claim['input']['workspace']['id'])
                     command = s.Command.model_validate(claim['input']['planner_command'])
-                    if interactive:
+                    if read_only_lane:
                         _refuse_rota_writes(db, preview_savepoint=True)
                     require(workspace is not None and workspace.status == 'draft' and workspace.archived_at is None,
                             'STALE_INPUTS', 'The rota changed before its impact preview started', 409)
@@ -1781,7 +1783,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                           if engine.dialect.name == 'postgresql' else engine)
                 with transaction(reader) as db:
                     allow_long_idle(db, 30)
-                    if interactive:
+                    if read_only_lane:
                         _refuse_rota_writes(db)
                     actor = planner_actor_for(db, claim)
                     workspace = db.get(m.Workspace, value.workspace_id)
@@ -1883,7 +1885,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         staged_result = False
 
         def finish(db):
-            if interactive:
+            if read_only_lane:
                 # A kind that would store rota or check data is refused; only its failed receipt is written.
                 _refuse_rota_writes(db)
                 try:
@@ -1981,16 +1983,17 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     return bool(departments or claim)
 
 
-def interactive_loop(engine, settings, stopped, wake):
-    """One interactive job at a time beside the main loop, so a candidate check never waits behind a rota check."""
+def interactive_loop(engine, settings, stopped, wake, kinds=INTERACTIVE_KINDS):
+    """Run short jobs beside the main loop. Admission bounds both short lanes together."""
+    lane = 'checks' if kinds == CHECK_KINDS else 'interactive'
     while not stopped.is_set():
         try:
-            worked = process_one(engine, settings=settings, kinds=INTERACTIVE_KINDS)
+            worked = process_one(engine, settings=settings, kinds=kinds)
         except (DatabaseWriteDeferred, DatabaseWriteTimeout, SQLAlchemyError) as exc:
-            log.warning('interactive_pass_deferred', extra={'lane': 'interactive', 'error_code': type(exc).__name__})
+            log.warning('interactive_pass_deferred', extra={'lane': lane, 'error_code': type(exc).__name__})
             worked = False
         except Exception as exc:  # the main loop still claims these kinds; this lane only adds capacity
-            log.warning('interactive_pass_failed', extra={'lane': 'interactive', 'error_code': type(exc).__name__})
+            log.warning('interactive_pass_failed', extra={'lane': lane, 'error_code': type(exc).__name__})
             worked = False
         if not worked:
             wake.wait(settings.worker_poll_seconds)
@@ -2124,12 +2127,16 @@ def main():
                                   name='score-check-worker', daemon=True)
     notification_stopped = threading.Event()
     job_wake = wakes = threading.Event()
-    interactive = None
+    short_lanes = []
     if not args.once and not args.push_only:
-        lane_wake = threading.Event()
-        wakes = SimpleNamespace(set=lambda: (job_wake.set(), lane_wake.set()))
-        interactive = threading.Thread(target=interactive_loop, args=(engine, settings, stopped, lane_wake),
-                                       name='interactive-lane', daemon=True)
+        lane_wake, check_wake = threading.Event(), threading.Event()
+        wakes = SimpleNamespace(set=lambda: (job_wake.set(), lane_wake.set(), check_wake.set()))
+        short_lanes = [
+            threading.Thread(target=interactive_loop, args=(engine, settings, stopped, lane_wake),
+                             name='interactive-lane', daemon=True),
+            threading.Thread(target=interactive_loop, args=(engine, settings, stopped, check_wake, CHECK_KINDS),
+                             name='check-lane', daemon=True),
+        ]
     notification_thread = None
     if (not args.once and getattr(getattr(engine, 'dialect', None), 'name', None) == 'postgresql'):
         notification_thread = threading.Thread(target=notification_loop,
@@ -2146,8 +2153,9 @@ def main():
         # the lane claims anything, and must not run again (a later deferred pass) once the lane may be running.
         nonlocal recover_owned
         recover_owned = False
-        if interactive is not None and interactive.ident is None:
-            interactive.start()
+        for lane_thread in short_lanes:
+            if lane_thread.ident is None:
+                lane_thread.start()
 
     try:
         delay = settings.worker_poll_seconds
@@ -2208,8 +2216,9 @@ def main():
         stopped.set()
         if extraction.ident is not None:
             extraction.join(timeout=1)
-        if interactive is not None and interactive.ident is not None:
-            interactive.join(timeout=1)
+        for lane_thread in short_lanes:
+            if lane_thread.ident is not None:
+                lane_thread.join(timeout=1)
 
 
 if __name__ == "__main__":

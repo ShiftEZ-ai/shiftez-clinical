@@ -6440,6 +6440,14 @@ export type WishTypeSettings = {
   "approver_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
 };
 
+export type WorkerSlotUsage = {
+  "department_interactive_in_use": number;
+  "department_long_solve_in_use": number;
+  "interactive_limit": number;
+  "long_solve_limit": number;
+  "cpu_cap": number;
+};
+
 export type WorkloadPeriod = {
   "kind": "day" | "calendar_week" | "calendar_month" | "rolling" | "fixed" | "block";
   "days"?: number | null;

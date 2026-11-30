@@ -1,6 +1,7 @@
 """The worker's interactive lane answers short read-only jobs beside a running rota check, and only those."""
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 
@@ -14,6 +15,10 @@ from apps.api.services import planner_tools, planning, staffing
 from apps.worker import main as worker
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from tests.clock_support import freeze_clock
+from tests.governance_support import identity
+from tests.test_open_swaps import payload as open_swap
+from tests.test_organisation_isolation import EFFECTIVE, OTHER, second_organisation
+from tests.test_staff_swaps import ordered_clock
 
 both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 
@@ -272,7 +277,7 @@ def test_lane_loop_claims_only_its_kinds_and_waits_for_its_own_wake(monkeypatch)
 
 
 @both
-def test_lane_never_claims_fill_options_while_a_generation_runs(h, rota):
+def test_lane_claims_fill_options_while_a_generation_runs(h, rota):
     workspace, shift_id = rota
     queued = queue_fill(h, workspace, shift_id)
     with transaction(h.app.state.engine, write=True) as db:  # a main-loop generation is running
@@ -284,13 +289,103 @@ def test_lane_never_claims_fill_options_while_a_generation_runs(h, rota):
         db.add(generation)
         db.flush()
         generation_id = generation.id
-    assert worker.process_one(h.app.state.engine, kinds=LANE) is False  # one solve at a time
-    assert job(h, queued['id'])['status'] == 'queued'
-    with transaction(h.app.state.engine, write=True) as db:
-        db.execute(update(m.Job).where(m.Job.id == generation_id).values(status='succeeded', completed_at=m.now()))
     assert worker.process_one(h.app.state.engine, kinds=LANE)
     done = job(h, queued['id'])
-    assert done['status'] == 'succeeded' and done['attempts'] == 1
+    assert done['status'] == 'succeeded' and done['attempts'] == 1 and done['result']['candidates']
+    assert job(h, generation_id)['status'] == 'running'
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('other_department', [False, True])
+def test_short_jobs_finish_while_generation_holds_its_slot(pg, monkeypatch, other_department):
+    engine = pg.app.state.engine
+    started, released = threading.Event(), threading.Event()
+
+    def held_generation(data, *, progress, cancelled):
+        started.set()
+        assert released.wait(WAIT)
+        return worker.generate(data, cancelled=cancelled)
+
+    with ordered_clock(monkeypatch):
+        prefix, seed = '', pg.seed
+        catalogue = {'service': seed['services'][0], 'location': seed['locations'][0], 'type': seed['type']}
+        if other_department:
+            with transaction(engine, write=True) as db:
+                seed = second_organisation(db, db.get(m.Identity, pg.seed['identities']['staff']).password_hash)
+                category = m.Category(department_id=seed['department_id'], name='Synthetic staff', **EFFECTIVE)
+                db.add(category)
+                db.flush()
+                for person_id in seed['people']:
+                    membership = {'department_id': seed['department_id'], 'person_id': person_id,
+                                  'starts_on': EFFECTIVE['starts_on']}
+                    db.add(m.Membership(category_id=category.id, **membership))
+                    db.add(m.Eligibility(service_id=seed['service'], **membership))
+            prefix, catalogue = OTHER, seed
+        identity(pg, prefix + 'staff_two', ['staff'], seed['people'][1], department=seed['department_id'])
+        role = prefix + 'coordinator'
+        published = pg.command(role, 'workspace.create', {'name': 'Swap source', 'starts_on': '2026-10-04',
+                                                          'ends_on': '2026-10-11'})['workspace']
+        duty = {'assignment_type_id': catalogue['type'], 'location_id': catalogue['location'],
+                'service_ids': [catalogue['service']], 'start': '2026-10-05T08:00:00+00:00',
+                'end': '2026-10-05T12:00:00+00:00'}
+        published = pg.command(role, 'shift.create', {**duty, 'workspace_id': published['id'],
+            'participants': [{'person_id': seed['people'][0], 'start': duty['start'], 'end': duty['end']}]},
+            revision=published['revision'])['workspace']
+        for action in ('submit', 'approve', 'publish'):
+            reply = pg.command(prefix + 'approver' if action == 'approve' else role, 'workspace.' + action,
+                               {'reason': 'Synthetic swap source'}, published['id'], published['revision'])
+            published = reply['workspace']
+        publication = reply['publication_id']
+        source = pg.get(role, '/api/publications/' + publication)['snapshot']
+        assignment = source['shifts'][0]['participants'][0]['id']
+
+        generation_rota = pg.shift(pg.workspace('Active generation'), people=[])['workspace']
+        if other_department:
+            draft = pg.command(role, 'workspace.create', {'name': 'Independent job inputs', 'starts_on': '2026-10-04',
+                                                          'ends_on': '2026-10-11'})['workspace']
+            draft = pg.command(role, 'shift.create', {**duty, 'workspace_id': draft['id'], 'participants': []},
+                               revision=draft['revision'])['workspace']
+        else:
+            draft = generation_rota
+        drain(pg)
+        draft = pg.get(role, '/api/workspaces/' + draft['id'])
+        workspace, shift_id = draft['workspace'], draft['shifts'][0]['id']
+        generation = pg.command('coordinator', 'job.create', {'kind': 'generation',
+            'workspace_id': generation_rota['id']}, revision=generation_rota['revision'])['job']
+
+        with ThreadPoolExecutor(max_workers=1) as background:
+            solving = background.submit(worker.process_one, engine, scheduler=held_generation)
+            try:
+                assert started.wait(WAIT)
+                fill = pg.client(role).post('/api/planner/fill-options?async_options=true', json={
+                    'workspace_id': workspace['id'], 'shift_id': shift_id, 'expected_revision': workspace['revision']})
+                assert fill.status_code == 202, fill.text
+                checks = [pg.command(role, 'job.create', {'workspace_id': workspace['id'], 'kind': kind},
+                                     revision=workspace['revision'])['job'] for kind in ('feasibility', 'validation')]
+                offer = pg.command(prefix + 'staff', 'swap.offer', open_swap(publication, assignment, 'give'))['swap']
+                assert offer['audience_pending']
+                assert worker.process_one(engine, kinds=LANE)
+                assert job(pg, fill.json()['job']['id'])['result']['candidates']
+                for _ in range(3):
+                    assert worker.process_one(engine, kinds=worker.CHECK_KINDS)
+                assert all(job(pg, check['id'])['status'] == 'succeeded' for check in checks)
+                with transaction(engine) as db:
+                    assert db.get(m.JobFeasibilityResult, (checks[0]['id'], 1)) is not None
+                    assert db.get(m.Workspace, workspace['id']).validation['findings'] is not None
+                    audience = db.scalar(select(m.Job).where(m.Job.kind == 'swap_audience',
+                                                            m.Job.department_id == seed['department_id']))
+                    assert audience.status == 'succeeded' and audience.result['audience_count'] >= 1
+                assert not pg.get(prefix + 'staff', '/api/swaps/' + offer['id'])['swap']['audience_pending']
+                assert job(pg, generation['id'])['status'] == 'running'
+                usage = pg.get(prefix + 'auditor', '/api/operations')['metrics']['worker_slots']
+                assert usage == {'department_interactive_in_use': 0,
+                                 'department_long_solve_in_use': int(not other_department),
+                                 'interactive_limit': pg.settings.worker_interactive_slots,
+                                 'long_solve_limit': pg.settings.worker_long_solve_slots,
+                                 'cpu_cap': pg.settings.worker_cpu_cap}
+            finally:
+                released.set()
+            assert solving.result(WAIT) and job(pg, generation['id'])['status'] == 'succeeded'
 
 
 @both
@@ -332,7 +427,8 @@ def run_main(h, monkeypatch, *, settle, lane):
     def one_pass(engine, **kwargs):
         worked = original(engine, **kwargs)
         if kwargs.get('kinds') is not None:
-            lane(worked)
+            if kwargs['kinds'] == LANE:
+                lane(worked)
             return worked
         settle()
         raise SystemExit('stop')
@@ -341,7 +437,7 @@ def run_main(h, monkeypatch, *, settle, lane):
     with pytest.raises(SystemExit, match='stop'):
         worker.main()
     for thread in threading.enumerate():
-        if thread.name == 'interactive-lane':
+        if thread.name in {'interactive-lane', 'check-lane'}:
             thread.join(WAIT)
             assert not thread.is_alive()
 

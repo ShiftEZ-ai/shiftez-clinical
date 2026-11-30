@@ -41745,6 +41745,40 @@
     "title": "SystemStatusFiles",
     "type": "object"
   },
+  "WorkerSlotUsage": {
+    "additionalProperties": false,
+    "properties": {
+      "department_interactive_in_use": {
+        "title": "Department Interactive In Use",
+        "type": "integer"
+      },
+      "department_long_solve_in_use": {
+        "title": "Department Long Solve In Use",
+        "type": "integer"
+      },
+      "interactive_limit": {
+        "title": "Interactive Limit",
+        "type": "integer"
+      },
+      "long_solve_limit": {
+        "title": "Long Solve Limit",
+        "type": "integer"
+      },
+      "cpu_cap": {
+        "title": "Cpu Cap",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "department_interactive_in_use",
+      "department_long_solve_in_use",
+      "interactive_limit",
+      "long_solve_limit",
+      "cpu_cap"
+    ],
+    "title": "WorkerSlotUsage",
+    "type": "object"
+  },
   "EventTypeInput": {
     "$defs": {
       "AbsoluteOperand": {

@@ -234,6 +234,9 @@ class Settings:
     smtp_private_host_allowlist: str = ""
     worker_poll_seconds: int = 2
     worker_claim_max_defer_seconds: int = 20
+    worker_interactive_slots: int = 2
+    worker_long_solve_slots: int = 1
+    worker_cpu_cap: int = 8
     # Notification dispatch has a tighter fallback than solver/job polling; PostgreSQL LISTEN wakes it first.
     worker_notification_poll_seconds: int = 1
     worker_idle_max_seconds: int = 30  # Keep below the compose health-check window with margin.
@@ -283,6 +286,7 @@ class Settings:
                             "bulk_max_items", "bulk_direct_max", "bulk_staged_days", "rate_bulk_preview_per_minute",
                             "generation_resume_days", "feasibility_second_pass_seconds", "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
                             "worker_projection_retry_seconds", "worker_projection_retry_max_seconds",
+                            "worker_interactive_slots", "worker_long_solve_slots", "worker_cpu_cap",
                             "worker_supersession_interval_seconds", "worker_supersession_workspaces", "worker_supersession_batch_size",
                             "worker_supersession_retry_max_seconds",
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
@@ -300,6 +304,10 @@ class Settings:
         if self.sqlite_synchronous == "OFF" and os.getenv("ROTA_ALLOW_DISPOSABLE_TEST_DB") != "yes":
             raise RuntimeError("ROTA_SQLITE_SYNCHRONOUS=OFF requires ROTA_ALLOW_DISPOSABLE_TEST_DB=yes for a disposable test database")
 
+    @property
+    def worker_cpus_per_long_solve(self) -> int:
+        return (self.worker_cpu_cap - self.worker_interactive_slots) // self.worker_long_solve_slots
+
     def check(self, *, require_authentication: bool = True, require_proxy: bool = False) -> None:
         if self.database_url.startswith("sqlite"):
             self.check_sqlite_synchronous()
@@ -309,6 +317,10 @@ class Settings:
             raise RuntimeError('Worker polling must be positive and leave margin below the container liveness window')
         if not 1 <= self.worker_claim_max_defer_seconds <= 600:
             raise RuntimeError('ROTA_WORKER_CLAIM_MAX_DEFER_SECONDS must be from 1 to 600')
+        if (min(self.worker_interactive_slots, self.worker_long_solve_slots) < 1
+                or self.worker_interactive_slots + self.worker_long_solve_slots > self.worker_cpu_cap):
+            raise RuntimeError('ROTA_WORKER_INTERACTIVE_SLOTS and ROTA_WORKER_LONG_SOLVE_SLOTS must both be '
+                               'positive and fit within ROTA_WORKER_CPU_CAP')
         if not 1 <= self.worker_notification_poll_seconds <= self.worker_idle_max_seconds:
             raise RuntimeError('ROTA_WORKER_NOTIFICATION_POLL_SECONDS must be between one second and the worker idle interval')
         if not self.worker_idle_max_seconds <= self.worker_projection_retry_seconds <= self.worker_projection_retry_max_seconds <= 86400:

@@ -167,6 +167,23 @@ def test_claim_defer_setting_rejects_invalid_environment_values(monkeypatch, val
         Settings.from_env()
 
 
+@pytest.mark.parametrize('interactive,long_solve,cpu_cap,expected', [
+    (1, 1, 2, 1), (2, 2, 7, 2), (0, 1, 2, None), (1, 0, 2, None), (2, 2, 3, None),
+])
+def test_worker_slots_reserve_cpu_for_both_lanes(monkeypatch, interactive, long_solve, cpu_cap, expected):
+    monkeypatch.setenv('ROTA_WORKER_INTERACTIVE_SLOTS', str(interactive))
+    monkeypatch.setenv('ROTA_WORKER_LONG_SOLVE_SLOTS', str(long_solve))
+    monkeypatch.setenv('ROTA_WORKER_CPU_CAP', str(cpu_cap))
+    settings = Settings.from_env()
+    if expected is None:
+        with pytest.raises(RuntimeError, match='ROTA_WORKER_CPU_CAP'):
+            settings.check(require_authentication=False)
+    else:
+        settings.check(require_authentication=False)
+        assert settings.worker_cpus_per_long_solve == expected
+        assert interactive + long_solve * expected <= cpu_cap
+
+
 def test_queue_age_ignores_finished_and_disabled_jobs_and_clamps_future_dates(h, monkeypatch):
     freeze_clock(monkeypatch)
     job_id = generation_job(h)

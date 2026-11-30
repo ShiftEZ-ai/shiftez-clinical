@@ -5,7 +5,9 @@ from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
+from apps.api.services.job_slots import active_slot_counts, expired_lease
 from apps.api.settings import Settings
+from packages.contracts.schemas import WorkerSlotUsage
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS, OUTBOX_STATES, JOB_STATES
 from . import collection_filters
@@ -40,6 +42,7 @@ def latest_worker_heartbeat(db, now):
     return db.execute(select(m.WorkerHeartbeat.release, m.WorkerHeartbeat.last_seen_at)
                       .where(m.WorkerHeartbeat.last_seen_at >= _worker_heartbeat_cutoff(db, now))
                       .order_by(m.WorkerHeartbeat.last_seen_at.desc()).limit(1)).first()
+
 
 def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=None, *, collection_filter=None):
     require_permission(actor, "system.operations")
@@ -94,6 +97,11 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
     query = collection_filters.order_by(query, collection_filter, columns,
                                        default=(m.Outbox.created_at.desc(), m.Outbox.seq.desc()))
     events = list(db.scalars(query.offset(offset).limit(limit)))
+    settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
+    interactive, long_solve = active_slot_counts(db, now, department_id=dept)
+    worker_slots = WorkerSlotUsage(department_interactive_in_use=interactive, department_long_solve_in_use=long_solve,
+                                  interactive_limit=settings.worker_interactive_slots,
+                                  long_solve_limit=settings.worker_long_solve_slots, cpu_cap=settings.worker_cpu_cap)
     return {"outbox": [record(event, exclude=("payload",)) for event in events],
             "offset": offset, "limit": limit, "total": total, "state": state,
             "kinds": list(db.scalars(select(m.Outbox.kind).where(scoped(m.Outbox)).distinct().order_by(m.Outbox.kind))),
@@ -108,10 +116,10 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                 "outbox_oldest_due_age_seconds": age(due_since),
                 "job_states": states(m.Job, m.Job.status, JOB_STATES),
                 "oldest_queued_job_age_seconds": age(queued_since),
-                "expired_running_job_leases": count(m.Job, m.Job.status == "running",
-                                                     func.coalesce(m.Job.heartbeat_at, m.Job.started_at) < now - timedelta(seconds=JOB_LEASE_SECONDS)),
+                "expired_running_job_leases": count(m.Job, m.Job.status == "running", expired_lease(now)),
                 "running_jobs_without_lease_start": count(m.Job, m.Job.status == "running", m.Job.started_at.is_(None)),
                 "job_lease_seconds": JOB_LEASE_SECONDS,
+                "worker_slots": worker_slots.model_dump(),
                 "import_states": states(m.ImportBatch, m.ImportBatch.status, ("preview", "saved_draft")),
                 "latest_import_received_at": json_value(last_import),
                 "latest_import_received_age_seconds": age(last_import),
