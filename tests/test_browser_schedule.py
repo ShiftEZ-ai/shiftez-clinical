@@ -441,8 +441,38 @@ def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_se
         context.close()
 
 
+@pytest.mark.parametrize('width', [390, 1440])
+def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width):
+    staff, colleague, _ = h.seed['people']
+    names = h.get('admin', '/api/catalogues?include=people')['people']
+    colleague_name = next(p['display_name'] for p in names if p['id'] == colleague)
+    contact_types = {t['legacy_field']: t['id'] for t in h.get('admin', '/api/contact-types')['contact_types']}
+    pager, email = '5550101', 'private-colleague@example.test'
+    for field, value in [('pager', pager), ('work_email', email)]:
+        h.command('admin', 'person.contact.set', {'person_id': colleague, 'contact_type_id': contact_types[field],
+                  'value': value, 'reason': 'Synthetic colleague contact'})
+    duty = h.shift(h.workspace(), *at(4), people=[staff, colleague])
+    h.publish(duty['workspace'])
+
+    context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 844 if width == 390 else 1000})
+    try:
+        show(page, 'schedule/month/2026-10-04')
+        if width == 390:
+            page.locator(f'.ag-item[data-session="{duty["shift_id"]}"]').click()
+        else:
+            page.locator(f'.pchip:not(.gap)[data-shift="{duty["shift_id"]}"]').first.click()
+        panel = page.locator('.dock-panel')
+        expect(panel.get_by_role('heading', name='People', exact=True)).to_be_visible()
+        panel.locator('.wk-people').get_by_role('button', name=colleague_name, exact=True).click()
+        card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
+        expect(card.get_by_role('list', name='Contact')).to_contain_text(pager)
+        expect(card).not_to_contain_text(email)
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('phone', [False, True], ids=['desktop', 'phone'])
-def test_staff_schedule_distinguishes_a_real_vacancy_from_a_hidden_colleague(browser, live_server, h, phone):
+def test_staff_schedule_distinguishes_a_real_vacancy_from_a_filled_duty(browser, live_server, h, phone):
     staff, colleague, _ = h.seed['people']
     identity(h, 'staff_two', ['staff'], colleague)
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
@@ -458,9 +488,12 @@ def test_staff_schedule_distinguishes_a_real_vacancy_from_a_hidden_colleague(bro
               target=report['id'], revision=report['revision'])
 
     window = h.get('staff', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
+    # The collection keeps its own-duty scope. The duty panel can open both assignees.
     assert {s['id']: [p['person_id'] for p in s['participants']] for s in window['shifts']} == {
         full['id']: [staff], gap['id']: [staff]}
+    assert all([p['person_id'] for p in s['colleagues']] == [colleague] for s in window['shifts'])
     assert not window['coverage'] and not window['findings'] and set(window['people']) == {staff}
+    assert set(window['colleague_people']) == {colleague}
 
     context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844} if phone else None)
     try:
