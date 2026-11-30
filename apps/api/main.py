@@ -4172,7 +4172,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if before_at is not None:
                 from packages.domain.time import aware
                 instant = aware(before_at).astimezone(timezone.utc)
-                query = query.where(audit_log._older(instant, before_id))
+                query = query.where(audit_log._older(query, instant, before_id))
             if fold:
                 page = audit_log.folded(db, query, zone, limit, cursor)
             else:
@@ -4185,7 +4185,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actors = list(db.execute(select(m.Identity.id, m.Identity.display_name).where(
                 m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
                     m.AuditEvent.department_id == actor.department_id,
-                    m.AuditEvent.actor_id == m.Identity.id).exists())
+                    m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
                 .order_by(m.Identity.display_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
             return {**page, "events": audit_log.subjects(db, actor.department_id, page['events']),

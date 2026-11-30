@@ -12,6 +12,8 @@ from sqlalchemy import select
 from apps.api import main
 from apps.api import models as m
 from apps.api.db import transaction
+from .governance_support import identity
+from .test_bulk_collection_permissions import bulk_ids
 
 
 pytestmark = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -30,7 +32,6 @@ def export(h, query='', role='auditor', status=200):
 @pytest.mark.parametrize('category', ['sick', None])
 def test_absence_report_audit_uses_fixed_reason_and_optional_category(h, category):
     from .test_published_changes import issued
-    from .governance_support import identity
     identity(h, 'audit_admin', ['admin', 'auditor'])
     pub, shifts = issued(h)
     payload = {'kind': 'absence_report', 'publication_id': pub,
@@ -174,6 +175,72 @@ def test_only_auditors_and_developers_read_or_export(h):
         export(h, role=role, status=403)
         h.get(role, '/api/audit', status=403)
     export(h, role='operator')
+
+
+@pytest.mark.parametrize('role,auth_visible', [
+    ('operator', False), ('auditor', True), ('admin_operator', True), ('operator_auditor', True),
+])
+def test_staff_authentication_is_scoped_before_audit_filters_and_paging(h, monkeypatch, role, auth_visible):
+    if role in ('admin_operator', 'operator_auditor'):
+        identity(h, role, role.split('_'))
+    ids = h.seed['identities']
+    target = str(uuid4())
+    stamp = datetime(2026, 10, 3, 7, tzinfo=timezone.utc)
+    actions = ('auth.config.update', 'account.first_sign_in', 'auth.sign_in', 'auth.sign_in',
+               'auth.sign_out', 'auth.session_revoke', 'account.invite')
+    other_actions = {'auth.config.update', 'account.invite'}
+    rows = []
+    with transaction(h.app.state.engine, write=True) as db:
+        for action in actions:
+            authentication = action not in other_actions
+            ident = str(uuid4())
+            rows.append((ident, action))
+            db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=stamp,
+                actor_id=ids['staff' if authentication else 'coordinator'], action=action, target_id=target,
+                reason='Synthetic session activity' if authentication else 'Synthetic access change',
+                detail={'device_label': 'Synthetic device', 'network_label': 'Synthetic network'} if authentication else {},
+                correlation_id=ident))
+            db.flush()
+
+    visible = [(ident, action) for ident, action in reversed(rows) if auth_visible or action in other_actions]
+    query = f'target_id={target}'
+    page = h.get(role, '/api/audit?' + query)
+    assert [(row['id'], row['action']) for row in page['events']] == visible
+    people = {actor['id'] for actor in page['people']}
+    assert ids['coordinator'] in people
+    assert (ids['staff'] in people) == auth_visible
+    assert any(row['detail'].get('device_label') == 'Synthetic device' for row in page['events']) == auth_visible
+
+    auth_ids = [ident for ident, action in rows if action not in other_actions]
+    expected_auth_ids = set(auth_ids) if auth_visible else set()
+    conditions = quote_plus(json.dumps({'conditions': {'conditions': [{'field': 'id', 'values': auth_ids}]}}))
+    for matching_auth in (query + f"&actor_id={ids['staff']}", query + '&q=Synthetic+session+activity',
+                          query + '&filter=' + conditions):
+        assert {row['id'] for row in events(h, matching_auth, role)} == expected_auth_ids
+        matching_csv = list(csv.reader(io.StringIO(export(h, matching_auth, role).text)))
+        assert {row[6] for row in matching_csv[1:]} == expected_auth_ids
+    assert bulk_ids(h, role, 'history', include=[ident for ident, _ in rows]) == {ident for ident, _ in visible}
+
+    first = h.get(role, '/api/audit?limit=1&' + query)
+    assert first['next_cursor']['before_id'] == visible[0][0]
+    cursor = first['next_cursor']
+    after = query + f"&before_at={quote_plus(cursor['before_at'])}&before_id={cursor['before_id']}"
+    assert [row['id'] for row in events(h, after, role)] == [ident for ident, _ in visible[1:]]
+    assert [row['id'] for row in events(h, query + '&offset=1', role)] == [ident for ident, _ in visible[1:]]
+    if not auth_visible:
+        before = query + '&before_at=' + quote_plus(stamp.isoformat()) + '&before_id='
+        assert events(h, before + auth_ids[0], role) == events(h, before + str(uuid4()), role) == []
+
+    folded = h.get(role, '/api/audit?fold=true&' + query)
+    assert folded['changes'] == len(visible) and not folded['has_more']
+    assert [row['action'] for row in folded['events']] == list(dict.fromkeys(action for _, action in visible))
+    for run in folded['events']:
+        expanded = events(h, query + '&run_id=' + run['run_id'], role)
+        assert [row['id'] for row in expanded] == [ident for ident, action in visible if action == run['action']]
+    exported = list(csv.reader(io.StringIO(export(h, query, role).text)))
+    assert [(row[6], row[2]) for row in exported[1:]] == visible
+    monkeypatch.setattr(main, 'AUDIT_EXPORT_MAX', len(other_actions))
+    assert ('x-export-truncated' in export(h, query, role).headers) == auth_visible
 
 
 def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):

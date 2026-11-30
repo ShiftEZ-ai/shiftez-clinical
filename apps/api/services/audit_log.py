@@ -8,21 +8,30 @@ from uuid import UUID
 from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true
 
 from apps.api import models as m
-from apps.api.auth import can_read_rules
+from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 
+def authentication_read_scope(actor):
+    """Staff sign-in activity requires an admin or auditor role for an operator."""
+    if actor.permits('operator') and not actor.permits('admin', 'auditor'):
+        return m.AuditEvent.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in'))
+    return true()
+
+
 def read_scope(actor):
-    """Apply rule privacy before audit paging, folding, search and export counts."""
+    """Apply privacy before audit paging, folding, search and export counts."""
+    scope = authentication_read_scope(actor)
     if can_read_rules(actor):
-        return true()
+        return scope
     e = m.AuditEvent
     kinds = func.coalesce(e.detail['item_kinds'].as_string(), '')
-    return ~or_(*(or_(e.action.startswith(prefix + '.', autoescape=True),
-                     kinds.like('%"' + prefix + '.%')) for prefix in ('policy', 'rule', 'exception')))
+    rule_events = or_(*(or_(e.action.startswith(prefix + '.', autoescape=True),
+                            kinds.like('%"' + prefix + '.%')) for prefix in ('policy', 'rule', 'exception')))
+    return and_(scope, ~rule_events)
 
 
 def _token(values):
@@ -42,17 +51,17 @@ def _bounds(token, size):
         require(False, 'INVALID_CURSOR', 'Reload the audit log to continue paging')
 
 
-def _older(stamp, ident):
-    seq = select(m.RecordInsertion.seq).where(m.RecordInsertion.table_name == 'audit_events',
-        m.RecordInsertion.record_id == ident).scalar_subquery()
-    return or_(m.AuditEvent.created_at < stamp,
-        and_(m.AuditEvent.created_at == stamp, m.AuditEvent.seq < seq))
+def _older(query, stamp, ident):
+    e = m.AuditEvent
+    # A cursor supplied by the caller must use a visible row's insertion order.
+    seq = query.order_by(None).with_only_columns(e.seq).where(e.id == ident).correlate(None).scalar_subquery()
+    return or_(e.created_at < stamp, and_(e.created_at == stamp, e.seq < seq))
 
 
 def expand(query, run_id):
     newest, newest_id, oldest, oldest_id = _bounds(run_id, 4)
-    return query.where(~_older(oldest, oldest_id),
-        or_(_older(newest, newest_id), m.AuditEvent.id == newest_id))
+    return query.where(~_older(query, oldest, oldest_id),
+        or_(_older(query, newest, newest_id), m.AuditEvent.id == newest_id))
 
 
 def absence_audit_mask(event):
@@ -127,7 +136,7 @@ def folded(db, query, zone, limit, cursor=None):
         .outerjoin(m.Identity, m.Identity.id == e.actor_id)
         .order_by(e.created_at.desc(), e.seq.desc()))
     if cursor:
-        page = page.where(_older(*_bounds(cursor, 2)))
+        page = page.where(_older(query, *_bounds(cursor, 2)))
     rows = list(db.execute(page.limit(limit + 1)))
     events = []
     for event, name, count, first, last, oldest_id in rows[:limit]:
