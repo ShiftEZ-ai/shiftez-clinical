@@ -1,4 +1,4 @@
-"""Published neighboring duties satisfy a shared minimum without counting drafts."""
+"""Published duties or a selected earlier draft can satisfy a shared minimum."""
 import copy
 
 import pytest
@@ -157,3 +157,81 @@ def test_snapshot_check_preview_and_publication_agree_at_month_boundary(h, publi
         assert (comparison['actual'], comparison['amount'], comparison['status']) == (1, 1, 'met')
     else:
         assert report['source_publications'] == []
+
+
+def test_context_draft_eligibility_and_undo(h):
+    first, cut, last = '2026-11-29', '2026-12-01', '2026-12-06'
+    earlier = h.workspace('Earlier shared rota', first, cut)
+    private = h.command('coordinator', 'workspace.create', {
+        'name': 'Private planning rota', 'starts_on': first, 'ends_on': cut,
+        'visibility': 'private', 'purpose': 'sandbox'})['workspace']
+    later = h.workspace('Later planning rota', cut, last)
+    choices = h.get('coordinator', f'/api/workspaces?context_before={cut}')['workspaces']
+    assert [row['id'] for row in choices] == [earlier['id']]
+    for source in (private, later):
+        refused = h.command('coordinator', 'workspace.context', {
+            'context_draft_id': source['id'], 'reason': 'Set context draft'},
+            later['id'], later['revision'], status=422)
+        assert refused['error']['code'] == 'INVALID_CONTEXT_DRAFT'
+    linked = h.command('coordinator', 'workspace.context', {
+        'context_draft_id': earlier['id'], 'reason': 'Set context draft'}, later['id'], later['revision'])['workspace']
+    assert linked['context_draft_id'] == earlier['id']
+    assert h.snapshot(linked)['context_draft']['id'] == earlier['id']
+    assert h.lifecycle(linked, 'submit', status=409)['error']['code'] == 'CONTEXT_DRAFT_UNPUBLISHED'
+    unlinked = h.lifecycle(linked, 'undo')['workspace']
+    assert unlinked['context_draft_id'] is None
+    assert 'context_draft' not in h.snapshot(unlinked)
+
+
+def test_session_day_proration_counts_a_context_draft_like_a_publication(h):
+    person = h.seed['people'][0]
+    first, cut, end = '2026-10-02', '2026-11-01', '2026-12-01'
+    quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 12,
+        'starts_on': first, 'ends_on': '2026-12-31', 'proration_basis': 'countable_session_days'},
+        {'person_id': person})
+    earlier = h.workspace('Earlier quota draft', first, cut)
+    for day in ('03', '06', '10', '13'):
+        earlier = h.shift(earlier, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00')['workspace']
+    later = h.command('coordinator', 'workspace.create', {'name': 'Later quota draft',
+        'starts_on': cut, 'ends_on': end, 'context_draft_id': earlier['id']})['workspace']
+    for day in ('03', '06', '10', '13'):
+        later = h.shift(later, f'2026-11-{day}T08:00:00+03:00', f'2026-11-{day}T12:00:00+03:00',
+                        people=[])['workspace']
+
+    def amount(data):
+        assert sum(shift['workspace_id'] == earlier['id'] for shift in data['shifts']) == 4
+        assert (first, cut) in data['quota_context']['planned_publication_intervals']
+        report = evaluate(data)['quota_report']
+        assert report['complete'], report
+        [row] = [row for row in report['rows'] if row['policy_id'] == quota['id']]
+        proration = row['proration']
+        assert (proration['planned_days'], proration['window_days']) == (60, 90)
+        assert (proration['working_days'], proration['full_working_days']) == (4, 8)
+        return row['amount']
+
+    linked = h.snapshot(later)
+    assert linked['context_draft']['id'] == earlier['id']
+    assert amount(linked) == 4
+    h.publish(earlier)
+    published = h.snapshot(later)
+    assert 'context_draft' not in published
+    assert amount(published) == 4
+
+
+def test_selected_draft_replaces_only_its_days_in_published_context(h):
+    first, start, cut, last = '2026-11-28', '2026-11-29', '2026-12-01', '2026-12-06'
+    official = h.shift(h.workspace('Earlier publication', first, cut),
+        start=first+'T08:00:00+03:00', end=first+'T12:00:00+03:00')['workspace']
+    official = h.shift(official, start=start+'T08:00:00+03:00', end=start+'T12:00:00+03:00')['workspace']
+    h.publish(official)
+    source = h.shift(h.workspace('Earlier alternative', start, cut),
+        start=start+'T14:00:00+03:00', end=start+'T18:00:00+03:00')['workspace']
+    later = h.command('coordinator', 'workspace.create', {
+        'name': 'Later planning rota', 'starts_on': cut, 'ends_on': last, 'context_draft_id': source['id']})['workspace']
+
+    def external():
+        return {(row['workspace_id'], row['start'][:10]) for row in h.snapshot(later)['shifts']}
+
+    assert external() == {(official['id'], first), (source['id'], start)}
+    h.lifecycle(source, 'archive')
+    assert external() == {(official['id'], first), (official['id'], start)}

@@ -377,7 +377,8 @@ def registry_at_revision(revision):
         raise ValueError(f"Invalid quarantine registry {QUARANTINE}: {error}") from None
 
 
-def quarantine_policy(base, candidate, known_before, known_after, *, allow_new_flakes=True):
+def quarantine_policy(base, candidate, known_before, known_after, *,
+                      allow_new_flakes, repository, check_history=True):
     base_retired_raw, base_retired = policy.retired_at_revision(base)
     retired = set(base_retired)
     if candidate != base:
@@ -393,7 +394,8 @@ def quarantine_policy(base, candidate, known_before, known_after, *, allow_new_f
     new_flakes = set()
     if (allow_new_flakes and entries.keys() - before.keys()
             and pr_changed_files(base, candidate, policy.git) == {QUARANTINE}):
-        new_flakes = policy.quarantine_change(before_raw, after_raw, known_before, known_after, retired=retired)
+        new_flakes = policy.quarantine_change(before_raw, after_raw, known_before, known_after,
+                                             retired=retired, repository=repository, check_history=check_history)
     honoured = {node: row for node, (row, source) in entries.items()
                 if node not in retired and ((node in before and source == before[node][1])
                                             or moved.get(node) == row["reason"].split(":", 1)[0].strip()

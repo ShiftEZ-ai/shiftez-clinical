@@ -17,7 +17,17 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   done, then ready once. Batch findings that share a root cause; do not hold an independent fix for a whole audit.
   Every revision keeps working. About 500 changed lines is a review heuristic, not a limit. An unfinished feature
   may sit behind an existing admin feature flag, off by default, when the off state is safe.
-- Every pull request names its issue as AGENTS.md § Must-follow coding rules says.
+- Every finding is an issue first, one per root cause. A review's non-blocking findings share one follow-up issue,
+  one checklist line each; a finding gets its own issue when it is High or Blocker or another lead owns it.
+- Every pull request names its issue on a line of its own: "Closes #n", or "Refs #n" for a partial fix. "Part of #n"
+  and "Fixes #n" are refused.
+- Commit messages say what changed and where (no backend change under `fix(web)`). A user-visible change adds one
+  `Changelog:` line to the pull request description. Decisions and the options considered go in the issue or pull
+  request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
+  existing data".
+- Before every commit, read `git status --short`, `git diff --cached --stat` and `git diff --cached`; before opening a
+  pull request, read its full diff. Preserve unrelated work. Work in your own git worktree; never delete through a
+  `node_modules` junction (remove the junction first).
 - Only one pull request that adds a migration may be armed or queued at a time. Take its next migration number from live `main` at arming.
 - Every pull request has one owner until it is merged or closed. The owner watches its run and fixes any failure or
   conflict. A pull request dropped from the queue is fixed at its root cause and queued again; never retry an
@@ -28,10 +38,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Check a sample by content before bulk-closing issues.
 
 ## Review
-- [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent full-diff
-  review. Record the verdict on the pull request against its exact head before arming auto-merge. Tests verify
-  fixes for review findings. A later critical change requires a new verdict. For other pushes, record the new
-  head and the diff covered by the existing verdict before arming again.
+- [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent review of
+  the full diff, merge base to exact head. Record the verdict on the pull request against its exact head before
+  arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict. For
+  other pushes, record the new head and the diff covered by the existing verdict before arming again.
+- A re-cut that only merges `main` keeps the earlier verdict when the publisher confirms a clean merge (same tree
+  replay, same patch). No review for a same-tree re-cut, a rebase, or a test-only change that keeps every assertion.
+- The clinical safety paths leave the critical list, CI-only, once the golden scenarios cover every safety rule kind
+  and option (#743).
 - All other changes use auto-merge on green required CI, with no independent review or lead sign-off. Required CI and
   branch protection apply to every change.
 
@@ -75,13 +89,18 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
 - Dependency pins, lock files and the product modules the checks rely on are allowed and get the label
   `changes what the checks run on` for visibility.
-- The required check counts collected tests at the base and the head. Each disappearing test is declared in the
-  removal ledger at node level; an undeclared disappearance fails, a declared one shows as `collect=+a/-b`.
+- The required check counts collected tests at the base and the head. A unique same-file function rename with the
+  same parameter case IDs is counted separately. Other disappearances require a node-level removal ledger entry.
+  An undeclared disappearance fails.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
 - `python scripts/generate_contracts.py` must leave no diff.
+- The standard-client agent check runs on every pull request whose diff can affect it and in the full merge-group
+  suite under the existing `ci-gate`. A pre-registered test client signs in as a test role, approves access through
+  the consent API, lists tools and reads a schedule. With the deployment switch off (the default), check that
+  every agent, authorize, consent, token and metadata endpoint returns 404.
 - Delivery tooling retries every GitHub read and fetch on a transport error, a 5xx or an HTTP 499 with back-off (15 s,
   30 s, 60 s, 60 s, about 3 min, longer than the measured 30-90 s bursts on the GitHub edge), and on a rate limit
   (60 s, 120 s, ...). A write retries only when it is idempotent (a fast-forward push of one fixed commit, disabling
@@ -96,14 +115,23 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   default-branch push plans. Later observations are diagnostic evidence.
 - A failing test is repaired by restoring what it asserts. Never weaken, skip, delete, quarantine or
   re-parameterise away a failing assertion.
+- A fixed bug in rule resolution, rule checking or auto-scheduling that a small rota reproduces adds or extends a
+  golden scenario (`tests/scenarios/golden/v1/`: manifest, scenarios, known gaps, seeded through public API commands)
+  with its expected outcome and check, in the same pull request. When the pack cannot state it (no binding rule,
+  outside the CP-SAT path), the pull request says so and the regression test sits with the code it fixes.
+  It is the one rule-and-scheduling scenario pack: extend it, never start a second. Department-scale fixtures stay in
+  `tests/scheduler_departments.py`.
 - A replaced test keeps every assertion, or says for each retired one which design decision made it untrue.
 - A known-broken test sits in a visible quarantine with an owner, a fix link and an expiry. Only demonstrated
-  flakiness is quarantined, never a product defect. Quarantined tests are listed in `tests/quarantine.json`, which an
-  ordinary pull request never edits; a pull request that fixes a quarantined test appends its node id to
+  flakiness is newly quarantined. Cite at least two CI runs on the same head or merge-queue base showing a failure
+  and a pass. A verified pre-gate retry can show both in one cited run. For a product cause, use `product:`, name
+  its issue, set the release-blocker flag honestly and expire within seven days. An ordinary pull request never
+  edits `tests/quarantine.json`. A pull request that fixes a quarantined test appends its node id to
   `tests/quarantine-retired.json`, which is append-only, so the quarantine only shrinks. Only baseline rows are retired
-  that way. Retire an unstable row by changing the quarantine registry. The verdict honours a new recovered-flake
-  row when it passes Working Policy and the candidate changes only the quarantine registry against its target
-  base. The same rule applies to the exact combined tree in the merge queue. New failures block.
+  that way. Retire an unstable row by changing the quarantine registry. The verdict honours a newly listed
+  unstable flake once Working Policy verifies its recovery evidence, and only when the quarantine registry is the
+  sole change against the target base. For the merge queue, the comparison covers the exact combined tree.
+  New failures block.
 - A timing or performance test is never re-run blind: read its recent merge-group history first. If it failed in 3
   or more of the last 10 groups, or misses its budget at its best measurement, it is a real miss: route it to its
   owner and keep it listed.
@@ -138,15 +166,36 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 
 ## Environments
 - **ci**: per change, on the runner; synthetic data only.
-- **dev**: integrates green builds of `main` through the dev admission gate. Synthetic data and test accounts only
-  (names ending "(test)").
-- **staging**: tagged release candidates only; the owner's testing and the speed gates run there. Its own synthetic
-  data, identities and keys, never a copy of another environment.
+- **dev**: deploys every green build of `main` automatically through the dev admission gate. Synthetic data and
+  test accounts (names ending "(test)"), recreated by the seed or the import, so dev takes no backups: a failed
+  migration there means a reseed.
+- **staging**: deploys every release-candidate tag automatically once its CI gate and image build are green, with
+  no per-candidate approval. The owner's testing and the speed gates run there with separate synthetic data,
+  identities and keys. Staging takes an automatic backup before any destructive migration.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
   only. The production administrator account is created by the owner.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
-- Never copy one environment's database into another, and never copy test identities or rotas into production.
+- Never copy one environment's data (database, backups, exports, files) into another, and never copy test
+  identities or rotas into production.
+- Pseudonymised department copy (owner decision, 30 Nov 2026): dev and staging may each hold one in a dedicated
+  install (its own organisation), built outside the repository from the department's own source records (never from
+  another environment), with names, identifiers, contact details and numbers replaced and free text (notes, leave
+  reasons) cleared. It is loaded only through the app's import and commands, never as a database copy. It is still
+  personal data: the source and any re-identification key stay in approved custody, never on an environment, in the
+  repository, in messages, logs or agent context; role-based reads, retention and the leaver workflow apply; a refresh
+  replaces it. Nothing from it leaves its server: screenshots, logs, traces, exports and CI artifacts never go into
+  public text. Among the environments, real, identifiable data lives only in production. Only the owner and agents may
+  access it; before anyone else does, its dates are shifted too.
+
+### Bootstrap a new installation
+
+1. On the POSIX host, create an output directory accessible only to its owner.
+2. Run `python scripts/manage.py init-institution` with the first administrator and installation details,
+   the recorded `--reason` and `--output` pointing to a new file in that directory.
+3. Open the file privately and give the one-time setup link to the first administrator. The command prints the
+   file path. If the transaction cannot be confirmed, keep the file private and check whether the installation
+   was initialized before retrying with a new file.
 
 ## Releases
 - Start release-candidate preparation as soon as the milestone's work and candidate criteria are met.
@@ -165,11 +214,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   screenshots. Fix the real blockers it finds first.
 - Engine/compiler, validator, greedy, score and fairness version constants are bumped once per release, in release
   preparation, never per pull request.
+- Run the standard-client agent check on staging for every release candidate before creating the final release tag.
+  Keep the deployment switch off in production until the owner approves enabling it.
 - Release notes are compiled from the pull requests' `Changelog:` lines. They carry a Known issues section built from
   the open issues on the release milestone (blockers and test or CI issues excluded) and a Limitations section; an
   open blocker that ships in a candidate by ruling is added by hand.
-- The GitHub Release is published from the tag with the release notes above and links back to its milestone; the
-  milestone then gets its Release line and is closed.
+- Only the tag build creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
+- The final GitHub Release is published from the tag with the release notes above and links back to its milestone.
+  The milestone then gets its Release line and is closed.
 - Release evidence is cited by sha256 and is append-only. Add a dated correction and disclose any change after
   approval the same day.
 
@@ -178,15 +230,22 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - `image.yml` publishes each scanned `main` or `v*` tag build to the primary and public packages and attests the
   public digest. A tag's public image carries the tag name. Each commit has its own
   image concurrency group. Use exact digests for deploys because out-of-order builds can move the floating `dev`
-  tag backwards. Workflows have no deploy access. The operator promotes the image and the receiving system
-  verifies its image ID and revision. Deployment commands live in the private runbook.
-- **Dev admission gate.** Admit green `main` commits with a scanned public image. Verify its digest and its
-  `image.yml` provenance offline, pinning the signer workflow and `refs/heads/main` before startup. The operator record holds the
-  commit, digest, time and health result. Unattended deployment and its GitHub deployment row are tracked in
-  issue 1279.
-- **Staging deploy gate.** Admit tagged candidates after verifying the scanned public tag image, its exact digest
-  and its `image.yml` provenance, pinning the signer workflow and the tag ref.
-  Record the commit, digest, health result, candidate session and rollback rehearsal in the staging deploy record.
+  tag backwards. Workflows have no deploy access. The receiving system verifies the image ID and revision.
+  Deployment commands live in the private runbook.
+- **Dev admission gate.** The dev receiver deploys the newest green `main` commit with a scanned public image,
+  with no per-build approval. Before startup it verifies the digest and its `image.yml` provenance offline, pinning
+  the signer workflow and `refs/heads/main`, and runs a destructive migration only when the reviewed-destructive
+  list names it. A failed health check rolls back to the last good digest. The operator record holds the commit,
+  digest, time and health result.
+- **Staging deploy gate.** After the candidate image is published and attested and its commit passes the required
+  CI gate, the tag build publishes a prerelease with `handoff.json`, reusing an empty draft for the same tag
+  on a full rerun. The staging receiver polls Releases. It uses the record for discovery and waits until the
+  named tag build attempt and CI gate both read completed with success. It verifies the exact public image
+  digest and its provenance against the signer workflow and tag ref.
+  It takes a verified backup when the candidate runs a migration on the reviewed-destructive list. It holds one
+  lock across deployment, health and smoke checks, and any rollback. A failed check triggers automatic rollback to
+  the last good digest. Candidates deploy with no per-candidate approval. The staging deploy record captures the
+  commit, digest, verdict, health and smoke results. Booked windows apply only to production deploys.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
   recorded decision. Thereafter, each passing deploy records an audit row.
 - **Production deploy gate.** Use exactly the digest staging qualified for the same commit. The Delivery Lead
@@ -202,7 +261,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   matching GitHub deployment when that integration is available. Keep private operational evidence in the
   append-only deploy audit and reference it from the board deploy item.
 - A migration on the reviewed-destructive list runs only with explicit confirmation naming its revision.
-  The Delivery Lead confirms on non-production after a verified backup. Only the owner confirms on production.
+  On non-production, the Delivery Lead confirms by adding the revision and its file digest to the list. Staging
+  runs it after a verified backup; dev reseeds instead. Only the owner confirms on production.
   A new entry needs the Master Lead's decision. Approval for a production deploy and approval for destructive
   real-data work are separate decisions under the project rules.
 - Before redeploying during a diagnosis, save the API and worker logs. Redeployment replaces the containers.
@@ -225,8 +285,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 | Rule | Reason | Review date |
 | --- | --- | --- |
 | One attested artifact across environments | Version tags build and attest a scanned image separately from main. Staging and production use the same candidate digest. Promoting the candidate digest at the final tag is tracked in issue 1917. | 2026-12-23 |
-| Automatic dev deployments and GitHub deployment audit | The operator records deploys in the deploy audit. Unattended delivery and the matching GitHub deployment record are open in issue 1279. | 2026-12-01 |
-| Staging rollback rehearsal and GitHub deployment audit | The deploy audit holds staging evidence. The staging gate still needs a recorded rehearsal and GitHub deployment evidence. | 2026-12-01 |
+| Automatic dev and staging deploys | The receivers are being switched on: dev in issue 1279, then staging. The deploy audit holds each deploy. | 2026-12-01 |
+| GitHub deployment rows and staging rollback rehearsal | The deploy audit holds dev and staging evidence. Matching GitHub deployment rows and a recorded staging rollback rehearsal follow and do not gate deploys. | 2026-12-23 |
+| Non-production data | Dev and staging may hold the pseudonymised department copy, each in its own install (owner decision, 30 Nov 2026; § Environments). It is personal data: before a destructive migration on an install holding it, take a verified backup (§ Deploys) or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | Backup and drill tools exist. Production scheduling and a completed quarterly production drill await evidence. | 2026-12-01 |
 | Nightly full suite | The hosted schedule starts suites only when capacity allows. Separate nightly quarantine reporting is tracked in issue 1003. | 2026-12-01 |
 | First-attempt CI | The exception in Test policy remains until issue 1473 removes it. | 2026-12-01 |
@@ -259,6 +320,33 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   The exception table binds historical wheel bytecode findings to a path, class and SHA-256. Image builds disable
   wheel bytecode generation. An unverified input or any other finding blocks publication.
 - Security reports go through GitHub's private vulnerability reporting.
+
+## Data retention
+
+- Personal data includes staff directory and contact details, accounts and access records, rota assignments,
+  training, requests, availability, preferences, notification and calendar records, and feedback. Records without
+  an expiry are kept for scheduling and history. Archiving a draft preserves its contents.
+- The application offers administrators an audited leaver workflow. After the person is marked inactive,
+  `person.anonymise` clears identifying directory and account fields, private notes, copied delivery addresses
+  and unapplied staged payloads. It disables sign-in and revokes active sessions and calendar feeds. Rotas and
+  fairness keep a former-staff reference. See `apps/api/services/leavers.py` and `tests/test_leavers.py`.
+- Publication and audit evidence is never deleted or rewritten, with two exceptions: the leaver workflow removes
+  private leave reasons from availability history, and authentication events age out as described below.
+  Publications, audit records and definition history can retain personal references indefinitely.
+- Worker cleanup deletes expired sessions after `EXPIRED_SESSION_DAYS`, sign-in attempts after the sign-in rate
+  window plus one day, rate-limit rows at their expiry and authentication events after
+  `password_login_audit_retention_days`. Mailbox consent expires at `oauth_flow_minutes`. Cleanup removes the flow
+  after use, expiry or loss of an active session or eligible access. It removes mailbox connections when access ends.
+- The worker clears screenshots at the contract's `screenshot_days` limit and staged edits at the department's
+  `bulk_staged_days` limit. The report or lifecycle record remains. Solver resume state expires under
+  `generation_resume_days`. See `apps/worker/main.py` for cleanup.
+- Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
+- Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
+  (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in
+  batches through the existing authentication-event retention pass in `apps/worker/main.py`.
+- Grant, consent and revocation events stay in the audit log indefinitely. Agent call expiry is a data-loss
+  critical change and needs one independent review. Its first production run requires the owner's approval
+  for the production deploy that ships it, with agent call expiry named in that approval.
 
 ## Speed and quality gates
 - Measure before setting any limit (timeout, deadline, budget, cap). Raising a limit needs a new measurement and

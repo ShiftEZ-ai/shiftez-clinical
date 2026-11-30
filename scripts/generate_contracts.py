@@ -72,6 +72,7 @@ CLASSES += [s.ScoreImport, s.ImportCheck, s.ImportMatch, s.ImportMatches, s.Benc
             s.AiSettings, s.AiEnabledInput, s.ScoreProviderChoice, s.ScoreProviderChoices]
 CLASSES += [s.PublicationChangeInput, s.PublicationChangeUndo, s.PublicationChangesSubmit, s.AbsenceReportInput, s.AbsenceReportSettingsInput, s.OwnAbsenceReportSummary]
 CLASSES += [s.PublicationAudiencePreview]
+CLASSES += [s.ContinuationPreviewInput, s.ContinuationPreview]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
@@ -293,12 +294,12 @@ def render():
     content += "export const LABEL_PARTS = " + json.dumps(list(s.LABEL_PARTS)) + " as const;\n"
     for name in ('PLANNER_DIMENSIONS', 'PLANNER_TIME_AXES', 'VIEW_SORT_DIRECTIONS', 'PLANNER_SORT_LABELS',
                  'PLANNER_PEOPLE_SORT_LABELS', 'PLANNER_COLOUR_LABELS', 'PLANNER_PERSON_DISPLAYS',
-                 'PLANNER_PERSON_DISPLAY_DEFAULT', 'PLANNER_TEAM_ROWS_DEFAULT', 'PLANNER_TEAM_ROWS_LIMIT', 'PLANNER_WIDTH_KEYS', 'VIEW_PROPERTY_DEFINITIONS', 'VIEW_ITEM_SHOWN_BY_DEFAULT', 'TABLE_GROUP_FIELDS',
+                 'PLANNER_PERSON_DISPLAY_DEFAULT', 'PLANNER_TEAM_ROWS_DEFAULT', 'PLANNER_TEAM_ROWS_LIMIT', 'DEPARTMENT_EXPLAINED_RULE_ID_LIMIT', 'PLANNER_WIDTH_KEYS', 'VIEW_PROPERTY_DEFINITIONS', 'VIEW_ITEM_SHOWN_BY_DEFAULT', 'TABLE_GROUP_FIELDS',
                  'LABEL_PART_DEFINITIONS', 'LABEL_SEPARATORS', 'LABEL_HONORIFIC_MODES', 'HONORIFIC_DEFAULTS',
                  'NAME_PARTICLE_DEFAULTS', 'NAME_LABEL_DEFAULTS', 'PERSON_PROPERTY_DEFINITIONS', 'REFERENCE_ROTATION_FILE_LIMIT',
                  'PERSON_PROPERTY_ALIASES', 'FAIRNESS_METRIC_LABELS',
-                 'PLANNER_COLOUR_TAG_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT',
-                 'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS'):
+                 'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT',
+                 'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ENDED_REASON = " + json.dumps(s.ENDED_REASON) + ";\n"
     # Which rule kinds take lines, and the numbers a line may set, first the usual one.

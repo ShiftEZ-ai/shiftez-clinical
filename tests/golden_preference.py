@@ -5,6 +5,7 @@ from itertools import product
 
 from packages.domain.score import schedule_score
 from packages.domain.validation import evaluate, finding_observations
+from tests.golden_checks import register_check
 from tests.scheduler_departments import _id, apply
 
 
@@ -66,6 +67,7 @@ def _oracle(people, weight, priorities, stability, hard=False):
     return {choice for value, choice in possibilities if value == best}
 
 
+@register_check
 def check_preference(data, ids, spec):
     from tests.golden_checks import solve
 

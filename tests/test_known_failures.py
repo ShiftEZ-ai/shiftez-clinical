@@ -945,8 +945,13 @@ def test_real_quarantine_plugin_junit_reaches_trusted_verdict(tmp_path, trusted_
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])
 @pytest.mark.parametrize("extra_files", [(), ("tests/test_sample.py",)], ids=["quarantine-only", "mixed"])
-def test_new_quarantine_flake_is_honoured_only_for_a_quarantine_only_candidate(trusted_result, event, extra_files):
-    row = {**quarantine_row(kind="unstable"), "recovered_runs": ["1"]}
+def test_new_quarantine_flake_is_honoured_only_for_a_quarantine_only_candidate(
+        trusted_result, monkeypatch, event, extra_files):
+    import quarantine_evidence
+
+    calls = []
+    monkeypatch.setattr(quarantine_evidence, "require_recovery", lambda *args: calls.append(args))
+    row = {**quarantine_row(kind="unstable"), "recovered_runs": ["1", "2"]}
     (error, verdict), (_, summary, _) = trusted_result(
         "flake", branch="main", default="main", event=event, outcome="failed",
         candidate_registry=[row], changed_files=(QUARANTINE, *extra_files))
@@ -956,12 +961,38 @@ def test_new_quarantine_flake_is_honoured_only_for_a_quarantine_only_candidate(t
     else:
         assert error is None and verdict["passed"] is True
         assert f"- {RED}: quarantined-failing".encode() in summary
+    expected = [("fixture/project", RED, ["1", "2"])] if event == "push" and not extra_files else []
+    assert calls == expected
+
+
+@pytest.mark.parametrize(("event", "event_base"), [("push", None), ("pull_request", "d" * 40)])
+def test_quarantine_only_refuses_unverified_history_without_matching_checks(
+        trusted_result, monkeypatch, event, event_base):
+    import quarantine_evidence
+
+    def refuse(repository, node, runs):
+        raise ValueError("cited CI runs did not show recovery")
+
+    monkeypatch.setattr(quarantine_evidence, "require_recovery", refuse)
+    row = {**quarantine_row(kind="unstable"), "recovered_runs": ["1", "2"]}
+    result, _ = trusted_result("unverified", branch="main", default="main", event=event, event_base=event_base,
+                               outcome="failed", candidate_registry=[row], changed_files=(QUARANTINE,))
+    assert result == ("cited CI runs did not show recovery", None)
+
+
+def test_new_product_quarantine_leaves_the_failure_visible(trusted_result):
+    row = {**quarantine_row(kind="product"), "blocker": True, "expires": "2026-11-26", "recovered_runs": ["1", "2"]}
+    (error, verdict), _ = trusted_result("product", outcome="failed", candidate_registry=[row],
+                                        changed_files=(QUARANTINE,))
+    assert error == "Trusted known-failure comparison refused the evidence"
+    assert verdict["reason"] == "New failures outside the known-failure list: " + RED
 
 
 @pytest.mark.parametrize(("updates", "problem"), [
-    ({}, "flake additions need the run ids where they recovered"),
-    ({"expires": "2026-12-20", "recovered_runs": ["1"]}, "additions need an expiry at most 30 days after added"),
-    ({"reason": "baseline: Reviewed", "recovered_runs": ["1"]}, "may only add entries moved from"),
+    ({}, "flake evidence needs at least two distinct CI run IDs"),
+    ({"recovered_runs": ["1", "1"]}, "flake evidence needs at least two distinct CI run IDs"),
+    ({"expires": "2026-12-20", "recovered_runs": ["1", "2"]}, "additions need an expiry at most 30 days after added"),
+    ({"reason": "baseline: Reviewed", "recovered_runs": ["1", "2"]}, "may only add entries moved from"),
 ])
 def test_quarantine_only_candidate_refuses_invalid_flake_additions(trusted_result, updates, problem):
     row = {**quarantine_row(kind="unstable"), **updates}
@@ -973,7 +1004,7 @@ def test_quarantine_only_candidate_refuses_invalid_flake_additions(trusted_resul
 
 def test_same_pr_quarantine_flake_does_not_hide_new_failure(trusted_result):
     node = "tests/test_new_feature.py::test_new_feature_works"
-    row = {**quarantine_row(node, "unstable"), "reason": "unstable: recovered on retry", "recovered_runs": ["1"]}
+    row = {**quarantine_row(node, "unstable"), "recovered_runs": ["1", "2"]}
     candidate = {"node": node, "outcome": "failed", "candidate_registry": [row],
                  "changed_files": (QUARANTINE, "tests/test_new_feature.py")}
     result, _ = trusted_result("new", retry="failed", **candidate)

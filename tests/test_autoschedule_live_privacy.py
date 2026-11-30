@@ -39,6 +39,36 @@ def published_context(h):
     return shifts[0]
 
 
+def test_stored_quota_plan_uses_effective_department_publication_dates(h):
+    foreign = published_context(h)
+    person = h.seed['people'][0]
+    original = h.shift(h.workspace(), '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    first = h.publish(original)['publication_id']
+    neighbour = h.command('coordinator', 'workspace.create', {'name': 'Published quota neighbour',
+        'starts_on': '2026-10-07', 'ends_on': '2026-10-11', 'replaces_publication_id': first})['workspace']
+    neighbour = h.shift(neighbour, '2026-10-08T08:00:00+03:00', '2026-10-08T12:00:00+03:00')['workspace']
+    published = h.publish(neighbour)['publication_id']
+    quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 4,
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'proration_basis': 'countable_session_days'},
+        {'person_id': person})
+    draft = h.command('coordinator', 'workspace.create', {'name': 'Replacement quota draft',
+        'starts_on': '2026-10-09', 'ends_on': '2026-10-11', 'replaces_publication_id': published})['workspace']
+    draft = h.shift(draft, '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00', people=[])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': draft['id'], 'kind': 'generation'},
+                    revision=draft['revision'])['job']
+    prepare_job(h, job)
+    with transaction(h.app.state.engine) as db:
+        snapshot = db.get(m.Job, job['id']).input_snapshot
+
+    assert foreign['id'] in {shift['id'] for shift in snapshot['shifts']}
+    assert snapshot['quota_context']['planned_publication_intervals'] == [
+        ['2026-10-04', '2026-10-07'], ['2026-10-07', '2026-10-09']]
+    report = evaluate(snapshot, quota_only=True, explain_findings=False)['quota_report']
+    assert report['complete'], report
+    [row] = [row for row in report['rows'] if row['policy_id'] == quota['id']]
+    assert (row['proration']['planned_days'], row['proration']['window_days']) == (7, 14)
+
+
 @pytest.mark.parametrize('feasibility_only', [True, False])
 def test_foreign_published_context_never_enters_live_or_final_job_payloads(h, feasibility_only):
     foreign = published_context(h)

@@ -4,14 +4,15 @@
  *  so it prints as it shows. PDF goes through the browser's print window (vector, searchable text), PNG through the
  *  feedback capture's renderer one page per image at the chosen image quality (never the screen's pixel density), CSV from
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
-import {el,button,withIcon,select,check,field,notify,showDialog,popover} from './dom.js';
+import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,WEEKDAYS} from './dom.js';
+import {dateRange} from './date_picker.js';
 import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {printPages,type PrintData} from './schedule_print.js';
 import {zipStore} from './zip.js';
-import {savedViewItems,fetchViews,type SavedView} from './table_view.js';
+import {savedViewItems,builtinViewItems,fetchViews,type SavedView} from './table_view.js';
 import {PRINT_IMAGE_DPI,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
-import {BUILT_INS,INCLUDES,normalise,samePrint,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print} from './print_presets.js';
+import {BUILT_INS,INCLUDES,normalise,samePrint,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -28,16 +29,21 @@ export interface ExportSource{
   data?:PrintData|null;
   /** Opt in to the slice-0 paper rules in cleanCopy (no controls, one header row, no empty weeks/lanes/groups, sessions stack); off by default. */
   prune?:boolean;
+  /** The days this copy was asked for (its range within the chosen dates) and those it draws (without the weekdays the view hides). */
+  days?:{asked:string[];shown:string[]};
 }
 /** What the Schedule offers the dialog: the view on screen, its saved views, and drawing another view or range. */
 export interface ExportHost{
-  /** Saved Schedule views ("What"). */
-  views:{id:string;name:string}[];
+  /** Saved Schedule views ("What") and the weekdays each shows (Monday 0 … Sunday 6; null: every day). */
+  views:{id:string;name:string;weekdays?:number[]|null}[];
+  /** The weekdays the view on screen shows, and the first and last day it shows (Range › Choose dates starts there). */
+  weekdays?:number[]|null;days:[string,string];
   /** Whether a rota is in view (Range › This rota). */
   rota:boolean;
   /** Draws the view and range asked for behind the dialog, one chunk per week or month when pages break so, and
-   *  returns a copy of each (the view on screen as it is, when nothing else is asked); `restore` puts the Schedule back. */
-  draw(o:{view_id:string|null;range:Print['range'];chunk:'week'|'month'|null;table:boolean}):Promise<ExportSource[]>;
+   *  returns a copy of each (the view on screen as it is, when nothing else is asked); `restore` puts the Schedule back.
+   *  `from` and `to` (Choose dates) draw exactly those days, each chunk clipped to them. */
+  draw(o:{view_id:string|null;range:Print['range'];from?:string;to?:string;chunk:'week'|'month'|null;table:boolean}):Promise<ExportSource[]>;
   restore():void;
   /** Coordinators and admins share presets and set the department's default. */
   canShare:boolean;
@@ -52,13 +58,20 @@ export interface ExportHost{
   adjust?:(panel:HTMLElement,close:()=>void,changed:()=>void)=>void;
   /** A picked person (Search or Filter): who each duty lists in this export (Show). */
   people?:{options:[string,string][];value:()=>string;set:(key:string)=>void};
+  /** A host that draws its own pages (Rules): the formats, built-in presets, views and Include labels it offers, the
+   *  settings it keeps for the session, and the pages or text for settings. Range, Page break, Scale, Colour and saved
+   *  presets are not offered. */
+  paged?:{formats:[Print['format'],string][];presets:typeof BUILT_INS;includes:[Include,string][];session:typeof session;
+    pages(s:Print):Promise<Paged>};
 }
+/** A host's drawing: the pages to print (`doc`) or the text to save, the summary and the file name. */
+export type Paged={doc?:HTMLElement;text?:string;summary:string;name:string};
 const TOO_LARGE='The image is too large for this browser. Choose a lower image quality or a smaller paper, or save a PDF.';
 
 type Paper=Print['paper'];
 const PAPER:Record<Paper,[number,number]>={a4:[210,297],a3:[297,420],letter:[215.9,279.4],legal:[215.9,355.6]};  // mm, portrait
 const MARGIN:Record<Print['margins'],number>={narrow:6,normal:12,wide:20};  // mm
-const TEXT:Record<Print['text_size'],number>={small:.85,normal:1,large:1.2};
+export const TEXT:Record<Print['text_size'],number>={small:.85,normal:1,large:1.2};
 const PX=96/25.4;
 /** The page in mm and its printable box in CSS px. */
 export function pageBox(s:Pick<Print,'paper'|'orientation'|'margins'>){
@@ -70,7 +83,7 @@ export function pagePixels(s:Pick<Print,'paper'|'orientation'>,dpi:number){
   const [w,h]=PAPER[s.paper],[pw,ph]=s.orientation==='landscape'?[h,w]:[w,h];
   return {width:Math.round(pw/25.4*dpi),height:Math.round(ph/25.4*dpi)};
 }
-const stamp=()=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date());
+export const stamp=()=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date());
 
 /** What paper never shows, in every view (D-127 E2): fields, icon and text buttons, an empty state's icon, planner editing
  *  state (a lock, a selection box, a drag handle: DL-060), and what a view marks `data-export-skip`. Any other button is content drawn as a button and is kept as plain text. */
@@ -322,47 +335,140 @@ export function csvCell(v:string):string{
 export const csvText=(rows:string[][])=>rows.map(r=>r.map(csvCell).join(',')).join('\r\n')+'\r\n';
 /** CSV of the view's table (List, Coverage): headers, then each row, as shown. */
 export function csvOf(view:HTMLElement):string|null{
-  const table=cleanCopy(view,normalise({include:[]})).querySelector('table');if(!table)return null;
+  const copy=cleanCopy(view,normalise({include:[]})),table=copy.querySelector('table');
   // A cell's words as read: hidden labels left out, parts apart, people in a list separated by "; ".
   // A team's rows are people too: one per "; ", without the "Sup" word.
   const text=(n:Element)=>{const c=n.cloneNode(true) as Element;c.querySelectorAll('.sr-only,.tm-sup-word').forEach(x=>x.remove());
     c.querySelectorAll('.tm-row+.tm-row').forEach(x=>x.before('; '));
     c.querySelectorAll('*').forEach(x=>x.after(x.classList.contains('pill-item')&&x.nextElementSibling?.classList.contains('pill-item')?'; ':' '));
     return (c.textContent||'').replace(/\s+/g,' ').replace(/ ;/g,';').trim();};
+  if(!table){
+    // People × Days: a line per person drawn (its name, each day's duties), then the view's totals in its order and names.
+    const grid=copy.querySelector('.people-grid'),head=grid?.querySelector(':scope>.pg-head'),people=[...grid?.querySelectorAll(':scope>.pg-row.person-group')||[]];
+    if(!head||!people.length)return null;
+    return csvText([['Person',...[...head.children].slice(1).map(c=>c.classList.contains('pg-day')?c.getAttribute('aria-label')||text(c):text(c))],
+      ...people.map(r=>[...r.children].map((c,i)=>text(i?c:c.querySelector('strong')||c)))]);
+  }
   // Columns without a visible heading (row actions) are not data.
   const named=[...table.rows[0]?.cells||[]].map(c=>!!text(c));
   return csvText([...table.rows].map(r=>[...r.cells].filter((_,i)=>named[i]!==false).map(text)));
 }
-const fileName=(name:string)=>name.replace(/[\\/:*?"<>|]+/g,'-');
-export function download(blob:Blob,name:string){
-  const a=el('a',{href:URL.createObjectURL(blob),download:fileName(name)}) as HTMLAnchorElement;
-  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10_000);
+
+// ---- Bundles: several views and date ranges in one download ----
+/** Sets (one view × one date range) in one download.
+ *  shortcut: every PNG is held in memory until zipStore runs; stream Blob parts or use the File System Access API when larger bundles are needed. */
+export const MAX_SETS=24;
+const iso=(t:number)=>new Date(t).toISOString().slice(0,10),weekdayOf=(d:string)=>(new Date(d+'T12:00:00Z').getUTCDay()+6)%7;  // Monday 0, as views store weekdays
+/** Every day from `first` to `last`, both included. */
+export function daysFrom(first:string,last:string):string[]{
+  const out:string[]=[];for(let t=Date.parse(first+'T12:00:00Z'),end=Date.parse(last+'T12:00:00Z');t<=end&&out.length<=366;t+=864e5)out.push(iso(t));
+  return out;
+}
+/** The first and last day of the month after `day`'s (Choose dates › Add dates). */
+export function monthAfter(day:string):[string,string]{const y=Number(day.slice(0,4)),m=Number(day.slice(5,7));return [iso(Date.UTC(y,m,1,12)),iso(Date.UTC(y,m+1,0,12))];}
+/** The days a view shows of `days` (weekdays Monday 0 … Sunday 6; null shows every day): every day when it would hide them all, as the Schedule draws it. */
+export function shownDays(days:string[],weekdays:readonly number[]|null|undefined):string[]{
+  const keep=weekdays&&new Set(weekdays),out=keep?days.filter(d=>keep.has(weekdayOf(d))):days;return out.length?out:days;
+}
+/** A set's days in words: "31 days", or "23 of 31 days" and why ("Saturdays and Sundays hidden by this view"). */
+export function dayAccount(asked:string[],shown:string[]):{text:string;why:string}{
+  const on=new Set(shown),gone=asked.filter(d=>!on.has(d)),hid=new Set(gone.map(weekdayOf)),names=WEEKDAYS.filter((_,i)=>hid.has(i)).map(n=>n+'s');
+  return {text:gone.length?`${asked.length-gone.length} of ${asked.length} days`:plural(asked.length,'day'),
+    why:names.length?`${names.length>1?names.slice(0,-1).join(', ')+' and '+names.at(-1):names[0]} hidden by this view`:''};
+}
+/** A set's dates as the period label writes them, with the year: "Tue 1 Dec – Thu 31 Dec 2026". */
+export const datesLabel=(a:string,b:string)=>a===b?formatDay(a,'UTC',true):`${formatDay(a,'UTC',a.slice(0,4)!==b.slice(0,4))} – ${formatDay(b,'UTC',true)}`;
+/** One file of a bundle: its set's view (and audience group), the days it was asked for and shows, its page within the set. */
+export interface BundleItem{view:string;group?:string;asked:string[];shown:string[];page:number;pages:number;draft:boolean;ext:'png'|'csv'}
+/** The bundle's flat file list, numbered across the ZIP and zero-padded to the count so every file browser lists it in
+ *  the dialog's order ("04 People · 7–13 Dec 2026 · page 4 of 15.png"), and its contents file (numbered 0, first), one
+ *  row per file with every day asked for, shown or not. */
+export function bundleFiles(items:BundleItem[]):{names:string[];contentsName:string;contents:string}{
+  const width=Math.max(2,String(items.length).length);
+  const names=items.map((it,i)=>fileName(`${String(i+1).padStart(width,'0')} ${[it.group,it.view,it.asked.length?dayRange(it.asked[0],it.asked.at(-1)!):'',
+    it.ext==='png'?`page ${it.page} of ${it.pages}`:''].filter(Boolean).join(' · ')}${it.draft?' (draft, not published)':''}.${it.ext}`));
+  const rows=items.map((it,i)=>{const on=new Set(it.shown),gone=it.asked.filter(d=>!on.has(d));
+    return [names[i],it.view,it.group||'',it.asked[0]||'',it.asked.at(-1)||'',it.asked.filter(d=>on.has(d)).join(' '),gone.length?gone.join(' ')+' hidden by the view':'',
+      String(it.page),String(it.pages),it.draft?'Draft, not published':'Published'];});
+  return {names,contentsName:`${'0'.repeat(width)} Contents.csv`,
+    contents:'﻿'+csvText([['File','View','Group','First day','Last day','Days shown','Days not shown','Page','Pages','Status'],...rows])};
+}
+/** The ZIP's name: the department and the first to the last day of every set, " (includes draft)" when one shows a draft. */
+export function bundleName(department:string,items:BundleItem[]):string{
+  const days=items.flatMap(i=>i.asked).sort();
+  return fileName(`${[department,days.length?dayRange(days[0],days.at(-1)!):''].filter(Boolean).join(' · ')}${items.some(i=>i.draft)?' (includes draft)':''}.zip`);
 }
 
 // ---- The dialog ----
+/** Choose dates' value in Range (dialog state, not a print setting) and Current view's in What. */
+const DATES='dates',CURRENT='current';
+/** The views and dates chosen, kept for the session beside the print settings (a preset keeps how pages look, not which
+ *  views or dates); Choose dates sets Page break to Each week once a session. */
+const chosen={views:[] as (string|null)[],dates:[] as [string,string][],datesOn:false,weekOnce:false};
 type View=SavedView<TableViewDefinition>&{is_personal_default?:boolean;is_department_default?:boolean};
 const RANGES:[Print['range'],string][]=[['view','As on screen'],['week','This week'],['2weeks','2 weeks'],['month','This month'],['rota','This rota']];
 const BREAKS:[Print['page_break'],string][]=[['none','None'],['group','Each group'],['week','Each week'],['month','Each month']];
 const SCALES:[Print['scale'],string][]=[['fit_width','Fit width'],['fit_page','Fit on one page'],['actual','Actual size'],['custom','Custom']];
 const PAPERS:[Paper,string][]=[['a4','A4'],['a3','A3'],['letter','Letter'],['legal','Legal']];
+const ORIENTATIONS:[Print['orientation'],string][]=[['landscape','Landscape'],['portrait','Portrait']];
+const MARGINS:[Print['margins'],string][]=[['narrow','Narrow'],['normal','Normal'],['wide','Wide']];
+const TEXT_SIZES:[Print['text_size'],string][]=[['small','Small'],['normal','Normal'],['large','Large']];
 
 export function exportDialog(host:ExportHost){
-  const opening=openingPrint(host.kept,session.last),fresh=!opening;
-  let presets:View[]=[],defaults:TableViewDefaults|undefined,presetId=opening?.id||BUILT_INS[0].id;
-  let s:Print={...(opening?.print||BUILT_INS[0].print)},sources:ExportSource[]=[],drawn='',serial=0,closed=false;
-  const presetPrint=()=>BUILT_INS.find(b=>b.id===presetId)?.print||normalise(presets.find(v=>v.id===presetId)?.definition.print);
-  const presetName=()=>BUILT_INS.find(b=>b.id===presetId)?.name||presets.find(v=>v.id===presetId)?.name||BUILT_INS[0].name;
+  // A host drawing its own pages (Rules) brings its built-in presets and session; it has no saved presets, and it is
+  // always one set: one view, never the Schedule's chosen views or dates.
+  const paged=host.paged,builtIns=paged?.presets||BUILT_INS,kept=paged?.session||session;
+  const opening=paged?kept.last:openingPrint(host.kept,session.last),fresh=!opening;
+  let presets:View[]=[],defaults:TableViewDefaults|undefined,presetId=opening?.id||builtIns[0].id;
+  let s:Print={...(opening?.print||builtIns[0].print)},sources:ExportSource[]=[],drawn='',serial=0,closed=false;
+  const presetPrint=()=>builtIns.find(b=>b.id===presetId)?.print||normalise(presets.find(v=>v.id===presetId)?.definition.print);
+  const presetName=()=>builtIns.find(b=>b.id===presetId)?.name||presets.find(v=>v.id===presetId)?.name||builtIns[0].name;
+  // Sets: each view chosen in What (in the order picked) × each date range (Choose dates), else × the one Range.
+  const viewOf=(id:string|null)=>host.views.find(v=>v.id===id);
+  let views=paged?[]:chosen.views.filter(v=>v===null||viewOf(v)),dates=chosen.dates.length?chosen.dates.map(d=>[...d] as [string,string]):[[...host.days] as [string,string]],datesOn=!paged&&chosen.datesOn;
+  if(views.length<2)views=[s.view_id];
+  type ExportSet={view_id:string|null;name:string;weekdays:number[]|null;from?:string;to?:string};
+  const setsNow=():ExportSet[]=>views.flatMap(id=>{const v=viewOf(id),base={view_id:v?id:null,name:v?.name||'Current view',weekdays:(v?v.weekdays:host.weekdays)??null};
+    return datesOn?dates.map(([from,to])=>({...base,from,to})):[base];});
+  let sets=setsNow(),at=0,failed='';
+  // Each set as drawn: its images, its days (a range from the list is known only once drawn), its progress while saving.
+  let info:{images?:number;days?:{asked:string[];shown:string[]};state?:'waiting'|'drawing'|'ready'|'failed'|'later';page?:string;error?:string}[]=[];
   showDialog('Print or export','',(body,close,_tryClose,onClose)=>{
-    body.classList.add('export-dialog');
+    body.classList.add('export-dialog');if(paged)body.classList.add('paged');
     // A preset saved, deleted or brought back by Undo while the dialog is open shows in its menu.
     const saved=(e:Event)=>{if(String((e as CustomEvent).detail?.kind).startsWith('table_view.'))void reload().catch(()=>{});};
-    window.addEventListener('rota-saved',saved);
+    if(!paged)window.addEventListener('rota-saved',saved);
     // The Schedule is put back once, as the dialog closes (by any way); a preview still drawing then is dropped.
     onClose(()=>{closed=true;serial++;window.removeEventListener('rota-saved',saved);host.restore();});
     const stage=el('div',{class:'export-preview',role:'img','aria-label':'Preview of the pages'});
     const form=el('div',{class:'export-form','data-lookup':''});  // settings are kept for the session: closing loses nothing
     const summary=el('span',{class:'export-summary',role:'status'});
     const go=withIcon(button('Print…',()=>void run(),'primary'),'printer');
+    // The contents list (two or more sets): a row per set, in order; the selected row is the one previewed.
+    const setList=el('div',{class:'export-sets',role:'listbox','aria-label':'Sets'});
+    const setBox=el('div',{class:'export-set-box'},el('div',{class:'export-set export-set-head','aria-hidden':'true'},...['View','Dates','Days','Images','Progress'].map(t=>el('span',{},t))),setList);
+    const refresh=()=>{sets=setsNow();info=[];failed='';at=Math.max(0,Math.min(at,sets.length-1));if(!paged){chosen.views=views;chosen.dates=dates;chosen.datesOn=datesOn;}paintSets();sync();};
+    const daysOf=(x:ExportSet,i:number)=>info[i]?.days||(x.from&&x.to?(d=>({asked:d,shown:shownDays(d,x.weekdays)}))(daysFrom(x.from,x.to)):null);
+    const progress=(i:number):(Node|string)[]=>{const p=info[i];switch(p?.state){
+      case 'waiting':return [icon('clock'),'Waiting'];case 'drawing':return [el('span',{class:'spinner','aria-hidden':'true'}),p.page||'Drawing…'];
+      case 'ready':return [icon('check'),'Ready'];case 'failed':return [icon('alert'),'Not drawn'];case 'later':return [icon('pause'),'Not started'];default:return [];}};
+    function paintSets(){
+      setBox.hidden=sets.length<2;
+      setList.replaceChildren(...(setBox.hidden?[]:sets.map((x,i)=>{const d=daysOf(x,i),n=d&&d.asked.length?dayAccount(d.asked,d.shown):null,p=info[i];
+        return el('div',{class:'export-set'+(i===at?' on':''),role:'option','aria-selected':String(i===at),tabindex:i===at?0:-1,'data-set':String(i)},
+          el('span',{class:'export-set-view'},x.name),
+          el('span',{},x.from&&x.to?datesLabel(x.from,x.to):d&&d.asked.length?datesLabel(d.asked[0],d.asked.at(-1)!):''),
+          el('span',{class:'export-set-days'},n?.text||'',n?.why?el('span',{class:'export-set-why'},icon('notice'),n.why):''),
+          el('span',{},p?.images===undefined?'':plural(p.images,'image')),
+          el('span',{class:'export-set-state'},...progress(i)),
+          p?.state==='failed'?el('span',{class:'export-set-error'},p.error||''):'');})));
+    }
+    // Selection follows the pointer, or arrow keys, Home, End and Enter; none while saving (the save draws each set).
+    const pickSet=(i:number,focus=false)=>{if(saving||i===at&&!focus)return;const moved=i!==at;at=i;paintSets();
+      if(focus)setList.querySelector<HTMLElement>(`[data-set="${i}"]`)?.focus();if(moved)void draw();};
+    setList.addEventListener('click',e=>{const r=(e.target as HTMLElement).closest<HTMLElement>('[data-set]');if(r)pickSet(Number(r.dataset.set),true);});
+    setList.addEventListener('keydown',e=>{const step:Record<string,number>={ArrowDown:at+1,ArrowUp:at-1,Home:0,End:sets.length-1,Enter:at};
+      if(!(e.key in step))return;e.preventDefault();pickSet(Math.max(0,Math.min(sets.length-1,step[e.key])),true);});
     const presetButton=el('button',{type:'button',class:'button secondary export-preset','aria-haspopup':'menu'});
     // The open menu is kept so a reload (a preset saved, deleted or brought back by Undo meanwhile) redraws it in place.
     let menu:{list:HTMLElement;close:()=>void}|null=null;
@@ -374,12 +480,13 @@ export function exportDialog(host:ExportHost){
       if(had)(menu.list.querySelector<HTMLElement>(`[data-view-key="${CSS.escape(key||'')}"]`)||menu.list.querySelector<HTMLElement>('[role^=menuitem]'))?.focus();};
 
     // One menu for presets, defaults included (savedViewItems: set as my / department default, follow the department's).
-    const presetItems=(closeMenu:()=>void):HTMLElement[]=>savedViewItems<TableViewDefinition>({key:PRINT_KEY,noun:'print settings',thing:'preset',saved:presets,
+    const presetItems=(closeMenu:()=>void):HTMLElement[]=>paged?builtinViewItems(builtIns.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)})),closeMenu):savedViewItems<TableViewDefinition>({key:PRINT_KEY,noun:'print settings',thing:'preset',saved:presets,
       activeId:presetId.startsWith('builtin:')?'':presetId,close:closeMenu,shareable:host.canShare,
       current:()=>({schema_version:1,print:s}),dirty:d=>!samePrint(d.print||{},s),
       apply:v=>{if(v)use(v.id,normalise(v.definition.print));},done:(next,id)=>{presets=next as View[];if(id)presetId=id;else if(!presets.some(v=>v.id===presetId))presetId=BUILT_INS[0].id;sync();},
       builtins:BUILT_INS.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)}))});
-    const use=(id:string,print:Print)=>{presetId=id;s={...print};build();void draw();};
+    // A preset is how pages look: several views chosen stay chosen (one follows the preset's).
+    const use=(id:string,print:Print)=>{presetId=id;s={...print};if(views.length<2){views=[s.view_id];refresh();}build();void draw();};
     // shortcut: fetchViews (cached per session, cleared by any saved-view change) only fills the shared menu's default
     // choices, beside listPresets' fresh read; one read once table_view.ts can return a list's defaults with its views.
     // Reads answer in any order: only the latest one started is applied, so an older list never replaces a newer one.
@@ -389,7 +496,8 @@ export function exportDialog(host:ExportHost){
 
     // Controls, rebuilt when a preset is chosen (each reads `s` and redraws the preview on change).
     // A new format changes which settings apply (CSV is data: no paper, look or inclusions), so the form is redrawn.
-    const change=(next:Partial<Print>,redraw=true)=>{const format=next.format&&next.format!==s.format;s=normalise({...s,...next});if(format)build();else sync();if(redraw)void draw();};
+    // A paged host's own formats (Plain words) stay as chosen: stored settings never hold them, so normalise does not know them.
+    const change=(next:Partial<Print>,redraw=true)=>{const format=next.format&&next.format!==s.format;s={...normalise({...s,...next}),...(paged?{format:next.format||s.format}:{})};if(format)build();else sync();if(redraw)void draw();};
     const again=()=>{drawn='';void draw();};  // the drawn view changed (Adjust what shows, People): draw it again
     const adjust:HTMLElement|null=host.adjust?withIcon(button('Adjust what shows…',()=>popover(adjust!,(panel,closeIt)=>host.adjust!(panel,closeIt,again),{label:'Adjust what shows',placement:'below'}),'secondary small'),'eye'):null;
     const sel=<K extends keyof Print>(label:string,key:K,options:[string,string][])=>{
@@ -397,10 +505,39 @@ export function exportDialog(host:ExportHost){
       f.input.addEventListener('change',()=>change({[key]:f.input.value} as Partial<Print>));return f.wrap;};
     const seg=<K extends keyof Print>(label:string,key:K,options:[string,string][])=>segment(label,options,String(s[key]),k=>change({[key]:k} as Partial<Print>));
     const section=(title:string,...children:(HTMLElement|HTMLElement[]|'')[])=>el('section',{class:'export-group','aria-label':title},el('h3',{class:'export-group-title'},title),...children.flat());
+    // A control that redraws the form does so once its own event has reached the dialog: the dialog's unsaved-changes
+    // guard would find it gone from these settings ([data-lookup]) and take it for an edit ("Close anyway?" on Escape).
+    const rebuild=()=>setTimeout(()=>{if(!closed)build();});
     function build(){
-      const views=[['','Current view'],...host.views.map(v=>[v.id,v.name])] as [string,string][];
-      const what=select('What',views.map(([value,label])=>({value,label})),s.view_id||'');
-      what.input.addEventListener('change',()=>change({view_id:what.input.value||null}));
+      // A paged host: Format and one view, then paper and text size (not for text), then its own Include labels.
+      if(paged){const text=s.format==='text',own=paged.includes.map(([k,label])=>{const c=check(label,s.include.includes(k));
+          c.input.addEventListener('change',()=>change({include:c.input.checked?[...s.include,k]:s.include.filter(x=>x!==k)}));return c.wrap;});
+        const one=select('What',[{value:'',label:'Current view'},...host.views.map(v=>({value:v.id,label:v.name}))],s.view_id||'');
+        one.input.addEventListener('change',()=>change({view_id:one.input.value||null}));
+        form.replaceChildren(el('div',{class:'export-preset-row'},el('span',{class:'dt-pop-label'},'Preset'),presetButton),
+          section('Content',...seg('Format','format',paged.formats),one.wrap),
+          section('Include',el('div',{class:'export-checks'},...own)),
+          text?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',ORIENTATIONS)),...seg('Margins','margins',MARGINS)),
+          text?'':section('Appearance',...seg('Text size','text_size',TEXT_SIZES)));
+        sync();return;}
+      // What: one or more views, in the order picked; the first is the print setting's view (presets, Changed).
+      const what=multiPick('What',[{value:CURRENT,label:'Current view'},...host.views.map(v=>({value:v.id,label:v.name}))],views.map(v=>v??CURRENT),
+        picked=>{views=picked.length?picked.map(v=>v===CURRENT?null:v):[null];refresh();if(views[0]!==s.view_id)change({view_id:views[0]});else void draw();},'Current view');
+      // Range › Choose dates: a row per date range (the first is the period on screen), each at most 366 days.
+      const range=select('Range',([...RANGES.filter(([k])=>k!=='rota'||host.rota),[DATES,'Choose dates']] as [string,string][]).map(([value,label])=>({value,label})),datesOn?DATES:s.range);
+      range.input.addEventListener('change',()=>{datesOn=range.input.value===DATES;
+        const next:Partial<Print>=datesOn?(chosen.weekOnce?{}:{page_break:'week'}):{range:range.input.value as Print['range']};
+        if(datesOn)chosen.weekOnce=true;s=normalise({...s,...next});refresh();rebuild();void draw();});
+      const rows=datesOn?[...dates.map(([a,b],i)=>{
+        const first=field('First day','date',a),last=field('Last day','date',b);
+        const apply=()=>{const p=first.input.value,q=last.input.value,n=p&&q&&q>=p?daysFrom(p,q).length:0;
+          last.input.setCustomValidity(n>366?'Choose at most 366 days.':'');if(n>366)last.input.reportValidity();
+          if(!n||n>366||dates[i][0]===p&&dates[i][1]===q)return;dates[i]=[p,q];refresh();void draw();};
+        first.input.addEventListener('change',apply);last.input.addEventListener('change',apply);
+        return el('div',{class:'export-dates-row'},dateRange(dates.length>1?`Dates ${i+1}`:'Dates',first,last,{maxDays:366}),
+          dates.length>1?iconButton('Remove these dates','trash',()=>{dates.splice(i,1);refresh();rebuild();void draw();}):'');}),
+        withIcon(button('Add dates',()=>{dates.push(monthAfter(dates.at(-1)![1]));refresh();rebuild();},'secondary small'),'plus')]:[];
+      const short=phoneQuery.matches;
       const pct=field('Zoom (%)','number',s.scale_percent??100,{min:25,max:200,step:5});pct.wrap.hidden=s.scale!=='custom';
       pct.input.addEventListener('change',()=>{if(pct.input.reportValidity())change({scale_percent:Number(pct.input.value)});});
       const scale=sel('Scale','scale',SCALES);scale.querySelector('select')!.addEventListener('change',()=>{pct.wrap.hidden=s.scale!=='custom';});
@@ -410,25 +547,32 @@ export function exportDialog(host:ExportHost){
       const csv=s.format==='csv',people=host.people;
       form.replaceChildren(
         el('div',{class:'export-preset-row'},el('span',{class:'dt-pop-label'},'Preset'),presetButton),
-        section('Content',...seg('Format','format',[['print','Print / PDF'],['png','Image (PNG)'],['csv','Data (CSV)']]),what.wrap,sel('Range','range',RANGES.filter(([k])=>k!=='rota'||host.rota)),
+        section('Content',...seg('Format','format',short?[['print','PDF'],['png','Image'],['csv','CSV']]:[['print','Print / PDF'],['png','Image (PNG)'],['csv','Data (CSV)']]),el('div',{class:'field'},el('label',{'aria-hidden':'true'},'What'),what.wrap),range.wrap,...rows,
           people?(()=>{const f=select('People on each duty',people.options.map(([value,label])=>({value,label})),people.value());f.input.addEventListener('change',()=>{people.set(f.input.value);again();});return f.wrap;})():'',
           csv?'':sel('Page break','page_break',BREAKS),adjust||''),
-        csv?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',[['landscape','Landscape'],['portrait','Portrait']])),
-          el('div',{class:'export-pair'},scale,pct.wrap),...seg('Margins','margins',[['narrow','Narrow'],['normal','Normal'],['wide','Wide']]),
+        csv?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',ORIENTATIONS)),
+          el('div',{class:'export-pair'},scale,pct.wrap),...seg('Margins','margins',MARGINS),
           ...(s.format==='png'?[...segment('Image quality',Object.entries(PRINT_IMAGE_DPI),String(dpiOf(s)),k=>change({image_dpi:Number(k) as Print['image_dpi']},false)),pageSlot]:[])),
-        csv?'':section('Appearance',...seg('Text size','text_size',[['small','Small'],['normal','Normal'],['large','Large']]),...seg('Colour','colour',[['colour','Colour'],['greyscale','Greyscale']])),
+        csv?'':section('Appearance',...seg('Text size','text_size',TEXT_SIZES),...seg('Colour','colour',[['colour','Colour'],['greyscale','Greyscale']])),
         csv?'':section('Include',el('div',{class:'export-checks'},...includes),repeat.wrap));
       sync();
     }
     /** The preset button (name, and "changed" when the settings differ from it), the action and the summary. */
     function sync(){
-      const changed=!samePrint(presetPrint(),s);
+      const changed=!samePrint(presetPrint(),s)||presetPrint().format!==s.format;
       presetButton.replaceChildren(el('span',{class:'truncate'},presetName()),changed?el('span',{class:'badge'},'Changed'):'');
       presetButton.setAttribute('aria-label',`Preset: ${presetName()}${changed?', changed':''}`);
-      go.lastChild!.textContent=s.format==='print'?'Print…':s.format==='png'?'Save PNG':'Save CSV';
-      session.last={id:presetId,print:s};
+      const many=sets.length>1,short=phoneQuery.matches;
+      go.lastChild!.textContent=s.format==='print'?'Print…':many?(short?'Save (.zip)':s.format==='png'?'Save images (.zip)':'Save CSV (.zip)'):s.format==='png'?'Save PNG':s.format==='text'?'Save TXT':'Save CSV';
+      kept.last={id:presetId,print:s};
+      // Several sets: every page of every set is saved (no Page to save); the sets, how they are made, the paper and pixels.
+      pageSlot.hidden=many;able();
+      if(many){const px=pagePixels(s,dpiOf(s));
+        summary.textContent=failed||(sets.length>MAX_SETS?`At most ${MAX_SETS} sets in one download. Remove a view or a date range.`:short?plural(sets.length,'set')
+          :[plural(sets.length,'set'),datesOn?`${plural(views.length,'view')} × ${plural(dates.length,'date range')}`:plural(views.length,'view'),
+            s.format==='csv'?'':`${s.paper.toUpperCase()} ${s.orientation}`,s.format==='png'?`${px.width} × ${px.height} px`:''].filter(Boolean).join(' · '));}
       // An image is one page: its exact pixels, and which page of how many (the PDF holds every page).
-      if(s.format==='png'&&pages){const px=pagePixels(s,dpiOf(s));
+      else if(s.format==='png'&&pages){const px=pagePixels(s,dpiOf(s));
         summary.textContent=(pages<2?'1 page':pick==='all'?`${pages} pages`:`Page ${pick} of ${pages}`)+` · ${px.width} × ${px.height} px`+notes;}
     }
     /** The preview: the view and range drawn (when they changed), then paged. */
@@ -440,26 +584,40 @@ export function exportDialog(host:ExportHost){
       const f=select('Page to save',[...Array.from({length:pages},(_,i)=>({value:String(i+1),label:`Page ${i+1} of ${pages}`})),{value:'all',label:'All pages (.zip)'}],String(pick));
       f.input.addEventListener('change',()=>{pick=f.input.value==='all'?'all':Number(f.input.value);sync();});pageSlot.replaceChildren(f.wrap);};
     // Save is offered when the preview is drawn and no save is running (a preview finishing mid-save never re-offers it).
-    let ready=false,saving=false;const able=()=>{go.disabled=saving||!ready;};
+    // bundling: a save of several sets draws each set itself, so the preview does not draw meanwhile.
+    let ready=false,saving=false,bundling=false;const able=()=>{go.disabled=saving||!ready||sets.length>MAX_SETS;};
+    // A picture: its copied labels and buttons are not the dialog's.
+    const show=(doc:HTMLElement)=>{doc.setAttribute('aria-hidden','true');doc.inert=true;stage.replaceChildren(doc);
+      doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/doc.offsetWidth)));};
+    const daysIn=(from:ExportSource[])=>({asked:from.flatMap(x=>x.days?.asked||[]),shown:from.flatMap(x=>x.days?.shown||[])});
     async function draw(){
-      if(closed)return;
-      const table=s.format==='csv',mine=++serial,chunk=!table&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null,want=JSON.stringify([s.view_id,s.range,chunk,table]);
+      if(closed||bundling)return;
+      if(paged){const mine=++serial;ready=false;able();
+        try{const out=await paged.pages({...s});if(mine!==serial)return;
+          if(out.doc){out.doc.setAttribute('aria-hidden','true');out.doc.inert=true;stage.replaceChildren(out.doc);
+            // Fitted to one page's width: on a phone the pages sit side by side and scroll sideways.
+            const first=out.doc.querySelector<HTMLElement>('.export-page');out.doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/(first||out.doc).offsetWidth)));}
+          else stage.replaceChildren(el('pre',{class:'export-csv'},out.text||''));
+          summary.textContent=out.summary;ready=true;able();
+        }catch(error){if(mine===serial){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));able();}}
+        return;}
+      const i=at,x=sets[i],table=s.format==='csv',mine=++serial,chunk=!table&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null;
+      const want=JSON.stringify([x.view_id,s.range,x.from,x.to,chunk,table]);
       try{
         if(want!==drawn){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
-          const next=await host.draw({view_id:s.view_id,range:s.range,chunk,table});
+          const next=await host.draw({view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table});
           if(mine!==serial)return;sources=next;drawn=want;
         }
         if(s.format==='csv'){
           const csv=csvOf(sources[0].view);ready=!!csv;able();
           const lines=csv?csv.split('\r\n').slice(0,-1):[];pages=0;
           stage.replaceChildren(csv?el('pre',{class:'export-csv'},lines.slice(0,40).join('\n')+(lines.length>40?`\n… ${lines.length-40} more rows`:'')):el('p',{class:'muted export-wait'},'Nothing to list for these days and filters.'));
-          summary.textContent=csv?`${lines.length-1} rows · columns as in the List`:'';return;
+          summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`:'';
+          info[i]={...info[i],images:csv?1:0,days:daysIn(sources)};paintSets();sync();return;
         }
         const {doc,count:n,clipped,tall}=pagesOf(sources,s);
-        doc.setAttribute('aria-hidden','true');doc.inert=true;  // a picture: its copied labels and buttons are not the dialog's
-        stage.replaceChildren(doc);
-        doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/doc.offsetWidth)));
+        show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
         notes=(clipped?' · wider than the page: choose Fit width':'')+(tall?` · ${tall} ${tall===1?'row is':'rows are'} taller than a page and continue on the next`:'');
         if(n!==pages){pages=n;pickPage();}
         summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
@@ -468,11 +626,62 @@ export function exportDialog(host:ExportHost){
     }
     // One save at a time, of the settings and drawn view as they were when Save was chosen (later changes only redraw
     // the preview). An image still drawing when the dialog closes is dropped, never downloaded afterwards.
+    // Several sets: each drawn in turn (the preview follows), every page of each, then one PDF or one ZIP with its
+    // contents file first. A set that cannot be drawn saves nothing: its row says why and the others say where it stopped.
+    const bundle=async()=>{
+      const print={...s},n=sets.length,short=phoneQuery.matches,table=print.format==='csv',chunk=!table&&(print.page_break==='week'||print.page_break==='month')?print.page_break:null;
+      const items:BundleItem[]=[],files:{name:string;data:Uint8Array}[]=[],all:ExportSource[]=[];let i=0,department='';
+      // Settings are disabled while saving (the disabled tokens); the same controls come back after.
+      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
+      serial++;bundling=true;host.keep?.(print);for(const c of locked)c.disabled=true;info=sets.map((_,k)=>({...info[k],state:'waiting' as const}));
+      const say=(images:number)=>{go.lastChild!.textContent=short?'Saving…':`Saving set ${i+1} of ${n}…`;
+        summary.textContent=short?`Set ${i+1} of ${n}`:`Saving set ${i+1} of ${n} · ${plural(images,'image')} so far`;};
+      try{
+        for(;i<n;i++){
+          const x=sets[i];at=i;info[i]={...info[i],state:'drawing',page:''};paintSets();say(files.length);
+          const srcs=await host.draw({view_id:x.view_id,range:print.range,from:x.from,to:x.to,chunk,table});
+          if(closed)return;drawn='';department||=srcs[0]?.department||'';
+          const draft=srcs.some(z=>z.draft),d=daysIn(srcs),start=items.length;info[i]={...info[i],days:d};
+          if(table){const csv=csvOf(srcs[0].view);if(!csv)throw new Error('Nothing to list for these days and filters.');
+            items.push({view:srcs[0].title||x.name,asked:d.asked,shown:d.shown,page:1,pages:1,draft,ext:'csv'});files.push({name:'',data:new TextEncoder().encode('﻿'+csv)});}
+          else if(print.format==='print')all.push(...srcs);
+          else{
+            // Pages are numbered across the set; each page's days are its own chunk's (pagesOf is called once per set).
+            const {doc,count}=pagesOf(srcs,print),owner=srcs.length>1?srcs.flatMap((z,k)=>Array(pagesOf([z],print).count).fill(k) as number[]):[];
+            show(doc.cloneNode(true) as HTMLElement);info[i]={...info[i],images:count};
+            for(let k=0;k<count;k++){info[i]={...info[i],page:`Page ${k+1} of ${count}`};paintSets();
+              const png=await pagePng(doc,k,dpiOf(print),()=>closed);if(!png||closed)return;
+              const z=srcs[owner[k]??0],own=z.days||d;
+              items.push({view:z.title||x.name,asked:own.asked,shown:own.shown,page:k+1,pages:count,draft:z.draft,ext:'png'});
+              files.push({name:'',data:new Uint8Array(await png.arrayBuffer())});say(files.length);}
+          }
+          // A week or month whose days the view all hides is not drawn: its days stay in the contents, as not shown.
+          if(x.from&&x.to&&items.length>start){const got=new Set(items.slice(start).flatMap(t=>t.asked)),miss=daysFrom(x.from,x.to).filter(t=>!got.has(t)),end=items.at(-1)!;
+            if(miss.length)end.asked=[...end.asked,...miss].sort();}
+          info[i]={...info[i],state:'ready',page:''};paintSets();
+        }
+        if(print.format==='print'){printPdf(pagesOf(all,print).doc,print);close();return;}
+        const list=bundleFiles(items),enc=new TextEncoder();
+        download(new Blob([zipStore([{name:list.contentsName,data:enc.encode(list.contents)},...files.map((f,k)=>({...f,name:list.names[k]}))])],{type:'application/zip'}),bundleName(department,items));
+        notify(`Saved ${plural(files.length,table?'file':'image')} (.zip)`,'success');close();
+      }catch(error){
+        if(closed)return;
+        info=info.map((p,k)=>({...p,state:k<i?'ready' as const:k===i?'failed' as const:'later' as const,error:k===i?(error as Error).message:''}));
+        failed=`Nothing saved · set ${i+1} of ${n} could not be drawn`;
+      }finally{
+        bundling=false;if(!closed){saving=false;for(const c of locked)c.disabled=false;build();paintSets();drawn='';void draw();}
+      }
+    };
     const run=async()=>{
       if(saving||go.disabled)return;saving=true;able();
+      if(sets.length>1){await bundle();return;}
       const print={...s},from=sources,page=pick,count=pages;
       host.keep?.(print);
       try{
+        // A paged host draws afresh for the settings as chosen: the text saved as a file, the pages printed.
+        if(paged){const out=await paged.pages(print);if(closed)return;
+          if(out.text!==undefined)download(new Blob([out.text],{type:'text/plain;charset=utf-8'}),out.name);else if(out.doc)printPdf(out.doc,print);
+          close();return;}
         // A draft's file says so in its name, as its page says "Draft, not published"; the CSV's columns stay as they are.
         const src=from[0],name=`${src.title} ${src.period}${src.draft?' (draft, not published)':''}`;
         if(print.format==='csv'){const csv=csvOf(src.view);if(csv)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+'.csv');}
@@ -492,12 +701,12 @@ export function exportDialog(host:ExportHost){
       }catch(error){notify((error as Error).message,'error',undefined,error);}
       finally{saving=false;if(!closed){able();sync();}}
     };
-    body.append(el('div',{class:'export-split'},stage,form),el('div',{class:'actions export-actions'},
+    body.append(el('div',{class:'export-split'},el('div',{class:'export-left'},setBox,stage),form),el('div',{class:'actions export-actions'},
       host.publishedSheet?button('Published sheet…',()=>{close();host.publishedSheet!();},'ghost'):'',summary,el('span',{class:'grow'}),button('Cancel',close,'secondary'),go));
     build();
     requestAnimationFrame(()=>void draw());
     // Saved presets and defaults: a default applies only when this session has not chosen settings yet.
-    void reload().then(()=>{const start=startingPreset(presets,defaults);if(fresh&&!closed&&start.id!==presetId)use(start.id,start.print);})
+    if(!paged)void reload().then(()=>{const start=startingPreset(presets,defaults);if(fresh&&!closed&&start.id!==presetId)use(start.id,start.print);})
       .catch(()=>{/* built-ins still work */});
   });
 }

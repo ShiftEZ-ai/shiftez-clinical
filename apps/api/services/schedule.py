@@ -22,6 +22,12 @@ def until(pub):
     return pub.effective_until or pub.ends_on
 
 
+def planned_publication_interval(pub, before=None):
+    """Return the publication's effective date range, clipped by a replacement draft."""
+    end = until(pub)
+    return pub.starts_on.isoformat(), (min(end, before) if before else end).isoformat()
+
+
 def zone_of(db, department_id):
     return db.get(m.Organisation, db.get(m.Department, department_id).organisation_id).timezone
 
@@ -89,8 +95,8 @@ def in_force_snapshot(db, pub):
     return result
 
 
-def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None):
-    """Current publications whose in-force days meet [start, end), oldest first. `light` skips the snapshots."""
+def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False):
+    """In-force publications meeting [start, end), oldest first. `light` defers snapshots and validation."""
     P = m.Publication
     query = select(P).join(m.Workspace, m.Workspace.id == P.workspace_id).where(
         P.department_id.in_(list(department_ids)), P.current.is_(True), m.Workspace.archived_at.is_(None))
@@ -102,7 +108,8 @@ def current_publications(db, department_ids, start=None, end=None, light=False, 
         query = query.where(func.coalesce(P.effective_until, P.ends_on) > start)
     if light:
         query = query.options(defer(P.snapshot), defer(P.validation))
-    return list(db.scalars(query.order_by(P.starts_on, P.sequence)))
+    query = query.order_by(P.starts_on, P.sequence)
+    return query if as_query else list(db.scalars(query))
 
 
 def window(db, workspace):

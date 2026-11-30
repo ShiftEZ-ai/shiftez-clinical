@@ -5,6 +5,7 @@ import os
 import re
 import uuid
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
@@ -624,6 +625,108 @@ def test_rules_view_settings_offer_only_open_all_or_collapsed(browser, live_serv
         expect(page.get_by_role('radio', name='Table', exact=True)).to_have_count(0)
         page.get_by_role('radio', name='Open all rules', exact=True).click()
         expect(page.locator('#main [data-key="toggle-all"]')).to_have_attribute('aria-expanded', 'true')
+    finally:
+        context.close()
+
+
+def test_print_opens_every_rule_shown_to_its_lines_and_the_rules_download_in_plain_words(browser, live_server, h):
+    flag(h)
+    weekly(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules')
+        main = page.locator('#main')
+        lines = main.locator('li.rt-ln')
+        rule = main.locator('li.rt-item').filter(has_text='Duties per week')
+        expect(rule.locator('.rt-toggle')).to_have_attribute('aria-expanded', 'false')
+        expect(lines).to_have_count(0)
+        # The browser's own print (Ctrl+P) prints every rule opened to its lines; the screen is collapsed again after.
+        page.evaluate("dispatchEvent(new Event('beforeprint'))")
+        expect(main.locator('li.rt-item .rt-toggle[aria-expanded=false]')).to_have_count(0)
+        expect(rule.locator('li.rt-ln')).to_have_count(2)
+        page.evaluate("dispatchEvent(new Event('afterprint'))")
+        expect(lines).to_have_count(0)
+
+        # Print or export: the rules this view lists, in force, as A4 pages that never split a rule.
+        rules_action(page, 'Print or export…')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        preview = dialog.locator('.export-preview')
+        expect(dialog.locator('.export-preset')).to_contain_text('Standard · A4 portrait')
+        # The preview is a picture of the pages (hidden from the accessibility tree), so it is read by its markup.
+        printed = preview.locator('.rp-rule').filter(has_text='Duties per week')
+        expect(printed).to_have_count(1)
+        expect(printed.locator('.rp-rev')).to_have_text(re.compile(r'^rev \d+$'))
+        expect(printed.locator('li').filter(has_text=re.compile('^Everyone '))).to_have_count(1)
+        expect(preview.locator('.export-page').first.locator('.export-head')).to_contain_text(re.compile(r'\d+ rules? · Rule set [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}'))
+        expect(preview.locator('.export-page').first.locator('.export-head')).not_to_contain_text('person exception')  # none approved
+        expect(preview.locator('h3', has_text=re.compile('^Definitions$'))).to_have_count(1)
+        expect(preview.locator('.rp-sign')).to_have_count(0)
+        expect(dialog.locator('.export-summary')).to_have_text(re.compile(r'^\d+ pages? · A4 portrait'))
+        # The sign-off pack adds the review block, last, tied to the rule set it covers; nothing about it is stored.
+        dialog.locator('.export-preset').click()
+        page.get_by_role('menu', name='Presets').get_by_role('menuitemradio', name='Sign-off pack · A4 portrait', exact=True).click()
+        sign = preview.locator('.export-page').last.locator('.rp-sign')
+        expect(sign).to_contain_text('This record does not approve, change or activate any rule.')
+        expect(sign.locator('.rp-fp')).to_have_text(re.compile(r'^Reviewed rule set [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4} · \d+ rules? · Rules on '))
+
+        # The same pack in plain words: no page settings, one text file named by the day and the view.
+        dialog.get_by_role('radiogroup', name='Format', exact=True).get_by_role('radio', name='Plain words (TXT)', exact=True).click()
+        expect(dialog.get_by_role('radiogroup', name='Orientation')).to_have_count(0)
+        with page.expect_download() as pending:
+            dialog.get_by_role('button', name='Save TXT', exact=True).click()
+        saved = pending.value
+        assert saved.failure() is None
+        assert re.fullmatch(r'Rules \d{4}-\d{2}-\d{2} All rules\.txt', saved.suggested_filename)
+        text = Path(saved.path()).read_text(encoding='utf-8').splitlines()
+        assert text[0] == 'All rules'
+        at = next(i for i, x in enumerate(text) if x.startswith('Duties per week · '))
+        assert re.fullmatch(r'Duties per week · .+ · rev \d+', text[at]), text[at]
+        assert any(re.fullmatch(r'[A-Z]\. .+', x) for x in text[:at])  # under its question
+        assert text[at + 1] and not text[at + 1].startswith('- ')  # the server's sentence
+        assert any(x.startswith('- Everyone ') for x in text[at + 2:text.index('', at)])  # its lines in force
+        assert 'Review' in text and 'Definitions' in text
+        expect(dialog).to_have_count(0)
+
+        # The file follows the toolbar's scope; the settings last for the session.
+        main.get_by_role('searchbox', name='Search rules').fill('Duties per week')
+        rules_action(page, 'Print or export…')
+        expect(dialog.get_by_role('button', name='Save TXT', exact=True)).to_be_visible()
+        with page.expect_download() as pending:
+            dialog.get_by_role('button', name='Save TXT', exact=True).click()
+        text = Path(pending.value.path()).read_text(encoding='utf-8').splitlines()
+        assert 'Filtered: Search: Duties per week' in text
+
+        # On a phone the dialog fills the screen and its action stays in view, large enough to tap.
+        page.set_viewport_size({'width': 390, 'height': 844})
+        rules_action(page, 'Print or export…')
+        go = dialog.get_by_role('button', name='Save TXT', exact=True)
+        expect(go).to_be_in_viewport()
+        assert go.bounding_box()['height'] >= 44
+    finally:
+        context.close()
+
+
+def test_the_sign_off_pack_counts_the_approved_person_exceptions_in_force(browser, live_server, h):
+    flag(h)
+    weekly(h)
+    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, exception=True)
+    day = h.get('coordinator', '/api/rules-explained')['at']
+    exception = h.command('coordinator', 'exception.create', {
+        'policy_id': policy['id'], 'person_id': h.seed['people'][0], 'starts_on': day,
+        'ends_on': (date.fromisoformat(day) + timedelta(days=7)).isoformat(), 'reason': 'Synthetic bounded exception'})['record']
+    h.command('approver', 'exception.approve', {'reason': 'Independent review'}, exception['id'], exception['revision'])
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules')
+        rules_action(page, 'Print or export…')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        preview = dialog.locator('.export-preview')
+        set_line = re.compile(r'\d+ rules? · 1 person exception · Rule set [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}')
+        expect(preview.locator('.export-page').first.locator('.export-head')).to_contain_text(set_line)
+        dialog.locator('.export-preset').click()
+        page.get_by_role('menu', name='Presets').get_by_role('menuitemradio', name='Sign-off pack · A4 portrait', exact=True).click()
+        expect(preview.locator('.export-page').last.locator('.rp-sign .rp-fp')).to_have_text(
+            re.compile(r'^Reviewed rule set [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4} · \d+ rules? · 1 person exception · Rules on '))
     finally:
         context.close()
 
