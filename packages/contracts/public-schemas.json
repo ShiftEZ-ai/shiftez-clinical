@@ -4540,7 +4540,8 @@
               "reserved_hours",
               "workload_credit",
               "training_credit",
-              "lead_turns"
+              "lead_turns",
+              "weekends"
             ],
             "title": "Metric",
             "type": "string"
@@ -4713,6 +4714,30 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "weekend_start": {
+            "default": 4,
+            "maximum": 6,
+            "minimum": 0,
+            "title": "Weekend Start",
+            "type": "integer",
+            "x-applies-to": {
+              "metric": [
+                "weekends"
+              ]
+            }
+          },
+          "weekend_days": {
+            "default": 2,
+            "maximum": 3,
+            "minimum": 1,
+            "title": "Weekend Days",
+            "type": "integer",
+            "x-applies-to": {
+              "metric": [
+                "weekends"
+              ]
+            }
           }
         },
         "required": [
@@ -6721,7 +6746,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -17052,10 +17078,17 @@
             "type": "string"
           },
           "trainees_per_supervisor": {
-            "maximum": 20,
-            "minimum": 1,
-            "title": "Trainees Per Supervisor",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trainees Per Supervisor"
           },
           "require_pairing": {
             "default": false,
@@ -17959,7 +17992,8 @@
               "reserved_hours",
               "workload_credit",
               "training_credit",
-              "lead_turns"
+              "lead_turns",
+              "weekends"
             ],
             "title": "Metric",
             "type": "string"
@@ -18132,6 +18166,30 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "weekend_start": {
+            "default": 4,
+            "maximum": 6,
+            "minimum": 0,
+            "title": "Weekend Start",
+            "type": "integer",
+            "x-applies-to": {
+              "metric": [
+                "weekends"
+              ]
+            }
+          },
+          "weekend_days": {
+            "default": 2,
+            "maximum": 3,
+            "minimum": 1,
+            "title": "Weekend Days",
+            "type": "integer",
+            "x-applies-to": {
+              "metric": [
+                "weekends"
+              ]
+            }
           }
         },
         "required": [
@@ -19807,7 +19865,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -31274,7 +31333,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -33554,7 +33614,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -34509,7 +34570,8 @@
               "reserved_hours",
               "workload_credit",
               "training_credit",
-              "lead_turns"
+              "lead_turns",
+              "weekends"
             ],
             "type": "string"
           },
@@ -57174,7 +57236,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -57610,7 +57673,8 @@
               "reserved_hours",
               "workload_credit",
               "training_credit",
-              "lead_turns"
+              "lead_turns",
+              "weekends"
             ],
             "type": "string"
           },
@@ -57874,7 +57938,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -58432,7 +58497,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -84103,7 +84169,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -85146,7 +85213,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -91278,6 +91346,139 @@
     "title": "PublicationAudiencePreview",
     "type": "object"
   },
+  "ContinuationPreviewInput": {
+    "$defs": {
+      "GenerationApply": {
+        "additionalProperties": false,
+        "properties": {
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "job_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 3,
+            "title": "Reason",
+            "type": "string"
+          },
+          "addition_indexes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 20000,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Addition Indexes"
+          },
+          "removal_indexes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 20000,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Removal Indexes"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "job_id",
+          "reason"
+        ],
+        "title": "GenerationApply",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "proposal": {
+        "$ref": "#/$defs/GenerationApply"
+      },
+      "earlier_revision": {
+        "minimum": 1,
+        "title": "Earlier Revision",
+        "type": "integer"
+      },
+      "later_workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Later Workspace Id",
+        "type": "string"
+      },
+      "later_revision": {
+        "minimum": 1,
+        "title": "Later Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "proposal",
+      "earlier_revision",
+      "later_workspace_id",
+      "later_revision"
+    ],
+    "title": "ContinuationPreviewInput",
+    "type": "object"
+  },
+  "ContinuationPreview": {
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "feasible",
+          "requirements_conflict",
+          "inconclusive"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "solver_status": {
+        "enum": [
+          "OPTIMAL",
+          "FEASIBLE",
+          "INFEASIBLE",
+          "UNKNOWN"
+        ],
+        "title": "Solver Status",
+        "type": "string"
+      },
+      "earlier_revision": {
+        "title": "Earlier Revision",
+        "type": "integer"
+      },
+      "later_revision": {
+        "title": "Later Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "status",
+      "solver_status",
+      "earlier_revision",
+      "later_revision"
+    ],
+    "title": "ContinuationPreview",
+    "type": "object"
+  },
   "NamedInput": {
     "additionalProperties": false,
     "properties": {
@@ -92017,7 +92218,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },

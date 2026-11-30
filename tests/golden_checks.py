@@ -404,6 +404,24 @@ def check_archived_history(data, ids, spec):
 
 
 @register_check
+def check_overtime_offer_dates(data, ids, spec):
+    expected = spec['expect']
+    person = ids['p0']
+    findings = [(row['shift_id'], row['person_id'], row['severity'])
+                for row in finding_observations(evaluate(data)) if row['code'] == expected['validator']]
+    assert findings == [(ids['outside'], person, 'warning')]
+
+    empty = copy.deepcopy(data)
+    for duty in ('inside', 'outside'):
+        place(empty, ids[duty], [])
+    for seed in expected['seed_robustness']['seeds']:
+        draft = feasible(empty, solve(empty, seed))
+        assert [(p['person_id'], p['overtime']) for p in shift(draft, ids['inside'])['participants']] == [(person, True)]
+        assert shift(draft, ids['outside'])['participants'] == []
+    return {'assertions': {'validator', 'seed_robustness'}, 'bindings': {'offer': len(findings)}}
+
+
+@register_check
 def check_protected_transition(data, ids, spec):
     from packages.domain.generation import generate as basic
     from packages.domain.rule_lines import weakens_safety_rules
