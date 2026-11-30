@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .legend_guard import assert_legend_matches
-from .test_browser import browser, live_server, navigate, planner_tool, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, planner_tool, sign_in, wait_held  # noqa: F401
 from .test_browser_resolve_issues import conflicted, issues_page
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 from .test_browser_rules_in_planner import open_planner, rota, synthetic_rules
@@ -144,5 +144,47 @@ def test_the_planner_rules_panel_keys_each_rule_state(browser, live_server, h):
         expect(panel.locator('.rk-row')).to_have_count(4)
         names = assert_legend_matches(page, root='.rk-panel', expect_marks=['issue:error', 'issue:warning'])
         assert 'state:met' not in names, sorted(names)
+    finally:
+        context.close()
+
+
+def test_the_planner_rules_panel_keeps_its_key_when_the_rule_sentences_arrive(browser, live_server, h):
+    """The rules' sentences landing after the panel is drawn fill its rows in place: the key stays the element a reader
+    holds (a screen reader, the legend guard), and the opened fold and the focus on it stay."""
+    w, _ = rota(h)
+    shift_ids = [s['id'] for s in h.detail(w)['shifts']]
+    states = ['breach', 'warning', 'met']
+    rules = synthetic_rules(6, h.seed['people'], shift_ids, lambda i: states[i % 3])
+    for r in rules:
+        r['status']['warnings'] = int(r['status']['state'] == 'warning')
+    payload = json.dumps({'days': [f'2026-10-{d:02}' for d in range(4, 11)], 'shifts': shift_ids, 'checked': True, 'fresh': True, 'rules': rules, 'markers': []})
+    explained = {'workspace_id': w['id'], 'conflicts': [],
+                 'rules': [{'rule_id': rules[0]['id'], 'title': rules[0]['name'], 'question_group': 'D Workload per person', 'level': 'mandatory',
+                            'safety': False, 'sentences': [], 'unexplained': False, 'summary_sentence': 'Worded by the explainer.',
+                            'summary_short': 'Worded.', 'line_ids': []}]}
+    held = []
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        page.route(re.compile(r'.*/rule-map$'), lambda route: route.fulfill(status=200, content_type='application/json', body=payload))
+        page.route(re.compile(r'.*/api/workspaces/[^/]+/rules-explained$'), held.append)
+        page.reload()
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible()
+        open_planner(page, w)
+        page.locator('.wk-day[data-rk]').first.hover()  # the rule map loads on first use
+        page.wait_for_function("() => document.querySelector('.planner-main')?.dataset.rkRules === '6'")
+        planner_tool(page, 'Rules in this rota')
+        panel = page.get_by_role('dialog', name='Rules in this rota')
+        expect(panel.locator('.rk-row')).to_have_count(4)
+        wait_held(page, held)  # the panel asks for its rules' sentences once it shows them
+        panel.locator('.rk-fold').click()
+        expect(panel.locator('.rk-row')).to_have_count(6)
+        expect(panel.locator('.view-legend')).to_contain_text('Must fix')
+        key = panel.locator('.view-legend').element_handle()
+        held[0].fulfill(status=200, content_type='application/json', body=json.dumps(explained))
+        expect(panel.locator(f'[data-rk-row="{rules[0]["id"]}"]')).to_contain_text('Worded by the explainer.')
+        assert key.evaluate('k => k.isConnected'), 'The sentences redrew the whole panel: the key a reader held was replaced'
+        expect(panel.locator('.rk-row')).to_have_count(6)
+        expect(panel.locator('.rk-fold')).to_be_focused()
+        assert_legend_matches(page, root='.rk-panel', expect_marks=['issue:error', 'issue:warning', 'state:met'])
     finally:
         context.close()
