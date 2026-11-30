@@ -76,7 +76,9 @@ Definition of done:
   one checklist line each; a finding gets its own issue when it is High or Blocker or another lead owns it.
   Every PR names its issue on a line of its own: "Closes #n",
   or "Refs #n" for a partial fix. "Part of #n" and "Fixes #n" are refused.
-- Tests at every layer the change touches, by DELIVERY.md § Test policy; no skipped or retried tests.
+- Tests at every layer the change touches, by DELIVERY.md § Test policy. No skipped tests or retries to pass
+  required CI. The legacy wrapper can rerun reviewed flaky failures in unpartitioned pull request and
+  default-branch push runs.
 - A fixed bug in rule resolution, rule checking or auto-scheduling that a small rota reproduces adds or extends a
   golden scenario with its expected outcome and check, in the same PR. When the pack cannot state it (no binding
   rule, outside the CP-SAT path), the PR says so and the regression test sits with the code it fixes.
