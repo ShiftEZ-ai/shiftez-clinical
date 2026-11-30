@@ -146,6 +146,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - **staging**: deploys every release-candidate tag automatically once its CI gate and image build are green, with
   no per-candidate approval. The owner's testing and the speed gates run there with separate identities and keys.
   Migrations follow the non-production migration rule in § Deploys.
+- **Pseudonymised department copy**: two dedicated installs, one for dev and one for staging, each its own
+  organisation, built by the Servers Lead. The copy never goes into the shared dev or staging organisation.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
   only. The production administrator account is created by the owner.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
@@ -232,7 +234,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - **Non-production migration rule.** Dev and staging deploys are gated on image provenance and the
   reviewed-destructive list only, with no per-deploy approval and no backup. The list check covers only the
   destructive migrations above the environment's current schema revision; revisions it has already applied never
-  hold a deploy. An environment holding the pseudonymised department copy follows the Non-production data row in
+  hold a deploy. A dedicated install holding the pseudonymised department copy follows the Non-production data row in
   § Deviations before a destructive migration.
 - Before redeploying during a diagnosis, save the API and worker logs. Redeployment replaces the containers.
 
