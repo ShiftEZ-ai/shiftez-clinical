@@ -5,6 +5,7 @@ work, attendance, payroll and unconfigured pro-rating are deliberately not infer
 Counts are NOT evidence of qualification, cover or completed education.
 """
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 from fractions import Fraction
@@ -339,15 +340,21 @@ def rotation_working_days(data, pid, present, first, last, department_days, cach
 
 
 def countable_session_days(data, policy, pid, present, first, last, cache, budget):
+    from .conditions import (INTERNAL, PERSON_FIELDS, _condition_points, _requirements, absolute_values,
+                             evaluate, rule_holds)
     from .finding_causes import session_prefill_scope
+    from .recurrence import usual_assignee_ids
+    from .validation import effective_type_definition, every_day_all_day, person_rows, supervision_scope
 
     rule = policy['definition']['rule']
     full = dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum')
-    selector = {**full, 'definition': {**full['definition'], 'scope': session_prefill_scope(full['definition']['scope'])}}
+    session_scope = session_prefill_scope(full['definition']['scope'])
+    selector = {**full, 'definition': {**full['definition'], 'scope': session_scope}}
     day_policy = full['definition']['rule']
+    participation = day_policy['participation']
     weekend_shape = [rule.get('weekend_start'), rule.get('weekend_days')] if rule['metric'] == 'weekends' else None
     key = ('proration_sessions', first, last, json.dumps([
-        selector['definition']['scope'], policy.get('starts_on'), policy.get('ends_on'), weekend_shape,
+        session_scope, policy.get('starts_on'), policy.get('ends_on'), bool(policy.get('_live_zero')), weekend_shape,
         {f: day_policy[f] for f in ('metric', 'assignment_type_ids', 'participation', 'overtime')}],
         sort_keys=True))
     zone = ZoneInfo(data['organisation']['timezone'])
@@ -373,18 +380,85 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
         return bool(credit['intervals'])
 
     if key not in cache:
-        days = defaultdict(list)
+        days = defaultdict(dict)
+        trainee_ranks, supervisor_capabilities = set(), set()
+        span_start, span_end = b, a
         for shift in data['shifts']:
             if inactive(shift) or data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
                 continue
-            day = aware(shift['start']).astimezone(zone).date()
-            if first <= day < last and can_count(selector, None, shift):
-                days[day].append(shift)
-        cache[key] = days
-    days = cache[key]
-    # The full-window session pattern is shared. The person still has to match the rule where they can work.
+            start, end = aware(shift['start']), aware(shift['end'])
+            day = start.astimezone(zone).date()
+            if not first <= day < last or not can_count(selector, None, shift):
+                continue
+            supervision = effective_type_definition(data, shift).get('supervision') if participation else None
+            role = supervision_scope(supervision) if supervision else None
+            if role:
+                capability, ranks = role
+                supervisor_capabilities.add(capability)
+                trainee_ranks.update(ranks)
+            # The anonymous pass proved credit. The representative retains every input to the person check.
+            context = (start, end, shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'),
+                       usual_assignee_ids(shift), shift.get('_date_projection', False),
+                       shift.get('_quota_subject_context', False), role)
+            days[day].setdefault(context, shift)
+            span_start, span_end = min(span_start, start), max(span_end, end)
+        cache[key] = days, trainee_ranks, supervisor_capabilities, span_start, span_end
+    days, trainee_ranks, supervisor_capabilities, span_start, span_end = cache[key]
+    if not days or not present:
+        return 0, len(days)
+    if participation and 'staff' not in participation:
+        # Opportunity roles are inferred from membership and grants. Even expired records are kept as possibilities.
+        trainee_possible = 'trainee' in participation and any(
+            row['category_id'] in trainee_ranks for row in person_rows(data, 'memberships', pid))
+        supervisor_possible = 'supervisor' in participation and any(
+            row['capability_id'] in supervisor_capabilities for row in person_rows(data, 'grants', pid))
+        if not trainee_possible and not supervisor_possible:
+            return 0, len(days)
+
     personal = dated(full, starts_on=rule['starts_on'], ends_on=rule['ends_on'])
-    return (sum(any(can_count(personal, pid, shift) for shift in days.get(day, ())) for day in present), len(days))
+    scope = personal['definition']['scope']
+    person_key = ('proration_person_session_days', key, pid, json.dumps(scope, sort_keys=True), present)
+    if person_key in cache:
+        return len(cache[person_key]), len(days)
+
+    tree = {'match': 'all', 'conditions': _requirements(scope)}
+    points = _condition_points(data, tree, pid, span_start, span_end)
+
+    def possible(line, holds):
+        # A clinic-dependent or unknown predicate might be true on one of the duties.
+        if line['field'] not in PERSON_FIELDS or line['field'] == 'capability_ids' or absolute_values(line) is None:
+            return True
+        return evaluate(line, holds)
+
+    if tree['conditions'] and not any(
+        evaluate(tree, rule_holds(data, pid, None, lo, hi), match_line=possible)
+        for lo, hi in zip(points, points[1:] + [span_end])
+    ):
+        return 0, len(days)
+
+    def day_sensitive(node):
+        if 'conditions' in node:
+            return any(day_sensitive(child) for child in node['conditions'])
+        return (node['field'] in {'date', 'date_set_ids'} or node['field'] in INTERNAL
+                or absolute_values(node) is None)
+
+    clocks = {field: scope[field] for field in ('weekdays', 'start_time', 'end_time') if field in scope}
+    exact_times = not every_day_all_day(clocks) or day_sensitive(tree)
+    matches = {}
+
+    def matches_person(context, shift):
+        check = context
+        if not exact_times:
+            start, end = context[:2]
+            # Start owns its boundary. A duty ending on a boundary does not enter the next segment.
+            check = (*context[2:], bisect_right(points, start), bisect_left(points, end))
+        if check not in matches:
+            matches[check] = can_count(personal, pid, shift)
+        return matches[check]
+
+    cache[person_key] = frozenset(day for day in present if any(matches_person(context, shift)
+                                  for context, shift in days.get(day, {}).items()))
+    return len(cache[person_key]), len(days)
 
 
 def window_proration(data, policy, pid, amount, cache, budget):

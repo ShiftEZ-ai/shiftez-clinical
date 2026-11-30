@@ -20,7 +20,7 @@ from packages.contracts.schemas import (
 )
 from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change_points, conditions_match,
                          has_dated_person_lines, has_session_lines, necessary_person_values, scope_tree, selector_sources,
-                         counting_key, counting_views, scope_applies, scope_matches_throughout)
+                         counting_key, counting_views, cover_trigger_ids, scope_applies, scope_matches_throughout)
 from .patterns import SHAPE_KINDS, presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps
@@ -179,8 +179,11 @@ def person_rows(data, name, person_id):
     return index[name].get(person_id, ())
 
 
+TYPE_LABEL_FIELDS = ("name", "short_code")
+
+
 def display_only_change(snapshot, current, *, live_staffing=False):
-    """Ignore colour and, for drafts that enforce them live, hard staffing values."""
+    """Ignore labels, colour and, where enforced live, hard staffing values."""
     if not snapshot:
         return False
     def core(r):
@@ -189,7 +192,8 @@ def display_only_change(snapshot, current, *, live_staffing=False):
             definition["requirements"] = [(row.get("from_minute", 0), row.get("to_minute"), row["target"])
                                           for row in definition.get("requirements") or () if row.get("target") is not None]
             definition.pop("supervision", None)
-        return {**{k: v for k, v in r.items() if k not in ("revision", "draft_safety")}, "definition": definition}
+        return {**{k: v for k, v in r.items() if k not in ("revision", "draft_safety", *TYPE_LABEL_FIELDS)},
+                "definition": definition}
     return core(snapshot) == core(current)
 
 
@@ -289,7 +293,8 @@ def _published_session(data, shift):
             or shift['workspace_id'] != workspace['id'])
 
 
-def _supervision_scope(supervision):
+def supervision_scope(supervision):
+    """The capability and trainee ranks that define a supervision role."""
     return supervision["capability_id"], frozenset(supervision["trainee_category_ids"])
 
 
@@ -323,7 +328,7 @@ def prepare_draft_type_safety(data, shifts):
                    and any(source.get(field) != issued.get(field) for field in fields)]
         if not sources:
             continue
-        scopes = {_supervision_scope(source["supervision"]) for source in (issued, *sources)
+        scopes = {supervision_scope(source["supervision"]) for source in (issued, *sources)
                   if source.get("supervision")}
         effective = current if operational else issued
         for source in ([issued] if operational else []) + sources:
@@ -374,7 +379,7 @@ def effective_issued_definition(issued, current, *, draft=False):
     if issued_supervision is None and current_supervision is not None:
         effective['supervision'] = deepcopy(current_supervision)
     elif (issued_supervision is not None and current_supervision is not None
-          and (not draft or _supervision_scope(issued_supervision) == _supervision_scope(current_supervision))):
+          and (not draft or supervision_scope(issued_supervision) == supervision_scope(current_supervision))):
         caps = [cap for cap in (issued_supervision.get('trainees_per_supervisor', 20),
                                 current_supervision.get('trainees_per_supervisor', 20)) if cap is not None]
         issued_supervision['trainees_per_supervisor'] = min(caps, default=None)  # no cap only when neither has one
@@ -1442,7 +1447,7 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
     same-duty, non-circular counting semantics stay here for validation, greedy and CP-SAT.
     """
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
-    triggers = set(rule.get('when_person_ids', []))
+    triggers = cover_trigger_ids(data, rule, shift, choices) if rule.get('companion_count') != 'supervisor' else set()
     eligible = {pid: choice for pid, choice in choices.items() if pid not in triggers
                 and scope_matches_throughout(data, scope, pid, shift, a, b)}
     if rule.get('selection_order'):
@@ -1467,6 +1472,16 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
     return eligible if others >= minimum else independent
 
 
+def companion_population(data, rule, shift, a, b, available, supervision):
+    """A companion pair joins a selected qualified supervisor and an eligible trainee on this duty."""
+    if not supervision:
+        return set(), set()
+    triggers = cover_trigger_ids(data, rule, shift, available)
+    supervisors = {pid for pid in triggers if qualified_supervisor(data, shift, available[pid], a, b)}
+    trainees = {pid for pid, p in available.items() if is_trainee(data, supervision, p, a, b)}
+    return supervisors, trainees
+
+
 def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, available=None):
     """One line's distinct-person staffing observations, including triggers and permitted overflow."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
@@ -1478,8 +1493,28 @@ def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, ava
             presence[(peer['id'], p['person_id'])] if presence is not None else presence_intervals(p)))]
 
     if rule['kind'] == 'minimum_cover':
-        triggers = set(rule.get('when_person_ids', []))
-        if triggers and not triggers.intersection(p['person_id'] for peer in peers for p in present(peer)):
+        if rule.get('companion_count') == 'supervisor':
+            definition = effective_type_definition(data, shift)
+            if available is None:
+                available = rule_coverage_people(data, shift, a, b, presence=presence, definition=definition)
+            by_person = {p['person_id']: p for p in available}
+            supervisors, trainees = companion_population(data, rule, shift, a, b, by_person, definition.get('supervision'))
+            if not supervisors:
+                return []
+            pairs = defaultdict(dict)
+            for pid in trainees:
+                pairs[by_person[pid].get('supervisor_person_id')][pid] = 1
+            minimum = rule['minimum']
+            shortfalls = {}
+            for pid in sorted(supervisors):
+                count = len(staffing_credit(data, policy, shift, a, b, pairs.get(pid, {})))
+                if count < minimum:
+                    shortfalls[pid] = minimum - count
+            required = minimum * len(supervisors)
+            return [{'required': required, 'available': required - sum(shortfalls.values()),
+                     'supervisor_shortfalls': shortfalls}]
+        if (rule.get('when_person_ids') or rule.get('when_conditions')) and not any(
+                cover_trigger_ids(data, rule, peer, (p['person_id'] for p in present(peer))) for peer in peers):
             return []
         people = {pid for peer in peers for pid in staffing_credit(data, policy, peer, a, b,
             {p['person_id']: 1 for p in (available if available is not None and peer['id'] == shift['id'] else
@@ -1686,6 +1721,22 @@ def workload_selected(data, policy, pid, entries):
 def participation_start_day(participant, zone):
     """Next-day combinations use the person's participation start, in organisation time."""
     return aware(participant["start"]).astimezone(ZoneInfo(zone)).date()
+
+
+def forbidden_transition_pairs(rule, rows, local, targets):
+    """Indexes of earlier and later participations in a prohibited next-day combination."""
+    following = defaultdict(list)
+    for j, (shift, _, start, *_) in enumerate(rows):
+        if shift.get('assignment_type_id') in rule['to_type_ids']:
+            following[start.astimezone(local).date()].append(j)
+    for i, (shift, participant, start, *_) in enumerate(rows):
+        if shift.get('assignment_type_id') not in rule['from_type_ids']:
+            continue
+        for j in following[start.astimezone(local).date() + timedelta(days=1)]:
+            later, next_participant = rows[j][:2]
+            if ((shift['id'] in targets or later['id'] in targets)
+                    and (not rule.get('overtime_only') or participant['overtime'] or next_participant['overtime'])):
+                yield i, j
 
 
 def is_open_extra_cover(definition):
@@ -2644,25 +2695,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if kind == 'forbidden_transition':
                 # Compare start dates, not elapsed rest or adjacent list entries.
                 # An intervening duty cannot erase a prohibited next-day pair.
-                following = defaultdict(list)
-                for t, tp, c, d in entries:
-                    if t['assignment_type_id'] in rule['to_type_ids']:
-                        following[participation_start_day(tp, zone)].append((t, tp, c, d))
-                for s, sp, a, b in entries:
-                    if s['assignment_type_id'] not in rule['from_type_ids']:
-                        continue
-                    next_day = participation_start_day(sp, zone) + timedelta(days=1)
-                    for t, tp, c, d in following[next_day]:
-                        if s['id'] not in targets and t['id'] not in targets:
-                            continue
-                        if rule.get('overtime_only') and not (sp['overtime'] or tp['overtime']):
-                            continue
-                        exc = exception_for(data, policy, pid, a, d)
-                        add('RULE_EXCEPTION' if exc else 'FORBIDDEN_TRANSITION',
-                            'Approved exception applies' if exc else policy['name'],
-                            t['id'] if t['id'] in targets else s['id'], pid, a, d,
-                            'warning' if exc else severity, policy,
-                            {'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']})
+                for i, j in forbidden_transition_pairs(rule, entries, ZoneInfo(zone), targets):
+                    s, _, a, _ = entries[i]
+                    t, _, _, d = entries[j]
+                    exc = exception_for(data, policy, pid, a, d)
+                    add('RULE_EXCEPTION' if exc else 'FORBIDDEN_TRANSITION',
+                        'Approved exception applies' if exc else policy['name'],
+                        t['id'] if t['id'] in targets else s['id'], pid, a, d,
+                        'warning' if exc else severity, policy,
+                        {'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']})
                 for external in person_rows(data, 'availability', pid):
                     if external['kind'] != 'external_commitment':
                         continue
