@@ -312,7 +312,7 @@ class FindingCauses:
     def coverage(self, code, sid, a, b, detail, policy=None):
         from .validation import (effective_type_definition, capabilities_for, staffing_credit, staffing_peers, matching_size, qualified,
                                  qualified_supervisor, lead_qualified, participation_for, rule_coverage_people,
-                                 available_for_coverage, scope_matches_throughout)
+                                 available_for_coverage, scope_matches_throughout, trainee_cap)
         data, shift = self.data, self.shifts[sid]
         peers = staffing_peers(data, policy, a, b) if policy and policy['definition']['rule'].get('aggregation') == 'service_group' else [shift]
         if code == 'LEAD_GAP' and detail.get('affected_shift_ids'):
@@ -371,7 +371,8 @@ class FindingCauses:
             places += capacity or 0
         required = detail.get('required', detail.get('target', 1))
         if code == 'SUPERVISION_GAP':
-            required = math.ceil(detail['trainees'] / definition['supervision']['trainees_per_supervisor'])
+            required = math.ceil(detail['trainees'] / trainee_cap(definition['supervision']['trainees_per_supervisor'],
+                                                                 detail['trainees']))
         possible = len(eligible)
         if code == 'DISTINCT_PERSON_GAP':
             start = aware(shift['start'])

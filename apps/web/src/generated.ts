@@ -5837,7 +5837,7 @@ export type StrengthMultipliers = {
 export type Supervision = {
   "trainee_category_ids": Array<string>;
   "capability_id": string;
-  "trainees_per_supervisor": number;
+  "trainees_per_supervisor": number | null;
   "require_pairing"?: boolean;
 };
 
