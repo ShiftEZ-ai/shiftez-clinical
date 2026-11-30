@@ -4081,6 +4081,11 @@
             "title": "Session Priority",
             "type": "integer"
           },
+          "first_trainee_places": {
+            "default": false,
+            "title": "First Trainee Places",
+            "type": "boolean"
+          },
           "overtime_priority": {
             "default": 0,
             "maximum": 1000000,
@@ -7356,8 +7361,11 @@
             "type": "string"
           },
           "within": {
-            "const": "session",
             "default": "session",
+            "enum": [
+              "session",
+              "calendar_week"
+            ],
             "title": "Within",
             "type": "string"
           },
@@ -17476,6 +17484,11 @@
             "title": "Session Priority",
             "type": "integer"
           },
+          "first_trainee_places": {
+            "default": false,
+            "title": "First Trainee Places",
+            "type": "boolean"
+          },
           "overtime_priority": {
             "default": 0,
             "maximum": 1000000,
@@ -20269,8 +20282,11 @@
             "type": "string"
           },
           "within": {
-            "const": "session",
             "default": "session",
+            "enum": [
+              "session",
+              "calendar_week"
+            ],
             "title": "Within",
             "type": "string"
           },
@@ -32118,6 +32134,11 @@
             "title": "Rule Id",
             "type": "string"
           },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
           "catalogue_id": {
             "anyOf": [
               {
@@ -32172,6 +32193,7 @@
         },
         "required": [
           "rule_id",
+          "revision",
           "question_group",
           "safety",
           "level",
@@ -32593,10 +32615,16 @@
           }
         ],
         "default": null
+      },
+      "fingerprint": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Fingerprint",
+        "type": "string"
       }
     },
     "required": [
-      "at"
+      "at",
+      "fingerprint"
     ],
     "title": "DepartmentRulesExplainedResponse",
     "type": "object"
@@ -60287,7 +60315,8 @@
             "enum": [
               "print",
               "png",
-              "csv"
+              "csv",
+              "text"
             ],
             "title": "Format",
             "type": "string"
@@ -62604,7 +62633,8 @@
             "enum": [
               "print",
               "png",
-              "csv"
+              "csv",
+              "text"
             ],
             "title": "Format",
             "type": "string"

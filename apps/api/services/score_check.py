@@ -569,9 +569,9 @@ def undo(db, actor, command, settings):
 def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked department rota'):
     decisions = _decisions(db, batch)
     planner = _planner(actor)
-    base = db.scalar(select(m.Publication).where(m.Publication.department_id == actor.department_id,
-        m.Publication.current.is_(True), m.Publication.starts_on == batch.starts_on,
-        m.Publication.ends_on == batch.ends_on))
+    from .schedule import current_publications
+    base = db.scalar(current_publications(db, [actor.department_id], as_query=True).where(
+        m.Publication.starts_on == batch.starts_on, m.Publication.ends_on == batch.ends_on))
     workspace = planning.create_workspace(db, planner, s.Command(kind='workspace.create', payload={
         'name': name or batch.name, 'starts_on': batch.starts_on.isoformat(), 'ends_on': batch.ends_on.isoformat()}), settings)['workspace']
     workspace = db.get(m.Workspace, workspace['id'])

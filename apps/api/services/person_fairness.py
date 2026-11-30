@@ -26,9 +26,9 @@ def standing(db, actor, person_id, workspace_id=None, starts_on=None, ends_on=No
         require(fairness.sees_everyone(actor), 'FORBIDDEN', 'Drafts are visible to planners only', 403)
         workspace = scoped(db, m.Workspace, workspace_id, actor)
     else:
-        latest = db.scalar(select(m.Publication).where(m.Publication.department_id == actor.department_id,
-                           m.Publication.current.is_(True)).order_by(m.Publication.starts_on.desc(),
-                                                                    m.Publication.sequence.desc()).limit(1))
+        from .schedule import current_publications
+        latest = db.scalar(current_publications(db, [actor.department_id], as_query=True).order_by(None)
+                           .order_by(m.Publication.starts_on.desc(), m.Publication.sequence.desc()).limit(1))
         workspace = db.get(m.Workspace, latest.workspace_id) if latest else None
     if workspace is None:
         return {'person_id': person_id, 'peers_visible': peers, 'workspace': None, 'goals': []}
