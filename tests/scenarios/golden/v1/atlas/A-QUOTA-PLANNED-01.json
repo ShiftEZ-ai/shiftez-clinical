@@ -1,10 +1,10 @@
 {
   "id": "A-QUOTA-PLANNED-01",
   "check": "check_quota_planned",
-  "revision": 1,
+  "revision": 2,
   "title": "A workload minimum follows the planned part of a long window",
-  "intent": "The first draft in a long workload window carries only its planned share of the minimum.",
-  "pressure": "A twelve-duty minimum spans three four-week periods. Only the first period is drafted and its four duties can meet its share.",
+  "intent": "The first draft and a later draft using it as context each carry their planned share of the minimum.",
+  "pressure": "A twelve-duty minimum spans three four-week periods. The first draft can meet its share with four duties. A later draft must count the earlier draft in both the plan and the available session days.",
   "covers": {
     "kind.block_quota": [
       "validator",
@@ -293,6 +293,85 @@
         "acknowledge_unresolved": true,
         "reason": "Reviewed synthetic golden scenario"
       }
+    },
+    {
+      "key": "followup",
+      "role": "coordinator",
+      "kind": "workspace.create",
+      "payload": {
+        "name": "Linked quota draft",
+        "starts_on": "2027-03-29",
+        "ends_on": "2027-04-26",
+        "context_draft_id": "$workspace"
+      }
+    },
+    {
+      "key": "followup_0",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$followup",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-03-29T08:00:00+03:00",
+        "end": "2027-03-29T12:00:00+03:00",
+        "participants": []
+      }
+    },
+    {
+      "key": "followup_1",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$followup",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-03-31T08:00:00+03:00",
+        "end": "2027-03-31T12:00:00+03:00",
+        "participants": []
+      }
+    },
+    {
+      "key": "followup_2",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$followup",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-04-05T08:00:00+03:00",
+        "end": "2027-04-05T12:00:00+03:00",
+        "participants": []
+      }
+    },
+    {
+      "key": "followup_3",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$followup",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-04-07T08:00:00+03:00",
+        "end": "2027-04-07T12:00:00+03:00",
+        "participants": []
+      }
     }
   ],
   "expect": {
@@ -324,6 +403,13 @@
       ],
       "workers": 1,
       "orders": "shuffle inputs for each seed"
+    },
+    "context_draft": {
+      "workspace": "followup",
+      "amount": 4,
+      "planned_days": 56,
+      "working_days": 4,
+      "full_working_days": 8
     }
   },
   "inputs": {

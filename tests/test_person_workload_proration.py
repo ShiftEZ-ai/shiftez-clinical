@@ -25,9 +25,31 @@ def test_month_workload_prorates_once_when_the_quota_window_is_published(h):
     [month] = [period for period in result['periods'] if period['key'] == 'this_month']
     assert month['complete']
     [row] = [row for row in month['quotas'] if row['policy_id'] == quota['id']]
-    assert (row['actual'], row['amount']) == (1, 4)
+    assert month['totals']['duties'] == 1
+    assert (row['actual'], row['amount']) == (3, 4)
     assert (row['proration']['working_days'], row['proration']['full_working_days']) == (1, 3)
     assert row['proration'].get('planned_days') is None
+
+
+def test_month_workload_includes_the_selected_draft_outside_the_displayed_period(h):
+    person = h.seed['people'][0]
+    earlier = h.workspace('Published quota period', '2026-10-02', '2026-11-01')
+    earlier = h.shift(earlier, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace']
+    h.publish(earlier)
+    quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 12,
+        'starts_on': '2026-10-02', 'ends_on': '2026-12-31', 'proration_basis': 'countable_session_days'},
+        {'person_id': person})
+    draft = h.workspace('Selected quota draft', '2026-11-01', '2026-12-01')
+    draft = h.shift(draft, '2026-11-03T08:00:00+03:00', '2026-11-03T12:00:00+03:00', people=[])['workspace']
+
+    result = h.get('coordinator', f"/api/people/{person}/workload?on=2026-10-06&workspace_id={draft['id']}")
+    [month] = [period for period in result['periods'] if period['key'] == 'this_month']
+    assert month['complete']
+    [row] = [row for row in month['quotas'] if row['policy_id'] == quota['id']]
+    assert row['amount'] == 4
+    proration = row['proration']
+    assert (proration['planned_days'], proration['window_days']) == (60, 90)
+    assert (proration['working_days'], proration['full_working_days']) == (1, 2)
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

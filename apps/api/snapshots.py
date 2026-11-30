@@ -1824,6 +1824,8 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         result["quota_context"]["planned_publication_intervals"] = [
             planned_publication_interval(p, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
             for p in own_department]
+        if context := result.get('context_draft'):
+            result["quota_context"]["planned_publication_intervals"].append((context['starts_on'], context['ends_on']))
     from .services.planning_population import applied_population
     population = applied_population(db, workspace, result)
     if population is not ...:

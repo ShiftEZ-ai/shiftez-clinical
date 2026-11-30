@@ -221,6 +221,7 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                 shift = {**shift, 'participants': [{k: v for k, v in p.items() if k != 'segments'} for p in shift['participants']]}
             shifts.append(shift)
     if chosen:
+        planned_intervals.append((chosen.starts_on.isoformat(), chosen.ends_on.isoformat()))
         own_shifts = workspace_shifts(db, chosen.id)
         shifts.extend(project_series_shifts(db, chosen, own_shifts))
     # Quota and limit windows can extend beyond the displayed periods, including edge duties' full envelopes.
