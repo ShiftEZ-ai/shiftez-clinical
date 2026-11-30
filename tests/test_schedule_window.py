@@ -14,7 +14,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services import events, schedule_view
 from packages.contracts import schemas as s
-from .governance_support import identity
+from .governance_support import add_department_people, identity
 from .test_event_calendar import event_row
 
 DAY4, DAY9 = ("2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"), ("2026-10-09T08:00:00+03:00", "2026-10-09T12:00:00+03:00")
@@ -409,8 +409,7 @@ def department_schedule_windows(scale_harness):
         w = db.get(m.Workspace, published["id"])
         org_id = db.get(m.Department, w.department_id).organisation_id
         extra = [m.Person(organisation_id=org_id, display_name=f"Synthetic person {i:03}") for i in range(147)]
-        db.add_all(extra)
-        db.flush()
+        add_department_people(h, db, extra)
         people = list(h.seed["people"]) + [p.id for p in extra]
         typ = db.get(m.AssignmentType, h.seed["type"])
         check = _big_month(db, w.id, people, typ, h.seed["locations"], h.seed["services"], date(2026, 10, 1), rng, "2026-09-30T00:00:00+00:00")

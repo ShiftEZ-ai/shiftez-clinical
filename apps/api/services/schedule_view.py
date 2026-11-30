@@ -379,6 +379,7 @@ def staff_shift(shift, person_id):
 
 def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, services=None):
     """Current derived flags for published readers, with their own audience boundary."""
+    from apps.api.auth import department_person
     if not can_read_duties(actor, team=team):
         return []
     if not shifts:
@@ -389,7 +390,8 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
                    (row.get('series_snapshot') or {}).get('definition', {}).get('default_person_ids', [])}
     if people is None:
         people = {pid: {'id': pid, 'display_name': name} for pid, name in db.execute(select(
-            m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids)))}
+            m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids),
+                department_person(actor.organisation_id, actor.department_id)))}
     if services is None:
         service_ids = {sid for row in shifts for sid in row['service_ids']}
         services = {sid: {'id': sid, 'name': name} for sid, name in db.execute(select(
@@ -525,9 +527,11 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     location_ids = {s["location_id"] for s in shifts}
     service_ids = {i for s in shifts for i in s["service_ids"]}
     Pe, L, Sv = m.Person, m.Location, m.Service
+    from apps.api.auth import department_person
     from .people import visible_people
     entries = [{"id": i, "display_name": n, "short_code": c, "pager": g} for i, n, c, g in db.execute(
-        select(Pe.id, Pe.display_name, Pe.short_code, Pe.pager).where(Pe.id.in_(person_ids)))] if person_ids else []
+        select(Pe.id, Pe.display_name, Pe.short_code, Pe.pager).where(Pe.id.in_(person_ids),
+            department_person(actor.organisation_id, actor.department_id)))] if person_ids else []
     people = {p['id']: p for p in visible_people(db, actor, entries)}
     # Schedule labels expose only the authorized pager; personal mobiles never enter print/export projections.
     for person in people.values():

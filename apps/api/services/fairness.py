@@ -19,7 +19,7 @@ from sqlalchemy.orm import defer
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_person, require_role
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
@@ -669,7 +669,7 @@ def department_data(db, actor, first, last, *, include_offers=False, workspace_i
     org = db.get(m.Organisation, department.organisation_id)
     data = DomainSnapshot({'organisation': record(org), 'department': record(department),
             'workspace': {'department_id': department.id, 'starts_on': first.isoformat(), 'ends_on': last.isoformat()},
-            'people': {r.id: record(r) for r in db.scalars(select(m.Person).where(m.Person.organisation_id == org.id))},
+            'people': {r.id: record(r) for r in db.scalars(select(m.Person).where(department_person(org.id, department.id)))},
             'policies': [], 'shifts': [], 'focus_ids': [], 'availability': []})
     for name, cls in {'categories': m.Category, 'capabilities': m.Capability, 'programmes': m.Programme,
                       'rotation_types': m.RotationType, 'cohorts': m.Cohort, 'services': m.Service, 'types': m.AssignmentType,

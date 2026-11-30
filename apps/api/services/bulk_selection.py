@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Date, DateTime, String, and_, case, false, func, literal, or_, select, union_all
 
 from apps.api import models as m
-from apps.api.auth import CATALOGUE_READ_ROLES, require_catalogue_read, require_role
+from apps.api.auth import CATALOGUE_READ_ROLES, department_person, require_catalogue_read, require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
@@ -66,17 +66,7 @@ def _private_columns(actor, collection):
 
 
 def _people_query(actor):
-    # A person in another department of the organisation must not appear in pasted-name diagnostics.
-    identities = select(m.Identity.id).where(m.Identity.person_id == m.Person.id).correlate(m.Person)
-    return select(m.Person).where(m.Person.organisation_id == actor.organisation_id, or_(
-        select(m.DefinitionHistory.id).where(m.DefinitionHistory.department_id == actor.department_id,
-            m.DefinitionHistory.kind == "people", m.DefinitionHistory.object_id == m.Person.id).exists(),
-        select(m.Membership.id).where(m.Membership.department_id == actor.department_id,
-            m.Membership.person_id == m.Person.id).exists(),
-        select(m.RoleBinding.id).where(m.RoleBinding.department_id == actor.department_id,
-            m.RoleBinding.identity_id.in_(identities)).exists(),
-        select(m.Session.id).where(m.Session.department_id == actor.department_id,
-            m.Session.identity_id.in_(identities)).exists()))
+    return select(m.Person).where(department_person(actor.organisation_id, actor.department_id))
 
 
 def collection_readers(collection):
@@ -204,8 +194,7 @@ def _context(db, actor, day, person_ids, *, fields=None, service_ids=()):
     data, start, end = people_data(db, actor, day)
     data["_bulk_day"] = day
     data["_bulk_department"] = actor.department_id
-    data["people"].update({p.id: record(p) for p in db.scalars(select(m.Person).where(
-        m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(person_ids)))})
+    data["people"].update({p.id: record(p) for p in db.scalars(_people_query(actor).where(m.Person.id.in_(person_ids)))})
     data["locations"] = {r.id: record(r) for r in db.scalars(select(m.Location).where(m.Location.department_id == actor.department_id))}
     data["services"] = {r.id: record(r) for r in db.scalars(select(m.Service).where(m.Service.department_id == actor.department_id))}
     data["date_sets"] = {r.id: record(r) for r in db.scalars(select(m.DateSet).where(m.DateSet.department_id == actor.department_id))}
@@ -732,14 +721,14 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
         searches = [_literal_search(column, text) for column in fields]
         person_column = _person_column(cls)
         if person_column is not None:
-            matched = select(m.Person.id).where(m.Person.organisation_id == actor.organisation_id,
+            matched = _people_query(actor).with_only_columns(m.Person.id).where(
                 or_(*(_literal_search(column, text) for column in (m.Person.display_name, m.Person.short_code, m.Person.staff_number))))
             searches.append(person_column.in_(matched))
         if cls in {m.RoleBinding, m.Notification}:
             searches.append(_literal_search(m.Identity.display_name, text))
         if cls is m.Shift:
             searches.append(cls.id.in_(select(m.Assignment.shift_id).where(m.Assignment.person_id.in_(
-                select(m.Person.id).where(m.Person.organisation_id == actor.organisation_id,
+                _people_query(actor).with_only_columns(m.Person.id).where(
                     or_(*(_literal_search(column, text) for column in (m.Person.display_name, m.Person.short_code, m.Person.staff_number))))))))
         if hasattr(cls, "service_id"):
             searches.append(cls.service_id.in_(select(m.Service.id).where(m.Service.department_id == actor.department_id,
@@ -1069,8 +1058,7 @@ def _page_context(db, actor, day, people, services, fields, *, scoped=False):
             "locations": {}, "tags": {},
             "people": {}, "services": {}, "_bulk_service_locations": {}}
     if people:
-        data["people"] = {p.id: record(p) for p in db.scalars(select(m.Person).where(
-            m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(people)))}
+        data["people"] = {p.id: record(p) for p in db.scalars(_people_query(actor).where(m.Person.id.in_(people)))}
     if services:
         data["services"] = {r.id: record(r) for r in db.scalars(select(m.Service).where(
             m.Service.department_id == actor.department_id, m.Service.id.in_(services)))}

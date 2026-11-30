@@ -1598,7 +1598,7 @@ def propose(db, actor, command):
     # Keep the saved representation when lines were omitted, including sparse historical lines.
     definition["rule"]["lines"] = inherited["lines"] if "lines" in inherited else [
         _proposal_line(line, was) for line, was in zip(validated.rule.lines, body["lines"])]
-    _, reference_rows = condition_reference_rows(db, Line(conditions=[s.Conditions.model_validate(line[side])
+    _, reference_rows = condition_reference_rows(db, actor, Line(conditions=[s.Conditions.model_validate(line[side])
         for line in definition['rule']['lines'] for side in ('who', 'where') if line.get(side)]))
     for line in definition["rule"]["lines"]:  # everything a line names belongs to this department
         # None-only lines still replace broader numbers, so their scopes need the same reference admission checks.

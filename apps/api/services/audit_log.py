@@ -8,7 +8,7 @@ from uuid import UUID
 from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true
 
 from apps.api import models as m
-from apps.api.auth import can_read_rules
+from apps.api.auth import can_read_rules, department_person
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
@@ -256,7 +256,7 @@ def summary_match(db, actor, q):
     e = m.AuditEvent
     like, escape = "%" + re.sub(r"([\\%_])", r"\\\1", q.strip()) + "%", "\\"
     actions = summary_actions(q)
-    people = select(m.Person.id).where(m.Person.organisation_id == actor.organisation_id,
+    people = select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id),
                                        m.Person.display_name.ilike(like, escape=escape))
     items = {key: select(model.id).where(model.department_id == actor.department_id, model.name.ilike(like, escape=escape))
              for key, model in (('category_id', m.Category), ('service_id', m.Service), ('capability_id', m.Capability))}

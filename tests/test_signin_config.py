@@ -20,7 +20,7 @@ from apps.api.services.independence import today
 from migrations.safety import unreviewed
 from packages.contracts import schemas as s
 from packages.domain import time as clock
-from .governance_support import developer, identity
+from .governance_support import developer, identity, second_department
 from .test_bulk_pending_privacy import DATABASES
 
 PATH = "/api/admin/auth-config"
@@ -37,6 +37,26 @@ def provider(h, **extra):
               "allowed_hosts": ["idp.test"], "institutional_bindings": [
                   {"identity_id": h.seed["identities"]["staff"], "subject": "hospital-staff-subject"}]}
     return payload(**(values | extra))
+
+
+def test_department_sign_ins_can_only_be_registered_and_granted_locally(h):
+    second_department(h)
+    settings = provider(h)
+    saved = h.client('admin').put(PATH, json=settings)
+    assert saved.status_code == 200, saved.text
+    person = h.configure('people', {'display_name': 'Separate department sign-in subject'}, role='separate-admin')['record']
+    registration = {'issuer': settings['issuer'], 'subject': 'synthetic-separate-identity',
+                    'display_name': person['display_name'], 'person_id': person['id'], 'reason': 'Synthetic registration'}
+    assert h.command('admin', 'identity.bind', registration, status=404)['error']['code'] == 'NOT_FOUND'
+    linked = h.command('separate-admin', 'identity.bind', registration)['record']['id']
+    unlinked = h.command('separate-admin', 'identity.bind', {**registration, 'person_id': None,
+        'subject': 'synthetic-unlinked-identity'})['record']['id']
+    for ident in (linked, unlinked):
+        assert ident not in {row['id'] for row in h.get('admin', '/api/access')['identities']}
+        assert ident in {row['id'] for row in h.get('separate-admin', '/api/access')['identities']}
+        grant = {'identity_id': ident, 'role': 'staff', 'starts_on': '2020-01-01', 'reason': 'Synthetic grant'}
+        assert h.command('admin', 'role.grant', grant, status=404)['error']['code'] == 'NOT_FOUND'
+        assert h.command('separate-admin', 'role.grant', grant)['record']['identity_id'] == ident
 
 
 @pytest.fixture(params=DATABASES)

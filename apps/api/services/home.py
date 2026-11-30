@@ -316,9 +316,10 @@ def _home_uncached(db, actor, *, max_days):
 
     current = lambda cls: and_(cls.department_id == dept, cls.starts_on <= today, or_(cls.ends_on.is_(None), cls.ends_on > today))
     if can("admin", "credentialer"):
+        from apps.api.auth import department_person
         from .people import active_people_on
         people = select(func.count()).select_from(m.Person).where(
-            m.Person.organisation_id == actor.organisation_id, active_people_on(today))
+            department_person(actor.organisation_id, dept), active_people_on(today))
         E = m.Eligibility
         add(55, "no_eligibility", db.scalar(people.where(~m.Person.id.in_(select(E.person_id).where(current(E))))) or 0)
     if can("admin", "coordinator"):

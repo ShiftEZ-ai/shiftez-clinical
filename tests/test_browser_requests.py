@@ -12,7 +12,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .governance_support import identity, swap_automation
+from .governance_support import add_department_people, identity, swap_automation
 from .test_staff_wishes import department_settings
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, filter_by, toolbar, close_popover, route_fetch, choose  # noqa: F401
 from .test_browser import whole_list, reconnect
@@ -509,8 +509,7 @@ def scale_requests(h):
     """3,000 fictional leave requests of 150 people, 15 of them waiting."""
     with transaction(h.app.state.engine, write=True) as db:
         made = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Scale person {n:03d}') for n in range(150 - len(h.seed['people']))]
-        db.add_all(made)
-        db.flush()
+        add_department_people(h, db, made)
         creator = h.seed['identities']['coordinator']
         start = datetime(2024, 1, 1, tzinfo=timezone.utc)
         for n, pid in enumerate([*h.seed['people'], *(p.id for p in made)]):
@@ -946,8 +945,7 @@ def test_saved_view_search_reaches_the_server_after_a_second_render(browser, liv
     """A page drawn again while the saved views are still on their way still searches with the view's saved search."""
     with transaction(h.app.state.engine, write=True) as db:
         made = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Saved search person {n:03d}') for n in range(110)]
-        db.add_all(made)
-        db.flush()
+        add_department_people(h, db, made)
         for n, person in enumerate(made):
             at = datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(days=n)
             db.add(m.RequestRecord(department_id=h.seed['department_id'], person_id=person.id, kind='leave', start=at,

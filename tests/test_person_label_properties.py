@@ -12,7 +12,7 @@ from apps.api.auth import Actor, effective_roles
 from apps.api.db import transaction
 from apps.api.services import person_properties
 from packages.contracts import schemas as s
-from tests.governance_support import identity
+from tests.governance_support import add_department_people, identity
 from tests.test_data_safety import session_limits_database
 
 pytestmark = pytest.mark.postgres
@@ -160,8 +160,7 @@ def test_150_people_properties_have_constant_query_count(pg):
     with transaction(pg.app.state.engine, write=True) as db:
         people = [m.Person(organisation_id=pg.seed['organisation_id'], display_name=f'Synthetic label {i} (test)',
                            work_phone=f'555{i:04d}') for i in range(150)]
-        db.add_all(people)
-        db.flush()
+        add_department_people(pg, db, people)
         ids = [p.id for p in people]
     actor = Actor(pg.seed['identities']['admin'], pg.seed['department_id'], pg.seed['organisation_id'],
                   'Synthetic reader', effective_roles({'admin'}), None, m.uid())

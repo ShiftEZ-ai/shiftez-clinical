@@ -5,7 +5,7 @@ import pytest
 from datetime import date
 from packages.contracts import schemas as s
 
-from .governance_support import identity
+from .governance_support import add_department_people, identity
 
 REASON = "Synthetic residency fixture"
 
@@ -74,8 +74,7 @@ def test_department_scale_plan_is_undone_in_one_command(database, request):
     h, p, cohort, types, people, blocks = setup_residency(request.getfixturevalue(database))
     with transaction(h.app.state.engine, write=True) as db:
         rows = [m.Person(organisation_id=h.seed["organisation_id"], display_name=f"Synthetic trainee {i}") for i in range(150)]
-        db.add_all(rows)
-        db.flush()
+        add_department_people(h, db, rows)
         ids = [row.id for row in rows]
         db.add_all([m.ProgrammeMembership(department_id=h.seed["department_id"], person_id=pid, programme_id=p["id"],
             starts_on=date(2026, 7, 1), ends_on=date(2027, 7, 1)) for pid in ids])
@@ -971,8 +970,7 @@ def check_plan_and_notes_batch_reads_at_department_scale(r):
     h, p, c, types, people, blocks = r
     with transaction(h.app.state.engine, write=True) as db:
         rows = [m.Person(organisation_id=h.seed["organisation_id"], display_name=f"Synthetic trainee {i}") for i in range(150)]
-        db.add_all(rows)
-        db.flush()
+        add_department_people(h, db, rows)
         ids = [row.id for row in rows]
         db.add_all([m.ProgrammeMembership(department_id=h.seed["department_id"], person_id=pid, programme_id=p["id"],
             starts_on=date(2026, 7, 1), ends_on=date(2028, 7, 1)) for pid in ids])

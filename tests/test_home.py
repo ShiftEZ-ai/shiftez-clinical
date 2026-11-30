@@ -186,6 +186,10 @@ def test_a_rota_months_ahead_waits_on_home_for_whoever_may_review_it(h):
 
 
 def test_people_attention_counts_only_active_people_with_the_relevant_gap(h):
+    from tests.governance_support import second_department
+
+    second_department(h)
+    h.configure('people', {'display_name': 'Separate department with both gaps'}, role='separate-admin')
     missing_eligibility = h.configure('people', {'display_name': 'Active eligibility gap'})['record']
     missing_rank = h.configure('people', {'display_name': 'Active rank gap'})['record']
     h.configure('people', {'display_name': 'Inactive both gaps', 'active': False})
@@ -365,6 +369,8 @@ def big_department(h, people=160, months=12, per_day=18, today_sessions=0):
     first = date(today.year - 1, today.month, 1)
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Person), [{'id': p, 'organisation_id': s['organisation_id'], 'display_name': f'Person {k:03}'} for k, p in enumerate(ids)])
+        db.execute(insert(m.DefinitionHistory), [{'department_id': s['department_id'], 'kind': 'people', 'object_id': p,
+            'object_revision': 1, 'actor_id': coordinator, 'snapshot': {}, 'reason': 'Synthetic fixture affiliation'} for p in ids[-5:]])
         db.execute(insert(m.Membership), [{'person_id': p, 'department_id': s['department_id'], 'starts_on': date(2020, 1, 1),
                                            'category_id': s['category']} for p in ids[:-5]])
         db.execute(insert(m.Eligibility), [{'person_id': p, 'department_id': s['department_id'], 'starts_on': date(2020, 1, 1),

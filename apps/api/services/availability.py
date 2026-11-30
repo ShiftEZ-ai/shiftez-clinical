@@ -7,7 +7,7 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 from packages.domain.validation import ROTATION_LEAVE_KINDS, rotation_leave_findings
 from apps.api import models as m
-from apps.api.auth import require_role, person_access
+from apps.api.auth import department_person, require_role, person_access
 from apps.api.db import current_request_parent
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
@@ -785,7 +785,7 @@ def requests_etag(db, actor, representation):
                m.SchedulingFact, m.SwapRequest, m.Publication, m.Workspace, m.AuditEvent)
     scopes = [(cls, cls.department_id == actor.department_id) for cls in sources]
     # History and displayed names can change independently of their request source.
-    scopes.append((m.Person, m.Person.organisation_id == actor.organisation_id))
+    scopes.append((m.Person, department_person(actor.organisation_id, actor.department_id)))
     aggregates = [select(literal(position).label("stamp_order"), func.max(cls.revision), func.max(cls.created_at)).where(scope)
                   for position, (cls, scope) in enumerate(scopes)]
     stamp.extend((revision, created_at) for _, revision, created_at in db.execute(
@@ -851,7 +851,8 @@ def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), o
     term = (q or "").strip()
     search_options = collection_filter.search_options if collection_filter else None
     like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    named = select(m.Person.id).where(m.Person.display_name.ilike(like, escape="\\"))
+    named = select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id),
+                                    m.Person.display_name.ilike(like, escape="\\"))
 
     def matching(people, *columns):
         # Search never reads private reasons; disclosure settings cannot make them a row/count oracle.

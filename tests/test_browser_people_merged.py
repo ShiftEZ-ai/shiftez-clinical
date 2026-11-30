@@ -12,7 +12,7 @@ from sqlalchemy import insert
 from apps.api import models as m
 from apps.api.auth import effective_roles
 from apps.api.db import transaction
-from .governance_support import identity
+from .governance_support import identity, second_department
 from .test_browser import TEST_PASSWORD, browser, live_server, sign_in, navigate, filter_by, save_dialog, pick, wait_held, wait_until  # noqa: F401
 from .test_browser_access_page import sign_out
 from .test_browser_catalogue_hydration import held_app
@@ -171,6 +171,10 @@ def test_staff_directory_search_preserves_contact_privacy(browser, live_server, 
 @pytest.mark.parametrize('viewport', [None, PHONE], ids=['desktop', 'phone'])
 def test_staff_find_configured_contact_by_number_and_open_the_card(browser, live_server, h, viewport):
     person = contact(h)
+    second_department(h)
+    outside = h.command('separate-admin', 'catalogue.create', {
+        'catalogue': 'people', 'value': {'display_name': 'Separate department contact'},
+        'reason': 'Synthetic directory scope fixture'})['record']
     mobile = contact_type(h, name='Mobile', visibility={'mode': 'roles', 'roles': ['staff', 'admin']})
     private = contact_type(h, name='Private phone', visibility={'mode': 'self_and_admins'})
     set_value(h, mobile, '+1 202 555 0144', person=person['id'])
@@ -180,6 +184,8 @@ def test_staff_find_configured_contact_by_number_and_open_the_card(browser, live
                             phone_notice=viewport is not None)
     try:
         navigate(page, 'people')
+        expect(row(page, person['display_name'])).to_be_visible()
+        expect(row(page, outside['display_name'])).to_have_count(0)
         search = page.get_by_role('searchbox', name='Search people', exact=True)
         search.fill('12025550188')
         expect(page.get_by_role('heading', name='No matching people', exact=True)).to_be_visible()

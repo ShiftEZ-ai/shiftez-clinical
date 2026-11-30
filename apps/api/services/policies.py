@@ -16,7 +16,7 @@ from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
 from packages.domain.rule_map import numeric_limit
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
-from apps.api.auth import require_catalogue_read, require_permission, require_role, person_access, current_roles
+from apps.api.auth import department_person, require_catalogue_read, require_permission, require_role, person_access, current_roles
 from apps.api.errors import require
 from apps.api.serialization import CHECK_SUMMARY, record, json_value
 from apps.api.snapshots import (DomainSnapshot, domain_snapshot, fingerprint, feasibility_fingerprints,
@@ -193,7 +193,7 @@ def effective_sources(db, actor, policies):
     return {p.id: effective.get(p.id, {**record(p), 'status': 'retired', 'active': False}) for p in policies}
 
 
-def condition_reference_rows(db, tree, tags=True, *, reference_rows=None):
+def condition_reference_rows(db, actor, tree, tags=True, *, reference_rows=None):
     """Resolve a union once; callers retain the rows and authorize references in their original order."""
     from .planning import chunks
     classes = {"person_ids": m.Person, "usual_assignee_ids": m.Person, "category_ids": m.Category,
@@ -220,13 +220,16 @@ def condition_reference_rows(db, tree, tags=True, *, reference_rows=None):
             # Keep fetched objects alive across expanded lines; the ORM identity map holds weak references.
             rows.update(dict.fromkeys(missing))
             for group in chunks(sorted(missing)):
-                rows.update((row.id, row) for row in db.scalars(select(cls).where(cls.id.in_(group))))
+                query = select(cls).where(cls.id.in_(group))
+                if cls is m.Person:
+                    query = query.where(department_person(actor.organisation_id, actor.department_id))
+                rows.update((row.id, row) for row in db.scalars(query))
     return references, reference_rows
 
 
 def condition_references(db, actor, tree, tags=True, *, reference_rows=None):
     """Every record a condition tree names belongs to this department (rule scopes, who may lead)."""
-    referenced, reference_rows = condition_reference_rows(db, tree, tags, reference_rows=reference_rows)
+    referenced, reference_rows = condition_reference_rows(db, actor, tree, tags, reference_rows=reference_rows)
     for line, values, cls in referenced:
         for rid in values:
             tag = reference_rows[m.Tag].get(rid) if tags and line.field in TAG_FIELDS else None
@@ -236,7 +239,7 @@ def condition_references(db, actor, tree, tags=True, *, reference_rows=None):
                 require(TAG_FIELDS[line.field] in (tag.labels or []), "TAG_KIND",
                         f"The tag {tag.name} does not label {TAG_FIELDS[line.field].replace('_', ' ')}")
                 continue
-            scoped(db, cls, rid, actor)
+            scoped(db, cls, rid, actor, department_people=reference_rows.get(m.Person))
         if line.field == 'date_set_ids':
             from .date_sets import references
             references(db, actor, values, line.entry_names, op=line.op)
@@ -247,10 +250,10 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     scope = definition.scope
     if isinstance(definition.rule, s.AllocationPreference):
         for person_id in definition.rule.supervisor_ids:
-            scoped(db, m.Person, person_id, actor)
+            scoped(db, m.Person, person_id, actor, department_people=reference_rows.get(m.Person))
     if isinstance(definition.rule, s.MinimumCover):
         for person_id in definition.rule.when_person_ids:
-            scoped(db, m.Person, person_id, actor)
+            scoped(db, m.Person, person_id, actor, department_people=reference_rows.get(m.Person))
         condition_references(db, actor, definition.rule.credit_conditions, reference_rows=reference_rows)
         for tree in definition.rule.selection_order:
             condition_references(db, actor, tree, reference_rows=reference_rows)
@@ -306,12 +309,12 @@ def policy_references(db, actor, definition, *, reference_rows=None):
                   for field, values in [('person_ids', [row.person_id] if row.person_id else []),
                       ('programme_ids', [row.programme_id] if row.programme_id else []),
                       ('service_ids', row.service_ids), ('assignment_type_ids', row.assignment_type_ids)]]
-    condition_reference_rows(db, Line(conditions=references), tags=False, reference_rows=reference_rows)
+    condition_reference_rows(db, actor, Line(conditions=references), tags=False, reference_rows=reference_rows)
     for row in definition.per_person:
         for cls, ids in [(m.Person, [row.person_id] if row.person_id else []), (m.Programme, [row.programme_id] if row.programme_id else []),
                          (m.Service, row.service_ids), (m.AssignmentType, row.assignment_type_ids)]:
             for rid in ids:
-                scoped(db, cls, rid, actor)
+                scoped(db, cls, rid, actor, department_people=reference_rows.get(m.Person))
     if definition.calendar_entry_id:
         scoped(db, m.ProgrammeCalendarEntry, definition.calendar_entry_id, actor)
     for policy_id in definition.merged_ids + ([definition.replaces_id] if definition.replaces_id else []):
@@ -1407,7 +1410,8 @@ def grouping_inputs(db, actor):
     taken = {i for p in rows if p["kind"] == "catalogue" for i in p["definition"].get("merged_ids") or []}
     rows = [p for p in rows if p["kind"] != "catalogue" and p["id"] not in taken]
     named = lambda cls, attr="name": {r.id: getattr(r, attr) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id))}
-    labels = {"people": {p.id: p.display_name for p in db.scalars(select(m.Person).where(m.Person.organisation_id == organisation.id))},
+    labels = {"people": dict(db.execute(select(m.Person.id, m.Person.display_name).where(
+                  department_person(organisation.id, department.id))).all()),
               "programmes": named(m.Programme), "services": named(m.Service)}
     return rows, labels, organisation.week_start
 

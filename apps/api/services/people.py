@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 
 from apps.api import models as m
+from apps.api.auth import department_person
 from apps.api.serialization import record
 from packages.domain.people import current_people as project_people
 from packages.domain.validation import person_active_on
@@ -26,7 +27,7 @@ def current_people(db, actor, day=None, *, person_ids=None):
     day = day or m.now().astimezone(ZoneInfo(org.timezone)).date()
     data = {'organisation': {'timezone': org.timezone},
             'people': {p.id: record(p) for p in db.scalars(select(m.Person).where(
-                m.Person.organisation_id == actor.organisation_id,
+                department_person(actor.organisation_id, actor.department_id),
                 *([m.Person.id.in_(person_ids)] if person_ids is not None else [])))}}
     for name, cls in (('categories', m.Category), ('programmes', m.Programme),
                       ('rotation_types', m.RotationType), ('cohorts', m.Cohort)):
@@ -42,30 +43,24 @@ def current_people(db, actor, day=None, *, person_ids=None):
 
 
 def current_people_counts(db, actor, day=None):
-    """Return the two summary counts without materialising every dated people fact.
-
-    The rota summary only needs active people and those without an effective category.
-    Keep the same date and active predicates as ``current_people`` while letting the
-    database count the bounded department-scale rows.
-    """
+    """Count active department people and those without an effective rank here."""
     day = day or m.now().astimezone(ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)).date()
-    active_on_day = active_people_on(day)
-    active = select(func.count(m.Person.id)).where(
-        m.Person.organisation_id == actor.organisation_id, active_on_day)
-    ranked = select(func.count(func.distinct(m.Membership.person_id))).join(
-        m.Person, m.Person.id == m.Membership.person_id).join(
-        m.Category, m.Category.id == m.Membership.category_id).where(
-            m.Membership.department_id == actor.department_id,
-            m.Category.department_id == actor.department_id,
-            m.Person.organisation_id == actor.organisation_id, active_on_day,
-            m.Membership.starts_on <= day,
-            m.Membership.ends_on.is_(None) | (m.Membership.ends_on > day),
-            m.Category.active.is_(True), m.Category.starts_on <= day,
-            m.Category.ends_on.is_(None) | (m.Category.ends_on > day))
-    active_count = db.scalar(active) or 0
-    ranked_count = db.scalar(ranked) or 0
-    return {"active_people": active_count,
-            "people_without_current_rank": max(0, active_count - ranked_count)}
+    membership, category = m.Membership, m.Category
+    has_rank = select(membership.id).join(category, category.id == membership.category_id).where(
+        membership.person_id == m.Person.id,
+        membership.department_id == actor.department_id,
+        membership.withdrawn.is_(False),
+        membership.starts_on <= day,
+        membership.ends_on.is_(None) | (membership.ends_on > day),
+        category.department_id == actor.department_id,
+        category.active.is_(True),
+        category.starts_on <= day,
+        category.ends_on.is_(None) | (category.ends_on > day),
+    ).exists()
+    active, unranked = db.execute(select(func.count(), func.count().filter(~has_rank))
+        .select_from(m.Person).where(department_person(actor.organisation_id, actor.department_id),
+                                     active_people_on(day))).one()
+    return {"active_people": active, "people_without_current_rank": unranked}
 
 
 from .contacts import LEGACY_FIELDS as CONTACT_FIELDS

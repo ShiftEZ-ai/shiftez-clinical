@@ -21,11 +21,12 @@ from sqlalchemy.orm.attributes import flag_modified
 from packages.contracts import schemas as s
 from packages.domain.people import person_aliases
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_person, require_role
 from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import snapshot_hash
 from .common import scoped, expected, history, range_overlaps, bump_inputs, batch_input_invalidations, require_import_unapplied
+from .contacts import legacy_values
 from .independence import today
 from .people import imported_aliases
 from . import catalogue
@@ -150,7 +151,8 @@ def match_person(index, value):
 
 
 def match_people(db, actor, lines, people=None):
-    people = list(db.scalars(select(m.Person).where(m.Person.organisation_id == actor.organisation_id))) if people is None else people
+    if people is None:
+        people = list(db.scalars(select(m.Person).where(department_person(actor.organisation_id, actor.department_id))))
     index = people_index(db, actor, people)
     matches, unmatched, ambiguous = [], [], []
     for line in lines:
@@ -172,8 +174,9 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
     revivable: people this batch added whose undo switched them off; applying the batch again switches them back on."""
     known = known or {}
     on = on or today(db, actor.department_id)
-    people = list(db.scalars(select(m.Person).where(m.Person.organisation_id == actor.organisation_id)))
+    people = list(db.scalars(select(m.Person).where(department_person(actor.organisation_id, actor.department_id))))
     by_id = {p.id: p for p in people}
+    contact_values, _ = legacy_values(db, actor, by_id)
     index = people_index(db, actor, people)
     ranks, clinics, skills, programmes = (by_name(db, actor, cls) for cls in (m.Category, m.Service, m.Capability, m.Programme))
     dept = actor.department_id
@@ -233,7 +236,7 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
             seen["name"].setdefault(name, number)
         # Person fields: blank cells keep what is there; tags are added, never removed.
         tags = split(get("tags"))
-        current = record(person) if person else {}
+        current = {**record(person), **contact_values[person.id]} if person else {}
         value = {k: current[k] for k in s.PersonInput.model_fields if k in current}
         changes = {}
         for key in PERSON_FIELDS:
@@ -405,7 +408,7 @@ def reviewed_plan(db, actor, batch):
             m.SourceMapping.department_id == actor.department_id, m.SourceMapping.target_kind == 'people',
             m.SourceMapping.source_key.startswith('alias:')).order_by(m.SourceMapping.id))],
         "people": [record(p) for p in db.scalars(select(m.Person).where(
-            m.Person.organisation_id == actor.organisation_id).order_by(m.Person.id))],
+            department_person(actor.organisation_id, actor.department_id)).order_by(m.Person.id))],
         "references": references}
     return rows, snapshot_hash(descriptor)
 
@@ -415,7 +418,8 @@ def view(db, actor, batch):
     rows, fingerprint = reviewed_plan(db, actor, batch)
     from .contacts import LEGACY_FIELDS, visible_contacts
     ids = {row['person']['id'] for row in rows if row['person']['id']}
-    people = [record(person) for person in db.scalars(select(m.Person).where(m.Person.id.in_(ids)))]
+    people = [record(person) for person in db.scalars(select(m.Person).where(
+        m.Person.id.in_(ids), department_person(actor.organisation_id, actor.department_id)))]
     # A synthetic empty subject resolves type defaults for newly imported people; it carries no stored values.
     people.append({'id': ''})
     visible = visible_contacts(db, actor, people, include_empty=True)
@@ -502,8 +506,7 @@ def apply(db, actor, command):
                 done["new_people"] += 1
             elif plan_person["action"] == "update":
                 person = db.get(m.Person, plan_person["id"])
-                current = record(person)
-                person_value = {k: current[k] for k in s.PersonInput.model_fields if k in current}
+                person_value = {"display_name": person.display_name}
                 person_value.update({k: new for k, (_, new) in plan_person["changes"].items()})
                 saved = catalogue.write_catalogue(db, actor, SimpleNamespace(
                     payload={"catalogue": "people", "value": person_value, "reason": reason},
@@ -616,6 +619,7 @@ def undo(db, actor, command):
         for item in entry.get("people_created", []):
             row = db.get(m.Person, item["id"])
             if row is not None and row.revision == item["revision"] and row.active:
+                scoped(db, m.Person, row.id, actor)
                 row.inactive_from = catalogue.person_inactive_from_transition(db, actor, row, False, None)
                 row.active = False
                 row.revision += 1

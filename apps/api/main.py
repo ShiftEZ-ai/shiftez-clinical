@@ -42,7 +42,7 @@ from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, keep_alive, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
-                   session_event, session_cookie_max_age, identifier_method, rotate_session)
+                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import DatabaseWriteTimeout, allow_long_idle, make_engine, transaction, retry_write, liveness_write, request_db_time_ms
 from .version import __version__, build
@@ -1369,7 +1369,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 return policy_versions(db, actor, [record(row) for row in rows])
             return [record(row) for row in rows]
         query = select(cls.id, cls.heading, cls.cancelled) if kind == 'events' else select(cls)
-        query = query.where(cls.organisation_id == actor.organisation_id if cls is m.Person else cls.department_id == actor.department_id)
+        query = query.where(department_person(actor.organisation_id, actor.department_id) if cls is m.Person
+                            else cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
         query = query.where(catalogue_scope(db, actor, kind, cls))
         limit = s.MAX_CATALOGUE_ROTATIONS if kind == "rotations" else 2000
@@ -1638,11 +1639,12 @@ def create_app(settings: Settings | None = None, engine=None):
         """Active people, with the same field visibility as the people catalogue."""
         with transaction(engine) as db:
             actor = actor_for(request, db)
+            require_role(actor, *s.ROLE_NAMES)
             from .services.independence import today
             from .services.people import active_people_on, current_people, visible_people
             day = today(db, actor.department_id)
             rows = list(db.execute(select(m.Person.id, *(getattr(m.Person, f) for f in DIRECTORY_FIELDS)).where(
-                m.Person.organisation_id == actor.organisation_id, active_people_on(day)).order_by(
+                department_person(actor.organisation_id, actor.department_id), active_people_on(day)).order_by(
                 m.Person.directory_order, m.Person.display_name, m.Person.id).limit(2001)))
             require(len(rows) <= 2000, "CATALOGUE_LIMIT", "This directory exceeds the current bounded UI; pagination upgrade required", 409)
             current = current_people(db, actor, day, person_ids={r.id for r in rows})['people']
@@ -2261,7 +2263,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     row = db.get(m.Identity, identity_id)
                     names[identity_id] = row.display_name if row else "Unknown"
                 return names[identity_id]
-            people = {p.id: p.display_name for p in db.scalars(select(m.Person).where(m.Person.organisation_id == actor.organisation_id))}
+            people = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
+                department_person(actor.organisation_id, actor.department_id))).all())
 
             def view(shift):
                 if shift is None:
@@ -2503,6 +2506,8 @@ def create_app(settings: Settings | None = None, engine=None):
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
             data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False)
+            people = set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id))))
+            data['people'] = {pid: person for pid, person in data['people'].items() if pid in people}
             from packages.domain.rule_explainer import explain_rules
             from .services.rule_catalogue import explained_conflicts
             return {**explain_rules(data, who=who, where=where),

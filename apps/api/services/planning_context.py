@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_person, require_role
 from apps.api.errors import Problem, require
 from apps.api.snapshots import domain_snapshot, fingerprint, snapshot_hash
 from packages.contracts import schemas as s
@@ -25,7 +25,8 @@ def context(db, actor, workspace_id, value):
     workspace = scoped(db, m.Workspace, workspace_id, actor)
     count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id))
     require(count <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT', 'Narrow the planning period to inspect recorded facts.', 409)
-    people_count = db.scalar(select(func.count()).select_from(m.Person).where(m.Person.organisation_id == actor.organisation_id))
+    people_count = db.scalar(select(func.count()).select_from(m.Person).where(
+        department_person(actor.organisation_id, actor.department_id)))
     require(people_count <= MAX_DIRECTORY_MATCHES, 'STAFFING_DIRECTORY_LIMIT',
             'The recorded directory exceeds the supported context size; no complete readiness claim is available.', 409)
     source = domain_snapshot(db, workspace)

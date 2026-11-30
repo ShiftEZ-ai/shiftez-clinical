@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, or_, select
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_person, require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import snapshot_hash, shift_records, frozen_series_states
@@ -137,7 +137,7 @@ def preview_many(db, actor, items, *, disclose=True):
                       'resource_pools': m.ResourcePool, 'operating_calendars': m.OperatingCalendar}.items():
         data[name] = {row.id: record(row) for row in db.scalars(select(cls).where(cls.department_id.in_(department_ids)))}
     data['people'] = {pid: {'id': pid, 'display_name': name} for pid, name in db.execute(
-        select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == org.id))}
+        select(m.Person.id, m.Person.display_name).where(department_person(org.id, actor.department_id)))}
     data['rotations'] = [record(row) for row in db.scalars(select(m.Rotation).where(m.Rotation.department_id.in_(department_ids)))]
     from .date_sets import data as date_set_data
     data['date_sets'] = date_set_data(db, department_ids)
@@ -306,7 +306,7 @@ def validate_pending(db, actor, items, *, ignore_invalid=False):
     require(len(ids) == len(set(ids)), 'SERIES_PENDING_DUPLICATE', 'Send each pending series once')
     people = {pid for item in items for pid in item.value.definition.default_person_ids}
     context = {'people': set(db.scalars(select(m.Person.id).where(
-        m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(people)))) if people else set()}
+        department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(people)))) if people else set()}
     # Keep referenced rows alive so scoped db.get calls reuse the identity map throughout validation.
     context['rows'] = [row for cls, keys in (
         (m.RecurringSeries, ids), (m.AssignmentType, {item.value.assignment_type_id for item in items}),
