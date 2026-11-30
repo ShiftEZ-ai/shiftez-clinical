@@ -52,10 +52,13 @@ def quota_shortfalls(data):
                 'team_lead': True, 'participation': participation_for(data, pid, shift, a, b)}
 
     def credit(policy, pid, shift, participant, a, b):
-        got = quota_contribution(data, policy, pid, shift, participant, (), a, b)
+        got = (quota_contribution(data, policy, pid, shift, participant, (), a, b)
+               if participant is not None else None)
+        metric = policy['definition']['rule']['metric']
+        if metric == 'weekends':
+            return set() if got is None else got['weekends']
         if got is None:
             return 0
-        metric = policy['definition']['rule']['metric']
         if metric in {'duties', 'lead_turns'}:
             return int(got['duty'])
         if metric in {'scheduled_hours', 'reserved_hours'}:
@@ -101,6 +104,8 @@ def quota_shortfalls(data):
         check()
         rule = policy['definition']['rule']
         opportunities, types = {}, set()
+        weekend_metric = rule['metric'] == 'weekends'
+        weekend_anchors = set()
         for sid, shift in shifts.items():
             check()
             if (rule['assignment_type_ids'] and shift['assignment_type_id'] not in rule['assignment_type_ids']
@@ -108,7 +113,7 @@ def quota_shortfalls(data):
                 continue
             original = originals[sid].get(pid)
             try:
-                best = credit(policy, pid, shift, original, a, b) if original else 0
+                best = credit(policy, pid, shift, original, a, b)
             except ValueError:
                 # Invalid recorded presence is diagnosed by the canonical quota check.
                 return
@@ -120,11 +125,14 @@ def quota_shortfalls(data):
                 if possible:
                     types.add(shift['assignment_type_id'])
                     if original or assignable(sid, pid):
-                        best = max(best, possible)
+                        best = best | possible if weekend_metric else max(best, possible)
             if best:
                 types.add(shift['assignment_type_id'])
-                opportunities[sid] = best
-        possible = sum(opportunities.values())
+                if weekend_metric:
+                    weekend_anchors.update(best)
+                # Per-session counts are still an upper bound when combining supervised places.
+                opportunities[sid] = len(best) if weekend_metric else best
+        possible = len(weekend_anchors) if weekend_metric else sum(opportunities.values())
         prefill = causes.prefill(policy, a, b, pid, (shifts[sid] for sid in opportunities))
         result = {'rule_ids': [policy.get('_source_policy_id', policy['id'])], 'person_ids': [pid],
                   'assignment_type_ids': sorted(set(prefill['assignment_type_ids']) or types),
@@ -145,8 +153,8 @@ def quota_shortfalls(data):
                     occurrence = {**shift, 'workspace_id': data['workspace']['id'],
                                   'type_revision': shift['type_snapshot']['revision']}
                     overtime = effective_type_definition(data, occurrence).get('extra_cover', False)
-                    return credit(policy, pid, occurrence, prospective(
-                        occurrence, pid, overtime or rule['overtime'] == 'only'), a, b) > 0
+                    prospect = prospective(occurrence, pid, overtime or rule['overtime'] == 'only')
+                    return bool(credit(policy, pid, occurrence, prospect, a, b))
 
                 ended = causes.matching_series({**prefill, 'starts_on': first, 'ends_on': last}, beyond_end,
                                                person_sensitive=True)

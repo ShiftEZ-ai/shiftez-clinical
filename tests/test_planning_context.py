@@ -76,6 +76,30 @@ def test_readiness_reports_ended_recurring_sessions_and_person_minima(h, monkeyp
     assert h.detail(w) == before
 
 
+@pytest.mark.parametrize('minimum,eligible,possible', [(1, True, None), (1, False, 0), (2, True, 1)])
+def test_quota_shortfalls_count_distinct_weekends(h, minimum, eligible, possible):
+    from packages.domain.finding_causes import quota_shortfalls
+    from packages.domain.validation import prepare_assignment_trials
+
+    person = h.seed['people'][0]
+    rule = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+                     'metric': 'weekends', 'comparison': 'minimum', 'amount': minimum,
+                     'weekend_start': 4, 'weekend_days': 2}, {'person_id': person})
+    w = h.workspace()
+    for day in ('2026-10-09', '2026-10-10'):
+        w = h.shift(w, start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00', people=[])['workspace']
+    data = h.snapshot(w)
+    if not eligible:
+        data['eligibilities'] = [row for row in data['eligibilities'] if row['person_id'] != person]
+
+    rows = quota_shortfalls(prepare_assignment_trials(data))
+    observed = [(row['code'], row['rule_ids'], row['person_ids'], row['metric'], row['required'], row['possible'])
+                for row in rows]
+    expected = [] if possible is None else [('PERSON_MINIMUM_SHORTFALL', [rule['id']], [person],
+                                             'weekends', minimum, possible)]
+    assert observed == expected, rows
+
+
 def test_supervised_quota_precheck_combines_distinct_trainees(h):
     from packages.domain.cp_sat import generate
 
