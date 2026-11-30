@@ -319,7 +319,8 @@ def test_unchanged_windows_answer_304_and_a_new_publication_changes_the_tag(h):
         "/api/schedule/days?start=2026-10-01&end=2026-11-01").headers["etag"]
 
 
-def test_window_tags_change_when_the_organisation_timezone_changes(h):
+def test_window_tags_change_when_the_organisation_timezone_changes(branding_editor):
+    h = branding_editor
     published_rota(h)
     client = h.client('coordinator')
     paths = [f'/api/schedule/{kind}?start=2026-10-01&end=2026-11-01' for kind in ('days', 'sessions')]

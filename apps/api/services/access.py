@@ -69,9 +69,11 @@ def keep_installation_admin(db, actor, *, binding_id=None, identity_ids=()):
         db.flush()
     if any(has_installation_admin(db, identity_id) for identity_id in identity_ids):
         require_role_change(db, actor, s.INSTALLATION_ADMIN_ROLE)
-    require(has_installation_admin(db, excluding_binding_id=binding_id, excluding_identities=identity_ids, permanent=True)
-            or not has_installation_admin(db, permanent=True), "LAST_INSTALLATION_ADMIN",
-            f"Give someone else the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role before removing this access", 409)
+    for organisation_id in (actor.organisation_id, None):
+        scope = {'organisation_id': organisation_id, 'permanent': True}
+        require(has_installation_admin(db, excluding_binding_id=binding_id, excluding_identities=identity_ids, **scope)
+                or not has_installation_admin(db, **scope), "LAST_INSTALLATION_ADMIN",
+                f"Give someone else the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role before removing this access", 409)
 
 
 def organisation_identities(actor):
@@ -93,24 +95,6 @@ def sign_in_identities(actor, settings):
                     m.Identity.id.in_(select(m.Account.identity_id)),
                     m.Identity.id.in_(select(m.RoleBinding.identity_id))),
                 m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]))
-
-
-def organisation_settings_holders(db, organisation_id):
-    """Enabled sign-ins with current admin bindings in every department, in one batch."""
-    from .independence import today
-    departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)))
-    if not departments:
-        return {}
-    day = today(db, next(iter(departments)))
-    grants, names = {}, {}
-    rows = db.execute(select(m.RoleBinding, m.Identity.id, m.Identity.display_name).join(
-        m.Identity, m.Identity.id == m.RoleBinding.identity_id).where(
-        m.RoleBinding.department_id.in_(departments), m.RoleBinding.role == 'admin', m.Identity.disabled.is_(False)))
-    for binding, identity_id, name in rows:
-        if _live(binding, day):
-            grants.setdefault(identity_id, set()).add(binding.department_id)
-            names[identity_id] = name
-    return {identity_id: names[identity_id] for identity_id, held in grants.items() if held == departments}
 
 
 def display_settings(db, actor, command):
@@ -248,8 +232,9 @@ def department_settings(db, actor, command, settings):
         previous['generation_controls'] = s.GenerationControls.model_validate(
             display.get('generation_controls') or {}).model_dump(mode='json')
     if changed_org:
-        require(actor.identity_id in organisation_settings_holders(db, organisation.id),
-                'ORGANISATION_ADMIN_REQUIRED', 'Organisation-wide settings require admin access to every affected department', 403)
+        require(has_installation_admin(db, actor.identity_id, organisation_id=organisation.id),
+                'ORGANISATION_ADMIN_REQUIRED',
+                f"Changing organisation-wide settings requires the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role", 403)
         organisation.name, organisation.timezone, organisation.week_start = value.organisation_name, value.timezone, value.week_start
         organisation.revision += 1
     if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_score_check:

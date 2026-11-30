@@ -10,7 +10,7 @@ from apps.api.serialization import record
 from apps.api.settings import new_department_display_settings, new_department_session_limits
 from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
-from .access import live_role_holder, organisation_settings_holders, require_sign_in, sign_in_identities
+from .access import live_role_holder, require_sign_in, sign_in_identities
 from .common import history_many
 from .independence import person_key, today
 
@@ -56,12 +56,10 @@ def prepare(db, actor, command, settings):
             if live_role_holder(db, row, today(db, department.id))), None)
         require(binding is not None, 'FIRST_ADMIN_CONFLICT',
                 'This department exists with different administrator access; manage its access separately', 409)
-    holders = organisation_settings_holders(db, actor.organisation_id) if department is None else {}
     review = {'preview': True, 'kind': 'department.create', 'would_create': department is None,
         'name': department.name if department is not None else value.name,
         'department_id': department.id if department is not None else None, 'first_admin_identity_id': identity.id,
-        'org_settings_holders_lost': [{'identity_id': ident, 'display_name': holders[ident]}
-                                     for ident in sorted(holders) if ident != identity.id]}
+        'org_settings_holders_lost': []}
     review['expected_fingerprint'] = snapshot_hash({'contract': 'department-create-v1',
         'actor': [actor.identity_id, actor.department_id],
         'change': command.model_dump(mode='json', exclude={'expected_fingerprint'}),
@@ -80,7 +78,7 @@ def create(db, actor, command, settings):
     if department is not None:
         return {'department': record(department), 'first_admin_binding': record(binding), 'created': False}
     require(command.expected_fingerprint is not None, 'PREVIEW_REQUIRED',
-            'Preview who will lose organisation-wide settings authority before confirming', 428)
+            'Preview the department and its first administrator before confirming', 428)
     require(command.expected_fingerprint == review['expected_fingerprint'], 'STALE_PREVIEW',
             'The department, administrator or organisation access changed; preview again before confirming', 409)
     # The command bus serializes writers before this name check; all steps commit together or roll back.

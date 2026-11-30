@@ -1,5 +1,6 @@
-"""Base-SHA authority parity; disabled identities have an explicit authenticated-request ruling."""
+"""The upgrade preserves the legacy authority rule for enabled, usable sign-ins."""
 from datetime import timedelta
+from importlib import import_module
 from typing import get_args
 from unittest.mock import Mock
 
@@ -23,6 +24,7 @@ INHERITANCE_PATHS = [(parent, child) for parent in s.ROLE_NAMES
                      for child in s.ROLE_NAMES if child != parent and child in INHERITANCE_MAP[parent]]
 COVERAGE = [pytest.param(1, False, id='one-department'), pytest.param(3, False, id='all-three-departments'),
             pytest.param(3, True, id='third-department-with-no-binding')]
+backfill = import_module('migrations.versions.0161_org_settings_authority')
 
 
 def base_authority(db, identity_id, organisation_id):
@@ -31,14 +33,16 @@ def base_authority(db, identity_id, organisation_id):
     return all('admin' in current_roles(db, identity_id, ident) for ident in departments)
 
 
-def base_holders(db, organisation_id):
-    return {identity.id: identity.display_name for identity in db.scalars(select(m.Identity))
-            if base_authority(db, identity.id, organisation_id)}
+def upgrade_eligible(db, identity_id, organisation_id):
+    departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)))
+    grants = backfill.grants_for(db.connection(), departments)
+    cover = backfill.legacy_admin_cover(grants, today(db, next(iter(departments))))
+    return cover.get(identity_id, {}).keys() == departments
 
 
 def assert_parity(db, identity, organisation_id):
     old = base_authority(db, identity.id, organisation_id)
-    new = identity.id in access.organisation_settings_holders(db, organisation_id)
+    new = upgrade_eligible(db, identity.id, organisation_id)
     assert old == new, f'Unruled org-settings authority difference: old={old}, new={new}'
     return old
 
@@ -162,11 +166,12 @@ def test_linked_login_identities_do_not_pool_admin_bindings(h, admin_role, place
 
 
 @pytest.mark.parametrize('admin_role', ADMIN_GRANT_ROLES)
-def test_disabled_identity_is_an_intended_raw_difference_but_http_refuses_under_both_rules(h, monkeypatch, admin_role):
+def test_disabled_identity_is_ineligible_for_backfill_and_cannot_use_an_explicit_grant(h, monkeypatch, admin_role):
     # maintenance ruling: authenticated-request parity; retain and name the raw difference, never skip it.
     with transaction(h.app.state.engine, write=True) as db:
         identity, departments = subject(db, h, (admin_role,), 'active', 3, False)
         identity_id, username = identity.id, identity.subject
+        grant(db, identity_id, departments[:1], (s.INSTALLATION_ADMIN_ROLE,), 'active', today(db, departments[0]))
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         client.headers['origin'] = h.settings.public_origin
         signed_in = client.post('/auth/login', json={'username': username, 'password': TEST_PASSWORD,
@@ -179,17 +184,16 @@ def test_disabled_identity_is_an_intended_raw_difference_but_http_refuses_under_
             db.get(m.Identity, identity_id).disabled = True
         with transaction(h.app.state.engine) as db:
             assert base_authority(db, identity_id, organisation['id']) is True
-            assert identity_id not in access.organisation_settings_holders(db, organisation['id'])
+            assert not upgrade_eligible(db, identity_id, organisation['id'])
+            assert not access.has_installation_admin(db, identity_id, organisation_id=organisation['id'])
         value = {'department_name': department['name'], 'department_revision': department['revision'],
             'organisation_name': organisation['name'] + ' changed', 'timezone': organisation['timezone'],
-            'week_start': organisation['week_start'], 'reason': 'Prove disabled sign-in cannot reach either authority rule'}
-        for resolver in (base_holders, access.organisation_settings_holders):
-            called = Mock(wraps=resolver)
-            with monkeypatch.context() as patch:
-                patch.setattr(access, 'organisation_settings_holders', called)
-                response = client.post('/api/commands', headers={'idempotency-key': m.uid()},
-                    json={'kind': 'department.settings', 'target_id': department['id'],
-                          'expected_revision': organisation['revision'], 'payload': value})
-                assert response.status_code == 401, response.text
-                assert response.json()['error']['code'] == 'ACCESS_REVOKED'
-                called.assert_not_called()
+            'week_start': organisation['week_start'], 'reason': 'Prove a disabled sign-in cannot reach the settings check'}
+        called = Mock(wraps=access.has_installation_admin)
+        monkeypatch.setattr(access, 'has_installation_admin', called)
+        response = client.post('/api/commands', headers={'idempotency-key': m.uid()},
+            json={'kind': 'department.settings', 'target_id': department['id'],
+                  'expected_revision': organisation['revision'], 'payload': value})
+        assert response.status_code == 401, response.text
+        assert response.json()['error']['code'] == 'ACCESS_REVOKED'
+        called.assert_not_called()

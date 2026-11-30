@@ -16,6 +16,7 @@ from sqlalchemy import insert, update
 
 from apps.api import models as m
 from apps.api.db import transaction
+from .conftest import grant_branding_editor
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, navigate, new_context, open_app, fonts_ready  # noqa: F401
 
@@ -67,6 +68,7 @@ def adversarial(h):
         h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': a}, {'kind': 'services', 'id': s['services'][0]}], 'reason': 'Synthetic'}, tag['id'], tag['revision'])
     h.configure('mentorships', {'person_id': a, 'mentor_id': b, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'strength': 'required',
                                 'assignment_type_ids': [s['type']]}, role='coordinator')
+    grant_branding_editor(h)
     me = h.get('admin', '/api/me')
     h.command('admin', 'department.settings', {'department_name': 'Department A — Extended Hours Department (North)',
               'department_revision': me['department']['revision'], 'organisation_name': 'Example Organisation',

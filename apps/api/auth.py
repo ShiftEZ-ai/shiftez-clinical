@@ -107,11 +107,14 @@ def _live_installation_grant(binding, timezone, moment):
     return _live(binding, moment.astimezone(ZoneInfo(timezone)).date())
 
 
-def has_installation_admin(db, identity_id=None, *, excluding_binding_id=None, excluding_identities=(), permanent=False):
+def has_installation_admin(db, identity_id=None, *, organisation_id=None, excluding_binding_id=None,
+                           excluding_identities=(), permanent=False):
     """Check installation-wide grants on the local day of each binding's department."""
     query = _installation_admin_grants()
     if identity_id is not None:
         query = query.where(RoleBinding.identity_id == identity_id)
+    if organisation_id is not None:
+        query = query.where(Department.organisation_id == organisation_id)
     if excluding_binding_id is not None:
         query = query.where(RoleBinding.id != excluding_binding_id)
     if excluding_identities:

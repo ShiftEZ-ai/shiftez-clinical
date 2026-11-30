@@ -1516,6 +1516,72 @@ def test_installation_admin_upgrade_waits_for_pending_admin_to_accept(session_li
         engine.dispose()
 
 
+@pytest.mark.parametrize('already_covered', [False, True])
+def test_org_settings_upgrade_keeps_existing_authority_with_audited_grants(session_limits_database, already_covered):
+    from importlib import import_module
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import select
+
+    from apps.api.auth import has_installation_admin
+
+    url = session_limits_database
+    cfg = manage.alembic_config(url)
+    revision = '0161_org_settings_authority'
+    command.upgrade(cfg, '0160_seeded_pager_name')
+    engine = make_engine(url)
+    start, expiry = date(2020, 1, 1), m.now().date() + timedelta(days=30)
+    try:
+        with transaction(engine, write=True) as db:
+            organisation = m.Organisation(name='Synthetic upgrade organisation', timezone='UTC')
+            db.add(organisation)
+            db.flush()
+            org_id = organisation.id
+            departments = [m.Department(organisation_id=org_id, name=f'Synthetic department {i}') for i in range(2)]
+            db.add_all(departments)
+            db.flush()
+            ids = {}
+            for role in ('permanent', 'dated', 'partial', 'disabled', 'pending'):
+                sign_in = m.Identity(issuer='historical-test', subject=role, display_name=f'{role.title()} administrator (test)',
+                                     disabled=role == 'disabled')
+                db.add(sign_in)
+                db.flush()
+                ids[role] = sign_in.id
+                if role == 'pending':
+                    db.add(m.Account(identity_id=sign_in.id, username='pending', email='pending@example.test'))
+                for department in (departments[:1] if role == 'partial' else departments):
+                    db.add(m.RoleBinding(identity_id=sign_in.id, department_id=department.id, role='admin', starts_on=start,
+                                         ends_on=expiry if role == 'dated' and department == departments[1] else None))
+            if already_covered:
+                db.add(m.RoleBinding(identity_id=ids['partial'], department_id=departments[0].id,
+                                     role=INSTALLATION_ADMIN_ROLE, starts_on=start))
+            db.flush()
+            binding = m.RoleBinding.__table__
+            original = list(db.execute(binding.select().order_by(binding.c.id)))
+
+        command.upgrade(cfg, revision)
+        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+            import_module(f'migrations.versions.{revision}').upgrade()
+
+        with transaction(engine) as db:
+            events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.correlation_id == revision)))
+            new_ids = [event.target_id for event in events]
+            assert list(db.execute(binding.select().where(binding.c.id.not_in(new_ids)).order_by(binding.c.id))) == original
+            expected = {'partial'} if already_covered else {'permanent', 'dated'}
+            assert {role for role, identity_id in ids.items()
+                    if has_installation_admin(db, identity_id, organisation_id=org_id)} == expected
+            assert len(events) == (0 if already_covered else 2)
+            for event in events:
+                grant = db.get(m.RoleBinding, event.target_id)
+                assert event.action == 'role.grant' and event.detail == {'role': INSTALLATION_ADMIN_ROLE, 'source': 'migration'}
+                assert (event.actor_id, event.department_id) == (grant.identity_id, grant.department_id)
+                assert event.reason == 'Preserve existing organisation settings authority during upgrade'
+                assert grant.ends_on == (expiry if grant.identity_id == ids['dated'] else None)
+    finally:
+        engine.dispose()
+
+
 def test_session_limits_migration_preserves_data_and_other_guards(session_limits_database):
     url = session_limits_database
     command.upgrade(manage.alembic_config(url), '0073_integration_credentials')

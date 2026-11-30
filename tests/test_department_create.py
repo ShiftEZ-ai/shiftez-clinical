@@ -13,7 +13,7 @@ from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import departments
 from packages.contracts import schemas as s
-from tests.conftest import TEST_PASSWORD
+from tests.conftest import TEST_PASSWORD, grant_branding_editor
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -281,8 +281,8 @@ def test_case_variant_duplicate_departments_fail_closed(department_h):
 
 
 @pytest.mark.parametrize('new_first_admin', [False, True])
-def test_preview_lists_org_settings_holders_lost_before_confirmation(department_h, new_first_admin):
-    h = department_h
+def test_preview_reports_no_org_settings_holders_lost_before_confirmation(department_h, new_first_admin):
+    h = grant_branding_editor(department_h)
     value = payload(h)
     h.client('operator')
     admin, other = (h.seed['identities'][role] for role in ('admin', 'coordinator'))
@@ -304,9 +304,7 @@ def test_preview_lists_org_settings_holders_lost_before_confirmation(department_
         counts = [db.scalar(select(func.count()).select_from(model)) for model in models]
     review = preview(h, value)
     s.DepartmentCreatePreview.model_validate(review)
-    lost = review['org_settings_holders_lost']
-    assert {row['identity_id'] for row in lost} == ({admin, other} if new_first_admin else {other})
-    assert all(row['display_name'].endswith('(test)') for row in lost)
+    assert review['org_settings_holders_lost'] == []
     assert review['would_create'] is True and review['department_id'] is None
     with transaction(h.app.state.engine) as db:
         assert [db.scalar(select(func.count()).select_from(model)) for model in models] == counts
@@ -327,18 +325,19 @@ def test_creation_requires_preview_token_bound_to_the_exact_change(department_h)
     assert h.command('operator', 'department.create', changed, expected_fingerprint=token(h, changed))['created'] is True
 
 
-def test_preview_token_expires_when_another_holder_would_lose_authority(department_h):
+def test_preview_survives_an_installation_grant_that_creation_cannot_remove(department_h):
     h = department_h
     value = payload(h)
+    other = h.seed['identities']['coordinator']
+    h.command('admin', 'role.grant', {'identity_id': other, 'role': 'admin', 'starts_on': '2020-01-01',
+        'reason': 'Grant department administration'})
     review = preview(h, value)
-    h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['coordinator'], 'role': 'admin',
+    h.command('operator', 'role.grant', {'identity_id': other, 'role': s.INSTALLATION_ADMIN_ROLE,
         'starts_on': '2020-01-01', 'reason': 'Give another synthetic administrator organisation settings authority'})
-    reply = h.command('operator', 'department.create', value, status=409,
-                      expected_fingerprint=review['expected_fingerprint'])
-    assert reply['error']['code'] == 'STALE_PREVIEW'
     renewed = preview(h, value)
-    assert [row['identity_id'] for row in renewed['org_settings_holders_lost']] == [h.seed['identities']['coordinator']]
-    assert renewed['expected_fingerprint'] != review['expected_fingerprint']
+    assert renewed['org_settings_holders_lost'] == []
+    assert renewed['expected_fingerprint'] == review['expected_fingerprint']
+    assert h.command('operator', 'department.create', value, expected_fingerprint=review['expected_fingerprint'])['created']
 
 
 def test_failure_rolls_back_department_binding_history_and_receipt(department_h, monkeypatch):
@@ -372,19 +371,57 @@ def test_production_also_refuses_replayed_and_recovered_commands(department_h):
         assert response['error']['code'] == 'TEST_DEPLOYMENT_REQUIRED'
 
 
-def test_organisation_settings_still_require_admin_in_every_department(department_h):
-    h = department_h
-    value = payload(h, first_admin_identity_id=h.get('coordinator', '/api/me')['identity_id'])
-    h.command('operator', 'department.create', value, expected_fingerprint=token(h, value))
+def test_explicit_holder_can_save_organisation_settings_after_department_creation(department_h):
+    h = grant_branding_editor(department_h)
+    other = h.get('coordinator', '/api/me')['identity_id']
+    h.command('admin', 'role.grant', {'identity_id': other, 'role': 'admin', 'starts_on': '2020-01-01',
+        'reason': 'Give the new department administrator access to the original department'})
+    value = payload(h, first_admin_identity_id=other)
+    created = h.command('operator', 'department.create', value, expected_fingerprint=token(h, value))
     me = h.get('admin', '/api/me')
     department, organisation = me['department'], me['organisation']
+    with transaction(h.app.state.engine) as db:
+        assert 'admin' not in current_roles(db, me['identity_id'], created['department']['id'])
+        assert all('admin' in current_roles(db, other, key) for key in (department['id'], created['department']['id']))
     settings = {'department_name': department['name'], 'department_revision': department['revision'],
         'organisation_name': organisation['name'] + ' changed', 'timezone': organisation['timezone'],
         'week_start': organisation['week_start'], 'reason': 'Check organisation-wide authority after department creation'}
-    reply = h.command('admin', 'department.settings', settings, department['id'], organisation['revision'], status=403)
+    reply = h.command('coordinator', 'department.settings', settings, department['id'], organisation['revision'], status=403)
     assert reply['error']['code'] == 'ORGANISATION_ADMIN_REQUIRED'
-    h.command('admin', 'department.settings', {**settings, 'organisation_name': organisation['name']},
-              department['id'], organisation['revision'])
+    assert h.get('admin', '/api/me')['organisation'] == organisation
+    saved = h.command('admin', 'department.settings', settings, department['id'], organisation['revision'])
+    assert saved['organisation']['name'] == settings['organisation_name']
+    assert h.get('coordinator', '/api/me')['organisation']['name'] == settings['organisation_name']
+
+
+def test_another_organisations_grant_neither_authorises_settings_nor_replaces_last_holder(department_h):
+    h = grant_branding_editor(department_h)
+    admin, other = (h.seed['identities'][role] for role in ('admin', 'coordinator'))
+    h.command('admin', 'role.grant', {'identity_id': other, 'role': 'admin', 'starts_on': '2020-01-01',
+        'reason': 'Grant department administration'})
+    with transaction(h.app.state.engine, write=True) as db:
+        foreign = m.Organisation(name='Another test organisation', timezone='UTC')
+        db.add(foreign)
+        db.flush()
+        foreign_department = m.Department(organisation_id=foreign.id, name='Another test department')
+        db.add(foreign_department)
+        db.flush()
+        db.add(m.RoleBinding(department_id=foreign_department.id, identity_id=other,
+                            role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+        grant = db.scalar(select(m.RoleBinding).where(m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE,
+                                                     m.RoleBinding.identity_id == admin))
+        grant_id, revision = grant.id, grant.revision
+    me = h.get('coordinator', '/api/me')
+    department, organisation = me['department'], me['organisation']
+    settings = {'department_name': department['name'], 'department_revision': department['revision'],
+        'organisation_name': organisation['name'] + ' changed', 'timezone': organisation['timezone'],
+        'week_start': organisation['week_start'], 'reason': 'Check organisation settings scope'}
+    denied = h.command('coordinator', 'department.settings', settings, department['id'], organisation['revision'], status=403)
+    assert denied['error']['code'] == 'ORGANISATION_ADMIN_REQUIRED'
+    denied = h.command('operator', 'role.revoke', {'reason': 'Try to remove the last local holder'}, grant_id, revision, status=409)
+    assert denied['error']['code'] == 'LAST_INSTALLATION_ADMIN'
+    assert h.command('admin', 'department.settings', settings, department['id'], organisation['revision'])[
+        'organisation']['name'] == settings['organisation_name']
 
 
 @pytest.mark.postgres

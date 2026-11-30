@@ -114,8 +114,9 @@ def test_copy_period_crosses_months_and_preserves_overnight_end_boundary(h, alig
     ('2026-10-31', '2026-10-24', 200),
     ('2026-10-17', '2026-10-24', 422),
 ])
-def test_copy_segmented_overnight_period_preserves_local_clocks_across_dst(h, source_day, target_day, status):
+def test_copy_segmented_overnight_period_preserves_local_clocks_across_dst(branding_editor, source_day, target_day, status):
     from packages.domain.time import local_stamp
+    h = branding_editor
     me = h.get('admin', '/api/me')
     org, dept = me['organisation'], me['department']
     h.command('admin', 'department.settings', {'department_name': dept['name'], 'department_revision': dept['revision'],

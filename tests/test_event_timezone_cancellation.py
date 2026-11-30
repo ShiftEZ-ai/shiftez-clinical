@@ -7,6 +7,7 @@ from apps.api.db import transaction
 from packages.domain.cp_sat import generate
 from packages.domain.time import aware
 from packages.domain.validation import evaluate
+from .conftest import grant_branding_editor
 from .test_event_horizon import horizon, projected
 from .test_events import definition, event, event_type, input_of, input_revisions, occurrences, repeat, value
 
@@ -16,7 +17,7 @@ from .test_events import definition, event, event_type, input_of, input_revision
 @pytest.mark.parametrize('start,end', [('09:00', '10:00'), ('00:30', '01:30')])
 def test_cancel_after_timezone_change_releases_protection_without_reinterpreting_occurrences(
         request, backend, scope, start, end):
-    h = request.getfixturevalue(backend)
+    h = grant_branding_editor(request.getfixturevalue(backend))
     horizon(h, 14)
     blocked, available = h.seed['people'][:2]
     typ = event_type(h, starts_on='2026-10-04', blocks_duties=True, rsvp=True,

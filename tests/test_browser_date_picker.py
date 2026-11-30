@@ -113,7 +113,8 @@ def test_new_draft_dates_by_preset_mouse_and_keyboard(browser, live_server, h):
         context.close()
 
 
-def test_week_start_follows_the_department_setting(browser, live_server, h):
+def test_week_start_follows_the_department_setting(browser, live_server, branding_editor):
+    h = branding_editor
     me = h.get('admin', '/api/me')
     org, dept = me['organisation'], me['department']
     h.command('admin', 'department.settings', {'department_name': dept['name'], 'department_revision': dept['revision'],
