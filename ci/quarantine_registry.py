@@ -67,6 +67,7 @@ def decode_registry(raw, today):
                 or row.keys() - REQUIRED_FIELDS - OPTIONAL_FIELDS):
             raise ValueError("quarantine entries require nodeid, reason, owner, added, expires, issue and blocker; "
                              "recovered_runs and milestone are optional")
+        # Registry readers preserve historical rows. Working policy verifies new citations against CI.
         if "recovered_runs" in row:
             runs = row["recovered_runs"]
             if (not isinstance(runs, list) or not runs
