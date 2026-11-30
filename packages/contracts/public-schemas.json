@@ -25704,6 +25704,32 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "planned_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planned Days"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Window Days"
           }
         },
         "required": [
@@ -72447,6 +72473,32 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "planned_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planned Days"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Window Days"
           }
         },
         "required": [
@@ -73444,6 +73496,32 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "planned_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planned Days"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Window Days"
           }
         },
         "required": [
@@ -74932,6 +75010,32 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "planned_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planned Days"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Window Days"
           }
         },
         "required": [
@@ -75662,6 +75766,32 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "planned_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planned Days"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Window Days"
           }
         },
         "required": [
