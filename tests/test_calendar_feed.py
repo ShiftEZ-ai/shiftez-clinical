@@ -120,6 +120,9 @@ def test_private_calendar_link_lists_only_my_published_duties_and_can_be_revoked
     assert 'Your calendar app updates this on its own schedule; it may take up to a day.' in feed_text
     assert 'Updates when the rota changes' not in feed_text
     assert feed.text.count('BEGIN:VEVENT') == 1 and other not in feed.text
+    duty, = events(feed)
+    assert (duty['SUMMARY'], duty['DTSTART'], duty['DTEND']) == ('Duty', '20261004T050000Z', '20261004T090000Z')
+    assert 'LOCATION' not in duty
     assert h.get('staff', '/api/calendar-feed')['active'] is True
     # A new link replaces the old one; revoking ends it.
     newer = h.command('staff', 'calendar_feed.create', {})['path']
@@ -183,8 +186,9 @@ def test_amendment_keeps_unchanged_duty_uid_and_changes_etag(h, subscription):
     assert changed.status_code == 200 and changed.headers['etag'] != first.headers['etag']
     assert current['UID'] == old['UID']
     assert current['SEQUENCE'] == str(published['sequence'])
-    for field in ('DTSTART', 'DTEND', 'SUMMARY', 'LOCATION', 'DESCRIPTION'):
+    for field in ('DTSTART', 'DTEND', 'SUMMARY', 'DESCRIPTION'):
         assert current[field] == old[field]
+    assert 'LOCATION' not in old and 'LOCATION' not in current
     assert client.get(path, headers={'If-None-Match': changed.headers['etag']}).status_code == 304
 
 
@@ -324,14 +328,17 @@ def test_date_adjustment_updates_live_schedule_but_preserves_both_published_ics_
     assert set(schedule['date_set_markers']) == {'2026-10-05', '2026-10-06'}
     static = h.client('staff').get('/api/reports/' + publication['publication_id'] + '?format=ics')
     assert static.status_code == 200
-    for response in (refreshed, static):
-        rows = events(response)
+    refreshed_rows, static_rows = events(refreshed), events(static)
+    for rows in (refreshed_rows, static_rows):
         assert [row['DTSTART;VALUE=DATE'] for row in rows if 'DTSTART;VALUE=DATE' in row] == [
             '20261004', '20261005']
         duty, = [row for row in rows if 'DTSTART' in row]
-        assert 'Synthetic Eid' in duty['X-FMUC-DATE-SETS']
-        assert 'Synthetic Eid' in duty['DESCRIPTION']
         assert duty['DTSTART'] == next(row for row in events(before) if 'DTSTART' in row)['DTSTART']
+    feed_duty = next(row for row in refreshed_rows if 'DTSTART' in row)
+    assert not any(key.endswith('-DATE-SETS') for key in feed_duty) and 'Synthetic Eid' not in feed_duty['DESCRIPTION']
+    static_duty = next(row for row in static_rows if 'DTSTART' in row)
+    assert 'Synthetic Eid' in next(value for key, value in static_duty.items() if key.endswith('-DATE-SETS'))
+    assert 'Synthetic Eid' in static_duty['DESCRIPTION']
     assert h.get('coordinator', publication_path)['snapshot']['date_sets'] == frozen
 
 
