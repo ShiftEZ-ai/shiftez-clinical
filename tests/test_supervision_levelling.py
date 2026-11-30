@@ -59,6 +59,37 @@ def test_solver_and_validator_share_the_same_levelled_result():
     assert strict and strict['reason'] == 'unavoidable_gap'
 
 
+@pytest.mark.parametrize('left,right,extra_trainee,symbolic,feasible', [
+    (0, 1, None, False, True),
+    (2, 0, None, False, False),
+    (0, 2, False, False, False),
+    (2, 0, True, False, True),
+    (2, 0, False, True, False),
+    (2, 0, True, True, True),
+])
+def test_weekly_spread_enforces_the_gap_only_for_comparable_supervisors(left, right, extra_trainee, symbolic, feasible):
+    from ortools.sat.python import cp_model
+    from packages.domain.cp_sat import add_weekly_spread
+
+    model = cp_model.CpModel()
+    policy = {'id': 'weekly', 'name': 'Weekly supervision', 'revision': 1,
+              'definition': {'rule': {'kind': 'spread_evenly', 'within': 'calendar_week'}}}
+    opportunities = [(1, {'first': ((), 1), 'second': ((), 1)})]
+    if extra_trainee is not None:
+        active = model.new_bool_var('extra_trainee')
+        model.add(active == int(extra_trainee))
+        opportunities.append((active, {'first': ((), 1)}))
+    first = left
+    if symbolic:
+        first = model.new_int_var(0, 2, 'first_load')
+        model.add(first == left)
+    loads = {'first': {0: first}, 'second': {0: right}}
+
+    add_weekly_spread(model, {}, policy, (), opportunities, loads, None, None, lambda: None)
+    expected = cp_model.OPTIMAL if feasible else cp_model.INFEASIBLE
+    assert cp_model.CpSolver().solve(model) == expected
+
+
 @pytest.mark.cpu_budget
 def test_department_scale_pairing_helper_stays_bounded():
     began = time.process_time()

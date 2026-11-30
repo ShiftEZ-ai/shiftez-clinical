@@ -16,6 +16,7 @@ from packages.contracts.rule_catalogue import (QUESTION_GROUPS, line_comparison,
 from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, absolute_values,
                          active_rules, has_session_lines, scope_applies, scope_tree,
                          scope_has_duty_witness)
+from .input_manifest import digest
 from .rule_map import rule_number
 from .time import local_midnight
 from .validation import index_person_rows, person_active_end, within_dates
@@ -869,6 +870,15 @@ def _authored_line_index(policies):
                 index[(policy.get('id'), source_id)] = line
                 index.setdefault(source_id, line)
     return index
+
+
+def rule_set_fingerprint(source, day, rules):
+    """Identify the effective department rules independently of display order."""
+    return digest({'source': source, 'day': day, 'rules': [
+        {'id': rule['rule_id'], 'revision': rule['revision'], 'strength': rule['level'],
+         'line_ids': sorted(rule['line_ids'])}
+        for rule in sorted(rules, key=lambda row: row['rule_id'])
+    ]})
 
 
 def explain_rules(data, *, who=None, where=None, rota=True):
