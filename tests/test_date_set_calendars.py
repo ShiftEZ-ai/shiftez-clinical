@@ -286,8 +286,9 @@ def test_calendar_feed_keeps_published_names_and_named_markers_without_duties(h)
         assert response.status_code == 200
         rows = events(response)
         duty, = [row for row in rows if 'DTSTART' in row]
-        assert duty['X-FMUC-DATE-SETS'] == 'Public holidays: Synthetic Eid'
-        assert 'Public holidays: Synthetic Eid' in duty['DESCRIPTION']
+        assert duty['SUMMARY'] == 'Duty'
+        assert 'X-FMUC-DATE-SETS' not in duty
+        assert 'Public holidays: Synthetic Eid' not in duty['DESCRIPTION']
         markers = [row for row in rows if 'DTSTART;VALUE=DATE' in row]
         assert [(row['DTSTART;VALUE=DATE'], row['DTEND;VALUE=DATE']) for row in markers] == [
             ('20261004', '20261005'), ('20261005', '20261006')]

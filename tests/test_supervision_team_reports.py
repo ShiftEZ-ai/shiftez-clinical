@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from packages.domain.reports import assignments_csv, calendar, calendar_feed, schedule_print
 from .governance_support import identity
+from .test_calendar_feed import events
 from .test_home_team_payload import supervision_type
 
 
@@ -43,8 +44,24 @@ def test_team_summary_in_all_reports_retains_supervisor_column_and_attendance():
     for text in (static, feed):
         assert team.replace(',', '\\,') not in text
         assert all(name not in text for name in ('Dr X', 'Other synthetic', 'R1', 'R2', 'Supervisor:'))
-        assert 'Synthetic duty' in text and 'Synthetic room' in text
         assert text.count('BEGIN:VEVENT') == 1
+    assert 'Synthetic duty' in static and 'Synthetic room' in static
+    assert 'SUMMARY:Duty\r\n' in feed and 'LOCATION:' not in feed
+
+
+def test_subscribed_duty_contains_only_private_fields_and_refresh_note():
+    data = snapshot()
+    data['shifts'][0]['participants'][0].update(participation='trainee', team_lead=True)
+    data['date_sets'] = {'holidays': {'name': 'Public holidays', 'entries': [
+        {'id': 'holiday', 'name': 'Synthetic holiday', 'first_day': '2026-10-04', 'last_day': '2026-10-04'}]}}
+    feed = calendar_feed([(data, 1, datetime(2026, 10, 1, tzinfo=timezone.utc))], 'a', 'Synthetic feed')
+    duty, marker = events(feed)
+    assert set(duty) == {'UID', 'SEQUENCE', 'DTSTAMP', 'LAST-MODIFIED', 'DTSTART', 'DTEND', 'SUMMARY', 'DESCRIPTION'}
+    assert (duty['DTSTART'], duty['DTEND']) == ('20261004T050000Z', '20261004T090000Z')
+    assert duty['SUMMARY'] == 'Duty'
+    assert duty['DESCRIPTION'] == r'Your calendar app updates this on its own schedule\; it may take up to a day.'
+    assert all(value not in feed for value in ('Synthetic duty', 'Synthetic room', 'trainee', 'team lead', 'Dr X', 'Other synthetic'))
+    assert marker['SUMMARY'] == 'Synthetic holiday' and marker['DTSTART;VALUE=DATE'] == '20261004'
 
 
 def test_unknown_supervisor_uses_honest_fallback_and_reports_escape_names():
@@ -102,7 +119,9 @@ def test_supervisor_personal_exports_include_only_their_issued_trainees(pg):
         assert f'X-WR-CALNAME:{department_name} rota' in text
         assert all(name not in text for name in (people[other]['display_name'], people[unrelated]['display_name'],
                                                  people[own]['display_name'], 'R1', 'R2'))
-        assert all(value in text for value in ics_values)
+        subscribed_duty, = events(feed)
+        assert subscribed_duty['SUMMARY'] == 'Duty' and 'LOCATION' not in subscribed_duty
+        assert (subscribed_duty['DTSTART'], subscribed_duty['DTEND']) == ('20261004T050000Z', '20261004T090000Z')
 
 
 def test_personal_calendar_does_not_disclose_other_trainees_or_other_sessions():

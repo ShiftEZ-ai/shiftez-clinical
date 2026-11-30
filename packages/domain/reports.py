@@ -420,12 +420,12 @@ def date_set_events(snapshot, sequence, publication_stamp):
 
 def calendar_feed(snapshots: list, person_id: str, name: str, *, events=()) -> str:
     """A subscribed calendar: one person's duties across the current published rotas and audience-visible department events."""
+    note = ics_escape("Your calendar app updates this on its own schedule; it may take up to a day.")
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Rota//Scheduled Rota v1//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
              "X-WR-CALNAME:" + ics_escape(name), "REFRESH-INTERVAL;VALUE=DURATION:PT1H", "X-PUBLISHED-TTL:PT1H"]
     stamp = lambda s: aware(s).strftime("%Y%m%dT%H%M%SZ")
     markers = {}
     for snapshot, sequence, issued_at in snapshots:
-        snapshot = {**snapshot, '_date_set_cache': prepare_date_sets(snapshot)}
         publication_stamp = stamp(issued_at)
         markers.update(date_set_events(snapshot, sequence, publication_stamp))
         segmented = metric_version(snapshot) != "scheduled-v1"
@@ -437,30 +437,20 @@ def calendar_feed(snapshots: list, person_id: str, name: str, *, events=()) -> s
             key = f"{shift['assignment_type_id']}/{shift['location_id']}/{aware(shift['start']).isoformat()}"
             for p in shift["participants"]:
                 if p["person_id"] == person_id:
-                    duties[key].append((shift, p))
+                    duties[key].append(p)
         for key, matches in duties.items():
             # Copies reorder random row IDs; personal reservation times distinguish same-session duties.
-            matches.sort(key=lambda duty: (aware(duty[1]["start"]), aware(duty[1]["end"])))
-            for occurrence, (shift, p) in enumerate(matches, 1):
+            matches.sort(key=lambda p: (aware(p["start"]), aware(p["end"])))
+            for occurrence, p in enumerate(matches, 1):
                 duty_id = uuid5(NAMESPACE_URL, f"rota.invalid/{key}/{occurrence}")
                 intervals = presence_intervals(p) if segmented else [(aware(p["start"]), aware(p["end"]))]
                 for index, (start, end) in enumerate(intervals, 1):
                     # Legacy duties keep the same ordinal when amended into the current snapshot format.
                     suffix = f"-presence-{index}"
-                    label = date_set_label(snapshot, start)
-                    description = personal_calendar_description(
-                        snapshot, p, "Planned duty · role: ",
-                        note="Your calendar app updates this on its own schedule; it may take up to a day.",
-                        date_label=label)
                     lines += ["BEGIN:VEVENT", f"UID:{duty_id}-{person_id}{suffix}@rota.invalid", f"SEQUENCE:{sequence}",
                               "DTSTAMP:" + publication_stamp, "LAST-MODIFIED:" + publication_stamp,
                               "DTSTART:" + stamp(start), "DTEND:" + stamp(end),
-                              "SUMMARY:" + ics_escape(shift["type_snapshot"]["name"]),
-                              "LOCATION:" + ics_escape(snapshot["locations"][shift["location_id"]]["name"]),
-                              "DESCRIPTION:" + ics_escape(description)]
-                    if label:
-                        lines.append('X-FMUC-DATE-SETS:' + ics_escape(label))
-                    lines.append('END:VEVENT')
+                              "SUMMARY:Duty", "DESCRIPTION:" + note, "END:VEVENT"]
     for _, event in sorted(markers.items()):
         lines += event
     for event in events:
