@@ -8,7 +8,7 @@ from datetime import date, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in, toolbar  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, toolbar, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 ROUTE = 'system/bulk'
@@ -1517,9 +1517,23 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
                                            '10431\t05/04/2027\t05/04/2027\n10999\t01/04/2027\t01/04/2027\n')
         # Adding has no keys: the "Used for" column is not offered.
         expect(dialog.get_by_role('columnheader', name='Used for')).to_have_count(0)
+        summary = dialog.locator('.matrix-summary')
+        expect(summary).to_contain_text('not read')  # the paste is read (no type chosen yet)
+        # The note typed while the type's reading is on its way outdates that reading: its late reply never enables
+        # Review, only the note's own reading does (else a click as the note's reading begins is lost on a disabled button).
+        held = []
+        page.route('**/api/bulk/resolve', lambda route: held.append(route))
         picker_choose(page, dialog, 'Type for every row', 'Recorded leave')
         dialog.get_by_label('Private note for every row', exact=True).fill('Added from the planner')
-        summary = dialog.locator('.matrix-summary')
+        wait_held(page, held, count=2)
+        stale, latest = held
+        with page.expect_response('**/api/bulk/resolve') as reply:
+            stale.continue_()
+        reply.value.finished()
+        page.evaluate('() => 0')  # the late reply has been handled
+        expect(dialog.locator('button[type=submit]')).to_be_disabled()
+        latest.continue_()
+        page.unroute('**/api/bulk/resolve')
         expect(summary).to_contain_text('2 new')
         expect(summary).to_contain_text('1 not found')
         lines = dialog.locator('.sheet-paste-lines')
