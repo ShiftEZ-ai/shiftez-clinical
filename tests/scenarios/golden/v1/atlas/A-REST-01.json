@@ -1,9 +1,9 @@
 {
   "id": "A-REST-01",
   "check": "check_rest",
-  "revision": 2,
+  "revision": 3,
   "title": "Rest (11h night boundary)",
-  "intent": "Minimum rest changes the otherwise preferred assignment",
+  "intent": "Minimum rest scoped to a tag created after draft capture changes the otherwise preferred assignment",
   "pressure": "Clinician 1 has a fixed overnight night and the highest allocation preference for the evening clinic; two other clinicians can cover.",
   "covers": {
     "kind.min_rest": [
@@ -226,6 +226,30 @@
       }
     },
     {
+      "key": "rest_tag",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "tags",
+        "value": {
+          "name": "Rest group",
+          "labels": ["people"]
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "rest_members",
+      "role": "coordinator",
+      "kind": "tag.members",
+      "payload": {
+        "add": [{"kind": "people", "id": "$p0"}],
+        "reason": "Reviewed synthetic golden scenario"
+      },
+      "target": "$rest_tag",
+      "revision": "$rest_tag.revision"
+    },
+    {
       "key": "rest",
       "role": "coordinator",
       "kind": "policy.create",
@@ -240,10 +264,11 @@
             "hours": 11
           },
           "scope": {
-            "person_id": "$p0"
+            "conditions": {
+              "conditions": [{"field": "person_ids", "op": "any", "values": ["$rest_tag"]}]
+            }
           },
-          "severity": "mandatory",
-          "workspace_id": "$workspace"
+          "severity": "mandatory"
         }
       }
     },

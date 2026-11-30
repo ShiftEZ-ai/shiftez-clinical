@@ -1356,13 +1356,22 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
         shared_inputs = _fingerprint_shared_inputs(db, workspace)
     live_inputs = shared_inputs
     if not current_scheduling:
-        from .workspace_baselines import LIVE_VALIDITY_SOURCES, projection as baseline_projection
+        from .workspace_baselines import (CAPTURED_GENERATION_STATES, LIVE_VALIDITY_SOURCES,
+                                          _current_safety_inputs, follow_uncaptured_inputs,
+                                          live_safety_inputs, projection as baseline_projection)
         baseline, verified_inputs = draft_inputs or _verified_baseline(db, workspace)
         if baseline is not None:
             # Keep the verified payload memo immutable; overlay work receives
             # private top-level branch containers while json_value copies records.
             saved_inputs = _baseline_inputs_view(verified_inputs)
             validity_baseline = {key: saved_inputs.get(key) or {} for key in LIVE_VALIDITY_SOURCES}
+            draft_capacity = workspace.status in CAPTURED_GENERATION_STATES
+            sources = baseline.included_sources or ()
+            policies_captured = "rules" in sources and "policies" in verified_inputs
+            if draft_capacity:
+                live_inputs = _current_safety_inputs(db, workspace, org, live_inputs)
+                follow_uncaptured_inputs(saved_inputs, live_inputs, sources)
+                captured_locations = validity_baseline.get('locations', {})
             # Drafts keep the captured department inputs even when callers prepared a live shared-input batch.
             # A draft may add a local duty after capture. Keep only the referenced
             # catalogue rows needed to interpret that local content. The captured
@@ -1393,11 +1402,6 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                 shared_inputs = saved_inputs
             else:
                 shared_inputs = saved_inputs
-            from .workspace_baselines import CAPTURED_GENERATION_STATES, _current_safety_inputs, live_safety_inputs
-            draft_capacity = workspace.status in CAPTURED_GENERATION_STATES
-            if draft_capacity:
-                live_inputs = _current_safety_inputs(db, workspace, org, live_inputs)
-                captured_locations = validity_baseline.get('locations', {})
             if location_ids:
                 # Booked places need their types for validation even when the baseline predates both.
                 locations = saved_inputs['locations']
@@ -1410,7 +1414,8 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline, current_openings=current_openings)
+                                              validity_baseline=validity_baseline, current_openings=current_openings,
+                                              policies_captured=policies_captured)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -1421,7 +1426,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                 effective = live_safety_inputs(db, workspace, saved_inputs, current=live_inputs,
                     include_mandatory=True,
                     current_mandatory=draft_policy_hint(workspace).get('draft_policy_basis') == REVIEW_POLICY_BASIS,
-                    validity_baseline=validity_baseline)["policies"]
+                    validity_baseline=validity_baseline, policies_captured=policies_captured)["policies"]
                 if captured != effective:
                     shared_inputs['_rule_map_policies'] = (captured, effective)
             if live_memberships and workspace.status == 'published':
@@ -2147,7 +2152,7 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
         calendar_ids.add(department_calendar_id)
     result['operating_calendars'] = {ident: json_value(data['operating_calendars'][ident])
                                      for ident in sorted(calendar_ids) if ident in data['operating_calendars']}
-    result['date_sets'] = {ident: json_value(row) for ident, row in data['date_sets'].items()
+    result['date_sets'] = {ident: json_value(row) for ident, row in data.get('_opening_date_sets', data['date_sets']).items()
                            if row['department_id'] == workspace.department_id}
     from packages.domain.fairness import offered_intervals
     from packages.domain.reports import METRIC_VERSION

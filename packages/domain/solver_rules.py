@@ -18,7 +18,8 @@ from .rule_serialization import stored_definition
 # 41: keep relative fair share within staffing demand.
 # 42: keep weighted service-mode balance within staffing demand.
 # 43: scope staffing exemptions to duties that can meet the demand.
-COMPILER_VERSION = 'cp-sat-43'
+# 44: bind current department safety scopes during generation.
+COMPILER_VERSION = 'cp-sat-44'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 
@@ -43,6 +44,9 @@ SUPPORTED_RULES = frozenset({
 def definition_issues(definition, *, historical=False):
     """Return only field/code/message keys; compatibility adds rule identity before 422 and capped storage."""
     raw = definition if isinstance(definition, PolicyDefinition) and not historical else stored_definition(definition)
+    if isinstance(raw, dict) and raw.get('rule', {}).get('_current_safety_scope'):
+        raw = {**raw, **{key: {name: value for name, value in raw[key].items() if name != '_current_safety_scope'}
+                         for key in ('rule', 'scope') if key in raw}}
     rule = raw.rule if isinstance(raw, PolicyDefinition) else raw.get('rule') if isinstance(raw, dict) else None
     kind = rule.get('kind') if isinstance(rule, dict) else getattr(rule, 'kind', None)
     if isinstance(kind, str) and kind not in SUPPORTED_RULES:

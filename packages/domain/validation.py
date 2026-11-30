@@ -20,7 +20,8 @@ from packages.contracts.schemas import (
 )
 from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change_points, conditions_match,
                          has_dated_person_lines, has_session_lines, necessary_person_values, scope_tree, selector_sources,
-                         counting_key, counting_views, cover_trigger_ids, scope_applies, scope_matches_throughout)
+                         counting_key, counting_views, cover_trigger_ids, safety_scope_inputs, scope_applies,
+                         scope_matches_throughout)
 from .patterns import SHAPE_KINDS, presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps
@@ -33,7 +34,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 50: bind conflict-aware supervision and its trial-cache dependencies to validation results.
 # 53: invalidate checks made without both parent capacity chains.
 # 54: invalidate checks made without overtime permission for extra-cover placements.
-ENGINE_VERSION = "manual-core-54"
+# 55: bind current safety scopes with their current department definitions.
+ENGINE_VERSION = "manual-core-55"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -82,7 +84,8 @@ def policy_group_tiers(policies):
             scope = policy['definition']['scope']
             tier = 3 if named_people(scope) else 1 if person_free(scope) else 2
         source_id = (policy.get('_source_policy_id', policy['id'])
-                     if policy.get('_live_zero') or policy.get('_live_mandatory_recheck') else policy['id'])
+                     if policy.get('_live_zero') or policy.get('_live_mandatory_recheck')
+                     or policy.get('_current_safety_scope') else policy['id'])
         tiers[source_id, line.get('line'), line.get('slot')] = tier
     return tiers
 
@@ -728,6 +731,7 @@ def session_scope(scope):
 
 def session_matches(data, scope, shift):
     """Clinic, place, duty type and the session lines of the conditions (no people, no clock)."""
+    data = safety_scope_inputs(data, scope)
     return (service_scope_matches(scope, shift)
             and (not scope.get("location_id") or scope["location_id"] in ancestor_ids(data, shift["location_id"]))
             and (not scope.get("assignment_type_id") or scope["assignment_type_id"] == shift["assignment_type_id"])
@@ -756,6 +760,7 @@ def every_day_all_day(scope):
 
 def scope_intervals(data, scope, person_id, a, b):
     """Intersect selected local time windows with dated programme membership."""
+    data = safety_scope_inputs(data, scope)
     cache = data.get('_scope_interval_cache')
     if cache is None:
         return _scope_intervals(data, scope, person_id, a, b)
@@ -976,14 +981,15 @@ def applicable_restriction_intervals(data, policy, pid, shift, a, b):
         return
     tree = scope_tree(scope)
     dated = has_dated_person_lines(tree)
-    points = set(change_points(data, pid, a, b)) if (
+    scope_data = safety_scope_inputs(data, scope)
+    points = set(change_points(scope_data, pid, a, b)) if (
         dated or category_scope_ids(scope)
         or scope.get('programme_id') or scope.get('rotation_type_id')) else set()
     zone = data['organisation']['timezone']
     points.update(_midnight(source[field], zone) for source in [policy, *(selector_sources(data['policies'], tree, data.get('_line_index_cache')) if tree else [])]
                   for field in ('starts_on', 'ends_on') if source.get(field))
     if (tree and not dated and not any(a < t < b for t in points)
-            and not conditions_match(data, tree, pid, shift, a, b)):
+            and not conditions_match(scope_data, tree, pid, shift, a, b)):
         if interval_cache is not None:
             interval_cache[cache_key] = (policy, shift, ())
         return  # A selector can change at its source's effective-date boundary.
@@ -1265,7 +1271,10 @@ def coverage_boundary_inputs(data):
                         scope.get('end_time', '24:00')) for scope in scopes}
     # These dates are snapshot-wide, not shift-specific. Convert each distinct
     # boundary once while retaining every membership/authority transition.
-    dated_rows = (data["memberships"], data.get("programme_memberships", []), list(data.get("programmes", {}).values()), list(data.get("cohorts", {}).values()), list(data.get("rotation_types", {}).values()), data["policies"], data.get("rotations", []), data["eligibilities"], data["grants"], list(data["categories"].values()), list(data["capabilities"].values()))
+    dated_rows = (data["memberships"], data.get("programme_memberships", []), data["policies"],
+                  data.get("rotations", []), data["eligibilities"], data["grants"],
+                  *(source.get(key, {}).values() for source in (data, data.get('_current_safety_scope_inputs') or {})
+                    for key in ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')))
     authority_bounds = {local_midnight(date.fromisoformat(value), zone)
         for value in {r[field] for rows in dated_rows for r in rows
                       for field in ("starts_on", "ends_on") if r.get(field)}}
@@ -1448,6 +1457,7 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
     """
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     triggers = cover_trigger_ids(data, rule, shift, choices) if rule.get('companion_count') != 'supervisor' else set()
+    scope_data = safety_scope_inputs(data, rule)
     eligible = {pid: choice for pid, choice in choices.items() if pid not in triggers
                 and scope_matches_throughout(data, scope, pid, shift, a, b)}
     if rule.get('selection_order'):
@@ -1457,12 +1467,12 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
             return {}
         conditions = rule['selection_order'][tier]
         eligible = {pid: choice for pid, choice in eligible.items()
-                    if scope_matches_throughout(data, {'conditions': conditions}, pid, shift, a, b)}
+                    if scope_matches_throughout(scope_data, {'conditions': conditions}, pid, shift, a, b)}
     conditions, minimum = rule.get('credit_conditions'), rule.get('credit_minimum_others', 0)
     if not conditions or not minimum:
         return eligible
     conditional = {pid: choice for pid, choice in eligible.items()
-                   if scope_matches_throughout(data, {'conditions': conditions}, pid, shift, a, b)}
+                   if scope_matches_throughout(scope_data, {'conditions': conditions}, pid, shift, a, b)}
     independent = {pid: choice for pid, choice in eligible.items() if pid not in conditional}
     if not conditional or len(independent) < minimum:
         return independent
@@ -1535,7 +1545,8 @@ def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, ava
         detail = {'maximum': rule['maximum'], 'scheduled': len(people), **({'service_id': service_id} if service_id else {})}
         if rule.get('overflow_maximum', 0):
             ranks = set(rule['overflow_category_ids'])
-            extra = min(rule['overflow_maximum'], sum(bool(ranks & categories_for(data, pid, a, b)) for pid in people))
+            scope_data = safety_scope_inputs(data, rule)
+            extra = min(rule['overflow_maximum'], sum(bool(ranks & categories_for(scope_data, pid, a, b)) for pid in people))
             detail.update(permitted_extra=extra, permitted_maximum=rule['maximum'] + extra)
         observations.append(detail)
     return observations
@@ -1662,6 +1673,7 @@ def workload_gaps(data, rule, selected, targets):
 
 def supervision_capacity(data, rule, paired, a, b, *, supervisor_id):
     """Named trainee load and permitted capacity, including explicitly configured rank-limited overflow."""
+    data = safety_scope_inputs(data, rule)
     selected = set(rule['trainee_category_ids'])
     counted = [p for p in paired if not selected or selected.intersection(categories_for(data, p['person_id'], a, b))]
     overflow_ranks = set(rule.get('overflow_category_ids', []))
@@ -2033,7 +2045,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                      **{k: line[k] for k in ('line', 'slot') if k in line},
                      **({'count_bucket': rule['count_bucket']} if 'count_bucket' in rule else {})}
             rule = rule['id']
-        if policy and (policy.get('_live_zero') or policy.get('_live_mandatory_recheck')):
+        if policy and (policy.get('_live_zero') or policy.get('_live_mandatory_recheck') or policy.get('_current_safety_scope')):
             rule = policy.get('_source_policy_id', policy['id'])
         if policy and policy.get('_live_zero'):
             message += f' (current department rule {rule})'
@@ -2497,8 +2509,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         paired = [p for p in trainees if p.get('supervisor_person_id') == supervisor_id]
                         selected = set(rule['trainee_category_ids'])
                         if rule['mode'] == 'allowed_ranks':
+                            scope_data = safety_scope_inputs(data, rule)
                             for trainee in paired:
-                                if not selected.intersection(categories_for(data, trainee['person_id'], a, b)):
+                                if not selected.intersection(categories_for(scope_data, trainee['person_id'], a, b)):
                                     add('SUPERVISION_RANK', 'This supervisor is restricted from supervising the trainee rank',
                                         sid, trainee['person_id'], a, b, rule=policy, extra={'supervisor_person_id': supervisor_id})
                         else:
@@ -2538,12 +2551,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                                                if rule.get('maximum') is not None
                                                                and (not rule.get('trainee_category_ids')
                                                                     or all(set(rule['trainee_category_ids']).intersection(
-                                                                        categories_for(data, trainee['person_id'], a, b))
+                                                                        categories_for(safety_scope_inputs(data, rule), trainee['person_id'], a, b))
                                                                         for trainee in members))])
                         for trainee in members:
                             if any(rule['mode'] == 'allowed_ranks'
                                    and not set(rule['trainee_category_ids']).intersection(
-                                       categories_for(data, trainee['person_id'], a, b))
+                                       categories_for(safety_scope_inputs(data, rule), trainee['person_id'], a, b))
                                    for policy in all_limits
                                    for rule in [policy['definition']['rule']]):
                                 eligible[trainee['person_id']].discard(supervisor_id)

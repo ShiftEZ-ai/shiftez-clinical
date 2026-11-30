@@ -1423,7 +1423,7 @@ def create_workspace(db, actor, command, settings):
     from apps.api.workspace_baselines import capture_draft_baseline
     baseline = capture_draft_baseline(db, workspace, actor.identity_id, baseline_scope,
                                       reason="Captured draft baseline on creation")
-    shared_inputs = baseline.canonical_payload
+    shared_inputs = None if baseline.omitted_sources else baseline.canonical_payload
     if fork_source is not None and value.purpose == 'sandbox' and fork_session_map:
         db.add(m.WorkspaceForkBase(department_id=actor.department_id, workspace_id=workspace.id,
             source_workspace_id=fork_source.id, source_revision=fork_source.revision,

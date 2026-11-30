@@ -205,7 +205,15 @@ def manifest(data, *, content_revision=None, include_sources=True):
     # live rule/exception/grant/leave change invalidates checks bound to it.
     if data.get('_live_safety_staleness') is not None:
         add('mandatory_inputs', 'live_safety', 'live_safety', data['_live_safety_staleness'])
-    for key, row in data.get('date_sets', {}).items():
+    if current := data.get('_current_safety_scope_inputs'):
+        scope_inputs = {kind: {ident: project(row, FIELDS[kind]) for ident, row in rows.items()
+                               if row.get('department_id', period['department_id']) in departments}
+                        for kind, rows in current.items() if kind in FIELDS}
+        if 'date_sets' in current:
+            scope_inputs['date_sets'] = {ident: project(row, ('id', 'department_id', 'active', 'entries'))
+                for ident, row in current['date_sets'].items() if row.get('department_id') in departments}
+        add('mandatory_inputs', 'live_safety_scope', period['department_id'], {'digest': digest(scope_inputs)})
+    for key, row in data.get('_opening_date_sets', data.get('date_sets', {})).items():
         if row.get('department_id') in departments:
             add('mandatory_inputs', 'date_sets', key, project(row, ('id', 'department_id', 'active', 'entries')), row)
     for key in ('fairness_history', 'fairness_strengths', 'fairness_semantics', 'fairness_history_start', 'score_context'):

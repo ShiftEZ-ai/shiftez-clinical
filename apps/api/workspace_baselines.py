@@ -13,6 +13,7 @@ from .serialization import generation_defaults_record, json_value, record
 from .settings import Settings
 from .snapshots import SNAPSHOT_INPUT_BASELINE, snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
+from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, safety_scope_uses_changes
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.validation import TYPE_LABEL_FIELDS
 
@@ -588,6 +589,13 @@ def scoped_payload(payload, included):
     return {key: value if key in keys else _empty_like(value) for key, value in payload.items()}
 
 
+def follow_uncaptured_inputs(payload, current, included):
+    captured = set().union(*(SOURCE_KEYS[name] for name in included))
+    for key, spec in SNAPSHOT_INPUT_BASELINE.items():
+        if spec.groups and spec.classification != "live" and key in current and (key not in captured or key not in payload):
+            payload[key] = current[key]
+
+
 def group_payload(payload, source):
     keys = SOURCE_KEYS[source]
     return {key: payload.get(key) for key in sorted(keys) if key in payload}
@@ -613,6 +621,50 @@ def _tag_members(tag, *, live):
 
 def _safety_policy_ids(policies):
     return {row.get("id") for row in policies if s.safety_rule(row.get("definition") or {})}
+
+
+def _current_safety_scopes(frozen, current, policies):
+    """Split differently bound safety obligations before combining numeric limits."""
+    captured_tags = frozen.get("tags") or {}
+    live_tags = current.get("tags") or {}
+    def scope_values(key, row):
+        if key == "tags":
+            return row["name"], row.get("members", {})
+        fields = ("active", "entries") if key == "date_sets" else (*LIVE_VALIDITY_FIELDS, "programme_id")
+        return tuple(row.get(field) for field in fields)
+
+    inputs, changes = {}, {}
+    for key in {*SAFETY_SCOPE_DEFINITIONS.values(), "tags"}:
+        before = frozen.get(key) or {}
+        after = current.get(key) or {}
+        if key == "tags":
+            before = {ident: {**tag, "members": {**_tag_members(tag, live=False),
+                                                **_tag_members(live_tags.get(ident, {}), live=True)}}
+                      for ident, tag in captured_tags.items()}
+        changed = {ident for ident in before.keys() | after.keys()
+                   if ident not in before or ident not in after
+                   or scope_values(key, before[ident]) != scope_values(key, after[ident])}
+        if changed:
+            inputs[key] = after
+            changes[key] = changed
+    if "tags" in changes:
+        changes["tags"].update(row[ident]["name"].lower() for row in (captured_tags, live_tags)
+                               for ident in changes["tags"] & row.keys())
+    if not changes:
+        return inputs, {}
+    affected = {}
+    for policy in policies:
+        if not s.safety_rule(policy["definition"]):
+            continue
+        projected = (_captured_safety_numbers(policy)
+                     if policy["definition"]["rule"]["kind"] == "catalogue" else policy)
+        if projected is not None and safety_scope_uses_changes(projected["definition"], changes):
+            affected[policy["id"]] = projected
+    if affected and "tags" in inputs:
+        # Preserve the normal tag names held by each person when the safety view has a different definition.
+        inputs["_safety_person_tags"] = {ident: {"tags": row.get("tags", [])}
+                                         for ident, row in (current.get("people") or {}).items()}
+    return inputs, affected
 
 
 def _drift_group_hash(payload, source):
@@ -683,13 +735,13 @@ def _canonical(payload, included):
 def _current_safety_inputs(db, workspace, organisation, current):
     if (current is None or current.get("organisation", {}).get("input_revision") != organisation.input_revision
             or current.get("organisation", {}).get("availability_revision") != organisation.availability_revision
-            or not {"policies", "exceptions", "types", "locations"} <= set(current)):
+            or not {"policies", "exceptions", "types", "locations", "tags", *SAFETY_SCOPE_DEFINITIONS.values()} <= current.keys()):
         return _live_safety_snapshot(db, workspace)
     return current
 
 
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
-                       current_mandatory=False, validity_baseline=None, current_openings=False):
+                       current_mandatory=False, validity_baseline=None, current_openings=False, policies_captured=True):
     """Overlay live facts; rows can share nested values, so callers must copy before writing."""
     def rows(value):
         return value.values() if isinstance(value, dict) else value or []
@@ -707,8 +759,11 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     captured_state = workspace.status in CAPTURED_GENERATION_STATES
     # The final publication gate and issued-rota checks still resolve current openings.
     operational_keys = LIVE_OPERATIONAL_KEYS if captured_state else _OPERATIONAL_KEYS
-    if current_openings or not captured_state:
+    if not captured_state:
         operational_keys += _OPENING_KEYS
+    elif current_openings:
+        operational_keys += tuple(key for key in _OPENING_KEYS if key != "date_sets")
+        result["_opening_date_sets"] = current.get("date_sets", {})
     for key in operational_keys:
         if current.get(key) is not None:
             result[key] = current[key]
@@ -800,12 +855,14 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                                or _zero_limit_policy(policy) is not None)]
     # A reviewed catalogue conversion replaces its source only when the destination
     # is itself present and at least as strict in the same overlay.
+    scope_inputs, current_scopes = _current_safety_scopes(frozen, current, active_current_policies)
     frozen_by_id = {policy.get("id"): policy for policy in frozen_policies}
     overlay_keys = {(policy.get("id"), policy.get("revision"), policy.get("status"), policy.get("active", True))
                     for policy in frozen_policies + live_policies}
     converted_source_ids = {source_id
                             for policy in active_current_policies
                             if ((policy.get("definition") or {}).get("rule") or {}).get("kind") == "catalogue"
+                            and policy["id"] not in current_scopes
                             and s.safety_rule(policy.get("definition") or {})
                             and (policy.get("id"), policy.get("revision"), policy.get("status"), policy.get("active", True)) in overlay_keys
                             for source_id in (policy.get("definition") or {}).get("merged_ids") or ()
@@ -813,6 +870,24 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                                 frozen_by_id[source_id].get("definition") or {})
                             and _catalogue_destination_at_least_as_strict(frozen_by_id[source_id], policy)}
     frozen_policies = [policy for policy in frozen_policies if policy.get("id") not in converted_source_ids]
+    if current_scopes:
+        result["_current_safety_scope_inputs"] = scope_inputs
+
+        def ordinary_scopes(policies):
+            return [({**policy, "_skip_safety_scope": True} if policy["id"] in current_scopes else policy)
+                    for policy in policies if current_scopes.get(policy["id"]) is not policy]
+
+        if not policies_captured:
+            frozen_policies = ordinary_scopes(frozen_policies)
+        captured_ids = {policy["id"] for policy in frozen_policies}
+        live_policies = ordinary_scopes(live_policies)
+        ordinary_ids = {policy["id"] for policy in live_policies}
+        for ident, policy in current_scopes.items():
+            variant = {**policy, "_current_safety_scope": True}
+            # A mixed catalogue keeps its ordinary numbers on the draft input basis.
+            if ident in captured_ids or ident in ordinary_ids:
+                variant = _distinct_live_policy(variant)
+            live_policies.append(variant)
     result["organisation"] = current["organisation"]
     result["department_ids"] = current.get("department_ids", result.get("department_ids", []))
     live_departments = {row["id"]: row for row in rows(current.get("departments"))}
@@ -875,9 +950,9 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         rule = (policy.get("definition") or {}).get("rule") or {}
         kind = "team_lead_requirement" if rule.get("kind") == "catalogue" and rule.get("id") == "team_leads" else rule.get("kind")
         ident = "team_leads" if kind == "team_lead_requirement" else policy.get("id")
-        grouped.setdefault((ident, kind), []).append(policy)
+        grouped.setdefault((ident, kind, bool(policy.get("_current_safety_scope"))), []).append(policy)
     merged = []
-    for (_ident, kind), policies in grouped.items():
+    for (_ident, kind, _scope_basis), policies in grouped.items():
         grouped_rows = [policies[0]]
         for policy in policies[1:]:
             safety = (kind in LIVE_SAFETY_KINDS or kind == "team_lead_requirement"
@@ -943,8 +1018,12 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
 
 def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revision=None, reason=None):
     mode, requested, included, omitted, closure = _scope(scope)
-    payload = _canonical(payload if payload is not None else snapshot_inputs(
-        db, db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)), included)
+    current = payload if payload is not None else snapshot_inputs(
+        db, db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id))
+    payload = _canonical(current, included)
+    provenance = _provenance(db, workspace, actor_id, payload, reason)
+    if omitted:
+        provenance["omitted_default_hashes"] = {source: _drift_group_hash(current, source) for source in omitted}
     row = m.WorkspaceBaseline(
         department_id=workspace.department_id,
         workspace_id=workspace.id,
@@ -956,7 +1035,7 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
         omitted_sources=omitted,
         dependency_closure=closure,
         source_revisions=_source_revisions(payload, included),
-        provenance=_provenance(db, workspace, actor_id, payload, reason),
+        provenance=provenance,
         canonical_payload=payload,
         payload_hash=snapshot_hash(payload),
         actor_id=actor_id,
@@ -1246,9 +1325,14 @@ def _diff(row, workspace, current):
     base = verify(row)
     draft = _draft_payload(row, workspace)
     changes = []
-    for source in row.included_sources or []:
+    included = set(row.included_sources or ())
+    for source in SOURCE_NAMES:
         before, department, local = (_drift_group_hash(base, source), _drift_group_hash(current, source),
                                      _drift_group_hash(draft, source))
+        if source not in included:
+            # These defaults are already in use and have no draft-side decision to make.
+            before = (row.provenance or {}).get("omitted_default_hashes", {}).get(source, before)
+            local = before
         dept_changed, draft_changed = department != before, local != before
         if not dept_changed and not draft_changed:
             status = "unchanged"
@@ -1302,10 +1386,10 @@ def refresh_preview(db, actor, command):
                                      reason="Captured missing draft baseline during refresh")
         captured_initial = True
     organisation = db.get(m.Organisation, actor.organisation_id)
-    current = scoped_payload(snapshot_inputs(db, organisation), row.included_sources)
+    current = snapshot_inputs(db, organisation)
     base, draft, changes = _diff(row, workspace, current)
     return {"workspace_id": workspace.id, "revision": workspace.revision,
-            "baseline": projection(row), "current_hash": snapshot_hash(current),
+            "baseline": projection(row), "current_hash": snapshot_hash(scoped_payload(current, row.included_sources)),
             "changes": changes, "conflicts": [item["source"] for item in changes if item["status"] == "conflict"],
             "ready": not any(item["status"] == "conflict" for item in changes),
             "captured_initial": captured_initial,
@@ -1348,7 +1432,7 @@ def refresh(db, actor, command):
                     for source in conflicts), "SAFETY_RULE", "A mandatory safety rule cannot be kept below the department baseline", 409)
     row = latest(db, command.target_id)
     base = verify(row)
-    current = scoped_payload(snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id)), row.included_sources)
+    current = snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
     draft = _draft_payload(row, db.get(m.Workspace, command.target_id))
     merged = deepcopy(current)
     for source in row.included_sources or []:

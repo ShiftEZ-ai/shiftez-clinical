@@ -131,6 +131,8 @@ def resource_timeline(entries):
 
 
 def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates):
+    if "_opening_date_sets" in data:
+        data = {**data, "date_sets": data["_opening_date_sets"], "_date_set_cache": None}
     pools = data.get("resource_pools", {})
     reservations = defaultdict(list)
     for shift in shifts:

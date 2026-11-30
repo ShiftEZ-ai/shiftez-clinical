@@ -75,6 +75,48 @@ def test_draft_snapshot_overlays_live_catalogue_safety_rule_after_capture(h):
     assert policy["id"] in {row["id"] for row in snapshot["policies"]}
 
 
+@pytest.mark.parametrize("source", ["tag", "date_set", "rank", "skill"])
+def test_current_safety_rule_binds_a_definition_added_after_capture(h, source):
+    from .test_live_safety_strictest import _rest_rota
+    from .test_tags import members
+
+    person = h.seed["people"][0]
+    if source == "date_set":
+        draft = h.shift(h.workspace("Draft for new dates"))["workspace"]
+        ready = h.shift(h.workspace("Approval before new dates"))["workspace"]
+    else:
+        draft = _rest_rota(h, person, 20)
+        ready = _rest_rota(h, person, 20)
+    submitted = h.lifecycle(ready, "submit")["workspace"]
+    approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
+
+    rule, code = {"kind": "min_rest", "hours": 24}, "MIN_REST"
+    if source == "tag":
+        tag = h.configure("tags", {"name": "Synthetic rest group", "labels": ["people"]})["record"]
+        members(h, tag, add=[("people", person)])
+        field, ident = "person_ids", tag["id"]
+    elif source == "date_set":
+        row = h.configure("date_sets", {"name": "Synthetic holiday dates", "entries": [
+            {"name": "Synthetic holiday", "first_day": "2026-10-04", "last_day": "2026-10-04"},
+        ]})["record"]
+        field, ident = "date_set_ids", row["id"]
+        rule, code = {"kind": "minimum_cover", "minimum": 2}, "SCOPED_COVERAGE_GAP"
+    else:
+        key, field, command, role = (
+            ("categories", "category_ids", "membership.create", "coordinator") if source == "rank"
+            else ("capabilities", "capability_ids", "grant.create", "credentialer"))
+        ident = h.configure(key, {"name": "Synthetic qualification", "starts_on": "2026-01-01"})["record"]["id"]
+        h.command(role, command, {"person_id": person, field.removesuffix("s"): ident, "starts_on": "2026-10-04"})
+    policy = h.policy(rule, {"conditions": {"conditions": [{"field": field, "op": "any", "values": [ident]}]}})
+
+    validation = h.lifecycle(draft, "validate")["validation"]
+    refusal = h.lifecycle(approved, "publish", status=422)["error"]
+    assert refusal["code"] == "VALIDATION_FAILED"
+    for result in (validation, refusal["details"]):
+        assert any(finding["code"] == code and finding["rule_id"] == policy["id"] and finding["severity"] == "error"
+                   for finding in result["findings"])
+
+
 @pytest.mark.parametrize(("blocked", "same_id"), [
     pytest.param(False, False, id="current-workload-allows"),
     pytest.param(True, False, id="captured-safety-blocks"),
@@ -599,6 +641,51 @@ def test_custom_baseline_expands_dependencies_and_reports_omissions(h):
     assert set(("score", "rules", "people", "receipts")) <= set(baseline["included_sources"])
     assert set(("auto", "display")) <= set(baseline["omitted_sources"])
     assert baseline["dependency_closure"]["score"] == ["rules", "people"]
+
+
+def test_display_only_capture_follows_omitted_defaults_and_reports_changes(h):
+    from .test_resources_calendars import calendar, pool
+
+    draft = h.command("coordinator", "workspace.create", {
+        "name": "Display only", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
+        "baseline": {"mode": "custom", "sources": ["display"]},
+    })["workspace"]
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    assert not h.get("coordinator", path)["changes"]
+
+    dated = {"name": "Synthetic additional default", "starts_on": "2026-01-01"}
+    records = {
+        "operating_calendars": calendar(h), "resource_pools": pool(h),
+        "tags": h.configure("tags", {"name": "Synthetic default tag", "labels": ["people"]})["record"],
+        "date_sets": h.configure("date_sets", {"name": "Synthetic default dates", "entries": []})["record"],
+        **{key: h.configure(key, dated)["record"]
+           for key in ("categories", "capabilities", "programmes", "rotation_types")},
+    }
+    records["cohorts"] = h.configure("cohorts", {**dated, "programme_id": records["programmes"]["id"],
+                                                "ends_on": "2027-01-01"})["record"]
+    snapshot = h.snapshot(draft)
+    for key, row in records.items():
+        assert snapshot[key][row["id"]]["name"] == row["name"]
+    assert {(change["source"], change["status"]) for change in h.get("coordinator", path)["changes"]} == {
+        ("calendars", "department"), ("duties", "department"),
+    }
+    h.refresh_draft_baseline(draft)
+    assert not h.get("coordinator", path)["changes"]
+
+
+def test_missing_key_in_older_capture_follows_live(h):
+    from apps.api.workspace_baselines import capture_draft_baseline, latest
+
+    draft = h.workspace("Older capture")
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, draft["id"])
+        saved = {**verify(latest(db, workspace.id))}
+        del saved["date_sets"]
+        workspace.revision += 1
+        capture_draft_baseline(db, workspace, workspace.created_by, payload=saved)
+    row = h.configure("date_sets", {"name": "Synthetic uncaptured dates", "entries": []})["record"]
+    assert row["id"] in h.snapshot(draft)["date_sets"]
+    assert_department_drift(h, draft, "calendars")
 
 
 def test_baseline_scope_and_refresh_contracts_fail_closed_and_permissions_are_explicit(h):

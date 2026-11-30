@@ -635,6 +635,10 @@ def _bound_policies(policies, context=None):
     facts = context.get('scheduling_facts') or []
     if not bindings:
         return _native_facts(policies, facts)
+    # Current safety copies already carry an independent scope. Treating them as
+    # additional lineage successors can make one approved replacement ambiguous.
+    safety_scopes = [policy for policy in policies if policy.get('_current_safety_scope')]
+    policies = [policy for policy in policies if not policy.get('_current_safety_scope')]
 
     def versions(rows, fact=False):
         by_id, successors = {r['id']: r for r in rows}, {}
@@ -692,6 +696,7 @@ def _bound_policies(policies, context=None):
     used_lines, used_facts, sources, line_indexes = {}, set(), [], {}
     for binding in sorted(bindings, key=lambda b: b['source_order']):
         destinations = []
+        skip_safety = []
         for destination in binding['destinations']:
             row = (fact_version if destination['kind'] == 'fact' else policy_version)(destination['id'])
             if row is None:
@@ -719,9 +724,12 @@ def _bound_policies(policies, context=None):
                     line = {**line, '_source_default_only': True}
                 used_lines.setdefault(row['id'], set()).add(line['id'])
             destinations.append((destination, line))
+            skip_safety.append(bool(row.get('_skip_safety_scope')))
         if destinations or not binding['destinations']:
             source = source_policy(binding, destinations)
             if source is not None:
+                if skip_safety and all(skip_safety):
+                    source['_skip_safety_scope'] = True
                 roots = {(d['kind'], d['id']) for d in binding['destinations']}
                 source['revision'] = binding['source_revision'] + sum(
                     (fact_version if kind == 'fact' else policy_version).delta(root) for kind, root in roots)
@@ -742,7 +750,7 @@ def _bound_policies(policies, context=None):
         not any((f.get('data', {}).get('line', {}).get('source_bindings') or {}).values())
         or _safety_fact(f.get('data') or {}))]
     # With binding rows, source-bound non-safety facts are consumed above; safety facts stay native.
-    return _native_facts([*sources, *remaining], native)
+    return _native_facts([*sources, *remaining, *safety_scopes], native)
 
 
 def source_edits(copies):

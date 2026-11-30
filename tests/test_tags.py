@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
-from packages.domain.conditions import tag_scope, with_tags
+from packages.domain.conditions import absolute_values, tag_scope, with_tags
 from packages.domain.validation import scope_matches
 from .test_rule_conditions import OCT, SHIFT, data, line, tree
 
@@ -125,6 +125,8 @@ def test_rules_reach_tag_members_in_the_validator_and_follow_membership(h):
                              'severity': 'mandatory'}}, status=422)
     rule = h.policy({'kind': 'restriction', 'weekdays': list(range(7)), 'start_time': '00:00', 'end_time': '24:00'},
                     {'conditions': tree(line('service_ids', tag_id))})
+    ordinary = h.policy({'kind': 'allocation_preference', 'priority': 2},
+                        {'conditions': tree(line('service_ids', tag_id))}, severity='advisory')
     w = h.shift(h.workspace(), service=0)['workspace']
     w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', service=1, seed_restricted=True)['workspace']
 
@@ -137,7 +139,9 @@ def test_rules_reach_tag_members_in_the_validator_and_follow_membership(h):
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.TagMember(department_id=h.seed['department_id'], tag_id=tag_id, kind='services', member_id=h.seed['services'][0]))
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
-    assert blocked(w) == ['2026-10-05']
+    assert sorted(set(blocked(w))) == ['2026-10-04', '2026-10-05']
+    captured = next(policy for policy in h.snapshot(w)['policies'] if policy['id'] == ordinary['id'])
+    assert absolute_values(captured['definition']['scope']['conditions']['conditions'][0]) == [tag_id, h.seed['services'][1]]
     assert blocked(h.refresh_draft_baseline(w)) == ['2026-10-04', '2026-10-05']
 
 

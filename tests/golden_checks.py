@@ -112,6 +112,7 @@ def retime(data, sid, start):
 def check_rest(data, ids, spec):
     sid, pid, rid = ids['early'], ids['p0'], ids['rest']
     expected = spec['expect']
+    assert ids['rest_tag'] not in data['tags']
     broken = copy.deepcopy(data)
     place(broken, sid, [pid])
     retime(broken, sid, expected['boundary']['one_over_start'])
