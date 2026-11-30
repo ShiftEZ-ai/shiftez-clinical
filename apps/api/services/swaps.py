@@ -76,6 +76,7 @@ AUDIENCE_WORDS = {
     "MIN_REST": "Taking this duty would leave too little rest between duties.",
     "NOT_ELIGIBLE": "Colleagues do not meet the eligibility requirements for the full duty.",
     "OPEN_EXTRA_COVER": "This duty still needs extra cover.",
+    "OVERTIME_NOT_ALLOWED": "Colleagues need overtime permission for the full duty.",
     "PARTICIPATION_INVALID": "The planned attendance for this duty needs review.",
     "POOLED_RESOURCE_CAPACITY": "Taking this duty would exceed shared resource capacity.",
     "QUOTA_ABOVE_MAXIMUM": "Taking this duty would exceed duty quotas.",
