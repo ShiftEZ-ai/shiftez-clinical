@@ -668,6 +668,7 @@ and a desktop window narrowed below it gets the same rule at once.
   with the rule's value, Edit… and "Use the rule's"); the rule's Settings say when they are only defaults. The reach
   popover names the rota and week it counts; a line whose numbers or settings changed shows a fresh preview, never the
   old limits. An excluded #tag reads "not #tag"; a who of groups or exclusions groups as "Combined filters". "None" shows only where a number is set or inherited.
+  A condition setting the contract limits offers only those fields (Companion cover's Who triggers cover: rank, role, tag); named trigger people show only where a rule keeps them, and Keep with conditions replaces them.
 - Collections share one toolbar (`collectionToolbar` in `table_view.ts`), always in this
   order: Saved view (a dropdown named after the view shown: views, New view, Update, Duplicate,
   Rename, Delete, Reset to default; a status strip that filters one list becomes built-in views here — each with its

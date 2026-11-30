@@ -1533,7 +1533,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     try:
         value = s.PolicyDefinition.model_validate({'balance_between_people': body.get('balance_between_people', True),
                                                  "rule": {"kind": "catalogue", "id": catalogue_id, "catalogue_version": entry.get("catalogue_version", 1), "on": body.get("on", True),
-                                                            "settings": body.get("settings") or {}, "lines": lines}})
+                                                            "settings": body.get("settings") or {}, "lines": lines}},
+                                                 context={'authoring': not stored})
     except ValidationError as error:
         if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
             raise
@@ -1594,7 +1595,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         if defaults_changed:
             # Inherited settings can change the counting body and expose duplicates or invalid combinations.
             try:
-                value = s.PolicyDefinition.model_validate(definition)
+                value = s.PolicyDefinition.model_validate(definition, context={'authoring': not stored})
             except ValidationError as error:
                 if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
                     raise
@@ -1796,7 +1797,8 @@ def propose(db, actor, command):
                                                     "merged_ids": [current.id] if current else [],
                                                     "seeded_line_ids": sorted(seeds),
                                                     "exception_allowed": bool(current and current.definition.get("exception_allowed")
-                                                                              and not s.safety_rule(current.definition))})
+                                                                              and not s.safety_rule(current.definition))},
+                                                   context={'authoring': True})
     definition = validated.model_dump(mode="json", exclude={"rule": {"lines"}})
     definition["rule"]["lines"] = [
         _proposal_line(line, was) for line, was in zip(validated.rule.lines, body["lines"])]

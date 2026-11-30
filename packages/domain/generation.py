@@ -18,7 +18,7 @@ from .generation_scope import population_allows, protects_existing, scope_receip
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, trainee_intervals, named_people, session_matches, person_free
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps
-from .conditions import active_rules, bucket_keys, counting_key, counting_views, rule_holds, scope_tree, scope_applies, scope_matches_throughout
+from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
 from .supervision_levelling import levelled_order, session_spread_policies
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
@@ -919,11 +919,19 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     counted_cover = {(p['id'], (p.get('template_line') or {}).get('line'), (p.get('template_line') or {}).get('slot'),
         p['definition']['severity'], p['definition'].get('strength', 'medium'), counting_key(p)): p
         for p in counting_views(data, [p for p in data['policies'] if p['definition']['rule']['kind'] == 'minimum_cover'])
-        if 'count_bucket' in p}
+        if 'count_bucket' in p or p['definition']['rule'].get('when_conditions')}
     def cover_policy(f):
         detail = f.get('detail') or {}
-        return counted_cover[f['rule_id'], detail.get('line'), detail.get('slot'), detail['rule_severity'],
-                             detail.get('rule_strength', 'medium'), counting_key(detail)] if 'count_bucket' in detail else policies_by_id[f['rule_id']]
+        return counted_cover.get((f['rule_id'], detail.get('line'), detail.get('slot'), detail.get('rule_severity'),
+                                  detail.get('rule_strength', 'medium'), counting_key(detail))) or policies_by_id[f['rule_id']]
+
+    def can_fill_cover(finding, shift, pid):
+        if finding['code'] != 'SCOPED_COVERAGE_GAP':
+            return True
+        policy = cover_policy(finding)
+        rule = policy['definition']['rule']
+        return (rule.get('companion_count') == 'supervisor' or not cover_trigger_ids(data, rule, shift, [pid])) and (
+            scope_matches_throughout(data, policy['definition']['scope'], pid, shift, aware(finding['start']), aware(finding['end'])))
     removals = []
     if not period.get('base_publication_id'):
         for shift in shifts:
@@ -1200,6 +1208,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     quota_need[row['person_id']] = quota_need.get(row['person_id'], 0) + max(0, -row['difference'])
             coverage_needed = [f for f in coverage_findings(baseline)
                 if f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', [])]
+            companion_gap = any((f.get('detail') or {}).get('supervisor_shortfalls') for f in coverage_needed)
             if not quota_need and not coverage_needed:
                 break
             current_ids = {p["person_id"] for p in shift["participants"]}
@@ -1233,9 +1242,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 # A resident/intern shortfall cannot be filled by another rank.
                 # Reuse the exact scoped-cover selector; retain broader trials
                 # for other cover kinds and for matching personal quotas.
-                if pid not in quota_need and not any(f['code'] != 'SCOPED_COVERAGE_GAP' or (
-                        pid not in cover_policy(f)['definition']['rule'].get('when_person_ids', [])
-                        and scope_matches_throughout(data, cover_policy(f)['definition']['scope'], pid, shift, aware(f['start']), aware(f['end']))) for f in coverage_needed):
+                if pid not in quota_need and not any(can_fill_cover(f, shift, pid) for f in coverage_needed):
                     continue
                 if interrupted():
                     timed_out = True
@@ -1259,7 +1266,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 attached = attached_to(data, pid, shift, a, b) if intervals else {}
                 order_trainee = intervals and any(
                     allocation_policy_matches(data, p, shift, pid) for p in trainee_order_rules)
-                needs_pair = intervals and (supervision.get('require_pairing') or attached or any(
+                needs_pair = intervals and (companion_gap or supervision.get('require_pairing') or attached or any(
                         p['status'] == 'active' and (p['kind'] in {'supervision_limit', 'spread_evenly'} or
                             p['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
                             p['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
