@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Foreground development API + worker supervisor. Never seeds or migrates data."""
 import argparse
+from contextlib import contextmanager
 import getpass
 import os
 from pathlib import Path
@@ -13,6 +14,40 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from apps.api.settings import Settings, secret_from_env
 from apps.api.data_crypto import data_key_from_secret
+
+BIND_HOST = '127.0.0.1'
+
+
+def api_origin(port):
+    return f'http://{BIND_HOST}:{port}'
+
+
+def stop_processes(processes):
+    for child in processes:
+        if child.poll() is None:
+            child.terminate()
+
+
+@contextmanager
+def development_processes(port, env, **options):
+    commands = (
+        [sys.executable, '-m', 'uvicorn', 'apps.api.main:app', '--host', BIND_HOST, '--port', str(port), '--no-access-log'],
+        [sys.executable, '-m', 'apps.worker.main'],
+    )
+    processes = []
+    try:
+        for command in commands:
+            processes.append(subprocess.Popen(command, cwd=ROOT, env=env, **options))
+        yield processes
+    finally:
+        stop_processes(processes)
+        for child in processes:
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
 
 def configure_development_key():
     if os.environ.get("ROTA_ENV") != "development":
@@ -54,24 +89,14 @@ def main():
     settings=Settings.from_env()
     if settings.environment=='production':parser.error('Use the reviewed deployment process, not the development supervisor, for production')
     if not (ROOT/'apps/web/dist/index.html').exists():parser.error('Run python scripts/build_web.py first')
-    env={**os.environ,'ROTA_ENV':settings.environment,'DATABASE_URL':settings.database_url,'PUBLIC_ORIGIN':os.environ.get('PUBLIC_ORIGIN') or f'http://127.0.0.1:{args.port}'}
+    env={**os.environ,'ROTA_ENV':settings.environment,'DATABASE_URL':settings.database_url,'PUBLIC_ORIGIN':os.environ.get('PUBLIC_ORIGIN') or api_origin(args.port)}
     # SQLite live notifications are process-local; PostgreSQL fans out through LISTEN/NOTIFY.
     env.setdefault('WEB_CONCURRENCY', '2' if settings.database_url.startswith('postgresql') else '1')
-    processes=[]
-    def stop(*_):
-        for child in processes:
-            if child.poll() is None:child.terminate()
-    signal.signal(signal.SIGTERM,stop)
     try:
-        for command in [[sys.executable,'-m','uvicorn','apps.api.main:app','--host','127.0.0.1','--port',str(args.port),'--no-access-log'],[sys.executable,'-m','apps.worker.main']]:
-            processes.append(subprocess.Popen(command,cwd=ROOT,env=env))
-        print(f'Development only: http://127.0.0.1:{args.port} — API and worker run in this foreground process.',flush=True)
-        while all(p.poll() is None for p in processes):time.sleep(.25)
-        raise SystemExit(next((p.returncode for p in processes if p.poll() is not None),1))
+        with development_processes(args.port,env) as processes:
+            signal.signal(signal.SIGTERM,lambda *_:stop_processes(processes))
+            print(f'Development only: {api_origin(args.port)} — API and worker run in this foreground process.',flush=True)
+            while all(p.poll() is None for p in processes):time.sleep(.25)
+            raise SystemExit(next((p.returncode for p in processes if p.poll() is not None),1))
     except KeyboardInterrupt:pass
-    finally:
-        stop()
-        for child in processes:
-            try:child.wait(timeout=10)
-            except subprocess.TimeoutExpired:child.kill();child.wait()
 if __name__=='__main__':main()

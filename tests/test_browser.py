@@ -245,8 +245,9 @@ class Clocked:
     The app's service worker is blocked: it installs about a second after the first load and then takes control of the
     page, and a request that goes through it is not seen by page.route (Playwright's documented limit), so a test that
     routes /api/... would race the worker's activation (test_directory_failure_shows_retry_and_recovers did)."""
-    def __init__(self,browser):
+    def __init__(self,browser,*,live_worker=False):
         self._browser=browser
+        self.live_worker=live_worker
 
     def __getattr__(self,name):
         return getattr(self._browser,name)
@@ -262,7 +263,8 @@ class Clocked:
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
         # No worker serves jobs beside the test server: a heartbeat a test's own process_one wrote is not one, so the
         # app's rota checks stay synchronous. A test of the job-backed check routes /health/service itself (page routes win).
-        context.route("**/health/service",lambda route:route.fulfill(status=503,json={"status":"unavailable"}))
+        if not self.live_worker:
+            context.route("**/health/service",lambda route:route.fulfill(status=503,json={"status":"unavailable"}))
         return context
 
 
@@ -467,16 +469,21 @@ def no_opening_hours(h):
         db.query(m.OperatingCalendar).filter_by(name='Demo departmental working days').delete()
 
 
-def sign_in(browser,origin,role,viewport=None,**options):
+def sign_in(browser,origin,role,viewport=None,*,credentials=None,**options):
     """A signed-in page for `role`: signs in through the real login endpoint (the cookies the form would get) and opens
     the app. The form itself is exercised by sign_in_with_form and the account and session tests."""
     context=new_context(browser,viewport,**options)
     from tests.browser_seed import authenticated
-    cookies=getattr(getattr(browser,'harness',None),'browser_auth',{}).get(role,{})
-    if not authenticated(context,origin,cookies):
-        reply=context.request.post(origin+"/auth/login",data={"username":role,"password":TEST_PASSWORD},headers={"origin":origin})
-        assert reply.ok,reply.text()
-    return _signed_in(context,open_app(context,origin))
+    try:
+        cookies=getattr(getattr(browser,'harness',None),'browser_auth',{}).get(role,{})
+        if credentials is not None or not authenticated(context,origin,cookies):
+            username,password=credentials if credentials is not None else (role,TEST_PASSWORD)
+            reply=context.request.post(origin+"/auth/login",data={"username":username,"password":password},headers={"origin":origin})
+            assert reply.ok,f"Sign-in failed (HTTP {reply.status})"
+        return _signed_in(context,open_app(context,origin))
+    except BaseException:
+        context.close()
+        raise
 
 
 def sign_in_with_form(browser,origin,role,viewport=None):

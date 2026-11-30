@@ -1,0 +1,213 @@
+{
+  "journeys": [
+    {
+      "id": "staff-phone",
+      "roles": [
+        "staff"
+      ],
+      "widths": [
+        1440,
+        390
+      ],
+      "jobs": [
+        "J4",
+        "J8",
+        "J11"
+      ],
+      "steps": [
+        {
+          "name": "Open my published schedule",
+          "role": "staff",
+          "output": "After reload, my scheduled duty is visible and the publication contains my assignment."
+        },
+        {
+          "name": "Open duty details",
+          "role": "staff",
+          "output": "The duty panel shows the session time and offers no editing."
+        },
+        {
+          "name": "Open colleague contact card",
+          "role": "staff",
+          "output": "The role-visible phone is callable and the private phone is absent from the card and API."
+        },
+        {
+          "name": "Subscribe to calendar",
+          "role": "staff",
+          "output": "A private link is present and an API read confirms the subscription is active."
+        }
+      ]
+    },
+    {
+      "id": "requests",
+      "roles": [
+        "staff"
+      ],
+      "widths": [
+        1440,
+        390
+      ],
+      "jobs": [
+        "J2"
+      ],
+      "steps": [
+        {
+          "name": "Send leave request",
+          "role": "staff",
+          "output": "The employee's request is saved as waiting for the chosen day."
+        },
+        {
+          "name": "Send swap offer",
+          "role": "staff",
+          "output": "The saved offer matches the published duty and intended colleague."
+        }
+      ]
+    },
+    {
+      "id": "people-access",
+      "roles": [
+        "admin"
+      ],
+      "widths": [
+        1440,
+        390
+      ],
+      "jobs": [
+        "J1",
+        "J11"
+      ],
+      "steps": [
+        {
+          "name": "Add person",
+          "role": "admin",
+          "output": "After reload, the newly added person is searchable by display name."
+        },
+        {
+          "name": "Give and undo a role",
+          "role": "admin",
+          "output": "The access API confirms the role grant and its later revocation."
+        }
+      ]
+    },
+    {
+      "id": "request-approval",
+      "roles": [
+        "approver"
+      ],
+      "widths": [
+        1440,
+        390
+      ],
+      "jobs": [
+        "J2",
+        "J7"
+      ],
+      "steps": [
+        {
+          "name": "Approve a leave request",
+          "role": "approver",
+          "output": "The employee's API read returns the request as approved."
+        }
+      ]
+    },
+    {
+      "id": "rule-change",
+      "roles": [
+        "coordinator",
+        "approver"
+      ],
+      "widths": [
+        1440,
+        390
+      ],
+      "jobs": [
+        "J3",
+        "J7"
+      ],
+      "steps": [
+        {
+          "name": "Propose a rule",
+          "role": "coordinator",
+          "output": "The rules API lists the named proposal."
+        },
+        {
+          "name": "Approve and activate the rule",
+          "role": "approver",
+          "output": "A different account activates the same proposal and the rules API lists it as active."
+        }
+      ]
+    },
+    {
+      "id": "announcements",
+      "roles": [
+        "coordinator",
+        "staff"
+      ],
+      "widths": [
+        1440,
+        390
+      ],
+      "jobs": [],
+      "steps": [
+        {
+          "name": "Post an announcement",
+          "role": "coordinator",
+          "output": "The content API returns the saved title and message."
+        },
+        {
+          "name": "Read the announcement",
+          "role": "staff",
+          "output": "The employee sees the announcement and the receipts API records their read."
+        }
+      ]
+    },
+    {
+      "id": "schedule-publish",
+      "roles": [
+        "coordinator",
+        "approver"
+      ],
+      "widths": [
+        1440,
+        390
+      ],
+      "jobs": [
+        "J4",
+        "J5",
+        "J7",
+        "J8"
+      ],
+      "steps": [
+        {
+          "name": "Save a manual draft assignment",
+          "role": "coordinator",
+          "output": "The saved draft contains the assigned person on the new session."
+        },
+        {
+          "name": "Run auto-schedule",
+          "role": "coordinator",
+          "output": "A feasible or optimal run proposes filling the open session with no removals."
+        },
+        {
+          "name": "Apply the proposal",
+          "role": "coordinator",
+          "output": "The saved draft contains the generated assignment and keeps the manual assignment."
+        },
+        {
+          "name": "Submit the draft",
+          "role": "coordinator",
+          "output": "The draft's saved state is submitted."
+        },
+        {
+          "name": "Approve the draft",
+          "role": "approver",
+          "output": "The draft's saved state is approved after independent review."
+        },
+        {
+          "name": "Publish the rota",
+          "role": "coordinator",
+          "output": "The published snapshot contains the manual and generated assignments."
+        }
+      ]
+    }
+  ]
+}
