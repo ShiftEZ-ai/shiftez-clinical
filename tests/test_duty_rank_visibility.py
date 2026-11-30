@@ -55,7 +55,7 @@ def test_every_duty_reader_receives_dated_rank_without_contacts(pg, role):
         assert mine == ['R1', 'Synthetic senior']
         assert all(p['rank'] == 'R1' for sh in data['shifts'] for p in sh['participants'] if p['person_id'] == supervisor)
         if role == 'staff':
-            assert unrelated not in data['people']
+            assert (unrelated in data['people']) == ('schedule/sessions' in path)
         assert 'hidden-team@example.test' not in json.dumps(data)
     if effective_roles([role]) & {'coordinator', 'approver', 'programme_lead', 'auditor'}:
         for path in (f'/api/workspaces/{w["id"]}',

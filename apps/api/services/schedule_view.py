@@ -489,6 +489,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                                      team=planner, hydrated=hydrated)
     coverage, findings = [], []
     visible_ids = {shift['id'] for shift in shifts}
+    scheduled_participants = {shift['id']: shift['participants'] for shift in shifts} if not planner else {}
     if shifts:
         lo, hi = min(aware(shift['start']) for shift in shifts), max(aware(shift['end']) for shift in shifts)
         first, last = overlap_dates(lo, hi, zone)
@@ -500,7 +501,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
               if shift['id'] in visible_ids]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    tag = etag("sessions", start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, zone, organisation.input_revision,
+    representation = "sessions" if planner else "sessions-with-colleagues"
+    tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, zone, organisation.input_revision,
                organisation.availability_revision, department.leave_reason_display,
                m.now().astimezone(ZoneInfo(zone)).date().isoformat(),
                sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows], events, markers, filtering['signature'])
@@ -508,6 +510,25 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         return tag, None
     _prepare_collection_data(db, actor, shifts, filtering)
     shifts = _filter_shifts(shifts, filtering, collection_filter)
+    if not planner:
+        # Expand the returned People list only. Filtering and flags still use the narrower staff projection.
+        colleague_fields = ('id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank')
+        for shift in shifts:
+            own = next((p for p in shift['participants'] if p['person_id'] == actor.person_id), None)
+            if own is None:
+                continue
+            participants = scheduled_participants[shift['id']]
+            assigned = {p['person_id'] for p in participants}
+            shown = []
+            for participant in participants:
+                if participant['person_id'] == actor.person_id:
+                    shown.append(own)
+                    continue
+                colleague = {key: participant[key] for key in colleague_fields if key in participant}
+                supervisor = participant.get('supervisor_person_id')
+                colleague['supervisor_person_id'] = supervisor if supervisor in assigned else None
+                shown.append(colleague)
+            shift['participants'] = shown
     from .people import duty_ranks
     shifts = duty_ranks(db, actor.department_id, shifts, zone)
     if planner:

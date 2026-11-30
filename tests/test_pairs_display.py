@@ -1,4 +1,4 @@
-"""Who is with whom: staff see their own pairs (their supervisor, the trainees who name them) and no other colleague."""
+"""Schedule shows every assignee on a staff member's own duty. Publication and calendar retain their pair scope."""
 START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
 
 
@@ -19,8 +19,8 @@ def test_staff_see_their_supervisor_and_planners_see_everyone(h):
     trainee, supervisor, other = paired_rota(h)
     window = '/api/schedule/sessions?start=2026-10-04&end=2026-10-05'
     staff = h.get('staff', window)
-    assert {p['person_id'] for p in staff['shifts'][0]['participants']} == {trainee, supervisor}
-    assert set(staff['people']) == {trainee, supervisor}
+    assert {p['person_id'] for p in staff['shifts'][0]['participants']} == {trainee, supervisor, other}
+    assert set(staff['people']) == {trainee, supervisor, other}
     planner = h.get('coordinator', window)
     assert {p['person_id'] for p in planner['shifts'][0]['participants']} == {trainee, supervisor, other}
     calendar = h.get('staff', '/api/calendar?start=2026-10-04&end=2026-10-05&person_id=' + trainee)
