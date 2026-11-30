@@ -176,6 +176,33 @@ def test_conversion_is_equivalent_independent_and_never_resurrects(h):
             db.execute(update(m.TypeLeadOwnership).values(source_lead_hash='rewritten'))
 
 
+def test_ownership_transfer_keeps_the_precutover_draft_safety_floor(h):
+    from apps.api.services.leadership import conversion_plan
+    from apps.api.snapshots import domain_snapshot
+
+    typ = legacy_type(h, {'minimum': 1, 'maximum': 1})
+    w = h.shift(h.workspace(), typ=typ['id'])['workspace']
+    before = h.lifecycle(w, 'validate')['workspace']
+    assert any(row['code'] == 'LEAD_GAP' for row in before['validation']['findings'])
+    with transaction(h.app.state.engine) as db:
+        plan = conversion_plan(db, SimpleNamespace(department_id=typ['department_id']), '2026-10-04')
+    current = activate(h, proposal(h, plan['lines'], legacy_lead_conversion=plan['legacy_lead_conversion']))
+    checked = h.lifecycle(before, 'validate')['workspace']
+    with transaction(h.app.state.engine) as db:
+        transferred = domain_snapshot(db, db.get(m.Workspace, w['id']))
+    [receipt] = transferred['type_lead_ownership']
+    assert receipt['initial_policy_id'] == current['id']
+    [requirement] = leadership.requirements(transferred, transferred['shifts'][0], START, END)
+    assert requirement['origin']['ownership_id'] == receipt['id'] and requirement['minimum'] == 1
+
+    retire_rule(h, current, 'Independently retire the department leadership rule')
+    checked = h.lifecycle(checked, 'validate')['workspace']
+    assert any(row['code'] == 'LEAD_GAP' for row in checked['validation']['findings'])
+    fresh = h.shift(h.workspace('Draft after retirement'), typ=typ['id'])['workspace']
+    fresh_check = h.lifecycle(fresh, 'validate')['workspace']
+    assert all(row['code'] != 'LEAD_GAP' for row in fresh_check['validation']['findings'])
+
+
 def test_conversion_discovery_tracks_only_unowned_legacy_sources(h):
     def shown():
         page = h.get('coordinator', '/api/rules/catalogue')

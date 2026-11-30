@@ -1,0 +1,34 @@
+{
+  "id": "I-DRAFT-SAFETY-01",
+  "check": "check_draft_catalogue_safety",
+  "revision": 1,
+  "title": "Draft staffing and place safety after department changes",
+  "intent": "Department tightening reaches an existing draft and later relaxation respects its capture.",
+  "pressure": "One person covers the first duty and a second simultaneous duty uses the same room.",
+  "covers": {"kind.minimum_cover.minimum": ["tightened", "retained"]},
+  "commands": [
+    {"key": "rank", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "categories", "value": {"name": "I-DRAFT-SAFETY-01 staff rank", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
+    {"key": "service", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "services", "value": {"name": "I-DRAFT-SAFETY-01 service", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
+    {"key": "place_kind", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "location_types", "value": {"name": "I-DRAFT-SAFETY-01 room type", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
+    {"key": "place", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "locations", "value": {"name": "I-DRAFT-SAFETY-01 room", "starts_on": "2027-01-01", "location_type_id": "$place_kind", "capacity": 2}, "reason": "Synthetic scenario"}},
+    {"key": "p0", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "I-DRAFT-SAFETY-01 staff 01"}, "reason": "Synthetic scenario"}},
+    {"key": "p0_rank", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p0", "category_id": "$rank", "starts_on": "2027-01-01"}},
+    {"key": "p0_service", "role": "credentialer", "kind": "eligibility.create", "payload": {"person_id": "$p0", "service_id": "$service", "starts_on": "2027-01-01"}},
+    {"key": "p1", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "I-DRAFT-SAFETY-01 staff 02"}, "reason": "Synthetic scenario"}},
+    {"key": "p1_rank", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p1", "category_id": "$rank", "starts_on": "2027-01-01"}},
+    {"key": "p1_service", "role": "credentialer", "kind": "eligibility.create", "payload": {"person_id": "$p1", "service_id": "$service", "starts_on": "2027-01-01"}},
+    {"key": "duty_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "I-DRAFT-SAFETY-01 staffed duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 2, "maximum": 3}]}}, "reason": "Synthetic scenario"}},
+    {"key": "optional_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "I-DRAFT-SAFETY-01 optional duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 0, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
+    {"key": "workspace", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "I-DRAFT-SAFETY-01", "starts_on": "2027-01-04", "ends_on": "2027-01-10"}},
+    {"key": "duty", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$place", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": [{"person_id": "$p0", "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "fixed": true}]}},
+    {"key": "overlap", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$optional_type", "location_id": "$place", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}}
+  ],
+  "expect": {
+    "binding_rules": ["cover", "place_capacity"],
+    "tightened": {"minimum": 3, "capacity": 1, "available": 1, "scheduled_sessions": 2},
+    "retained": {"minimum": 2, "capacity": 2, "available": 1, "department_minimum": 1, "department_capacity": 3},
+    "staleness": true,
+    "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
+  },
+  "inputs": {"generation_options": {"mode": "fill_gaps", "shortlist_width": 0}}
+}

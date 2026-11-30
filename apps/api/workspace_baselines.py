@@ -14,6 +14,7 @@ from .settings import Settings
 from .snapshots import snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
 from packages.domain.generation_scope import selected_session_ids
+from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS
 
 
@@ -371,17 +372,21 @@ def _overlay_zero_limits(frozen, current, safety_ids=()):
     return out
 
 
-def _strict_value(kind, field, left, right):
-    if not isinstance(left, (int, float)):
-        return right
-    if not isinstance(right, (int, float)):
-        return left
+def _strict_value(kind, field, *values):
+    numbers = [value for value in values if isinstance(value, (int, float))]
+    if not numbers:
+        return None
     direction = s.safety_merge_policy(kind, field)
     if direction == "max":
-        return max(left, right)
+        return max(numbers)
     if direction == "min":
-        return min(left, right)
+        return min(numbers)
     raise ValueError(f"Cannot numerically merge safety slot {kind}.{field}")
+
+
+def strictest_capacity(ident, *sources):
+    return _strict_value("maximum_participants", "maximum",
+                         *(source[ident]["capacity"] for source in sources if ident in source))
 
 
 def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
@@ -396,40 +401,54 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
         return [deepcopy(frozen)]
     if kind in s.SAFETY_KEEP_BOTH:
         return [frozen, _distinct_live_policy(live)]
-    if kind == "team_lead_requirement":
+    frozen_rule = (frozen.get("definition") or {}).get("rule") or {}
+    live_rule = (live.get("definition") or {}).get("rule") or {}
+    if kind == "team_lead_requirement" and frozen_rule.get("kind") == live_rule.get("kind") == "catalogue":
+        if not frozen_rule.get("on", True):
+            return [deepcopy(live)]
+        if (not live_rule.get("on", True) or
+                any(frozen.get(key) != live.get(key) for key in ("starts_on", "ends_on")) or
+                any(frozen_rule.get(key) != live_rule.get(key) for key in ("catalogue_version", "settings"))):
+            return [frozen, _distinct_live_policy(live)]
         merged = deepcopy(live)
         merged["id"] = frozen.get("id", merged.get("id"))
-        frozen_lines = ((frozen.get("definition") or {}).get("rule") or {}).get("lines") or []
-        lines = ((merged.get("definition") or {}).get("rule") or {}).get("lines") or []
+        lines = merged["definition"]["rule"].get("lines") or []
+        retained = []
 
-        def place_key(line):
+        def duty_scope(line):
             # Leadership qualification subjects are deliberately excluded: the
-            # live line supplies WHO, while this key identifies the required place.
-            return line.get("where"), line.get("settings") or {}
+            # live line supplies WHO for the same duty-side obligation.
+            return tuple(line.get(key) for key in ("where", "weekdays", "start_time", "end_time", "settings",
+                                                   "starts_on", "ends_on", "calendar_entry_id"))
 
+        by_scope = {}
         for line in lines:
-            match = next((old for old in frozen_lines if place_key(old) == place_key(line)), None)
-            if not match:
-                continue
-            for key in ("min", "max"):
-                old_number = (match.get("numbers") or {}).get(key) or {}
-                new_number = (line.get("numbers") or {}).get(key) or {}
-                if "value" in old_number and "value" in new_number:
-                    line.setdefault("numbers", {}).setdefault(key, {})["value"] = _strict_value(
-                        "team_lead_requirement", "minimum" if key == "min" else "maximum",
-                        old_number.get("value"), new_number.get("value"))
-            old_settings = (match.get("settings") or {}).get("team_lead_requirement") or {}
-            new_settings = line.setdefault("settings", {}).setdefault("team_lead_requirement", {})
-            if old_settings.get("continuity") == "continuous" or new_settings.get("continuity") == "continuous":
-                new_settings["continuity"] = "continuous"
-            if old_settings.get("count_scope") == "concurrent_duties" or new_settings.get("count_scope") == "concurrent_duties":
-                new_settings["count_scope"] = "concurrent_duties"
-            numbers = line.get("numbers") or {}
-            minimum = (numbers.get("min") or {}).get("value")
-            maximum = (numbers.get("max") or {}).get("value")
-            if isinstance(minimum, (int, float)) and isinstance(maximum, (int, float)) and maximum < minimum:
-                numbers.setdefault("max", {})["value"] = minimum
-        return [merged]
+            by_scope.setdefault(json.dumps(duty_scope(line), sort_keys=True), []).append(line)
+        for old in frozen_rule.get("lines") or []:
+            matches = by_scope.get(json.dumps(duty_scope(old), sort_keys=True), ())
+            keep_old = not matches or len(matches) > 1
+            if len(matches) == 1:
+                line, = matches
+                numbers = dict(line.get("numbers") or {})
+                for key, field in (("min", "minimum"), ("max", "maximum")):
+                    first = (old.get("numbers") or {}).get(key) or {}
+                    second = numbers.get(key) or {}
+                    value = _strict_value(kind, field, first.get("value"), second.get("value"))
+                    if value is not None:
+                        numbers[key] = {**(second if second.get("value") is not None else first), "value": value}
+                minimum = (numbers.get("min") or {}).get("value")
+                maximum = (numbers.get("max") or {}).get("value")
+                keep_old = minimum is not None and maximum is not None and maximum < minimum
+                if not keep_old:
+                    line["numbers"] = numbers
+            if keep_old:
+                retained.append(old)
+        if not retained:
+            return [merged]
+        # Disjoint or contradictory obligations must remain independently effective.
+        rule = {**frozen_rule, "lines": retained}
+        captured = {**frozen, "definition": {**frozen["definition"], "rule": rule}}
+        return [captured, _distinct_live_policy({**merged, "id": live["id"]})]
 
     if _rule_shape(frozen, kind) != _rule_shape(live, kind):
         return [frozen, _distinct_live_policy(live)]
@@ -685,14 +704,48 @@ def _current_safety_inputs(db, workspace, organisation, current):
     return current
 
 
+def _retained_lead_transfers(captured_types, ownership, policies, captured_at):
+    if not captured_at:
+        return []
+    from packages.contracts.rule_catalogue import catalogue_entry
+    from packages.domain.rule_catalogue_migration import plan_type_leads
+    from packages.domain.rule_lines import weakens_safety_rules
+
+    captured_at = aware(captured_at)
+    retained = []
+    for receipt in ownership:
+        typ = captured_types.get(receipt["assignment_type_id"])
+        recorded_at = receipt.get("created_at")
+        if not typ or not recorded_at or aware(recorded_at) <= captured_at or not typ["definition"].get("lead"):
+            continue
+        # Preserve the captured obligation in its governed form after ownership transfers.
+        on, department = receipt["effective_on"], receipt["department_id"]
+        lines = plan_type_leads([typ], on, department)["lines"]
+        if not lines:
+            continue
+        policy = {"id": receipt["initial_policy_id"], "revision": 1, "department_id": department,
+                  "name": catalogue_entry("team_leads", 1)["name"], "kind": "catalogue", "status": "active",
+                  "active": True, "starts_on": on, "ends_on": None,
+                  "definition": {"severity": "mandatory", "rule": {"kind": "catalogue", "id": "team_leads",
+                      "catalogue_version": 1, "lines": lines}}}
+        if weakens_safety_rules([policy], policies):
+            retained.append(_distinct_live_policy(policy))
+    return retained
+
+
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
-                       current_mandatory=False, validity_baseline=None):
+                       current_mandatory=False, validity_baseline=None, captured_at=None):
     """Overlay live facts; rows can share nested values, so callers must copy before writing."""
     def rows(value):
         return value.values() if isinstance(value, dict) else value or []
 
     def sorted_rows(value):
         return sorted(rows(value), key=lambda row: row.get("id", ""))
+
+    def append_only_rows(key):
+        sources = (frozen, current) if validity_baseline is None else (validity_baseline, frozen, current)
+        return list({row["id"]: row for source in sources
+                     for row in rows(source.get(key))}.values())
 
     kinds = set(kinds)
     if not kinds:
@@ -817,26 +870,31 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     live_departments = {row["id"]: row for row in rows(current.get("departments"))}
     result["departments"] = {ident: {**row, **live_department_settings(live_departments.get(ident, row))}
                              for ident, row in (result.get("departments") or {}).items()}
+    captured_inputs = frozen if validity_baseline is None else validity_baseline
     validity_changes = []
     for key in LIVE_VALIDITY_SOURCES:
         if key in current:
             live = current[key]
-            captured = (validity_baseline if validity_baseline is not None else frozen).get(key) or {}
+            captured = captured_inputs.get(key) or {}
+            draft = result.get(key) or {}
             overlaid = {}
-            for ident, row in (result.get(key) or {}).items():
+            for ident, row in draft.items():
                 after = ({**row, **{field: live[ident].get(field, row.get(field)) for field in LIVE_VALIDITY_FIELDS}}
                          if ident in live else {**row, "active": False})
                 before = captured.get(ident)
                 # Referenced rows may already come from live. Read the previous
                 # limits from the verified capture before comparing them.
-                if key == "locations" and ident in live:
-                    after["capacity"] = min((before or row)["capacity"], live[ident]["capacity"])
-                if key == "types" and before is not None and ident in live:
+                if key == "locations":
+                    after["capacity"] = strictest_capacity(ident, captured, draft, live)
+                if key == "types" and ident in live:
                     fields = ("requirements", "supervision")
-                    captured_safety = {field: before["definition"].get(field) for field in fields}
+                    captured_safety = {field: (before or row)["definition"].get(field) for field in fields}
+                    draft_safety = {field: row["definition"].get(field) for field in fields}
                     live_safety = {field: live[ident]["definition"].get(field) for field in fields}
-                    if captured_safety != live_safety:
+                    if captured_safety != live_safety or draft_safety != live_safety:
                         after["draft_safety"] = {"captured": captured_safety, "live": live_safety}
+                        if draft_safety != captured_safety and draft_safety != live_safety:
+                            after["draft_safety"]["draft"] = draft_safety
                 overlaid[ident] = after
                 if (before and before.get("department_id") == workspace.department_id
                         and any(before.get(field) != after.get(field) for field in LIVE_VALIDITY_FIELDS)):
@@ -845,6 +903,12 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                         "after": {field: after.get(field) for field in LIVE_VALIDITY_FIELDS}})
             result[key] = overlaid
     result["_live_validity_changes"] = validity_changes
+    if "resource_pools" in current:
+        pool_sources = (captured_inputs.get("resource_pools") or {}, frozen.get("resource_pools") or {},
+                        current["resource_pools"])
+        result["resource_pools"] = {ident: {**row, "capacity": strictest_capacity(ident, *pool_sources)}
+                                    for ident, row in (result.get("resource_pools") or {}).items()}
+    result["closures"] = append_only_rows("closures")
     # Leadership qualification is a live fact. If a replacement is active, it
     # supersedes the frozen qualification; a retirement without replacement
     # retains the frozen safety obligation.
@@ -856,7 +920,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     # deterministically; the frozen row still supplies the numeric baseline.
     latest_leadership = {}
     for policy in sorted(live_leadership, key=lambda row: (row.get("revision", 0), row.get("id", ""))):
-        latest_leadership[((policy.get("definition") or {}).get("rule") or {}).get("id")] = policy
+        latest_leadership[policy.get("department_id")] = policy
     live_leadership = list(latest_leadership.values())
     result["policies"] = list(frozen_policies)
     # Apply can carry a positive replacement alongside a stricter captured zero.
@@ -873,7 +937,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     for policy in result["policies"]:
         rule = (policy.get("definition") or {}).get("rule") or {}
         kind = "team_lead_requirement" if rule.get("kind") == "catalogue" and rule.get("id") == "team_leads" else rule.get("kind")
-        ident = "team_leads" if kind == "team_lead_requirement" else policy.get("id")
+        ident = policy.get("department_id") if kind == "team_lead_requirement" else policy.get("id")
         grouped.setdefault((ident, kind), []).append(policy)
     merged = []
     for (_ident, kind), policies in grouped.items():
@@ -884,7 +948,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                           or include_mandatory and s.safety_rule(grouped_rows[0].get("definition") or {})))
             if safety:
                 base = grouped_rows.pop(0)
-                grouped_rows = _strictest_policy(base, policy, kind, include_mandatory=include_mandatory)
+                grouped_rows = _strictest_policy(base, policy, kind, include_mandatory=include_mandatory) + grouped_rows
             else:
                 grouped_rows.append(policy)
         merged.extend(grouped_rows)
@@ -904,7 +968,9 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     if result.get("policy_seed_lines") or saved_seeds:
         result["policy_seed_lines"] = []
     if "team_lead_requirement" in kinds:
-        result["type_lead_ownership"] = current.get("type_lead_ownership", [])
+        ownership = result["type_lead_ownership"] = append_only_rows("type_lead_ownership")
+        result["policies"] += _retained_lead_transfers(captured_inputs.get("types") or {}, ownership,
+                                                       result["policies"], captured_at)
     for key in LIVE_QUALIFICATION_KEYS:
         value = current.get(key, result.get(key, []))
         # The shared projection already orders clinic eligibility by creation.

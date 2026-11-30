@@ -33,7 +33,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 50: bind conflict-aware supervision and its trial-cache dependencies to validation results.
 # 53: invalidate checks made without both parent capacity chains.
 # 54: invalidate checks made without overtime permission for extra-cover placements.
-ENGINE_VERSION = "manual-core-54"
+# 55: invalidate checks made without the complete draft safety overlay.
+ENGINE_VERSION = "manual-core-55"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -321,10 +322,11 @@ def prepare_draft_type_safety(data, shifts):
         issued = shift["type_snapshot"]["definition"]
         current = typ["definition"]
         captured = overlay["captured"] if overlay else None
+        draft = overlay.get("draft") if overlay else None
         live = overlay["live"] if overlay else current
         if not valid_dates(typ, aware(shift["start"]), aware(shift["end"]), zone):
             live = None
-        sources = [source for source in (captured, live) if source is not None
+        sources = [source for source in (captured, draft, live) if source is not None
                    and any(source.get(field) != issued.get(field) for field in fields)]
         if not sources:
             continue
@@ -1232,12 +1234,13 @@ def validate_session_setup(data, shift, shifts, definition, add):
         add("LOCATION_TYPE", "Location type is not permitted for this assignment type", sid)
     for code, message in location_validity_findings(data, loc["id"], start, end):
         add(code, message, sid)
-    for resource_id in ancestor_ids(data, loc["id"]):
+    resources = capacity_ancestor_ids(data, shift)
+    for resource_id in resources:
         for closure in data["closures"]:
             if closure["location_id"] == resource_id and overlaps(start, end, aware(closure["start"]), aware(closure["end"])):
                 add("LOCATION_CLOSED", "A location or parent resource is closed", sid,
                     a=max(start, aware(closure["start"])), b=min(end, aware(closure["end"])))
-    for resource_id in capacity_ancestor_ids(data, shift):
+    for resource_id in resources:
         limit = capacity_limit(data, resource_id)
         consuming = resource_sessions(data, shifts, resource_id, start, end)
         if len(consuming) <= limit:

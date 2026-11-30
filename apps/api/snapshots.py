@@ -1260,13 +1260,12 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
         shared_inputs = _fingerprint_shared_inputs(db, workspace)
     live_inputs = shared_inputs
     if not current_scheduling:
-        from .workspace_baselines import LIVE_VALIDITY_SOURCES, projection as baseline_projection
+        from .workspace_baselines import projection as baseline_projection
         baseline, verified_inputs = draft_inputs or _verified_baseline(db, workspace)
         if baseline is not None:
             # Keep the verified payload memo immutable; overlay work receives
             # private top-level branch containers while json_value copies records.
             saved_inputs = _baseline_inputs_view(verified_inputs)
-            validity_baseline = {key: saved_inputs.get(key) or {} for key in LIVE_VALIDITY_SOURCES}
             # Drafts keep the captured department inputs even when callers prepared a live shared-input batch.
             # A draft may add a local duty after capture. Keep only the referenced
             # catalogue rows needed to interpret that local content. The captured
@@ -1301,7 +1300,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             draft_capacity = workspace.status in CAPTURED_GENERATION_STATES
             if draft_capacity:
                 live_inputs = _current_safety_inputs(db, workspace, org, live_inputs)
-                captured_locations = validity_baseline.get('locations', {})
+                captured_locations = verified_inputs.get('locations') or {}
             if location_ids:
                 # Booked places need their types for validation even when the baseline predates both.
                 locations = saved_inputs['locations']
@@ -1314,7 +1313,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline)
+                                              validity_baseline=verified_inputs, captured_at=baseline.created_at)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -1325,7 +1324,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                 effective = live_safety_inputs(db, workspace, saved_inputs, current=live_inputs,
                     include_mandatory=True,
                     current_mandatory=draft_policy_hint(workspace).get('draft_policy_basis') == REVIEW_POLICY_BASIS,
-                    validity_baseline=validity_baseline)["policies"]
+                    validity_baseline=verified_inputs, captured_at=baseline.created_at)["policies"]
                 if captured != effective:
                     shared_inputs['_rule_map_policies'] = (captured, effective)
             if live_memberships and workspace.status == 'published':
@@ -1652,11 +1651,14 @@ def _external_place_evidence(db, publications, external):
             ).where(P.id.in_(publication_ids)))}
 
 
-def _checked_place_capacity(shifts, captured, live, issued):
+def _checked_place_capacity(shifts, captured, live, issued, *, draft=None):
     """Resolve capacity membership per duty without changing the ordinary catalogue."""
     from packages.domain.validation import ancestor_ids, capacity_limit
+    from .workspace_baselines import strictest_capacity
 
     walks, duties, limits = {}, {}, {}
+    draft = draft or {}
+    sources = (captured, draft, live)
 
     def resources(places, location):
         key = (id(places), location)
@@ -1674,15 +1676,15 @@ def _checked_place_capacity(shifts, captured, live, issued):
                 issued_resources = membership['resources']
             else:
                 issued_resources = resources(checked['locations'], location)
-        chain = list(dict.fromkeys([*resources(captured, location), *issued_resources, *resources(live, location)]))
+        chain = list(dict.fromkeys([*resources(captured, location), *issued_resources,
+                                   *resources(draft, location), *resources(live, location)]))
         if chain:
             duties[shift['id']] = {'location_id': location, 'resources': chain}
         for ident in chain:
-            known_limits = [places[ident]['capacity'] for places in (captured, live) if ident in places]
-            if not known_limits:
+            limit = strictest_capacity(ident, *sources)
+            if limit is None:
                 # Older issued places can survive only in the publication evidence.
-                known_limits = [capacity_limit(checked, ident)]
-            limit = min(known_limits)
+                limit = capacity_limit(checked, ident)
             limits[ident] = min(limits.get(ident, limit), limit)
     return {'duties': duties, 'limits': limits}
 
@@ -1815,7 +1817,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         if workspace.status in CAPTURED_GENERATION_STATES:
             issued = _external_place_evidence(db, publications, external)
             result['place_capacity'] = _checked_place_capacity(result['shifts'], captured_locations,
-                                                               live_inputs['locations'], issued)
+                live_inputs['locations'], issued, draft=result['locations'])
             if draft_safety := prepare_draft_type_safety(result, own):
                 result["_draft_type_safety"] = draft_safety
         # Use issued type facts for neighbours so later edits cannot reinterpret their duties.

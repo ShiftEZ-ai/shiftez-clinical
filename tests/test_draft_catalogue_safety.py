@@ -5,11 +5,14 @@ import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.snapshots import _checked_place_capacity, snapshot_inputs
+from apps.api.workspace_baselines import latest, live_safety_inputs, verify
 from packages.contracts.schemas import GenerationOptions
 from packages.domain import cp_sat, generation, solver_resume, validation, validation_scope
 from packages.domain.solver_control import SolverControl
 from tests.test_generation_apply_scale import completed_proposal
 from tests.test_planning_groups_drafts import settings
+from tests.test_resources_calendars import pool, typ, update
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)], ids=['sqlite', 'postgresql'])
@@ -34,6 +37,82 @@ def finding(report, code, **detail):
     return any(row['code'] == code and row['severity'] == 'error'
                and all(row['detail'].get(key) == value for key, value in detail.items())
                for row in report['findings'])
+
+
+@pytest.mark.parametrize('live_capacity', [1, 3], ids=['tighten', 'loosen'])
+def test_resource_pool_uses_stricter_capacity_in_an_existing_draft(store, live_capacity):
+    h = store
+    resource = pool(h, capacity=2)
+    duty = typ(h, resource)
+    draft = h.shift(h.workspace(), typ=duty['id'])['workspace']
+    draft = h.shift(draft, typ=duty['id'], location=1, people=h.seed['people'][1:2])['workspace']
+    before = h.lifecycle(draft, 'validate')['workspace']
+    assert not finding(before['validation'], 'POOLED_RESOURCE_CAPACITY')
+    update(h, 'resource_pools', resource, capacity=live_capacity)
+
+    after = h.lifecycle(before, 'validate')['workspace']
+    snapshot = h.snapshot(after)
+    assert snapshot['resource_pools'][resource['id']]['capacity'] == min(2, live_capacity)
+    assert finding(after['validation'], 'POOLED_RESOURCE_CAPACITY', resource_pool_id=resource['id'],
+                   capacity=1, required_units=2) is (live_capacity == 1)
+
+
+@pytest.mark.parametrize('minimums', [(3, 2, 1), (2, 3, 1), (1, 2, 3)],
+                         ids=['capture-binds', 'draft-binds', 'department-binds'])
+def test_safety_overlay_reads_all_three_sources(store, minimums):
+    h = store
+    captured, draft, live = minimums
+    caps = [4 - value for value in minimums]
+    supervision_scope = {'trainee_category_ids': [h.seed['trainee_category']],
+                         'capability_id': h.seed['supervisor_capability']}
+
+    def supervision(ceiling):
+        return {**supervision_scope, 'trainees_per_supervisor': ceiling, 'require_pairing': ceiling == 1}
+
+    resource = pool(h, capacity=caps[0])
+    place = change_place(h, catalogue(h, 'locations', h.seed['locations'][0]), capacity=caps[0])
+    duty = staffing(h, captured, 4, supervision=supervision(caps[0]))
+    workspace = h.shift(h.workspace())['workspace']
+    data = h.snapshot(workspace)
+    [shift] = data['shifts']
+    update(h, 'resource_pools', resource, capacity=caps[2])
+    change_place(h, place, capacity=caps[2])
+    staffing(h, live, 4, supervision=supervision(caps[2]))
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        capture = verify(latest(db, row.id))
+        inputs = deepcopy(capture)
+        current = snapshot_inputs(db, db.get(m.Organisation, h.seed['organisation_id']))
+        duty_definition = inputs['types'][duty['id']]['definition']
+        duty_definition['requirements'][0]['minimum'] = draft
+        duty_definition['supervision'] = supervision(caps[1])
+        inputs['locations'][place['id']]['capacity'] = caps[1]
+        inputs['resource_pools'][resource['id']]['capacity'] = caps[1]
+        effective = live_safety_inputs(db, row, inputs, current=current, validity_baseline=capture)
+
+    evidence = _checked_place_capacity([shift], capture['locations'], current['locations'], {},
+                                       draft=effective['locations'])
+    assert evidence['limits'][place['id']] == 1
+    assert effective['locations'][place['id']]['capacity'] == 1
+    assert effective['resource_pools'][resource['id']]['capacity'] == 1
+    data['types'] = effective['types']
+    data['_draft_type_safety'] = validation.prepare_draft_type_safety(data, [shift])
+    definition = validation.effective_type_definition(data, shift)
+    assert definition['requirements'][0]['minimum'] == 3
+    assert definition['supervision'] == supervision(1)
+
+
+def test_new_department_closure_binds_an_existing_draft(store):
+    h = store
+    draft = h.shift(h.workspace())['workspace']
+    before = h.lifecycle(draft, 'validate')['workspace']
+    assert not finding(before['validation'], 'LOCATION_CLOSED')
+    [shift] = h.snapshot(before)['shifts']
+    closure = h.command('coordinator', 'closure.create', {'location_id': shift['location_id'],
+        'start': shift['start'], 'end': shift['end'], 'reason': 'Synthetic closure while planning'})['record']
+    after = h.lifecycle(before, 'validate')['workspace']
+    assert finding(after['validation'], 'LOCATION_CLOSED')
+    assert closure['id'] in {row['id'] for row in h.snapshot(after)['closures']}
 
 
 @pytest.mark.parametrize('replacement', [{'assignment_type_id': 'replacement'}, {'type_revision': 2}],
@@ -327,8 +406,8 @@ def test_shared_capacity_ancestry_does_not_expand_ordinary_rule_scope(store):
     assert any(row['location_id'] == root['id'] for row in data['closures'])
     assert finding(checked['validation'], 'RESOURCE_CAPACITY', scheduled_sessions=2,
                    published_sessions=1, capacity=1, resource_id=parent['id'])
-    assert all(row['code'] not in {'LOCATION_CLOSED', 'LOCATION_INACTIVE'}
-               for row in checked['validation']['findings'])
+    assert finding(checked['validation'], 'LOCATION_CLOSED')
+    assert all(row['code'] != 'LOCATION_INACTIVE' for row in checked['validation']['findings'])
 
 
 def test_ended_parent_capacity_invalidates_stored_review_inputs(store):
@@ -366,8 +445,6 @@ def test_ended_parent_capacity_invalidates_stored_review_inputs(store):
 
 
 def test_issued_place_capacity_keeps_separate_publication_chains_and_legacy_fallback():
-    from apps.api.snapshots import _checked_place_capacity
-
     place = {'id': 'child', 'capacity': 2, 'parent_id': None}
     live = {'child': {**place, 'parent_id': 'current-parent'}, 'current-parent': {'capacity': 2}}
     duties = [{'id': key, 'location_id': 'child', 'workspace_id': key}

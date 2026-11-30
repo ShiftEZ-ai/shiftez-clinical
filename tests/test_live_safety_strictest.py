@@ -99,6 +99,25 @@ def test_live_strictest_legacy_min_rest(database, frozen, live, gap, expected):
     assert h.get("coordinator", "/api/publications/" + issued["publication_id"])["snapshot"] == before
 
 
+@pytest.mark.parametrize("draft_hours, live_hours, binding", [(12, 10, 12), (12, 14, 14)],
+                         ids=["draft-stricter", "department-stricter"])
+def test_live_strictest_rest_keeps_a_draft_adjustment(database, draft_hours, live_hours, binding):
+    h = database
+    captured = h.policy({"kind": "min_rest", "hours": 11})
+    draft = _rest_rota(h, h.seed["people"][0], 11)
+    draft = h.command("coordinator", "workspace.rule_adjust", {
+        "policy_id": captured["id"], "mode": "set", "amount": draft_hours,
+        "reason": "Synthetic draft rest floor",
+    }, draft["id"], draft["revision"])["workspace"]
+    _legacy_revision(h, captured, live_hours)
+
+    checked = h.lifecycle(draft, "validate")["workspace"]
+    assert _has(checked["validation"]["findings"], {"MIN_REST"})
+    relevant = [row["definition"]["rule"]["hours"] for row in h.snapshot(checked)["policies"]
+                if row["status"] == "active" and row["definition"]["rule"]["kind"] == "min_rest"]
+    assert max(relevant) == binding
+
+
 @pytest.mark.parametrize("frozen,live,people,code,expected", [
     (2, 1, 1, {"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"}, True),
     (2, 3, 2, {"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"}, True),
@@ -301,3 +320,15 @@ def test_reader_strictest_team_lead_lines():
     [merged] = _strictest_policy(frozen, live, "team_lead_requirement")
     numbers = merged["definition"]["rule"]["lines"][0]["numbers"]
     assert numbers["min"]["value"] == 2 and numbers["max"]["value"] == 3
+
+
+@pytest.mark.parametrize("different_window", [False, True], ids=["conflicting-bounds", "different-window"])
+def test_reader_team_lead_keeps_independent_obligations(different_window):
+    frozen = _catalogue_policy("team_leads", "min", 2)
+    live = _catalogue_policy("team_leads", "max", 1, revision=2)
+    if different_window:
+        live["definition"]["rule"]["lines"][0]["start_time"] = "10:00"
+    retained, current = _strictest_policy(frozen, live, "team_lead_requirement")
+    assert retained == frozen
+    assert current["id"] != retained["id"]
+    assert current["definition"] == live["definition"]
