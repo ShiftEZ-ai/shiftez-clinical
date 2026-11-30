@@ -139,6 +139,6 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{i
       doc.append(sheet(i===0?head():'',body(...items),foot));});
     return {doc,name:scope.name,summary:`${plural(pagesOut.length,'page')} · ${s.paper.toUpperCase()} ${s.orientation}`+notes};
   }
-  return {views:o.views,rota:false,draw:async()=>[],restore:()=>{},canShare:false,
+  return {views:o.views,days:[o.data.day,o.data.day],rota:false,draw:async()=>[],restore:()=>{},canShare:false,
     paged:{formats:FORMATS,presets:RULE_PRESETS,includes:RULE_INCLUDES,session:rulesSession,pages}};
 }

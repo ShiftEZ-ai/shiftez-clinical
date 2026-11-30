@@ -328,6 +328,20 @@ def test_saved_layers_reload_and_explicit_route_precedence(browser, live_server,
         layers = view_settings(bar, 'Layers')
         expect(layers.get_by_label('Leave and wishes', exact=True)).not_to_be_checked()
         expect(layers.get_by_role('radio', name='Overlay', exact=True)).to_have_attribute('aria-checked', 'true')
+        # The switches keep the layer rows' spacing, and the saved note starts where the actions' content does.
+        spacing = layers.evaluate('''p => {
+          const row = t => [...p.querySelectorAll('label')].find(l => l.textContent.trim().startsWith(t));
+          const gap = (a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().bottom;
+          const draft = row('No draft'), note = [...p.querySelectorAll('.vs-foot .hint')].find(n => n.textContent === 'Saved to this view');
+          const text = document.createRange(); text.selectNodeContents(note);
+          const action = p.querySelector('.vs-foot .button'), cs = getComputedStyle(action);
+          return {radios: gap(draft.previousElementSibling, draft), checks: gap(row('Leave and wishes'), row('Rotations')),
+            note: text.getBoundingClientRect().left, wrapped: note.getBoundingClientRect().top >= action.getBoundingClientRect().bottom,
+            action: action.getBoundingClientRect().left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft)};
+        }''')
+        assert abs(spacing['checks'] - spacing['radios']) <= 1, spacing
+        if width == 390:
+            assert spacing['wrapped'] and abs(spacing['note'] - spacing['action']) <= 1, spacing
         shot(page, f'combined-layers-{width}-{scheme}', full_page=False)
         close_popover(page)
         navigate(page, f"schedule/people/2026-10-04?edit={w['id']}&leave=1&mode=side")
