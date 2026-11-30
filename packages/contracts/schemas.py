@@ -8231,6 +8231,20 @@ class GenerationApply(Schema):
     removal_indexes: list[int] | None = Field(default=None, max_length=20000)
 
 
+class ContinuationPreviewInput(Schema):
+    proposal: GenerationApply
+    earlier_revision: int = Field(ge=1)
+    later_workspace_id: ID
+    later_revision: int = Field(ge=1)
+
+
+class ContinuationPreview(Schema):
+    status: Literal['feasible', 'requirements_conflict', 'inconclusive']
+    solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN']
+    earlier_revision: int
+    later_revision: int
+
+
 class TagDefinition(Schema):
     label: Annotated[str, StringConstraints(pattern=r"^[A-Z0-9+!]{1,6}$")]
     name: Annotated[str, StringConstraints(min_length=1, max_length=40)]

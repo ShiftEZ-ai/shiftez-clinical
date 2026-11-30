@@ -1223,6 +1223,20 @@ export type ContactVisibility = {
   "roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
 };
 
+export type ContinuationPreview = {
+  "status": "feasible" | "requirements_conflict" | "inconclusive";
+  "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN";
+  "earlier_revision": number;
+  "later_revision": number;
+};
+
+export type ContinuationPreviewInput = {
+  "proposal": GenerationApply;
+  "earlier_revision": number;
+  "later_workspace_id": string;
+  "later_revision": number;
+};
+
 export type CoverageAxes = {
   "rows"?: "type" | "service" | "location" | "time" | "person" | "rank" | "programme" | "tag" | "none" | null;
   "columns"?: "day" | "week" | "weekday" | "month" | "type" | "service" | "location" | "time" | "rank" | "programme" | "tag" | "person" | null;
