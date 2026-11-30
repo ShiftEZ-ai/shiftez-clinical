@@ -7612,6 +7612,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
 function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,close:()=>void,details:HTMLElement,onClose:(run:()=>void)=>void){
   const root=el('div',{}),holder=el('div',{}),receipt=el('p',{class:'muted'});
   root.hidden=true;receipt.hidden=true;details.append(receipt);
+  const job={id:result.id,workspace_id:result.workspace_id};
   let seq=0,pending=0,picker:Field<HTMLSelectElement>|null=null;
   const later=()=>picker?.input.value||'';
   const check=button('Check the later draft',()=>void run(),'secondary');
@@ -7633,7 +7634,7 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
     const id=++seq;pending=id;receipt.hidden=true;sync();
     holder.replaceChildren(el('p',{class:'hint',role:'status'},'Checking the later draft…'));
     try{
-      const input=continuationInput(result as {id:string;workspace_id:string},pick,await revision(result.workspace_id),laterId,await revision(laterId));
+      const input=continuationInput(job,pick,await revision(result.workspace_id),laterId,await revision(laterId));
       if(id!==seq)return;
       const reply=await request<ContinuationPreview>('/api/planner/continuation-preview',{method:'POST',body:JSON.stringify(input)});
       if(id!==seq)return;
@@ -7642,7 +7643,7 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
       if(id!==seq)return;
       const now=chosen(),sent=continuationKey(input);
       const current=now!==null&&reply.earlier_revision===input.earlier_revision&&reply.later_revision===input.later_revision
-        &&continuationKey(continuationInput(result as {id:string;workspace_id:string},now,earlierNow,later(),laterNow))===sent;
+        &&continuationKey(continuationInput(job,now,earlierNow,later(),laterNow))===sent;
       show(current?continuationOutcome(reply):'stale');
       if(current){receipt.textContent=`Later draft check: solver status ${reply.solver_status}`;receipt.hidden=false;}
     }catch(e){
