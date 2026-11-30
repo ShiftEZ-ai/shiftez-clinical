@@ -253,6 +253,7 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, s.MinimumCover):
         for person_id in definition.rule.when_person_ids:
             scoped(db, m.Person, person_id, actor)
+        condition_references(db, actor, definition.rule.when_conditions, reference_rows=reference_rows)
         condition_references(db, actor, definition.rule.credit_conditions, reference_rows=reference_rows)
         for tree in definition.rule.selection_order:
             condition_references(db, actor, tree, reference_rows=reference_rows)
