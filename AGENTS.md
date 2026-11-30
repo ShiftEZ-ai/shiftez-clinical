@@ -11,14 +11,29 @@
 - Links: DELIVERY.md (how code ships) · DESIGN.md (look and feel) · the portfolio engineering standard and the
   orchestration skill (private; agents receive both through their session hooks)
 
-## Product and current goal
+## Product, vision and current goal
 A clinical rota product: planning, rules, auto-scheduling (OR-Tools CP-SAT), review, approval and publication,
-fairness, and staff preferences. It serves any clinical department; none is built in. The current release puts one
-department of about 150 people on it: the department's administrators manage people, access, requests, rules and
-announcements and create schedules by hand and by auto-schedule; every employee can use a phone to see their schedule,
-open any duty or colleague for details and contact numbers (within the contact privacy rules), send requests and swap
-requests, read announcements and sync their schedule to a calendar. Screens are fast on desktop and phone. Later
-releases host many organisations on one deployment, each isolated from the others.
+fairness, and staff preferences. It serves any clinical department; none is built in.
+
+Vision (one to three years): one hosted service on which many organisations, clinical first and later others, each
+plan, check and publish safe and fair rotas from rules they own as data, and every employee handles their schedule,
+requests and swaps from a phone.
+
+Built for the long run (every feature follows these):
+- Many organisations: every record belongs to one organisation and stays isolated from the others
+  (`packages/contracts/tenancy.py`); nothing assumes a single department or deployment.
+- Rules, settings and differences between organisations are data, never code (Product rules: General, Dynamic,
+  Configurable).
+- Safety rules are never weakened, and every result reports its true solver status.
+- Processing stays roughly linear as people, sessions, rules and history grow (Product rules: Scale).
+- Every employee job works on a phone; every admin job works on desktop and phone.
+- Each role, agents and integrations included, reads only the personal data its permissions allow.
+
+Current goal: put one department of about 150 people on it. The department's administrators manage people, access,
+requests, rules and announcements and create schedules by hand and by auto-schedule; every employee can use a phone
+to see their schedule, open any duty or colleague for details and contact numbers (within the contact privacy
+rules), send requests and swap requests, read announcements and sync their schedule to a calendar. Screens are fast
+on desktop and phone.
 
 ## Commands
 - Set up: `npm ci` · `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock`
@@ -170,7 +185,7 @@ A critical change gets one independent review of the full PR diff (merge base to
 - People are written by role. Sample people come only from the project's screened name generator; test data is
   synthetic, never derived from a real roster. When you change a value, update every line that asserts it and every
   derived form (initials, codes, sort keys, slugs, digests).
-- Every README stays empty (a test enforces it); the repository carries no product description, screenshots,
+- The repository has no README (a test enforces it) and carries no product description, screenshots,
   roadmap, guides or marketing text. Nothing names or reveals where the product runs.
 - AGENTS.md, DELIVERY.md and DESIGN.md are public, scrubbed copies; every change to them passes the privacy check.
 - Never print or commit secrets or credential files; never type passwords in automation.

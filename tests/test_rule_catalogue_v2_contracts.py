@@ -31,7 +31,7 @@ def binding(kind, number='max', **more):
 def test_embedded_selector_metadata_distinguishes_trees_lists_and_enum_settings():
     assert PRIMITIVE_CONDITION_FIELDS['spread_evenly'] == {}
     assert PRIMITIVE_CONDITION_FIELDS['balance_goal'] == {'within': False, 'partners': False}
-    assert PRIMITIVE_CONDITION_FIELDS['minimum_cover'] == {'credit_conditions': False, 'selection_order': True}
+    assert PRIMITIVE_CONDITION_FIELDS['minimum_cover'] == {'credit_conditions': False, 'selection_order': True, 'when_conditions': False}
 
 
 def test_registry_retains_all_historical_ids_and_exposes_counts_from_the_registry():
@@ -48,6 +48,28 @@ def test_registry_retains_all_historical_ids_and_exposes_counts_from_the_registr
         s.CatalogueRule.model_validate(rule(id='duties_per_week'))
 
 
+def test_protected_side_is_an_optional_setting_on_the_mandatory_transition_slot():
+    from packages.domain.rule_lines import expand
+
+    earlier, later = uid(), uid()
+    settings = {'from_type_ids': [earlier], 'to_type_ids': [later], 'protected_side': 'earlier'}
+    rows = [
+        line(numbers={'apply': {'value': None, 'level': 'mandatory'}}),
+        line(numbers={'apply': {'value': None, 'level': 'mandatory'}},
+             settings={'forbidden_transition': {'protected_side': 'later'}}),
+    ]
+    value = rule(*rows, id='duty_spacing', settings={'forbidden_transition': settings})
+    definition = s.PolicyDefinition.model_validate({'rule': value}).model_dump(mode='json')
+    copies = expand({'id': uid(), 'definition': definition})
+    assert [(copy['definition']['severity'], copy['definition']['rule']['protected_side']) for copy in copies] == [
+        ('mandatory', 'earlier'), ('mandatory', 'later')]
+    rows[1]['settings']['forbidden_transition']['protected_side'] = 'both'
+    with pytest.raises(ValidationError, match='protected_side'):
+        s.CatalogueRule.model_validate(value)
+    assert 'protected_side' not in s.ForbiddenTransition(kind='forbidden_transition',
+        from_type_ids=[earlier], to_type_ids=[later]).model_dump(mode='json')
+
+
 @pytest.mark.parametrize('measure, period, kind', [
     ('duties', {'kind': 'day'}, 'max_duties'),
     ('duties', {'kind': 'calendar_week'}, 'max_duties'),
@@ -55,6 +77,8 @@ def test_registry_retains_all_historical_ids_and_exposes_counts_from_the_registr
     ('session_units', {'kind': 'calendar_month'}, 'block_quota'),
     ('training_credit', {'kind': 'fixed', 'days': 14, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}, 'block_quota'),
     ('reserved_hours', {'kind': 'block', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}, 'block_quota'),
+    ('weekends', {'kind': 'fixed', 'days': 28, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+                  'anchor_on': '2026-10-01'}, 'block_quota'),
 ])
 def test_typed_workload_write_and_read_share_one_canonical_storage(measure, period, kind):
     parsed = s.CatalogueRule.model_validate(rule(line(measure=measure, period=period)))

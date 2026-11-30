@@ -4540,7 +4540,8 @@
               "reserved_hours",
               "workload_credit",
               "training_credit",
-              "lead_turns"
+              "lead_turns",
+              "weekends"
             ],
             "title": "Metric",
             "type": "string"
@@ -4713,6 +4714,30 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "weekend_start": {
+            "default": 4,
+            "maximum": 6,
+            "minimum": 0,
+            "title": "Weekend Start",
+            "type": "integer",
+            "x-applies-to": {
+              "metric": [
+                "weekends"
+              ]
+            }
+          },
+          "weekend_days": {
+            "default": 2,
+            "maximum": 3,
+            "minimum": 1,
+            "title": "Weekend Days",
+            "type": "integer",
+            "x-applies-to": {
+              "metric": [
+                "weekends"
+              ]
+            }
           }
         },
         "required": [
@@ -5156,6 +5181,22 @@
             "minItems": 1,
             "title": "To Type Ids",
             "type": "array"
+          },
+          "protected_side": {
+            "anyOf": [
+              {
+                "enum": [
+                  "earlier",
+                  "later"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Protected Side"
           }
         },
         "required": [
@@ -5834,6 +5875,31 @@
             "maxItems": 100,
             "title": "When Person Ids",
             "type": "array"
+          },
+          "when_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "category_ids",
+              "roles",
+              "tags"
+            ]
+          },
+          "companion_count": {
+            "default": "session",
+            "enum": [
+              "session",
+              "supervisor"
+            ],
+            "title": "Companion Count",
+            "type": "string"
           },
           "credit_conditions": {
             "anyOf": [
@@ -6705,7 +6771,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -17036,10 +17103,17 @@
             "type": "string"
           },
           "trainees_per_supervisor": {
-            "maximum": 20,
-            "minimum": 1,
-            "title": "Trainees Per Supervisor",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trainees Per Supervisor"
           },
           "require_pairing": {
             "default": false,
@@ -17943,7 +18017,8 @@
               "reserved_hours",
               "workload_credit",
               "training_credit",
-              "lead_turns"
+              "lead_turns",
+              "weekends"
             ],
             "title": "Metric",
             "type": "string"
@@ -18116,6 +18191,30 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "weekend_start": {
+            "default": 4,
+            "maximum": 6,
+            "minimum": 0,
+            "title": "Weekend Start",
+            "type": "integer",
+            "x-applies-to": {
+              "metric": [
+                "weekends"
+              ]
+            }
+          },
+          "weekend_days": {
+            "default": 2,
+            "maximum": 3,
+            "minimum": 1,
+            "title": "Weekend Days",
+            "type": "integer",
+            "x-applies-to": {
+              "metric": [
+                "weekends"
+              ]
+            }
           }
         },
         "required": [
@@ -18538,6 +18637,22 @@
             "minItems": 1,
             "title": "To Type Ids",
             "type": "array"
+          },
+          "protected_side": {
+            "anyOf": [
+              {
+                "enum": [
+                  "earlier",
+                  "later"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Protected Side"
           }
         },
         "required": [
@@ -18997,6 +19112,31 @@
             "maxItems": 100,
             "title": "When Person Ids",
             "type": "array"
+          },
+          "when_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "category_ids",
+              "roles",
+              "tags"
+            ]
+          },
+          "companion_count": {
+            "default": "session",
+            "enum": [
+              "session",
+              "supervisor"
+            ],
+            "title": "Companion Count",
+            "type": "string"
           },
           "credit_conditions": {
             "anyOf": [
@@ -19775,7 +19915,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -25563,6 +25704,32 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "planned_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planned Days"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Window Days"
           }
         },
         "required": [
@@ -31242,7 +31409,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -32189,6 +32357,14 @@
             "maxItems": 2000,
             "title": "Line Ids",
             "type": "array"
+          },
+          "person_exception_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Exception Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -32197,7 +32373,8 @@
           "question_group",
           "safety",
           "level",
-          "summary_sentence"
+          "summary_sentence",
+          "person_exception_ids"
         ],
         "title": "DepartmentExplainedRule",
         "type": "object"
@@ -32620,11 +32797,17 @@
         "pattern": "^[a-f0-9]{64}$",
         "title": "Fingerprint",
         "type": "string"
+      },
+      "person_exception_count": {
+        "minimum": 0,
+        "title": "Person Exception Count",
+        "type": "integer"
       }
     },
     "required": [
       "at",
-      "fingerprint"
+      "fingerprint",
+      "person_exception_count"
     ],
     "title": "DepartmentRulesExplainedResponse",
     "type": "object"
@@ -33522,7 +33705,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -34477,7 +34661,8 @@
               "reserved_hours",
               "workload_credit",
               "training_credit",
-              "lead_turns"
+              "lead_turns",
+              "weekends"
             ],
             "type": "string"
           },
@@ -57142,7 +57327,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -57578,7 +57764,8 @@
               "reserved_hours",
               "workload_credit",
               "training_credit",
-              "lead_turns"
+              "lead_turns",
+              "weekends"
             ],
             "type": "string"
           },
@@ -57842,7 +58029,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -58400,7 +58588,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -72284,6 +72473,32 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "planned_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planned Days"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Window Days"
           }
         },
         "required": [
@@ -73281,6 +73496,32 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "planned_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planned Days"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Window Days"
           }
         },
         "required": [
@@ -74769,6 +75010,32 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "planned_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planned Days"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Window Days"
           }
         },
         "required": [
@@ -75499,6 +75766,32 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "planned_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planned Days"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Window Days"
           }
         },
         "required": [
@@ -80525,6 +80818,98 @@
         "title": "ReadinessGroup",
         "type": "object"
       },
+      "ReadinessShortfall": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "RECURRING_SESSIONS_ENDED",
+              "SUPERVISED_MINIMUM_SHORTFALL",
+              "PERSON_MINIMUM_SHORTFALL"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "rule_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Rule Ids",
+            "type": "array"
+          },
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "series_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Series Ids",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "required": {
+            "title": "Required",
+            "type": "number"
+          },
+          "possible": {
+            "title": "Possible",
+            "type": "number"
+          }
+        },
+        "required": [
+          "code",
+          "rule_ids",
+          "person_ids",
+          "assignment_type_ids",
+          "series_ids",
+          "starts_on",
+          "ends_on",
+          "metric",
+          "required",
+          "possible"
+        ],
+        "title": "ReadinessShortfall",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -80698,6 +81083,13 @@
           "$ref": "#/$defs/ReadinessGroup"
         },
         "title": "Groups",
+        "type": "array"
+      },
+      "shortfalls": {
+        "items": {
+          "$ref": "#/$defs/ReadinessShortfall"
+        },
+        "title": "Shortfalls",
         "type": "array"
       },
       "check_action": {
@@ -81727,6 +82119,98 @@
         "title": "ReadinessGroup",
         "type": "object"
       },
+      "ReadinessShortfall": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "RECURRING_SESSIONS_ENDED",
+              "SUPERVISED_MINIMUM_SHORTFALL",
+              "PERSON_MINIMUM_SHORTFALL"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "rule_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Rule Ids",
+            "type": "array"
+          },
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "series_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Series Ids",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "required": {
+            "title": "Required",
+            "type": "number"
+          },
+          "possible": {
+            "title": "Possible",
+            "type": "number"
+          }
+        },
+        "required": [
+          "code",
+          "rule_ids",
+          "person_ids",
+          "assignment_type_ids",
+          "series_ids",
+          "starts_on",
+          "ends_on",
+          "metric",
+          "required",
+          "possible"
+        ],
+        "title": "ReadinessShortfall",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -81900,6 +82384,13 @@
           "$ref": "#/$defs/ReadinessGroup"
         },
         "title": "Groups",
+        "type": "array"
+      },
+      "shortfalls": {
+        "items": {
+          "$ref": "#/$defs/ReadinessShortfall"
+        },
+        "title": "Shortfalls",
         "type": "array"
       },
       "check_action": {
@@ -84071,7 +84562,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -85114,7 +85606,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },
@@ -91246,6 +91739,139 @@
     "title": "PublicationAudiencePreview",
     "type": "object"
   },
+  "ContinuationPreviewInput": {
+    "$defs": {
+      "GenerationApply": {
+        "additionalProperties": false,
+        "properties": {
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "job_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 3,
+            "title": "Reason",
+            "type": "string"
+          },
+          "addition_indexes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 20000,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Addition Indexes"
+          },
+          "removal_indexes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 20000,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Removal Indexes"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "job_id",
+          "reason"
+        ],
+        "title": "GenerationApply",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "proposal": {
+        "$ref": "#/$defs/GenerationApply"
+      },
+      "earlier_revision": {
+        "minimum": 1,
+        "title": "Earlier Revision",
+        "type": "integer"
+      },
+      "later_workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Later Workspace Id",
+        "type": "string"
+      },
+      "later_revision": {
+        "minimum": 1,
+        "title": "Later Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "proposal",
+      "earlier_revision",
+      "later_workspace_id",
+      "later_revision"
+    ],
+    "title": "ContinuationPreviewInput",
+    "type": "object"
+  },
+  "ContinuationPreview": {
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "feasible",
+          "requirements_conflict",
+          "inconclusive"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "solver_status": {
+        "enum": [
+          "OPTIMAL",
+          "FEASIBLE",
+          "INFEASIBLE",
+          "UNKNOWN"
+        ],
+        "title": "Solver Status",
+        "type": "string"
+      },
+      "earlier_revision": {
+        "title": "Earlier Revision",
+        "type": "integer"
+      },
+      "later_revision": {
+        "title": "Later Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "status",
+      "solver_status",
+      "earlier_revision",
+      "later_revision"
+    ],
+    "title": "ContinuationPreview",
+    "type": "object"
+  },
   "NamedInput": {
     "additionalProperties": false,
     "properties": {
@@ -91985,7 +92611,8 @@
                   "reserved_hours",
                   "workload_credit",
                   "training_credit",
-                  "lead_turns"
+                  "lead_turns",
+                  "weekends"
                 ],
                 "type": "string"
               },

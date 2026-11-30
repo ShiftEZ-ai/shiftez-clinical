@@ -454,8 +454,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         // These times are the duty's set hours: every session of it must book the whole span (not just a suggestion).
         const defaultStart=field('Session starts','text',d.default_timing?.start_time||'',{pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'HH:mm'}),defaultEnd=field('Session ends','text',d.default_timing?.end_time||'',{pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00',placeholder:'HH:mm, including 24:00'});
         defaultEnd.wrap.append(el('small',{class:'hint'},'Set hours: every session of this duty books this whole span. Changing them is checked against existing sessions before saving.'));
-        const allowedCategories=multi('Permitted ranks · empty means any eligible rank',rankOptions(ctx),d.allowed_category_ids||[]);
-        const allowedLocations=multi('Permitted location types · empty means any',options(all(ctx,'location_types')),d.allowed_location_type_ids||[]);
+        const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank');
+        const allowedLocations=multi('Permitted location types',options(all(ctx,'location_types')),d.allowed_location_type_ids||[],'Any location type');
         const shared=check('Support several services as one reviewed common duty',d.allow_shared_services||false);
         const sharedReason=area('Common-duty explanation',d.shared_duty_reason||'',2);
         // Extra cover: auto-schedule fills these sessions with overtime only; the second choice says what an unfilled place is.
@@ -473,12 +473,12 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const supervise=check('Require continuous supervision for selected trainee groups',Boolean(d.supervision));
         const traineeCategories=multi('Trainee ranks · labels never imply seniority',rankOptions(ctx),d.supervision?.trainee_category_ids||[]);
         const supervisorCap=select('Verified supervisor capability',options(all(ctx,'capabilities')),d.supervision?.capability_id||'');
-        const ratio=field('Maximum trainees per qualified supervisor','number',d.supervision?.trainees_per_supervisor||1,{min:1,max:20});
+        const ratio=field('Maximum trainees per qualified supervisor','number',d.supervision?d.supervision.trainees_per_supervisor??'':1,{min:1,max:20,placeholder:'No limit'});
         const pairing=check('Require a named supervisor for each trainee',d.supervision?.require_pairing||false);
         const needsLead=check('This duty needs a team lead',Boolean(d.lead));
         const leadCount=select('How many team leads',[{value:'one',label:'Exactly one'},{value:'range',label:'A range'}],d.lead&&(d.lead.minimum!==1||d.lead.maximum!==1)?'range':'one');
         const leadMin=field('Fewest team leads','number',d.lead?.minimum??1,{min:0,max:20});
-        const leadMax=field('Most team leads · empty means no limit','number',d.lead?d.lead.maximum??'':1,{min:1,max:20});
+        const leadMax=field('Most team leads','number',d.lead?d.lead.maximum??'':1,{min:1,max:20,placeholder:'No limit'});
         // Who may lead: the shared condition builder over person fields (older skill / rank lists open as lines).
         const leadWho=conditionBuilder(leadConditionFields(ctx),scopeAsConditions({capability_ids:d.lead?.capability_ids,category_ids:d.lead?.category_ids,conditions:d.lead?.conditions}));
         const leadWhoWrap=el('div',{class:'span-2 audience-conditions'},el('p',{class:'hint'},'Who may lead · checked at the time of each session; no conditions means anyone on the session.'),leadWho.root);
@@ -501,7 +501,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
           :{minimum:Number(leadMin.input.value||0),maximum:leadMax.input.value===''?null:Number(leadMax.input.value)}),capability_ids:[],category_ids:[],conditions:leadWho.read(),
           // A former per-type lead cap now lives in the Workload limit rule; it is kept as stored, never edited here.
           most_turns:d.lead?.most_turns??null,most_turns_per:d.lead?.most_turns_per||'month'};
-        value=()=>({name:name.input.value,short_code:shortCode.input.value,description:description.input.value,starts_on:start.input.value,ends_on:end.input.value||null,active:active.input.checked,definition:{schema_version:1,purpose:purpose.input.value,extra_cover:purpose.input.value!=='protected'&&extraCover.input.checked,extra_cover_unfilled:unfilled.input.value as 'open'|'gap',colour:colour.input.value,maximum_duration_minutes:Number(maximumDuration.input.value),default_timing:defaultStart.input.value||defaultEnd.input.value?{start_time:defaultStart.input.value,end_time:defaultEnd.input.value}:null,allowed_category_ids:allowedCategories.values(),allowed_location_type_ids:allowedLocations.values(),allow_shared_services:shared.input.checked,shared_duty_reason:shared.input.checked?sharedReason.input.value:'',requirements:purpose.input.value==='protected'?[]:requirements.read(),supervision:supervise.input.checked&&purpose.input.value!=='protected'?{trainee_category_ids:traineeCategories.values(),capability_id:supervisorCap.input.value,trainees_per_supervisor:Number(ratio.input.value),require_pairing:pairing.input.checked}:null,lead:readLead(),session_units:Number(sessionUnits.input.value),session_unit_basis:'fixed',workload_credit_per_hour:Number(workload.input.value),training_credit_per_hour:Number(training.input.value),resources:resources.read(),fields:custom.read()}});
+        value=()=>({name:name.input.value,short_code:shortCode.input.value,description:description.input.value,starts_on:start.input.value,ends_on:end.input.value||null,active:active.input.checked,definition:{schema_version:1,purpose:purpose.input.value,extra_cover:purpose.input.value!=='protected'&&extraCover.input.checked,extra_cover_unfilled:unfilled.input.value as 'open'|'gap',colour:colour.input.value,maximum_duration_minutes:Number(maximumDuration.input.value),default_timing:defaultStart.input.value||defaultEnd.input.value?{start_time:defaultStart.input.value,end_time:defaultEnd.input.value}:null,allowed_category_ids:allowedCategories.values(),allowed_location_type_ids:allowedLocations.values(),allow_shared_services:shared.input.checked,shared_duty_reason:shared.input.checked?sharedReason.input.value:'',requirements:purpose.input.value==='protected'?[]:requirements.read(),supervision:supervise.input.checked&&purpose.input.value!=='protected'?{trainee_category_ids:traineeCategories.values(),capability_id:supervisorCap.input.value,trainees_per_supervisor:ratio.input.value===''?null:Number(ratio.input.value),require_pairing:pairing.input.checked}:null,lead:readLead(),session_units:Number(sessionUnits.input.value),session_unit_basis:'fixed',workload_credit_per_hour:Number(workload.input.value),training_credit_per_hour:Number(training.input.value),resources:resources.read(),fields:custom.read()}});
       }
       if(kind==='recurring_series'){
         const d=row?.definition||preset?.definition||{},types=all(ctx,'assignment_types');
@@ -1822,7 +1822,9 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         readRule=()=>({kind:value,[value==='max_hours'?'hours':'maximum']:Number(amount.input.value),window:window.input.value,include_overtime:overtime.input.checked,window_days:window.input.value==='rolling'?Number(days.input.value):7,...(value==='max_duties'?{group_by:grouping.input.value}:{})});
       }else if(value==='block_quota'){
         const given=scope.rule?.kind==='block_quota'?scope.rule:{};
-        const metric=select('Counts',[{value:'duties',label:'Duties — counted once at participant start'},{value:'session_units',label:'Session units per duty'},{value:'scheduled_hours',label:'Planned presence hours — gaps excluded'},{value:'reserved_hours',label:'Reserved hours — full envelope'},{value:'workload_credit',label:'Configured workload credits'},{value:'training_credit',label:'Configured planned educational credits'},{value:'lead_turns',label:'Team lead turns — duties where the person leads'}],given.metric||'duties');
+        const metric=select('Counts',[{value:'duties',label:'Duties — counted once at participant start'},{value:'session_units',label:'Session units per duty'},{value:'scheduled_hours',label:'Planned presence hours — gaps excluded'},{value:'reserved_hours',label:'Reserved hours — full envelope'},{value:'workload_credit',label:'Configured workload credits'},{value:'training_credit',label:'Configured planned educational credits'},{value:'lead_turns',label:'Team lead turns — duties where the person leads'},{value:'weekends',label:'Weekends worked'}],given.metric||'duties');
+        const weekendStart=select('Weekend starts',weekdayOptions(),String(given.weekend_start??4));
+        const weekendDays=field('Weekend length in days','number',given.weekend_days??2,{min:1,max:3,required:true});
         const overtime=select('Overtime',[{value:'include',label:'Counted with ordinary duties'},{value:'exclude',label:'Not counted'},{value:'only',label:'Only overtime is counted'}],given.overtime||'include');
         const types=multi('Duty types counted',options(all(ctx,'assignment_types')),given.assignment_type_ids||[],'Every duty type');
         const participation=multi('Roles counted',[{value:'staff',label:'Staff'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor'}],given.participation||[],'Every role');
@@ -1844,20 +1846,22 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           if(prorate.input.checked)repeat.input.value='once';repeat.input.disabled=prorate.input.checked;
           referenceDays.wrap.hidden=rounding.wrap.hidden=!prorate.input.checked;referenceDays.input.disabled=!prorate.input.checked;
           windowDays.wrap.hidden=!inBlocks();windowDays.input.disabled=!inBlocks();
+          for(const field of [weekendStart,weekendDays])field.wrap.hidden=field.input.disabled=metric.input.value!=='weekends';
           // A target alone is advisory; once a limit is set again the classification goes back to what it was.
           if(onlyTarget&&!severity.input.disabled){wasSeverity=severity.input.value;severity.input.value='advisory';}else if(!onlyTarget&&severity.input.disabled)severity.input.value=wasSeverity;severity.input.disabled=onlyTarget;
           allowed.input.disabled=onlyTarget||repeat.input.value!=='once';if(allowed.input.disabled)allowed.input.checked=false;
-          limits.step(['duties','lead_turns'].includes(metric.input.value)?'1':'any');};
+          limits.step(['duties','lead_turns','weekends'].includes(metric.input.value)?'1':'any');};
         for(const c of [limits.wrap,repeat.input,prorate.input,metric.input]){c.addEventListener('input',syncQuota);c.addEventListener('change',syncQuota);}
         syncQuota();
         for(const w of [types.wrap,participation.wrap])w.classList.add('span-2');
-        config.append(limits.wrap,metric.wrap,overtime.wrap,types.wrap,participation.wrap,
+        config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
           el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
         readRule=()=>({kind:value,...limits.read(),...(given.proration_basis?{proration_basis:given.proration_basis}:{}),
           prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
           window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
-          starts_on:blockStart.input.value,ends_on:blockEnd.input.value,metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values()});
+          starts_on:blockStart.input.value,ends_on:blockEnd.input.value,metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),
+          ...(metric.input.value==='weekends'?{weekend_start:Number(weekendStart.input.value),weekend_days:Number(weekendDays.input.value)}:{})});
       }else if(value==='max_consecutive_weekends'){
         const maximum=field('Maximum consecutive weekends','number',1,{required:true,min:1,max:4});
         const first=select('Weekend starts',weekdayOptions(),'4');
