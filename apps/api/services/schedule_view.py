@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import false, or_, select
 from apps.api import models as m
+from apps.api.auth import department_person
 from apps.api.snapshots import shift_records, workspace_shifts, project_series_shifts, frozen_series_states
 from apps.api.services import schedule
 from apps.api.services.events import schedule_occurrences
@@ -389,7 +390,8 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
                    (row.get('series_snapshot') or {}).get('definition', {}).get('default_person_ids', [])}
     if people is None:
         people = {pid: {'id': pid, 'display_name': name} for pid, name in db.execute(select(
-            m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids)))}
+            m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids),
+                department_person(actor.organisation_id, actor.department_id)))}
     if services is None:
         service_ids = {sid for row in shifts for sid in row['service_ids']}
         services = {sid: {'id': sid, 'name': name} for sid, name in db.execute(select(
@@ -500,7 +502,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
               if shift['id'] in visible_ids]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    tag = etag("sessions", start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, zone, organisation.input_revision,
+    tag = etag("sessions-v2", start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, zone, organisation.input_revision,
                organisation.availability_revision, department.leave_reason_display,
                m.now().astimezone(ZoneInfo(zone)).date().isoformat(),
                sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows], events, markers, filtering['signature'])
@@ -527,7 +529,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     Pe, L, Sv = m.Person, m.Location, m.Service
     from .people import visible_people
     entries = [{"id": i, "display_name": n, "short_code": c, "pager": g} for i, n, c, g in db.execute(
-        select(Pe.id, Pe.display_name, Pe.short_code, Pe.pager).where(Pe.id.in_(person_ids)))] if person_ids else []
+        select(Pe.id, Pe.display_name, Pe.short_code, Pe.pager).where(Pe.id.in_(person_ids),
+            department_person(actor.organisation_id, actor.department_id)))] if person_ids else []
     people = {p['id']: p for p in visible_people(db, actor, entries)}
     # Schedule labels expose only the authorized pager; personal mobiles never enter print/export projections.
     for person in people.values():
