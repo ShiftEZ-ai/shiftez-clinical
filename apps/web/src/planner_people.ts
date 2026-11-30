@@ -1,10 +1,10 @@
 import {type Legend,tagChip,rankColour,colourOf,legend,MARKS,el,icon,popover,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,CAPABILITY,hostLegend,readFailed,overflowMore} from './dom.js';
 import {SEVERITY_WORDS,LEVEL_WORDS} from './issue_marker.js';
 import type {LiveHost} from './autoschedule_live.js';
-import {fullNameOf,distinctNames} from './person_label.js';
+import {fullNameOf,distinctNames,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
 import {addDays,isWeekend,LAYER_DEFAULTS} from './planner_logic.js';
-import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving} from './planner_week.js';
+import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs} from './planner_week.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {teamOf} from './planner_teams.js';
 import {wishWords} from './wishes.js';
@@ -134,7 +134,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   // The view's range (one page of days); without one, the whole rota up to 62 days.
   const days:string[]=range?[...range]:[];if(!range)for(let d=String(w.starts_on).slice(0,10);d<String(w.ends_on).slice(0,10)&&days.length<62;d=addDays(d,1))days.push(d);
   // Each duty says what the view's properties say (the one item renderer); a grid cell starts from the code alone.
-  const props=propertiesOf(weekView.props,'chip');
+  const props=propertiesOf(weekView.props,'chip'),pairs=showPairs('chip');
   const today=toLocal(new Date().toISOString(),zone).slice(0,10);
   const byPerson=new Map<string,{shift:Row;p:Row}[]>();
   for(const s of visible)for(const p of s.participants){if(!byPerson.has(p.person_id))byPerson.set(p.person_id,[]);byPerson.get(p.person_id)!.push({shift:s,p});}
@@ -185,8 +185,15 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     const personById=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
     let people=ctx.catalogues.people.filter(p=>byPerson.has(p.id)||(!filtered&&p.active!==false));
     if(q)people=people.filter(p=>findsPerson(p,q,hooks.code));
-    // The view's names: only people whose labels clash among the rows shown expand (person_label.ts distinctNames).
-    const hours=new Map(people.map(p=>[p.id,hoursOf(p.id)])),named=distinctNames(people);
+    // A trainee's recorded supervisor on the same session (never rank or team lead).
+    const leadOf=(shift:Row,p:Row)=>p.participation==='trainee'&&p.supervisor_person_id&&(shift.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?personById.get(p.supervisor_person_id):undefined;
+    // The view's names: only people whose labels clash among the rows shown expand (person_label.ts distinctNames); on
+    // paper, among the supervisors its duties name too, so a supervisor reads the same on every duty and on their row.
+    // A duty's supervisor line is their name only (the label without contact parts); clashes are read in that label for
+    // the rows too, so the row and the line expand alike, and the row keeps the whole label.
+    const leads=weekView.forPrint&&pairs?people.flatMap(x=>(byPerson.get(x.id)||[]).map(d=>leadOf(d.shift,d.p))):[];
+    const all=[...people,...leads],bare=withoutContact(),leadName=distinctNames(all,bare);
+    const hours=new Map(people.map(p=>[p.id,hoursOf(p.id)])),named=distinctNames(all,undefined,leads.length?bare:undefined);
     people.sort((a,b)=>state.sort==='name'?fullNameOf(a).localeCompare(fullNameOf(b)):state.sort==='name-desc'?fullNameOf(b).localeCompare(fullNameOf(a)):state.sort==='hours-asc'?hours.get(a.id)!-hours.get(b.id)!:hours.get(b.id)!-hours.get(a.id)!);
     const groups=new Map<string,Row[]>(),groupName=new Map<string,string>();
     // Supervision teams (CA-03) come from each assignment's recorded supervisor on that same session (planner_teams.ts
@@ -258,13 +265,14 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           layer.wish(cell,person.id,d);
           for(const {shift,p} of more?items.slice(0,1):items){
             const problem=(issues.get(person.id+':'+shift.id)||[]).map(f=>findingIssue(f));
-            // A trainee on the same session as their named supervisor is paired (↳ and the supervisor's code); without one, set apart.
-            const trainee=p.participation==='trainee',lead=trainee&&p.supervisor_person_id&&(shift.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?personById.get(p.supervisor_person_id):undefined;
+            // A trainee on the same session as their named supervisor is paired: with Supervision teams on, ↳ and the
+            // supervisor's code (paper: their name, on a line of its own); its accessible name and card always say who.
+            const trainee=p.participation==='trainee',lead=leadOf(shift,p);
             const parts=itemParts(ctx,shift,person.id,zone,props,{only:ITEM_DRAWS.chip}),words=itemWords(parts);
             const chip=el('button',{type:'button','data-session':shift.id,'data-person':person.id,class:`pg-chip${shift.cancelled?' cancelled':''}${shift.context?' sd-greychip':''}${trainee&&!lead?' alone':''}`,
               'aria-label':`${fullNameOf(person)} · ${shift.type_snapshot.name}${shift.cancelled?' · cancelled':''}${parts.some(x=>x.key==='location')?'':' · '+labelOf(placeOf.get(shift.location_id))} · ${formatDate(shift.start,zone)} ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${lead?' · with '+fullNameOf(lead):trainee?' · without their supervisor':''}${words.length?' · '+words.join(' · '):''}${problem.length?' · '+issueLabel(problem):''}`},
               // The view's properties in its order and form (TL and OT as the key's tags by default); the head in bold.
-              ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),...(lead?[key.mark(el('span',{class:'pr'},'↳ '+hooks.code(lead)),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1)]:[]));
+              ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),...(lead&&pairs?[key.mark(el('span',{class:'pr'},'↳ '+(weekView.forPrint?leadName(lead):hooks.code(lead))),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1)]:[]));
             // The chip is the drawn mark of its code, its hue and each state it shows (dom.ts legend `mark`).
             chip.classList.add('duty-'+stampChip(chip,shift,person.id));
             // The shared issue marker (D78) at the chip's end, drawn inside it (the chip says the words); its key entry is
@@ -274,7 +282,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             if(shift.context)key.mark(chip,'ctx',el('span',{class:'pg-chip sd-greychip lg-mark','aria-hidden':'true'},sessionCode(ctx,shift)),'Published, read-only',4);
             if(trainee&&!lead)key.mark(chip,'alone',el('span',{class:'pg-chip alone','aria-hidden':'true'},'TR'),'Trainee without their supervisor',1);
             tag(chip,{kind:'assignment',person:person.id,shift:shift.id,day:d,label:fullNameOf(person),sub:shift.type_snapshot.name},{own:true});
-            hoverCard(chip,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${dutyColour(shift)}`},sessionCode(ctx,shift)),el('div',{},el('strong',{},shift.type_snapshot.name),el('small',{},`${formatDate(shift.start,zone)} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===shift.location_id))}`))),
+            hoverCard(chip,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${dutyColour(shift)}`},sessionCode(ctx,shift)),el('div',{},el('strong',{},shift.type_snapshot.name),el('small',{},`${formatDate(shift.start,zone)} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===shift.location_id))}${lead?' · with '+fullNameOf(lead):''}`))),
               problem.length?issueList(problem,{interactive:false}):el('ul',{class:'hc-lines'},el('li',{class:'hc-line ok'},el('span',{class:'hc-icon'},'✓'),el('span',{},el('strong',{},'No broken rules for this person here')))),
               ...ruleSummary({kind:'assignment',person:person.id,shift:shift.id,day:d,label:fullNameOf(person)})],400);
             chip.addEventListener('click',e=>openDuty(e,shift,p));

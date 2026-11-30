@@ -157,6 +157,9 @@ def test_new_absent_assignment_requires_reason_and_keeps_blocking_findings(h, ki
                        'zero_limit', 'zero_quota', 'zero_hours'}
     refused = h.command('coordinator', command, value, revision=workspace['revision'], status=422)
     assert refused['error']['code'] == ('EDIT_INVALID' if kind == 'event' else 'PERSON_UNAVAILABLE')
+    if kind.startswith('zero_'):
+        assert any(f['code'] == code and f['severity'] == 'error' and f['person_id'] == h.seed['people'][0]
+                   for f in refused['error']['details']['findings'])
     if update and code == 'UNAVAILABLE':  # the fill panel has the reason field: say what blocks and ask for it there
         assert refused['error']['message'] == ('Known unavailability overlaps this duty. '
                                                'Enter a reason to assign them anyway; the conflict still blocks submission')
@@ -350,7 +353,8 @@ def test_automatic_scheduling_never_uses_manual_override(h, kind, engine):
     control = generate(only_person_0(h.snapshot(workspace)), time_budget_seconds=2)
     assert [item['participant']['person_id'] for item in control['additions']] == [pid], control
     absence(h, kind)
-    workspace = h.refresh_draft_baseline(workspace)
+    if not kind.startswith('zero_'):
+        workspace = h.refresh_draft_baseline(workspace)
     alone = generate(only_person_0(h.snapshot(workspace)), time_budget_seconds=2)
     assert all(item['participant']['person_id'] != pid for item in alone['additions']), alone
     result = generate(h.snapshot(workspace), time_budget_seconds=2)

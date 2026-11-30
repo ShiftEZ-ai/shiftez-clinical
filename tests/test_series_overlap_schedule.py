@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import event, select
 
 from apps.api import models as m
+from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from apps.api.services import schedule_view
 from apps.api.services.schedule_view import staff_shift
@@ -275,8 +276,7 @@ def department_schedule_overlaps(h, monkeypatch):
     with transaction(h.app.state.engine, write=True) as db:
         extra = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Synthetic overlap person {n}')
                  for n in range(147)]
-        db.add_all(extra)
-        db.flush()
+        add_department_people(h, db, extra)
         people = list(h.seed['people']) + [row.id for row in extra]
         typ = db.get(m.AssignmentType, h.seed['type'])
         row = db.get(m.Workspace, workspace['id'])
