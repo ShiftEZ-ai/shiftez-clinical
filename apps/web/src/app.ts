@@ -3291,8 +3291,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
         if(schedView==='people'){const leave=check('Leave and wishes',peopleView.leave);leave.input.addEventListener('change',()=>{peopleView.leave=leave.input.checked;void redraw();});
           // Rotations and protected time (on by default): what each person is placed on, read from the person timeline.
           const rotations=check('Rotations',peopleView.rotations);rotations.input.addEventListener('change',()=>{peopleView.rotations=rotations.input.checked;void redraw();});
-          panel.append(el('div',{class:'sd-layer'},leave.wrap),el('div',{class:'sd-layer'},rotations.wrap));}
-        if(me!.person_id){const m=check('My duties',mineOnly);m.input.addEventListener('change',()=>{mineOnly=m.input.checked;void redraw();});panel.append(el('div',{class:'sd-layer'},m.wrap));}
+          // Each switch's own label is its row (one row height, as the layers above), never a row around a row.
+          leave.wrap.classList.add('sd-layer');rotations.wrap.classList.add('sd-layer');panel.append(leave.wrap,rotations.wrap);}
+        if(me!.person_id){const m=check('My duties',mineOnly);m.input.addEventListener('change',()=>{mineOnly=m.input.checked;void redraw();});m.wrap.classList.add('sd-layer');panel.append(m.wrap);}
       }}},
     saved:()=>!activeView||activeView.can_edit===false?'none':views.dirty(activeView.definition)?'dirty':'clean',saveAs:a.saveAs,update:()=>a.update?.()||Promise.resolve(),duplicate:a.duplicate||undefined,reset:resetView,
     sync:()=>tbar.sync()};};
@@ -4721,8 +4722,9 @@ function plannerScroll(){
 }
 // A published session (the published layer) opens read-only; set by the Schedule for the sessions it draws.
 let readOnlySession:(s:Row)=>void=()=>{};
-/** An undoable draft edit's optional note (OD-17): confirmAction's routine wording; routineReason fills an empty one. */
-const routineNote=()=>{const r=area('Change reason','',2);r.input.maxLength=500;r.input.placeholder='Optional note, recorded in the history';return r;};
+/** An undoable draft edit's optional note (OD-17); routineReason fills an empty one. Its forms have required fields, so
+ *  markFields' cue says it is optional: no placeholder says it again. */
+const routineNote=()=>{const r=area('Change reason','',2);r.input.maxLength=500;return r;};
 function copySelected(data:WorkspaceData){
   const ids=[...selected],first=data.shifts.filter(s=>selected.has(s.id)).map(s=>toLocal(s.start,zone()).slice(0,10)).sort()[0]||toLocal(new Date().toISOString(),zone()).slice(0,10);
   const shift=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);};
