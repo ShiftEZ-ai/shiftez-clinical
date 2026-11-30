@@ -29,11 +29,11 @@ def relative(token, **options):
 def test_paged_operations_relative_dates_and_empty_filter_before_every_page(both, monkeypatch, date_line):
     h = both
     freeze_clock(monkeypatch, lambda: datetime(2026, 10, 3, 6, tzinfo=timezone.utc))
-    # department-local local day starts at 21:00 UTC on the preceding date.
+    # department-local local day starts at 22:00 UTC on the preceding date.
     with transaction(h.app.state.engine, write=True) as db:
         matches = [m.Outbox(department_id=h.seed["department_id"], event_key=f"relative-old-{n}", kind="notification",
             payload={}, state="failed", last_error=None if n % 2 else "",
-            created_at=datetime(2026, 10, 2, 21, tzinfo=timezone.utc) + timedelta(minutes=n)) for n in range(205)]
+            created_at=datetime(2026, 10, 2, 22, tzinfo=timezone.utc) + timedelta(minutes=n)) for n in range(205)]
         db.add_all(matches)
         db.add_all(m.Outbox(department_id=h.seed["department_id"], event_key=f"relative-new-{n}", kind="notification",
             payload={}, state="failed", last_error=None if n % 2 else "Visible error",

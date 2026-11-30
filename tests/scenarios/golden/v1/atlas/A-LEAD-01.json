@@ -398,6 +398,7 @@
           "location_id": "$location",
           "definition": {
             "anchor": "2027-01-03",
+            "timezone": "Etc/GMT-2",
             "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
             "service_ids": ["$service"],
             "default_person_ids": ["$p0"],

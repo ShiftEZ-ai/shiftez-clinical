@@ -267,7 +267,7 @@ def test_segmented_units_overlap_and_exact_end_boundaries(h):
     update(h,'resource_pools',resource,capacity=1)
     result=h.lifecycle(result['workspace'],'validate')
     gaps=[f for f in result['validation']['findings'] if f['code']=='POOLED_RESOURCE_CAPACITY']
-    assert {f['start'] for f in gaps}=={'2026-10-04T06:00:00+00:00','2026-10-04T09:00:00+00:00'}
+    assert {f['start'] for f in gaps}=={'2026-10-04T06:00:00+00:00','2026-10-04T08:00:00+00:00'}
 
 
 def test_resource_location_and_calendar_and_missing_definition(h):
