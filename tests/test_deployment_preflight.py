@@ -396,6 +396,8 @@ def test_grant_operator_uses_audited_role_binding_and_is_idempotent(pg, tmp_path
         assert message in capture.err
         assert not capture.out
 
+    with transaction(engine) as db:
+        maintenance_before = set(db.scalars(select(m.Identity.id).where(m.Identity.issuer == MAINTENANCE_ISSUER)))
     refused("No unique account", "unknown")
     refused("accepted its invitation")
     with transaction(engine, write=True) as db:
@@ -431,7 +433,9 @@ def test_grant_operator_uses_audited_role_binding_and_is_idempotent(pg, tmp_path
     refused("needs a new receipt file")
     assert output.read_text(encoding="utf-8") == "Retained content"
     with transaction(engine) as db:
-        assert db.scalar(select(m.Identity).where(m.Identity.issuer == MAINTENANCE_ISSUER)) is None
+        # The app creates the maintenance identity during setup; refusals must not add one or write a grant.
+        assert set(db.scalars(select(m.Identity.id).where(m.Identity.issuer == MAINTENANCE_ISSUER))) == maintenance_before
+        assert not db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "role.grant")).all()
         assert db.get(m.AccountLink, link_id).revoked_at is None
     output = private / "operator"
     grant()
