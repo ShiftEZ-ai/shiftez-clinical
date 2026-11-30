@@ -729,7 +729,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     current_safety_ids = {policy["id"] for policy in active_current_policies
                           if s.safety_rule(policy.get("definition") or {})}
     if current_mandatory:
-        # AGENTS.md section 3: captured and current safety rules both bind, using the strictest limit.
+        # AGENTS.md, Product rules: captured and current safety rules both bind, using the strictest limit.
         def mandatory(policy):
             return (policy["definition"].get("severity") == "mandatory"
                     and not s.safety_rule(policy["definition"]))

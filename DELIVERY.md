@@ -38,10 +38,26 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Check a sample by content before bulk-closing issues.
 
 ## Review
-- [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent review of
-  the full diff, merge base to exact head. Record the verdict on the pull request against its exact head before
-  arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict. For
-  other pushes, record the new head and the diff covered by the existing verdict before arming again.
+- Critical changes (the Master Lead sets these paths) get one independent review of the full diff, merge base to
+  exact head:
+  - Data loss: `migrations/`, commands that delete or rewrite data, retention, audit and history tables
+    (`packages/contracts/audit.py`, `apps/api/services/audit_log.py`), backups, restore.
+  - Data exposure: sign-in and permissions (`apps/api/auth.py`, `apps/api/oidc.py`, `apps/api/services/access.py`,
+    `apps/api/services/workspace_access.py`, `apps/api/services/auth_configuration.py`, `PERMISSIONS` in
+    `packages/contracts/schemas.py`); `apps/api/data_crypto.py`; personal-data read filtering, as in
+    `apps/api/services/availability.py` and `apps/api/services/home.py`; API shapes or queries changing which
+    personal data a role sees; exports, prints and messages with personal data; new dependencies or install scripts;
+    making anything public; network or access control.
+  - Approval separation: `apps/api/services/independence.py`, `apps/api/services/reviews.py`.
+  - Clinical safety: `packages/domain/conditions.py`, `packages/domain/rule_lines.py`,
+    `packages/domain/solver_rules.py`, `packages/contracts/rule_catalogue.py`, `SAFETY_*` in
+    `packages/contracts/schemas.py`.
+  - Merge gates: `.github/`, `ci/`, `tests/quarantine.json`, test-runner and build configuration, the scripts in
+    `package.json`, and deleting, skipping or weakening a test.
+  - Production: `infra/`, `apps/api/settings.py`, production deploys.
+- For a critical change, record the verdict on the pull request against its exact head before arming auto-merge.
+  Tests verify fixes for review findings. A later critical change requires a new verdict. For other pushes, record
+  the new head and the diff covered by the existing verdict before arming again.
 - A re-cut that only merges `main` keeps the earlier verdict when the publisher confirms a clean merge (same tree
   replay, same patch). No review for a same-tree re-cut, a rebase, or a test-only change that keeps every assertion.
 - The clinical safety paths leave the critical list, CI-only, once the golden scenarios cover every safety rule kind
@@ -117,7 +133,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   re-parameterise away a failing assertion.
 - A fixed bug in rule resolution, rule checking or auto-scheduling that a small rota reproduces adds or extends a
   golden scenario (`tests/scenarios/golden/v1/`: manifest, scenarios, known gaps, seeded through public API commands)
-  with its expected outcome and check, in the same pull request. When the pack cannot state it (no binding rule,
+  with its expected outcome and check, in the same pull request; `scripts/golden_scenarios.py` seeds the pack and
+  `tests/golden_checks.py` holds its acceptance checks. When the pack cannot state it (no binding rule,
   outside the CP-SAT path), the pull request says so and the regression test sits with the code it fixes.
   It is the one rule-and-scheduling scenario pack: extend it, never start a second. Department-scale fixtures stay in
   `tests/scheduler_departments.py`.
@@ -164,10 +181,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 ## Environments
 - **ci**: per change, on the runner; synthetic data only.
 - **dev**: deploys every green build of `main` automatically through the dev admission gate. Test accounts have
-  names ending "(test)". Migrations follow the non-production migration rule in § Deploys.
+  names ending "(test)". Migrations follow the non-production migration rule in § Deploys. A pseudonymised
+  department copy may sit in a dedicated install (below).
 - **staging**: deploys every release-candidate tag automatically once its CI gate and image build are green, with
   no per-candidate approval. The owner's testing and the speed gates run there with separate identities and keys.
-  Migrations follow the non-production migration rule in § Deploys.
+  Migrations follow the non-production migration rule in § Deploys. A pseudonymised department copy may sit in a
+  dedicated install (below).
 - **Pseudonymised department copy**: two dedicated installs, one for dev and one for staging, each its own
   organisation, built by the Servers Lead. The copy never goes into the shared dev or staging organisation.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
