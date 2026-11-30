@@ -73,7 +73,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{i
   // A view with every rule reads the whole department (null: no scope sent, the query stays short); a view with no
   // rules reads nothing: its pack is empty, with no rule set to tie it to.
   const read=(ids:string[]|null)=>{const key=ids?ids.join():'*';let p=reads.get(key);
-    if(!p)reads.set(key,p=!ids||ids.length?departmentRules(data.day,get,data.source,ids||undefined):Promise.resolve({at:data.day,rules:[],groups:[],conflicts:[]} as DepartmentRules));return p;};
+    if(!p)reads.set(key,p=!ids||ids.length?departmentRules(data.day,get,data.source,ids||undefined):Promise.resolve<DepartmentRules>({at:data.day,rules:[],groups:[],conflicts:[],fingerprint:'',person_exception_count:0}));return p;};
   async function pages(s:Print):Promise<Paged>{
     const scope=o.scope(s.view_id),ids=scope.all?null:[...new Set(scope.entries.flatMap(e=>e.rule?[String(e.rule.id)]:[]))].sort();
     if(ids&&ids.length>DEPARTMENT_EXPLAINED_RULE_ID_LIMIT)throw new Error(`This view lists more than ${DEPARTMENT_EXPLAINED_RULE_ID_LIMIT} rules. Narrow it with Search or Filter to print it.`);
