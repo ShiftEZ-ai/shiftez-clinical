@@ -30,7 +30,7 @@ from .time import aware, duration_hours, local_midnight, overlaps
 from .conditions import active_rules, counting_key, counting_views, scope_matches_throughout
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit
-from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, weekly_spread
+from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread
 from .supervision_levelling import levelled_pairing, session_spread_policies, spread_gap, spread_policy_key
 from packages.contracts.schemas import safety_rule
 
@@ -42,7 +42,7 @@ from .generation_scope import pooled_anchor, population_allows, protects_existin
 from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
 from .cp_sat_score import ScorePrecisionError
 from .recurrence import inactive, with_series_state, series_candidate_allowed, series_definition
-from .fill_priority import STAGE_ORDER, stage_label
+from .fill_priority import STAGE_ORDER, allocation_order_rules, stage_label
 
 CHECKPOINT_INTERVAL_SECONDS = 60
 OBJECTIVE_BOUNDARY = 'Coverage first, then the score-weighted'
@@ -548,6 +548,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             data['_scope_membership_index'][field, row['person_id'], row.get(field)].append(row)
     from .conditions import resolved_rule_context
     data = resolved_rule_context(data)
+    order_rules = allocation_order_rules(data['policies'])
     relative_fair_share = not feasibility_only and options.scoring.weights.fairness > 0 and any(
         p['definition']['rule']['kind'] == 'balance_goal'
         and p['definition']['rule'].get('aim', 'equal_share') in {'equal_share', 'max_min'}
@@ -582,12 +583,23 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Existing publication content and explicitly protected work are never rebalanced.
     editable = {s['id'] for s in shifts if s['id'] in focus & selected and not s['locked']
                 and not period.get('base_publication_id')}
+    if not feasibility_only and _on_model is None:
+        from .finding_causes import quota_shortfalls
+        shortfalls = quota_shortfalls(data)
+        if shortfalls:
+            publish_issues([{'code': row['code'], 'person_id': row['person_ids'][0], 'rule_id': row['rule_ids'][0]}
+                            for row in shortfalls], 'unresolved' if diagnostic_proposal or _diagnostic_continuation
+                            else 'blocking')
+            result['precheck_issues'] = control.context['precheck_issues']
     # Work auto-schedule must keep (fixed, locked, outside the chosen sessions) and session-level setup it
     # cannot change (opening hours, resource pools) are checked now, so a problem there is reported as
     # what it is rather than surfacing after the search as a solver/validator disagreement. Rule checks
     # (feasibility only) keep reporting a rule that contradicts protected work as a requirements conflict.
     protected = {**data, 'shifts': [{**s, 'participants': [p for p in s['participants'] if s['id'] not in editable
                  or keep_assignment(data, s, p)]} for s in data['shifts']]}
+    if any(p['definition']['severity'] == 'mandatory' for p in order_rules):
+        data['_order_kept_assignments'] = protected['_order_kept_assignments'] = {
+            (s['id'], p['person_id']) for s in protected['shifts'] for p in s['participants']}
     keep_all = all(s['participants'] == kept['participants'] for s, kept in zip(data['shifts'], protected['shifts']))
     fillable = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM',
                 'SUPERVISION_PAIRING', 'SUPERVISION_GAP', 'LEAD_GAP', 'ALLOCATION_ORDER'}
@@ -1035,9 +1047,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if complete is not None:
                     movable = [choices[key] for key in occupants if key in decisions]
                     if movable:
-                        fixed = len(occupants) - len(movable)
+                        fixed = {pid for sid, pid in occupants if (sid, pid) not in decisions}
                         name = policy_name(row.policy, data=data, session_ids=[row.shift_id], start=row.start, end=row.end)
-                        constraint = model.add(sum(movable) <= max(0, row.minimum - fixed))
+                        constraint = model.add(sum(movable) <= row.cover_allowance(fixed))
                         constraint.only_enforce_if(complete.Not()).with_name(name)
                         strict_constraints.add(constraint.index)
                 if index + 1 < len(tiers):
@@ -1270,7 +1282,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 return None
             interval_caps, interval_named = {}, None
             for supervisor in leads:
-                cap = supervision['trainees_per_supervisor']
+                cap = trainee_cap(supervision['trainees_per_supervisor'], len(here))
                 for policy in supervision_limits:
                     rule = policy['definition']['rule']
                     if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
@@ -1293,10 +1305,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             caps, named = interval_caps, named or interval_named
         return trainees, caps or {}, named
 
-    from .fill_priority import FillPriority, allocation_order_rules, allocation_tier, first_trainee_place_objectives
-    order_rules = allocation_order_rules(data['policies']) if generating else []
+    from .fill_priority import FillPriority, allocation_tier, first_trainee_place_objectives
     ranks = {}
-    if order_rules:
+    if generating and order_rules:
         shifts_by_id = {s['id']: s for s in shifts}
         for sid, pid in sorted(choices):
             control.check()
@@ -1556,8 +1567,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         pair = pairings.get((sid, trainee, supervisor))
                         if pair is not None and supervisor not in supervisors:
                             model.add(pair == 0).with_name('duty:' + sid)
+                cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainees))
                 constraint = model.add(sum(choices[sid, pid] for pid in trainees) <=
-                          supervision['trainees_per_supervisor'] * sum(choices[sid, pid] for pid in supervisors)).with_name('duty:' + sid)
+                          cap * sum(choices[sid, pid] for pid in supervisors)).with_name('duty:' + sid)
                 if sid in selected:
                     strict_constraints.add(constraint.index)
                 limited = []  # supervisors with a supervision limit: their trainees need a named pairing
@@ -1565,8 +1577,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     paired = {pid: pairings.get((sid, pid, supervisor), int(
                         participants[sid, pid].get('supervisor_person_id') == supervisor)) for pid in trainees}
                     used = sum(paired.values())
-                    if not isinstance(used, int) or used > supervision['trainees_per_supervisor']:
-                        model.add(used <= supervision['trainees_per_supervisor'])
+                    if not isinstance(used, int) or used > cap:
+                        model.add(used <= cap)
                     for policy in supervision_limits:
                         rule = policy['definition']['rule']
                         if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
@@ -1623,7 +1635,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         uniform = uniform and all(ranks.intersection(categories_for(data, trainee, a, b)) for trainee in members)
                     effective_caps, variable_capacity = {}, False
                     for candidate in supervisors:
-                        values = [supervision['trainees_per_supervisor']]
+                        values = [cap]
                         for policy in supervision_limits:
                             rule = policy['definition']['rule']
                             if rule.get('mode') == 'capacity' and policy_applies(data, policy, candidate, shift, a, b):
@@ -2029,7 +2041,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
             control.phase('preparation')
     else:
         state = dict(resume_state)
-        issues = []
+        issues = prepared['result'].get('precheck_issues', [])
         for findings, classification in ((prepared['result'].get('issues', []), 'protected'),
                 (prepared['result'].get('outside_scope_issues', []), 'outside_scope'),
                 (prepared['shortages'], 'unresolved')):

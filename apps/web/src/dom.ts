@@ -2497,8 +2497,8 @@ function addStepRail(form:HTMLFormElement,body:HTMLElement){
  *  `final` (irreversible, e.g. publish) also makes the last button a two-step armed() confirm. */
 export function confirmAction(title: string, description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
   const d=formDialog(title,description,form=>{if(intro)form.append(intro);const reason=area(reasonLabel,'',routine?2:3);reason.input.maxLength=500;
-    // The label says what to write ("Why are you withdrawing? (optional)"); an optional note says so once, in its placeholder.
-    if(routine)reason.input.placeholder='Optional note, recorded in the history';else{reason.input.required=true;reason.input.minLength=3;}
+    // An optional note says so once: markFields' cue when the intro has required fields, else its placeholder.
+    if(!routine){reason.input.required=true;reason.input.minLength=3;}else if(!form.querySelector('[required]'))reason.input.placeholder='Optional note, recorded in the history';
     form.append(reason.wrap);return()=>run(preserveNote?reason.input.value.trim():routineReason(reason.input.value,routine));},label);
   if(final){const submit=d.dialog.querySelector<HTMLButtonElement>('button[type=submit]');if(submit)armed(submit,`Confirm ${label.toLowerCase()}?`);}
 }
