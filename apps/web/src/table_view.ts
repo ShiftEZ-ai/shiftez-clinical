@@ -95,6 +95,9 @@ export interface EditSpec<T>{
 export interface RowAction{label:string;icon:IconName;run:()=>unknown;danger?:boolean;/** Same-button confirm, only for an action that cannot be undone (D42). */armed?:boolean}
 export interface TableSpec<T>{
   id:string;noun:[string,string];rows:T[];rowId:(row:T)=>string;columns:Column<T>[];
+  /** The count's own words for every row shown (unfiltered), in place of "N <noun>". */countWords?:(rows:T[])=>string;
+  /** Per column, facet values an earlier saved view may hold, read as today's value (no stored view is rewritten). */
+  filterAliases?:Record<string,Record<string,string>>;
   searchLabel?:string;searchPlaceholder?:string;
   /** Optional normalized key, in addition to literal text matching (People shares the command menu key). */
   searchKey?:(text:string)=>string;
@@ -979,6 +982,10 @@ export function dataTable<T>(spec:TableSpec<T>){
   const v=load(stateId,spec.defaults as TableSpec<unknown>['defaults']);
   const columns=pendingColumns.get(stateId);if(columns){pendingColumns.delete(stateId);Object.assign(v,columns);save(stateId,v);}
   if(pin&&v.preset!==pin.label)Object.assign(v,{...pin.definition,filters:{...pin.definition.filters},preset:pin.label});
+  /** A saved filter's earlier values read as today's (spec.filterAliases), without rewriting what is stored. */
+  function aliased(f:Record<string,string[]>){const a=spec.filterAliases;
+    return a?Object.fromEntries(Object.entries(f).map(([k,xs])=>[k,a[k]?[...new Set(xs.map(x=>a[k][x]??x))]:xs])):f;}
+  v.filters=aliased(v.filters);
   const preset=pendingFilters.get(spec.id);// An explicit preset (Home's "Active") is the whole filter: no condition from an earlier visit stays under it.
   // A day given on purpose (the parent list's, a link's) wins over the one a named view brings back on its first read.
   const givenDay=pendingAsOf.has(spec.id);if(givenDay){v.as_of=pendingAsOf.get(spec.id)!;pendingAsOf.delete(spec.id);v.page=0;}
@@ -1530,7 +1537,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const note=spec.countNote?.(rows);
     // SW3-D-24: a server-paged list counts what the server holds, not the page it has loaded.
     const held=spec.serverTotal?.(),counted=held!==undefined&&held>offered&&rows.length===offered?held:offered;
-    count.textContent=(rows.length===offered?`${counted} ${counted===1?spec.noun[0]:spec.noun[1]}`:`${rows.length} of ${offered} ${spec.noun[1]}`)+(note?' · '+note:'');
+    count.textContent=(rows.length===offered?spec.countWords&&counted===offered?spec.countWords(rows):`${counted} ${counted===1?spec.noun[0]:spec.noun[1]}`:`${rows.length} of ${offered} ${spec.noun[1]}`)+(note?' · '+note:'');
     resultChanged?.();
     const filtered=Object.keys(v.filters).length>0||!!v.conditions||!!v.q.trim()||!!normalSearch(v.search_options)?.reference||!!spec.narrowed?.();
     // The search's options say how it matched ("Exact match in own details only"), so a short list is not read as complete.
@@ -1603,7 +1610,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       (target?.matches(':disabled')?pager.querySelector<HTMLElement>('button:not(:disabled)')||next:target||next)?.focus({preventScroll:true});}
   }
   // Defaults restore adaptive layout; a named view keeps its explicit saved layout.
-  function apply(d:Definition,id:string,reset=false,preset=''){v.preset=preset;const newDay=(d.as_of||'')!==(v.as_of||'');if(newDay)setAsOf(d.as_of||'');Object.assign(v,{layout:d.layout,hidden:[...d.hidden],filters:JSON.parse(JSON.stringify(d.filters)),conditions:d.conditions?JSON.parse(JSON.stringify(d.conditions)):null,group:d.group,sort:d.sort,then_sort:[...(d.then_sort||[])],timeline:d.timeline?{...d.timeline}:null,q:d.q,search_options:normalSearch(d.search_options),then:d.then||'',wrap:[...(d.wrap||[])],order:[...(d.order||[])],widths:d.widths?{...d.widths}:id||reset?{}:{...v.widths},group_sort:[...(d.group_sort||[])],page:0,viewId:id,chosen:!!id});save(stateId,v);if(bar.search)bar.search.value=v.q;if(!(newDay&&spec.asOf))draw();}  // a list that reads its rows for the day draws once they are read
+  function apply(d:Definition,id:string,reset=false,preset=''){v.preset=preset;const newDay=(d.as_of||'')!==(v.as_of||'');if(newDay)setAsOf(d.as_of||'');Object.assign(v,{layout:d.layout,hidden:[...d.hidden],filters:aliased(JSON.parse(JSON.stringify(d.filters))),conditions:d.conditions?JSON.parse(JSON.stringify(d.conditions)):null,group:d.group,sort:d.sort,then_sort:[...(d.then_sort||[])],timeline:d.timeline?{...d.timeline}:null,q:d.q,search_options:normalSearch(d.search_options),then:d.then||'',wrap:[...(d.wrap||[])],order:[...(d.order||[])],widths:d.widths?{...d.widths}:id||reset?{}:{...v.widths},group_sort:[...(d.group_sort||[])],page:0,viewId:id,chosen:!!id});save(stateId,v);if(bar.search)bar.search.value=v.q;if(!(newDay&&spec.asOf))draw();}  // a list that reads its rows for the day draws once they are read
   tableDraws.set(root,draw);tableRoots.add(new WeakRef(root));draw();
   // Saved views come from the server; the table works at once and picks them up when they arrive.
   // The rows do not depend on them: only the toolbar updates, unless the remembered view no longer exists (then the

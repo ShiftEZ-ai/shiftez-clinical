@@ -10,6 +10,7 @@ import {cancelButtons,type Clash} from './double_booking.js';
 import {RULE_KINDS,catalogueEntryOf,allowsException} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {FindingCauseGroup} from './generated.js';
+import {SEVERITY_WORDS,levelCounts} from './issue_marker.js';
 import {personFixMenu,tableKey} from './rule_catalogue.js';
 import type {Context} from './forms.js';
 
@@ -154,15 +155,19 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     {key:'clinic',label:'Clinic',hidden:true,cell:()=>'',facet:r=>facet(r,r.shift?clinic(r.shift)||'—':'—')},
     {key:'type',label:'Clinic type',hidden:true,cell:()=>'',facet:r=>facet(r,r.shift?.type_snapshot?.name||'—')},
     {key:'leave',label:'Leave type',hidden:true,cell:()=>'',facet:r=>facet(r,r.f.leave?.type||(r.f.code==='UNAVAILABLE'?'Not shown':'—'))},
-    {key:'severity',label:'Severity',hidden:true,cell:()=>'',facet:r=>facet(r,r.f.severity==='error'?'Mandatory':'Advisory')},
+    {key:'severity',label:'Severity',hidden:true,cell:()=>'',facet:r=>facet(r,SEVERITY_WORDS[r.f.severity==='error'?'error':'warning'])},
     {key:'cause',label:'Cause',hidden:true,cell:()=>'',facet:r=>{const c=causeOf.get(r.key);return facet(r,c?`${c} · ${kind(r)}`:kind(r));}},  // the rule named too: two rules' causes never share a group
   ];
-  const table=dataTable<Issue>({id:'resolve-issues',noun:['issue','issues'],rows,rowId:r=>r.key,columns,pageSize:2000,groupLimit:4,
-    searchLabel:'Search issues',searchPlaceholder:'Person, clinic or day',
+  const table=dataTable<Issue>({id:'resolve-issues',noun:['check','checks'],rows,rowId:r=>r.key,columns,pageSize:2000,groupLimit:4,
+    // The Fix list's level words (DESIGN.md): "2 must fix · 1 could improve", never "issues".
+    // Saved views from before the level words filter on Mandatory and Advisory: they still match.
+    filterAliases:{severity:{Mandatory:SEVERITY_WORDS.error,Advisory:SEVERITY_WORDS.warning}},
+    countWords:list=>levelCounts(list.filter(r=>r.f.severity==='error').length,list.filter(r=>r.f.severity!=='error').length),
+    searchLabel:'Search checks',searchPlaceholder:'Person, clinic or day',
     // Person and Rule hide when no issue has either (an open place only): no columns of dashes (G-20).
     defaults:{group:causeOf.size?'cause':'reason',sort:['day','asc'],hidden:['person','rule'].filter(k=>rows.every(r=>k==='person'?!r.f.person_id:!r.f.rule_id&&r.f.code!=='UNAVAILABLE'))},
-    views:()=>[{label:'All issues',filters:{severity:[]}},{label:'Mandatory',filters:{severity:['Mandatory']}},{label:'Advisory',filters:{severity:['Advisory']}}],
-    empty:['No issues','The rota check found nothing to resolve.'],
+    views:()=>[{label:'All',filters:{severity:[]}},...(['error','warning'] as const).map(k=>({label:SEVERITY_WORDS[k],filters:{severity:[SEVERITY_WORDS[k]]}}))],
+    empty:['Nothing to fix or improve',''],
     ...(canEdit&&fresh?{selection:{set:selected,changed:synced},selectable:(r:Issue)=>fresh&&!r.resolved}:{}),
     rowLabel:r=>[r.f.person_id?who(r):'',kind(r),session(r)].filter(Boolean).join(' · '),
     // A cause group: its cause card(s) and fixes, the same as the Schedule's (counts here stay one row per finding).
