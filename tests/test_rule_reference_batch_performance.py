@@ -1,5 +1,6 @@
 """Catalogue proposals resolve a department's references together without bypassing object access."""
 from collections import Counter
+import re
 
 import pytest
 from sqlalchemy import event
@@ -112,9 +113,10 @@ def test_reference_union_chunks_bind_parameters_and_preserves_first_refusal(scal
     def counted(_connection, _cursor, statement, _parameters, _context, _many):
         normalized = ' '.join(statement.split())
         for table in ('people', 'tags'):
-            _, found, values = normalized.partition(f'{table}.id IN (')
-            if found:
-                batches.setdefault(table, []).append(values.split(')', 1)[0].count(',') + 1)
+            # Named PostgreSQL placeholders contain parentheses, unlike SQLite's question marks.
+            match = re.search(rf'\b{table}\.id IN \(((?:[^()]|\([^()]*\))*)\)', normalized)
+            if match:
+                batches.setdefault(table, []).append(match[1].count(',') + 1)
     scoped = policies.scoped
     def checked(db, cls, ident, actor, **kwargs):
         authorized.append(ident)

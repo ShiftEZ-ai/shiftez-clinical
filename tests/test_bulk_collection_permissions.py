@@ -135,10 +135,10 @@ def test_developer_bulk_reads_preserve_list_department_and_provisioning_scope(h,
         db.add_all([binding, audit, outbox, feedback]); db.flush()
         foreign = {"identities": identity.id, "roles": binding.id, "history": audit.id,
                    "outbox": outbox.id, "feedback": feedback.id}[collection]
-    selected = bulk_ids(h, "operator", collection, include=[foreign])
     if collection == "identities":
-        # Access intentionally includes same-organisation sign-ins so they can receive a department binding.
+        local = h.seed["identities"]["staff"]
         listed = {row["id"] for row in h.get("operator", "/api/access")["identities"]}
-        assert foreign in listed and selected == {foreign}
+        assert local in listed and foreign not in listed
+        assert bulk_ids(h, "operator", collection, include=[local, foreign]) == {local}
     else:
-        assert selected == set()
+        assert bulk_ids(h, "operator", collection, include=[foreign]) == set()
