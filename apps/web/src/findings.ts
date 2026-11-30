@@ -193,8 +193,12 @@ export const hintDates=(hints:Hint[]=[])=>{const p=hints.map(h=>h.prefill).filte
 const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1?'':'s'}`;
 /** How a bound the server prorated by working days says so, the same everywhere (findings, quota reports, previews):
  *  " (prorated: 1 of 5 days)", or '' when it was not prorated. Never recalculated here. */
-export const prorated=(p?:Pick<QuotaProration,'working_days'|'full_working_days'|'basis'>|null)=>p?
-  ` (prorated: ${num(p.working_days)} of ${num(p.full_working_days)} ${p.basis==='countable_session_days'?'matching session days':p.basis==='rotation_weekdays'?'days by rotation schedule':'days'})`:'';
+export const prorated=(p?:Pick<QuotaProration,'working_days'|'full_working_days'|'basis'|'planned_days'|'window_days'>|null)=>{
+  if(!p)return '';
+  const unit=p.basis==='countable_session_days'?'matching session days':p.basis==='rotation_weekdays'?'days by rotation schedule':'days';
+  const plan=p.planned_days==null||p.window_days==null?'':`, ${num(p.planned_days)} of ${num(p.window_days)} planned days`;
+  return ` (prorated: ${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan})`;
+};
 const needs=(c:FindingCause)=>c.proration?num(c.proration.amount)+prorated(c.proration):num(c.required);
 const CAUSES:Record<string,{head:(what:string)=>string;why:(c:FindingCause,what:string,dates:string)=>string}>={
   no_candidate_sessions:{head:w=>`there are no ${w||'matching'} sessions in this rota`,why:(c,w,d)=>`Needs ${needs(c)}; ${sessionsOf(c.sessions_found,w)} exist ${d}`.trim()},

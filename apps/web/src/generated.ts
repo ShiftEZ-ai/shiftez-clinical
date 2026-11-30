@@ -4201,6 +4201,8 @@ export type QuotaProration = {
   "calendar_id": string | null;
   "rounding"?: "up";
   "basis"?: "department_days" | "rotation_weekdays" | "countable_session_days" | null;
+  "planned_days"?: number | null;
+  "window_days"?: number | null;
 };
 
 export type ReadinessGroup = {
@@ -6676,6 +6678,7 @@ export const PLANNER_PERSON_DISPLAYS = {"person": "Matched person", "team": "Rec
 export const PLANNER_PERSON_DISPLAY_DEFAULT = "duty" as const;
 export const PLANNER_TEAM_ROWS_DEFAULT = 3 as const;
 export const PLANNER_TEAM_ROWS_LIMIT = 50 as const;
+export const DEPARTMENT_EXPLAINED_RULE_ID_LIMIT = 160 as const;
 export const PLANNER_WIDTH_KEYS = ["row_heading", "date", "cell"] as const;
 export const VIEW_PROPERTY_DEFINITIONS = {"label": {"label": "Person label", "forms": ["text"]}, "time": {"label": "Time", "forms": ["text", "chip"]}, "lead": {"label": "Team lead (TL)", "forms": ["chip", "icon", "text"]}, "overtime": {"label": "Overtime (OT)", "forms": ["chip", "icon", "text"]}, "supervisor": {"label": "Supervision teams", "forms": ["tree", "box"]}, "open": {"label": "Open places", "forms": ["chip", "count"]}, "rule": {"label": "Rule marks", "forms": ["icon"]}, "code": {"label": "Duty code", "forms": ["chip", "text"]}, "location": {"label": "Location", "forms": ["text", "chip"]}, "duty": {"label": "Duty name", "forms": ["text", "chip"]}, "service": {"label": "Service", "forms": ["text", "chip"]}, "hours": {"label": "Hours", "forms": ["text", "chip"]}, "places": {"label": "Places filled", "forms": ["text", "chip"]}, "tags": {"label": "Person tags", "forms": ["chip", "text"]}, "people": {"label": "People", "forms": ["text"]}, "leave": {"label": "Leave and wishes", "forms": ["text"]}} as const;
 export const VIEW_ITEM_SHOWN_BY_DEFAULT = {"card": ["label", "time", "lead", "overtime", "supervisor", "open", "rule", "location"], "pill": ["label", "lead", "overtime", "supervisor", "open", "rule"], "chip": ["label", "code", "lead", "overtime", "supervisor", "open", "rule"], "bar": ["label", "time", "duty", "people", "lead", "supervisor", "open", "rule"], "agenda": ["label", "time", "duty", "location", "people", "lead", "supervisor", "open", "rule"]} as const;

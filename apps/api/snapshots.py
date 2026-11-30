@@ -1630,7 +1630,7 @@ def line_trial_snapshot(before, workspace, policy, zone):
     if quota:
         if len(after['shifts']) > MAX_SHIFTS or (not old_context and len(after['shifts']) != len(after['focus_ids'])):
             return None  # The normal builder limits the acquisition and records publication sources.
-        after['quota_context'] = {'start': lo.isoformat(), 'end': hi.isoformat(), 'complete': True,
+        after['quota_context'] = {**(old_context or {}), 'start': lo.isoformat(), 'end': hi.isoformat(), 'complete': True,
                                   'limit_exceeded': len({p['id'] for p in quota}) > after['quota_policy_limit']
                                   or len(quota) > MAX_ROWS, 'publications': (old_context or {}).get('publications', [])}
     else:
@@ -1843,9 +1843,16 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     if quota_policies:
         used = {row["workspace_id"] for row in external}
         result["quota_context"]["limit_exceeded"] |= len(result["shifts"]) > MAX_SHIFTS
+        own_department = [p for p in publications if p.department_id == workspace.department_id]
         result["quota_context"]["publications"] = [
             {"publication_id": p.id, "sequence": p.sequence, "workspace_id": p.workspace_id}
-            for p in publications if p.department_id == workspace.department_id and p.workspace_id in used]
+            for p in own_department if p.workspace_id in used]
+        from .services.schedule import planned_publication_interval
+        result["quota_context"]["planned_publication_intervals"] = [
+            planned_publication_interval(p, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
+            for p in own_department]
+        if context := result.get('context_draft'):
+            result["quota_context"]["planned_publication_intervals"].append((context['starts_on'], context['ends_on']))
     from .services.planning_population import applied_population
     population = applied_population(db, workspace, result)
     if population is not ...:
