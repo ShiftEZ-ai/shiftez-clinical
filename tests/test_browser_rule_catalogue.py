@@ -5,6 +5,7 @@ import os
 import re
 import uuid
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
@@ -14,6 +15,7 @@ from apps.api.db import transaction
 
 from .governance_support import identity
 from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, COUNT_WORK  # noqa: F401
+from .test_browser_kept_reads import FRAMES, live_pulse, rebuild
 from .rules_support import rules_by_family
 from .test_rule_catalogue_conflicts import tag_people
 
@@ -189,7 +191,23 @@ def test_on_a_rule_page_undo_brings_the_draft_back_and_withdraw_records_reason(b
             expect(page.locator('#toast-tray .toast', has_text='Proposed;')).to_be_visible()
         propose()
         assert proposed() is not None
+        # A live update reads the rule before the Undo (still proposed) and its answer lands after the Undo brought the
+        # draft back (first attempt of hosted run 45888168804): that stale answer must not set the draft aside.
+        held, moved, catalogue = [], [0], re.compile(r'/api/rules/catalogue(\?|$)')
+        live_pulse(page, 'workspace', moved)  # someone else changed a draft: the Rules page follows that scope
+        page.route(catalogue, lambda route: held.append(route))
+        rebuild(page, held, moved, 1)
+        moved[0] = 0
         page.locator('#toast-tray .toast', has_text='Proposed;').get_by_role('button', name='Undo', exact=True).click()
+        # The Undo's own read, begun after the write (Undo reports done once the page has redrawn from it).
+        wait_held(page, held, count=2)
+        stale = held.pop(0)
+        with page.expect_request_finished(lambda r: r == stale.request):
+            stale.continue_()
+        page.evaluate(FRAMES)
+        page.unroute(catalogue)
+        for route in held:
+            route.continue_()
         expect(page.locator('#toast-tray .toast', has_text='Proposal withdrawn.')).to_be_visible()
         expect(status).to_contain_text('2 changes not yet proposed')
         assert proposed() is None
@@ -607,6 +625,52 @@ def test_rules_view_settings_offer_only_open_all_or_collapsed(browser, live_serv
         expect(page.get_by_role('radio', name='Table', exact=True)).to_have_count(0)
         page.get_by_role('radio', name='Open all rules', exact=True).click()
         expect(page.locator('#main [data-key="toggle-all"]')).to_have_attribute('aria-expanded', 'true')
+    finally:
+        context.close()
+
+
+def test_print_opens_every_rule_shown_to_its_lines_and_the_rules_download_in_plain_words(browser, live_server, h):
+    flag(h)
+    weekly(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules')
+        main = page.locator('#main')
+        lines = main.locator('li.rt-ln')
+        rule = main.locator('li.rt-item').filter(has_text='Duties per week')
+        expect(rule.locator('.rt-toggle')).to_have_attribute('aria-expanded', 'false')
+        expect(lines).to_have_count(0)
+        closed = main.locator('li.rt-item .rt-toggle[aria-expanded=false]')
+        # Print prints every rule opened to its lines (this one's two among them); the screen is collapsed again afterwards.
+        page.evaluate("window.print=()=>{const m=document.querySelector('#main');window.printed=["
+                      "m.querySelectorAll('li.rt-item .rt-toggle[aria-expanded=false]').length,"
+                      "[...m.querySelectorAll('li.rt-item')].find(x=>x.textContent.includes('Duties per week')).querySelectorAll('li.rt-ln').length];}")
+        rules_action(page, 'Print')
+        assert page.evaluate('window.printed') == [0, 2]
+        expect(lines).to_have_count(0)
+        # The browser's own print (Ctrl+P) does the same.
+        page.evaluate("dispatchEvent(new Event('beforeprint'))")
+        expect(closed).to_have_count(0)
+        expect(rule.locator('li.rt-ln')).to_have_count(2)
+        page.evaluate("dispatchEvent(new Event('afterprint'))")
+        expect(lines).to_have_count(0)
+        # A rule open on screen stays open.
+        rule.get_by_role('button', name='Duties per week lines').click()
+        rules_action(page, 'Print')
+        expect(rule.locator('.rt-toggle')).to_have_attribute('aria-expanded', 'true')
+        expect(rule.locator('li.rt-ln')).to_have_count(2)
+        # The rules in plain words: each rule under its question with its level and lines.
+        with page.expect_download() as pending:
+            rules_action(page, 'Download rules in plain words')
+        saved = pending.value
+        assert saved.failure() is None
+        assert re.fullmatch(r'Rules \d{4}-\d{2}-\d{2}\.txt', saved.suggested_filename)
+        text = Path(saved.path()).read_text(encoding='utf-8').splitlines()
+        assert text[0].startswith('Rules on ')
+        at = next(i for i, x in enumerate(text) if x.startswith('Duties per week · '))
+        assert any(re.fullmatch(r'[A-Z]\. .+', x) for x in text[:at])  # under its question
+        assert text[at + 1] and not text[at + 1].startswith('- ')  # the server's sentence
+        assert text[at + 2].startswith('- Everyone ')
     finally:
         context.close()
 

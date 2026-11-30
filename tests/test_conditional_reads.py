@@ -25,6 +25,16 @@ def request(method="GET", headers=()):
     return Request({"type": "http", "method": method, "headers": headers})
 
 
+def test_schema_upgrade_invalidates_revision_etag(monkeypatch):
+    monkeypatch.setattr(conditional_reads, "supported_revision", lambda: "before")
+    old = conditional_reads.revision_etag("catalogues", 1)
+    monkeypatch.setattr(conditional_reads, "supported_revision", lambda: "after")
+    current = conditional_reads.revision_etag("catalogues", 1)
+    cached_request = request(headers=[(b"if-none-match", old.encode())])
+    assert current != old
+    assert conditional_reads.conditional_response(cached_request, current)["ETag"] == current
+
+
 @pytest.mark.parametrize("known", ["tag", "strong", "list", "multiple", "*"])
 def test_if_none_match_uses_weak_comparison_and_returns_no_body(known):
     first = conditional_reads.conditional_json(request(), {"rows": ["unchanged"]}, ACTOR)
