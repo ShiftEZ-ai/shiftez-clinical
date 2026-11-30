@@ -4,6 +4,7 @@ import os
 import re
 import uuid
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from playwright.sync_api import expect
@@ -11,7 +12,9 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import ROLE_NAMES
+from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2
+from packages.contracts.schemas import ROLE_NAMES, SupervisionLimit
+from packages.domain.rule_lines import expand
 from .governance_support import identity, retirement_vote
 from .test_browser import add_filter, browser, condition, holding, live_server, fonts_ready, navigate, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_rule_catalogue import flag, rule_action, rules_action
@@ -312,6 +315,80 @@ def test_workload_measure_period_propose_reload_review_and_undo(browser, live_se
     finally:
         context.close()
         approver.close()
+
+
+# Supervision's two numbers, from the contracts: a maximum (capacity) and a number-free "applies" (allowed ranks only).
+SUPERVISION_KIND = get_args(SupervisionLimit.model_fields['kind'].annotation)[0]
+SUPERVISION = next(e for e in RULE_CATALOGUE_V2 if e.get('authorable') and [s['kind'] for s in e['numbers'].get('apply', [])] == [SUPERVISION_KIND])
+[NO_UPPER_LIMIT] = SUPERVISION['numbers']['apply']
+TRAINEE_RANKS = 'trainee_category_ids'
+assert NO_UPPER_LIMIT['field'] is None and SUPERVISION['safety'] and TRAINEE_RANKS in SUPERVISION['line_settings'][SUPERVISION_KIND]
+
+
+@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
+def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_without_a_maximum(browser, live_server, h, width, theme):
+    """Issue 2139: the line panel's Applies (allowed ranks only) with Maximum left empty stores no limit, on an edited
+    line and on a new one, and Keep change never takes a maximum nobody typed."""
+    flag(h, legacy=False)
+    supervisors, trainees = h.seed['category'], h.seed['trainee_category']
+    rank_name = {c['id']: c['name'] for c in h.get('coordinator', '/api/catalogues')['categories']}
+    ranks = {NO_UPPER_LIMIT['kind']: {TRAINEE_RANKS: [trainees]}}
+    first = v2_rule(h, SUPERVISION['id'], [line({'max': {'value': 2, 'level': 'mandatory'}})], ranks)['definition']['rule']['lines'][0]['id']
+    context, page = themed(browser, live_server, 'coordinator', width, theme)
+    try:
+        # Edit: the everyone line's maximum is cleared and Applies ticked.
+        navigate(page, f"rules/{SUPERVISION['id']}/{first}")
+        panel = page.locator('.rc-line-panel')
+        maximum, applies = panel.get_by_label('Maximum', exact=True), panel.get_by_role('checkbox', name='Applies', exact=True)
+        expect(maximum).to_have_value('2')
+        expect(applies).not_to_be_checked()
+        maximum.fill('')
+        applies.check()
+        shot(page, 'supervision-no-upper-limit', width, theme)
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        # Keep change reopens the line from the draft: what was kept is what is shown.
+        expect(maximum).to_have_value('')
+        expect(applies).to_be_checked()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        expect(panel).to_have_count(0)
+        # Create: a new line for the supervisors' rank starts with no number; Applies alone makes it keepable.
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag', exact=True).click()
+        page.get_by_role('combobox', name='Search New line').fill(rank_name[supervisors])
+        page.get_by_role('option', name=re.compile('^' + re.escape(rank_name[supervisors]))).first.click()
+        expect(panel.get_by_role('heading', level=2)).to_contain_text(rank_name[supervisors])
+        keep = panel.get_by_role('button', name='Keep change', exact=True)
+        expect(maximum).to_have_value('')
+        expect(applies).not_to_be_checked()
+        expect(keep).to_have_attribute('aria-disabled', 'true')
+        applies.check()
+        expect(keep).to_have_attribute('aria-disabled', 'false')
+        expect(maximum).to_have_value('')
+        keep.click()
+        expect(applies).to_be_checked()
+        expect(maximum).to_have_value('')
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 2 changes', exact=True).click()
+        reason(page, 'Supervisors take the listed ranks only', 'Propose')
+        expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+    finally:
+        context.close()
+    shown = lambda: next(e for e in h.get('approver', '/api/rules/catalogue?version=2&include_hidden=true')['entries'] if e['id'] == SUPERVISION['id'])
+    waiting = shown()['proposed']
+    h.command('approver', 'policy.activate', {'reason': 'Independent review'}, waiting['id'], waiting['revision'])
+    rule = shown()['rule']
+    for stored in (waiting, rule):
+        lines = {l['id']: l for l in stored['definition']['rule']['lines']}
+        assert len(lines) == 2 and first in lines
+        [added] = [l for i, l in lines.items() if i != first]
+        [named] = added['who']['conditions']
+        assert named['values'] == [supervisors]
+        for l in lines.values():
+            # Only "applies", mandatory (a safety kind); no maximum, not even an empty one.
+            assert l['numbers'] == {'apply': {'value': None, 'level': 'mandatory'}}, l['numbers']
+    # Each line becomes an allowed-ranks limit with no maximum, over the rule's trainee ranks.
+    copies = [c['definition']['rule'] for c in expand(rule)]
+    assert len(copies) == 2 and all(c['kind'] == SUPERVISION_KIND and c['mode'] == NO_UPPER_LIMIT['fixed']['mode']
+                                    and c.get('maximum') is None and c[TRAINEE_RANKS] == [trainees] for c in copies), copies
 
 
 @pytest.mark.parametrize('label,option,field,changed', [

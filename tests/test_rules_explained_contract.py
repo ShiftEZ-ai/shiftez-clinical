@@ -130,7 +130,7 @@ def test_rule_set_fingerprint_tracks_approved_person_exceptions_on_its_day():
 
     approved = {**proposal, 'status': 'approved', 'revision': 2}
     active = rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [approved]})
-    assert active[0] != without[0] and active[1] == 1
+    assert active[0] != without[0] and active[1:] == (1, {'a': ['b']})
     assert active == rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [dict(approved)]})
     changed = {**approved, 'revision': 3}
     assert active[0] != rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [changed]})[0]
@@ -139,9 +139,14 @@ def test_rule_set_fingerprint_tracks_approved_person_exceptions_on_its_day():
                       {**approved, 'ends_on': day.isoformat()},
                       {**approved, 'starts_on': approved['ends_on']}):
         assert without == rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [exception]})
+    for definition in ({'rule': {'kind': 'min_rest'}, 'exception_allowed': True},
+                       {**policy['definition'], 'exception_allowed': False}):
+        excluded = {**data, 'policies': [{**policy, 'definition': definition}], 'exceptions': [approved]}
+        assert without == rule_set_fingerprint(source, day, [rule], data=excluded)
+
     other = {**approved, 'id': 'd'}
     both = rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [other, approved]})
-    assert both[1] == 2
+    assert both[1:] == (2, {'a': ['b', 'd']})
     assert both == rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [approved, other]})
     assert rule_set_fingerprint(source, day, [], data={**data, 'exceptions': [approved]})[1] == 0
 
@@ -156,18 +161,22 @@ def test_explained_rule_pack_counts_live_and_captured_person_exceptions(h):
     query = f'/api/rules-explained?at={day}&rule_ids={policy["id"]}'
     before = h.get('coordinator', query)
     assert before['person_exception_count'] == 0
+    assert before['rules'][0]['person_exception_ids'] == []
     approval = h.command('approver', 'exception.approve', {'reason': 'Independent review'},
                          proposal['id'], proposal['revision'])['record']
     live = h.get('coordinator', query)
     assert live['person_exception_count'] == 1
+    assert live['rules'][0]['person_exception_ids'] == [approval['id']]
     assert live['fingerprint'] != before['fingerprint']
     draft = h.workspace('Captured person exception')
     draft_query = f'{query}&workspace_id={draft["id"]}'
     captured = h.get('coordinator', draft_query)
     assert captured['person_exception_count'] == 1
+    assert captured['rules'][0]['person_exception_ids'] == [approval['id']]
     h.command('approver', 'exception.end', {'reason': 'Synthetic exception ended'}, approval['id'], approval['revision'])
     ended = h.get('coordinator', query)
     assert ended['person_exception_count'] == 0
+    assert ended['rules'][0]['person_exception_ids'] == []
     assert ended['fingerprint'] == before['fingerprint']
     assert h.get('coordinator', draft_query) == captured
 
