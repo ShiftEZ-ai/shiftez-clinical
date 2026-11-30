@@ -275,7 +275,7 @@ def test_a_run_continued_past_a_conflict_says_its_breaks(browser, cp_server, h, 
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         review = panel.get_by_role('region', name='Review')
-        expect(review.locator('.auto-breaks')).to_have_text('Continued with 2 must fix · each blocks publishing until fixed')
+        expect(review.locator('.auto-breaks')).to_have_text('Continued past 2 rule conflicts · each blocks publishing until fixed')
         expect(panel.locator('.solver-receipt')).to_have_count(1)  # the run card's, not again in its review
         expect(panel.locator('.solver-receipt')).to_contain_text('Stop reason: ' + GENERATION_STOP_REASONS['plateau'])
     finally:

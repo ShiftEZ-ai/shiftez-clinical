@@ -281,6 +281,14 @@ def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, vi
         expect(failed).to_contain_text('Auto-schedule could not finish', timeout=15000)
         expect(panel.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
         expect(panel.locator('.run-list')).to_contain_text('Could not finish')
+        # One error box (#2270): what failed and that the rota is unchanged; the internal code and the roles stay off
+        # the screen (OWASP error handling), kept for the page's recent errors and a report.
+        expect(failed).to_have_count(1)
+        expect(failed).to_contain_text('The rota is unchanged.')
+        expect(panel.locator('.notice.error')).to_have_count(0)
+        expect(panel.locator('.run-recovery')).to_have_text(re.compile(r'^Running it again gives the same result until it is fixed\.'))
+        expect(panel).not_to_contain_text('RuntimeError')
+        expect(panel).not_to_contain_text('Who can fix it')
         shot(page, f'asr-failed-{_name(view, scheme)}', full_page=False)
     finally:
         context.close()

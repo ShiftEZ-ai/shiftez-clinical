@@ -571,11 +571,13 @@ export type NoticeTone='info'|'warning'|'error'|'success';
 /** Contextual help: a plain explanation behind an ⓘ beside what it explains, read on hover,
  *  focus or press (the shared tooltip, `data-help`). Never for what changes what happens: that stays on screen. */
 export const helpButton = (label: string, text: string, cls = '') => el('button', {type: 'button', class: `icon-button bare ${cls}`.trim(), 'aria-label': label, 'data-help': '', 'data-tip': text}, icon('help'));
+/** Report this problem for an unexpected error, sending `message` (the words the report leads with); '' when none can be sent. */
+export const reportButton=(message:string,error?:unknown)=>{const r=reporter(error);if(!r)return '';
+  const b=el('button',{type:'button',class:'link-button notice-report'},REPORT_PROBLEM);b.addEventListener('click',()=>r.report(message));return b;};
 export const note = (message: string, tone: NoticeTone = 'info', error?: unknown) => {
   // An error's message sits in its own span, so the message is still found on its own beside Report this problem.
   const n=el('div', {class: `notice ${tone}`, role: tone === 'error' ? 'alert' : 'note'}, tone==='error'?el('span',{},message):message);
-  if(tone==='error'){recordError(message,'notice');staleFault(error);const r=reporter(error);
-    if(r){const b=el('button',{type:'button',class:'link-button notice-report'},REPORT_PROBLEM);b.addEventListener('click',()=>r.report(message));n.append(' ',b);}}
+  if(tone==='error'){recordError(message,'notice');staleFault(error);const b=reportButton(message,error);if(b)n.append(' ',b);}
   return n;
 };
 /** Whether the department's lists (the people catalogue among them) are held: only a /api/catalogues reply carries

@@ -5887,7 +5887,8 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .clash-rule{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;background:var(--surface);display:flex;flex-direction:column;gap:4px;min-width:0}
 .clash-rule small{color:var(--muted);font-size:12px}
 .clash-rule strong{font-weight:500;font-size:13px;line-height:1.4}
-.clash-rule .rule-num{font-size:15px}
+.clash-rule .rule-num{font-size:15px;white-space:normal}
+.clash-dates>span{white-space:nowrap}
 .clash-vs{align-self:center;font-size:12px;font-weight:600;color:var(--muted)}
 .clash-math{font-size:13px;color:var(--ink-2);margin:0 0 12px;font-variant-numeric:tabular-nums}
 .decisions{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
