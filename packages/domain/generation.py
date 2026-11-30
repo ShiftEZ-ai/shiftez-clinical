@@ -1154,8 +1154,12 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 settings[pid] = allocation_settings(data, shift, pid, history=history[pid])
             if timed_out:
                 break
+            skill_gaps = {(f['detail']['capability_id'], aware(f['start']), aware(f['end']))
+                          for f in coverage_needed if f['code'] == 'CAPABILITY_GAP' and f['shift_id'] == shift['id']}
             ordered = sorted(pool, key=lambda x: (-quota_need.get(x, 0),
-                             -settings[x][0] - pattern_priority(x, shift), hours[x], x))
+                             -settings[x][0] - pattern_priority(x, shift), hours[x],
+                             not any(skill in capabilities_for(data, x, shift, lo, hi) for skill, lo, hi in skill_gaps),
+                             x))
             # A session still short of its team lead fills a seat with someone who may lead first.
             lead = leadership.summary(data, shift)
             if lead and needs_leads(shift):
