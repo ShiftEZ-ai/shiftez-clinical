@@ -1314,7 +1314,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline)
+                                              validity_baseline=validity_baseline, operational=operational)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)

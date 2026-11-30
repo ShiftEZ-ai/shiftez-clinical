@@ -194,6 +194,49 @@ def check_skill_seat_order(data, ids, spec):
 
 
 @register_check
+def check_published_eligibility(data, ids, spec):
+    from packages.domain.rota_summary import rota_summary
+
+    h, expected = spec['_harness'], spec['expect']['publication']
+    draft, person = data['workspace'], ids['trainee']
+    start, end = expected['starts_at'], expected['ends_at']
+    # A bulk import can preserve an existing assignment with a check that must block submission.
+    h.command('coordinator', 'bulk.apply', {'reason': 'Import the existing assignment for review', 'items': [{
+        'item_kind': 'shift.create', 'target_id': draft['id'], 'expected_revision': draft['revision'], 'payload': {
+            'workspace_id': draft['id'], 'assignment_type_id': ids['duty'], 'location_id': ids['room'],
+            'service_ids': [ids['clinic']], 'start': start, 'end': end,
+            'participants': [{'person_id': person, 'start': start, 'end': end}]}}]})
+    detail = h.detail(draft)
+    [duty] = detail['shifts']
+    errors = h.lifecycle(detail['workspace'], 'submit', status=422)['error']
+    assert errors['code'] == 'VALIDATION_FAILED'
+    findings = list(finding_observations(errors['details']))
+    assert any(f['code'] == 'NOT_ELIGIBLE' and f['person_id'] == person and f['severity'] == 'error' for f in findings)
+    bound = [f for f in findings if f['code'] == 'SCOPED_COVERAGE_GAP'
+             and f['rule_id'] == ids['cover'] and f['shift_id'] == duty['id'] and f['severity'] == 'error']
+    assert bound
+
+    qualification = {'person_id': person, 'starts_on': expected['qualification_starts_on']}
+    h.command('admin', 'membership.create', {**qualification, 'category_id': ids['rank']})
+    h.command('credentialer', 'eligibility.create', {**qualification, 'service_id': ids['clinic']})
+    submitted = h.lifecycle(h.detail(draft)['workspace'], 'submit')['workspace']
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+    approval_check = h.detail(approved)['workspace']['validation']
+    issued = h.lifecycle(approved, 'publish')
+    path = '/api/publications/' + issued['publication_id']
+    publication = h.get('coordinator', path)
+    window = h.get('coordinator', f"/api/schedule/sessions?start={draft['starts_on']}&end={draft['ends_on']}")
+    operational = h.get('coordinator', path + '/coverage')['evaluation']
+    assert publication['snapshot']['shifts'][0]['id'] == window['shifts'][0]['id'] == duty['id']
+    assert window['summary']['must'] == 0
+    for check in (approval_check, publication['original_validation'], window, operational):
+        summary = rota_summary(check, compact=True)
+        assert summary['issues']['blocking'] == 0
+        assert summary['places_filled'] == summary['places_needed'] == expected['filled_places']
+    return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
+
+
+@register_check
 def check_interaction(data, ids, spec):
     sid, night = ids['early'], ids['night']
     data = copy.deepcopy(data)
