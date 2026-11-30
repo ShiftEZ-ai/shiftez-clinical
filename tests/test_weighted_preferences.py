@@ -22,6 +22,13 @@ def _rule(key, rule, strength='medium', scope=None):
     return result
 
 
+def _lead_requirement(scope=None):
+    result = _rule('required_lead', {'kind': 'team_lead_requirement', 'minimum': 1, 'maximum': 1,
+                                     'continuity': 'whole_duty'}, scope=scope)
+    result['definition']['severity'] = 'mandatory'
+    return result
+
+
 def _wish(key, person, kind, first, last=None, weight=1):
     return {'id': key, 'person_id': person, 'kind': kind, 'first_day': f'2026-10-{first:02}',
             'last_day': f'2026-10-{last or first:02}', 'weight': weight}
@@ -111,6 +118,7 @@ def test_multiple_wishes_mix_with_allocation_and_only_active_person_items():
 
 def test_lead_preference_steers_when_the_alternate_already_has_full_loss():
     snapshot = _snapshot([shift('duty', 4, ['a', 'b'])], [
+        _lead_requirement(),
         _rule('allocation', {'kind': 'allocation_preference', 'priority': 2}, 'low', {'person_id': 'a'}),
         _rule('preferred_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': 8},
               scope={'person_id': 'a'}),
@@ -126,6 +134,33 @@ def test_lead_preference_steers_when_the_alternate_already_has_full_loss():
     alternate['team_lead'] = False
     unled_loss, _ = _components(snapshot)
     assert unled_loss == pytest.approx(matched_loss, abs=0.000001)
+
+
+@pytest.mark.parametrize('actual_credit, expected_loss', [(8, 0), (4, 0.5)], ids=['equal-credit', 'partial-credit'])
+def test_passed_over_lead_preference_counts_only_the_credit_shortfall(actual_credit, expected_loss):
+    snapshot = _snapshot([shift('duty', 4, ['a', 'b'])], [
+        _lead_requirement(),
+        _rule('preferred_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': 8},
+              scope={'person_id': 'a'}),
+        _rule('actual_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': actual_credit},
+              scope={'person_id': 'b'}),
+    ])
+    preferred, actual = snapshot['shifts'][0]['participants']
+    preferred['team_lead'], actual['team_lead'] = False, True
+    loss, _ = _components(snapshot)
+    assert loss == pytest.approx(expected_loss, abs=0.000001)
+
+
+def test_unqualified_credited_person_cannot_create_a_missed_lead_preference():
+    snapshot = _snapshot([shift('duty', 4, ['a', 'b'])], [
+        _lead_requirement({'person_id': 'b'}),
+        _rule('preferred_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': 8},
+              scope={'person_id': 'a'}),
+    ])
+    preferred, actual = snapshot['shifts'][0]['participants']
+    preferred['team_lead'], actual['team_lead'] = False, True
+    loss, _ = _components(snapshot)
+    assert loss == 0
 
 
 @pytest.mark.parametrize('worked_day', [4, 5])
