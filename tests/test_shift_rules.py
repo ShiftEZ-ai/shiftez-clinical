@@ -1,5 +1,10 @@
 """Rules applied to one session: the validator's own scope test plus the stored rota check."""
 
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.contracts.schemas import ROLE_LABELS
+from tests.governance_support import second_department
+
 
 def test_shift_rules_lists_applicable_rules_with_check_status(h):
     rule = h.policy({"kind": "min_rest", "hours": 12})
@@ -77,6 +82,20 @@ def test_shift_history_lists_who_changed_the_session(h):
     assert len(history) == 2 and history[-1]["changes"] == ["Session created"]
     assert any(c.startswith("Added ") for c in history[0]["changes"]) and any(c.startswith("Removed ") for c in history[0]["changes"])
     h.get("staff", f"/api/workspaces/{changed['id']}/shifts/{shift['id']}/history", status=403)
+
+    second_department(h)
+    label = f"{ROLE_LABELS['staff']} 04(test)"
+    outside = h.configure('people', {'display_name': label}, role='separate-admin')['record']['id']
+    with transaction(h.app.state.engine, write=True) as db:
+        edit = db.query(m.ChangeSet).filter_by(workspace_id=w['id']).order_by(m.ChangeSet.seq.desc()).first()
+        before = edit.before_snapshot
+        [old_shift] = before['shifts']
+        [old_participant] = old_shift['participants']
+        edit.before_snapshot = {**before, 'shifts': [
+            {**old_shift, 'participants': [{**old_participant, 'person_id': outside}]}]}
+    history = h.get('coordinator', f"/api/workspaces/{changed['id']}/shifts/{shift['id']}/history")['entries']
+    assert 'Removed Unknown' in history[0]['changes']
+    assert all(label not in change for entry in history for change in entry['changes'])
 
 
 
