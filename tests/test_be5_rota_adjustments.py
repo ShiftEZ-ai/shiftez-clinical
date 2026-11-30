@@ -118,11 +118,14 @@ def test_a_stored_companion_rule_without_a_trigger_still_resolves_with_a_stricte
     whole = {'id': str(uuid4()), 'policy_id': policy['id'], 'mode': 'set', 'amount': 2, 'reason': 'Busier rota'}
     scoped = {'id': str(uuid4()), 'policy_id': policy['id'], 'line_id': binding['id'], 'number': 'min', 'person_id': None,
               'mode': 'set', 'amount': 2, 'starts_on': '2026-10-10', 'ends_on': '2026-10-20', 'reason': 'Busier weeks'}
-    for entry in (whole, scoped):
-        assert not weakens_safety(policy, entry)
+    # A safety rule is never adjusted as a whole (test_catalogue_safety_rules_refuse_rota_adjustments); a line may tighten.
+    assert weakens_safety(policy, whole) and adjusted_rules(copy.deepcopy(policy), [whole]) == policy
+    assert not weakens_safety(policy, scoped)
+    assert weakens_safety(policy, {**scoped, 'amount': 0}) and weakens_safety(policy, {**scoped, 'mode': 'off'})
+    for entry, minimum in ((whole, 1), (scoped, 2)):
         copies = active_rules([adjusted_rules(copy.deepcopy(policy), [entry])])
         assert copies and all(p['kind'] == 'minimum_cover' and p['definition']['severity'] == 'mandatory' for p in copies)
-        assert any(p['definition']['rule']['minimum'] == 2 for p in copies)
+        assert any(p['definition']['rule']['minimum'] == minimum for p in copies)
 
 
 def test_shared_rejection_helpers_preserve_other_rows_and_support_legacy_ids():

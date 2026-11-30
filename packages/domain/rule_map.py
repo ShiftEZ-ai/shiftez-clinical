@@ -47,9 +47,12 @@ def weakens_safety(policy, entry):
         if line is not None and entry.get('number') in line.get('numbers', {}):
             slot = slot_for_number(catalogue_entry(rule['id'], rule.get('catalogue_version', 1)), entry['number'], rule,
                                    line, line['numbers'])
-            if slot['kind'] == 'spread_evenly' and slot['field']:
-                original = line['numbers'][entry['number']].get('value')
-                return original is None or entry['amount'] > original
+            # A scoped number compares in its slot's own direction; a whole-rule entry stays refused below.
+            field, _, direction = NUMBERS.get(slot['kind'], (None, None, None))
+            original = line['numbers'][entry['number']].get('value')
+            if not slot['field'] or slot['field'] != field or direction is None or original is None:
+                return True
+            return entry['amount'] < original if direction == 'higher' else entry['amount'] > original
     field, _, direction = NUMBERS.get(definition['rule']['kind'], (None, None, None))
     if field is None:
         return True
