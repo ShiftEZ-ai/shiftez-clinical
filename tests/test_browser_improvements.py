@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
+from .governance_support import identity
 from .test_browser_cp_sat import _joins, _check_after_apply
 from .test_browser import auto_setup, auto_result, route_fetch, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
 
@@ -165,6 +166,60 @@ def test_staff_subscribe_to_their_calendar_and_stop_sharing(browser, live_server
         page.get_by_role('menuitem', name='Confirm? Stop sharing', exact=True).click()
         expect(page.get_by_text('Calendar link stopped.')).to_be_visible()
         assert h.get('staff', '/api/calendar-feed')['active'] is False
+    finally:
+        context.close()
+
+
+def search_for(page, word):
+    """Search (Ctrl K) for a word and wait for its results to settle; returns the open command menu."""
+    page.keyboard.press('Control+k')
+    palette = page.get_by_role('dialog', name='Command menu', exact=True)
+    palette.get_by_role('combobox').fill(word)
+    expect(palette.get_by_role('listbox')).not_to_have_attribute('aria-busy', 'true')
+    return palette
+
+
+@pytest.mark.parametrize('viewport', [{'width': 390, 'height': 844}, {'width': 1440, 'height': 1000}], ids=['phone', 'desktop'])
+def test_staff_reach_their_calendar_subscription_from_schedule_and_search(browser, live_server, h, viewport):
+    """Issue 2136: a person-linked employee reaches the calendar subscription from Schedule in two taps (Schedule tools,
+    then Subscribe in my calendar) and from search by "calendar", "subscribe" or "sync", on a phone and a desktop."""
+    me = h.get('staff', '/api/me')['person_id']
+    assert me, 'The seeded staff account must be linked to its person'
+    h.publish(h.shift(h.workspace('Calendar entry'), people=[me])['workspace'])
+    context, page = sign_in(browser, live_server, 'staff', viewport, phone_notice=True)  # the phone scope as employees see it
+    try:
+        navigate(page, 'schedule')
+        page.get_by_role('button', name='Schedule tools', exact=True).click()  # tap 1
+        page.get_by_role('menu', name='Schedule tools').get_by_role('menuitem', name='Subscribe in my calendar…', exact=True).click()  # tap 2
+        dialog = page.get_by_role('dialog', name='Calendar subscription', exact=True)
+        subscribe = dialog.get_by_role('button', name='Subscribe in my calendar', exact=True)
+        expect(subscribe).to_be_focused()  # the window opens on its one action, not on Close
+        subscribe.click()
+        link = dialog.get_by_label('Your private calendar link', exact=True)
+        expect(link).to_have_value(re.compile(r'/calendar/[\w-]+\.ics$'))
+        expect(link).to_be_focused()
+        assert h.get('staff', '/api/calendar-feed')['active'] is True
+        dialog.get_by_role('button', name='Close dialog', exact=True).click()
+        expect(dialog).to_have_count(0)
+        for word in ('calendar', 'subscribe', 'sync'):
+            search_for(page, word).get_by_role('option', name='Subscribe in my calendar', exact=True).click()
+            expect(dialog).to_be_visible()
+            expect(dialog.get_by_role('button', name='More link actions', exact=True)).to_be_visible()  # the same subscription
+            dialog.get_by_role('button', name='Close dialog', exact=True).click()
+            expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_an_account_without_a_person_is_not_offered_a_calendar_subscription(browser, live_server, h):
+    identity(h, 'unlinked', ['staff'])  # no person: the API refuses a feed (PERSON_REQUIRED)
+    context, page = sign_in(browser, live_server, 'unlinked')
+    try:
+        palette = search_for(page, 'theme')
+        expect(palette.get_by_role('option', name=re.compile('mode$'))).to_have_count(1)  # Actions are listed for this account
+        palette.get_by_role('combobox').fill('subscribe')
+        expect(palette.get_by_role('listbox')).not_to_have_attribute('aria-busy', 'true')
+        expect(palette.get_by_role('option', name='Subscribe in my calendar', exact=True)).to_have_count(0)
     finally:
         context.close()
 
