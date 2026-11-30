@@ -1123,7 +1123,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             from .workspace_baselines import live_safety_inputs
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline)
+                                              validity_baseline=validity_baseline, operational=operational)
             if rule_map_bindings and workspace.status in {"draft", "submitted", "approved"}:
                 from packages.domain.rule_lines import seeded_policies
 

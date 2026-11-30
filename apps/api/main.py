@@ -2854,8 +2854,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(bool(visible), "NOT_FOUND", "Publication not found", 404)
             from .services.read_projections import cached, input_stamp
             from packages.domain.input_manifest import digest
-            stamp = digest([input_stamp(db, workspace), pub.id, pub.revision, json_value(pub.effective_until),
-                            org.revision, department.revision])
+            stamp = digest([input_stamp(db, workspace), tag])
             result = dict(cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp},
                 lambda _: evaluate(domain_snapshot(db, workspace, operational=True)))[workspace.id])
             if own_only:

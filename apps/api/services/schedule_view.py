@@ -491,6 +491,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                                      team=planner, hydrated=hydrated)
     coverage, findings = [], []
     visible_ids = {shift['id'] for shift in shifts}
+    scheduled_participants = {shift['id']: shift['participants'] for shift in shifts} if not planner else {}
     if shifts:
         lo, hi = min(aware(shift['start']) for shift in shifts), max(aware(shift['end']) for shift in shifts)
         first, last = overlap_dates(lo, hi, zone)
@@ -502,7 +503,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
               if shift['id'] in visible_ids]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    tag = etag("sessions", start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, zone, organisation.input_revision,
+    representation = "sessions-v2" if planner else "sessions-with-duty-colleague-directory-v2"
+    tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, zone, organisation.input_revision,
                organisation.availability_revision, department.leave_reason_display,
                m.now().astimezone(ZoneInfo(zone)).date().isoformat(),
                sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows], events, markers, filtering['signature'])
@@ -510,6 +512,23 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         return tag, None
     _prepare_collection_data(db, actor, shifts, filtering)
     shifts = _filter_shifts(shifts, filtering, collection_filter)
+    staff_participant_counts = {}
+    if not planner:
+        # Resolve ranks for both lists together. Only the duty panel reads the extra assignees.
+        colleague_fields = ('id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank')
+        for shift in shifts:
+            visible = {p['person_id'] for p in shift['participants']}
+            if actor.person_id not in visible:
+                continue
+            colleagues = []
+            for participant in scheduled_participants[shift['id']]:
+                if participant['person_id'] in visible:
+                    continue
+                colleague = {key: participant[key] for key in colleague_fields if key in participant}
+                colleagues.append(colleague)
+            if colleagues:
+                staff_participant_counts[shift['id']] = len(shift['participants'])
+                shift['participants'] = shift['participants'] + colleagues
     from .people import duty_ranks
     shifts = duty_ranks(db, actor.department_id, shifts, zone)
     if planner:
@@ -523,24 +542,33 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         by_session = {row['shift_id']: row for row in summary['sessions']}
         shifts = [{**row, 'staffing': {'on_duty': len({p['person_id'] for p in row['participants']}),
                     'places_open': by_session.get(row['id'], {}).get('places_open', 0)}} for row in shifts]
+    colleague_ids = set()
+    for shift in shifts:
+        if (count := staff_participant_counts.get(shift['id'])) is not None:
+            shift['participants'], shift['colleagues'] = shift['participants'][:count], shift['participants'][count:]
+            colleague_ids.update(p['person_id'] for p in shift['colleagues'])
     person_ids = {p["person_id"] for s in shifts for p in s["participants"]}
+    directory_ids = person_ids | colleague_ids
     location_ids = {s["location_id"] for s in shifts}
     service_ids = {i for s in shifts for i in s["service_ids"]}
     Pe, L, Sv = m.Person, m.Location, m.Service
     from apps.api.auth import department_person
     from .people import visible_people
     entries = [{"id": i, "display_name": n, "short_code": c, "pager": g} for i, n, c, g in db.execute(
-        select(Pe.id, Pe.display_name, Pe.short_code, Pe.pager).where(Pe.id.in_(person_ids),
-            department_person(actor.organisation_id, actor.department_id)))] if person_ids else []
+        select(Pe.id, Pe.display_name, Pe.short_code, Pe.pager).where(Pe.id.in_(directory_ids),
+            department_person(actor.organisation_id, actor.department_id)))] if directory_ids else []
     people = {p['id']: p for p in visible_people(db, actor, entries)}
     # Schedule labels expose only the authorized pager; personal mobiles never enter print/export projections.
     for person in people.values():
         person.pop('contacts', None)
         for field in ('work_phone', 'work_email', 'work_extension'):
             person.pop(field, None)
+    # The Schedule grid and its print views use people; only the duty panel resolves these additional names.
+    colleague_people = {i: people.pop(i) for i in colleague_ids - person_ids if i in people}
     locations = {i: {"id": i, "name": n} for i, n in db.execute(select(L.id, L.name).where(L.id.in_(location_ids)))} if location_ids else {}
     services = {i: {"id": i, "name": n} for i, n in db.execute(select(Sv.id, Sv.name).where(Sv.id.in_(service_ids)))} if service_ids else {}
     return tag, {"starts_on": start.isoformat(), "ends_on": end.isoformat(), "timezone": zone, "sources": [s for s, _, _ in rows],
                  "shifts": shifts, "coverage": coverage, "findings": findings, "events": events,
                  **({'summary': summary['issued_counts']} if planner else {}),
+                 **({'colleague_people': colleague_people} if colleague_people else {}),
                  "people": people, "locations": locations, "services": services, "date_set_markers": markers}
