@@ -221,7 +221,7 @@ def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser,
             bar.get_by_role('button', name='Previous week', exact=True).click()
             expect(page).to_have_url(re.compile(r'/2026-10-04\?edit=none&source=' + publication_id + '$'))
             dates = page.evaluate("""() => {
-                const day=new Date(),format=d=>d.toLocaleDateString('en-CA',{timeZone:'Asia/Riyadh'});
+                const day=new Date(),format=d=>d.toLocaleDateString('en-CA',{timeZone:'Etc/GMT-2'});
                 const today=format(day);day.setDate(day.getDate()+28);return {today,away:format(day)};
             }""")
             navigate(page, 'schedule/week/' + dates['away'] + '?edit=none&source=' + publication_id)
@@ -345,7 +345,7 @@ def test_page_section_and_action_results_keep_their_exact_destinations(browser, 
 def test_missing_or_changed_workspace_never_substitutes_another_draft(browser, live_server, h):
     h.workspace("Unrelated draft must not replace a search result")
     changing = h.shift(h.workspace("Draft changing after search", "2026-10-11", "2026-10-18"),
-                       start="2026-10-11T08:00:00+03:00", end="2026-10-11T12:00:00+03:00")["workspace"]
+                       start="2026-10-11T08:00:00+02:00", end="2026-10-11T12:00:00+02:00")["workspace"]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, changing["id"]).created_at = workspace_row(h, "older timestamp", 1000).created_at
         db.add_all([workspace_row(h, f"Newer unrelated rota {n}", n) for n in range(60)])

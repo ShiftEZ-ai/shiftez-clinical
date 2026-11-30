@@ -289,7 +289,7 @@ def test_a_rules_conflict_offers_each_cause_its_smallest_fix_and_two_choices(bro
     rest = h.policy({'kind': 'min_rest', 'hours': 11})['id']
     person = h.seed['people'][0]
     w = h.shift(h.workspace(f"Conflict {view['width']} {scheme}"), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     shifts = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
     first, second = shifts[0], shifts[1]
     day = lambda s: s['start'][:10]

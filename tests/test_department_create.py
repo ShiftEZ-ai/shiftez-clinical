@@ -174,7 +174,7 @@ def test_first_administrator_must_be_an_active_sign_in_in_this_organisation(depa
         elif state == 'automation':
             identity.issuer = 'fmuc:swap-automation'
         elif state == 'other_organisation':
-            organisation = m.Organisation(name='Other test organisation')
+            organisation = m.Organisation(timezone='Etc/GMT-2', name='Other test organisation')
             db.add(organisation)
             db.flush()
             department = m.Department(organisation_id=organisation.id, name='Other department (test)')

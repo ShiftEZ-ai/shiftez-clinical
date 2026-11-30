@@ -26,7 +26,7 @@ def test_late_mandatory_safety_rule_refuses_publication(request, database, urgen
         'name': 'Urgent safety amendment', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
         'base_publication_id': publication, 'urgency': 'urgent', 'urgency_reason': 'Urgent safety regression',
     })['workspace'] if urgent else h.shift(h.workspace())['workspace'])
-    workspace = h.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
                         typ=typ['id'])['workspace']
     workspace = h.lifecycle(workspace, 'submit')['workspace']
     workspace = h.lifecycle(workspace, 'approve', 'approver')['workspace']

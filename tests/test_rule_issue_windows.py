@@ -8,14 +8,14 @@ from .test_client_dates_roles import run
 def test_lookback_quota_findings_expose_complete_window_in_domain_and_api(h):
     policy = quota(h, starts_on='2026-10-01', ends_on='2026-11-26', window_days=28, amount=0)
     w = h.workspace(start='2026-10-28', end='2026-10-29')
-    saved = h.shift(w, start='2026-10-28T08:00:00+03:00', end='2026-10-28T12:00:00+03:00')
+    saved = h.shift(w, start='2026-10-28T08:00:00+02:00', end='2026-10-28T12:00:00+02:00')
     w = saved['workspace']
     domain = [f for f in evaluate(h.snapshot(w))['findings'] if f['rule_id'] == policy['id']]
     api = [f for f in h.detail(w)['workspace']['validation']['findings'] if f['rule_id'] == policy['id']]
     assert len(domain) == 28 and api == domain
     assert all(f['outside_rota'] for f in domain)
     first = min(domain, key=lambda f: f['start'])
-    assert first['window'] == {'start': '2026-09-30T21:00:00+00:00', 'end': '2026-10-28T21:00:00+00:00'}
+    assert first['window'] == {'start': '2026-09-30T22:00:00+00:00', 'end': '2026-10-28T22:00:00+00:00'}
     assert all(f['window'] == {'start': f['start'], 'end': f['end']} for f in domain)
     assert not saved['validation']['valid']
 
@@ -33,11 +33,11 @@ def test_week_limit_before_rota_carries_its_week_window(h):
     policy = h.policy({'kind': 'max_duties', 'window': 'week', 'maximum': 1},
                       scope={'person_id': h.seed['people'][0]})
     w = h.workspace(start='2026-10-05', end='2026-10-12')
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
-    result = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')['validation']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    result = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['validation']
     finding = next(f for f in result['findings'] if f['rule_id'] == policy['id'])
     assert finding['outside_rota']
-    assert finding['window'] == {'start': '2026-10-03T21:00:00+00:00', 'end': '2026-10-10T21:00:00+00:00'}
+    assert finding['window'] == {'start': '2026-10-03T22:00:00+00:00', 'end': '2026-10-10T22:00:00+00:00'}
 
 
 ROTA = {'workspace': {'starts_on': '2026-12-20', 'ends_on': '2026-12-23', 'validation': {}}}

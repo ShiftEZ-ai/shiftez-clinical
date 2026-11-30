@@ -22,7 +22,7 @@ def ident(name):
 
 def snapshot(people=3, first='2026-10-04', last='2026-10-11'):
     ids = [ident('person-' + str(n)) for n in range(people)]
-    return {'organisation': {'timezone': 'Asia/Riyadh'},
+    return {'organisation': {'timezone': 'Etc/GMT-2'},
             'workspace': {'department_id': ident('department'), 'starts_on': first, 'ends_on': last},
             'people': {pid: {'id': pid, 'display_name': 'Synthetic person ' + str(n)} for n, pid in enumerate(ids)},
             'types': {ident('type'): {'department_id': ident('department')}},
@@ -54,7 +54,7 @@ def balance(data, metric='overtime_duties', period='rota', name='goal'):
 
 def away(data, pid, first, last, **values):
     data['availability'].append({'person_id': pid, 'kind': 'recorded_leave',
-                                 'start': first + '+03:00', 'end': last + '+03:00', **values})
+                                 'start': first + '+02:00', 'end': last + '+02:00', **values})
 
 
 def test_planner_and_request_fact_windows_union_once_and_clip_to_membership():
@@ -144,7 +144,7 @@ def test_person_ucc_offer_and_department_fm_line_with_different_where_both_count
     scheduler['policies'] = active_rules(scheduler['policies'], context=scheduler)
     for day, service in [('2026-10-05', 'fm'), ('2026-10-06', 'ucc'), ('2026-10-12', 'fm')]:
         shift = {'assignment_type_id': ident('type'), 'service_ids': [ident(service)],
-                 'start': day + 'T08:00:00+03:00', 'end': day + 'T12:00:00+03:00', 'participants': []}
+                 'start': day + 'T08:00:00+02:00', 'end': day + 'T12:00:00+02:00', 'participants': []}
         assert allocation_settings(scheduler, shift, pid)[1]
 
 
@@ -154,7 +154,7 @@ def test_person_line_wins_same_where_only_while_its_dates_apply():
     scheduler['policies'] = active_rules(scheduler['policies'], context=scheduler)
     general = next(p for p in scheduler['policies'] if p['template_line']['line'] == 0)
     own = next(p for p in scheduler['policies'] if p['template_line']['line'] == 1)
-    start, end = aware('2026-10-05T08:00:00+03:00'), aware('2026-10-05T12:00:00+03:00')
+    start, end = aware('2026-10-05T08:00:00+02:00'), aware('2026-10-05T12:00:00+02:00')
     assert not person_in_scope(scheduler, general['definition']['scope'], pid, start, end)
     assert person_in_scope(scheduler, own['definition']['scope'], pid, start, end)
     # The person owns the first Monday; the department line resumes on the next Monday.
@@ -168,7 +168,7 @@ def test_volunteer_only_personal_eligibility_does_not_count_as_offered_hours(ret
     [pid] = data['people']
     fact = offer(data, pid, 'eligibility-only', settings={'allocation_overtime': {'volunteer_required': True}})
     if retired:
-        fact.update(status='retired', approved_by=ident('approver'), retired_at='2026-10-06T12:00:00+03:00')
+        fact.update(status='retired', approved_by=ident('approver'), retired_at='2026-10-06T12:00:00+02:00')
     assert offered_amounts(data, date(2026, 10, 4), date(2026, 10, 11)) == {pid: 0}
 
 
@@ -226,9 +226,9 @@ def test_manual_retirement_cuts_off_an_approved_offer_at_the_recorded_instant():
     data = snapshot(2, first='2026-10-01', last='2026-10-15')
     a, b = data['people']
     previous = offer(data, a, 'manually-retired', first='2026-10-01', last='2026-11-01')
-    previous.update(status='retired', approved_by=ident('reviewer'), retired_at='2026-10-08T10:30:00+03:00')
+    previous.update(status='retired', approved_by=ident('reviewer'), retired_at='2026-10-08T10:30:00+02:00')
     never_approved = offer(data, b, 'unapproved-retired', first='2026-10-01', last='2026-11-01')
-    never_approved.update(status='retired', retired_at='2026-10-08T10:30:00+03:00')
+    never_approved.update(status='retired', retired_at='2026-10-08T10:30:00+02:00')
     assert offered_amounts(data, date(2026, 10, 1), date(2026, 10, 15)) == {a: 30.5, b: 0}
     assert offered_amounts(data, date(2026, 10, 8), date(2026, 10, 15)) == {a: 2.5, b: 0}
     assert offered_amounts(data, date(2026, 10, 9), date(2026, 10, 15)) == {a: 0, b: 0}
@@ -263,7 +263,7 @@ def goal_model(data, sessions, candidates=2):
     for n in range(sessions):
         on = first + timedelta(days=n % days)
         shift = {'id': ident('session-' + str(n)), 'cancelled': False, 'assignment_type_id': ident('type'),
-                 'start': f'{on}T08:00:00+03:00', 'end': f'{on}T12:00:00+03:00',
+                 'start': f'{on}T08:00:00+02:00', 'end': f'{on}T12:00:00+02:00',
                  'type_snapshot': {'definition': {'requirements': [{'minimum': 1}]}},
                  'service_ids': [], 'participants': []}
         data['shifts'].append(shift)

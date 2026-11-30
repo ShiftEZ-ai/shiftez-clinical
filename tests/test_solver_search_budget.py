@@ -37,8 +37,8 @@ def test_checkpoint_preserves_clipped_rolling_quota_validation_and_score(h):
 
     workspace = h.workspace(start='2026-09-27', end='2026-10-04')
     for day in ('2026-10-01', '2026-10-03'):
-        workspace = h.shift(workspace, start=day + 'T08:00:00+03:00',
-                            end=day + 'T12:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, start=day + 'T08:00:00+02:00',
+                            end=day + 'T12:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     data['policies'] = [rule('duties_per_week',
         line(who=person(h.seed['people'][0]), starts_on='2026-10-01', ends_on='2026-10-04',
@@ -46,8 +46,8 @@ def test_checkpoint_preserves_clipped_rolling_quota_validation_and_score(h):
         settings={'block_quota': {'starts_on': '2026-09-27', 'ends_on': '2026-10-04',
                                   'window_alignment': 'rolling'}},
         department_id=workspace['department_id'])]
-    data['quota_context'] = {'complete': True, 'start': '2026-09-27T00:00:00+03:00',
-                             'end': '2026-10-04T00:00:00+03:00', 'publications': []}
+    data['quota_context'] = {'complete': True, 'start': '2026-09-27T00:00:00+02:00',
+                             'end': '2026-10-04T00:00:00+02:00', 'publications': []}
     options = GenerationOptions()
     prepared = cp_sat._prepare(data, 3, 1, SolverControl(), options, False, False)
     assert 'model' in prepared, json.dumps(prepared, indent=2)

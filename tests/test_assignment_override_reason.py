@@ -16,7 +16,7 @@ from tests.test_rotation_leave_policy import resident
 from tests.test_rule_catalogue_api import approve, line, person, propose
 from tests.test_scheduler_performance import _budget
 
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 REASON = 'Reviewed absence conflict; arrange cover before submission'
 
 
@@ -48,9 +48,9 @@ def test_rotation_admission_matches_the_validator_across_local_midnight(starts_o
     """A session 22:00-02:00 department-local, sent in UTC, is judged on local dates like the validator."""
     from packages.domain.assignment_override import assignment_reason_allowed
     from packages.domain.validation import rotation_blocks
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'rotations': [
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'rotations': [
         {'person_id': 'p1', 'department_available': False, 'starts_on': starts_on, 'ends_on': ends_on}]}
-    start, end = '2026-10-04T19:00:00+00:00', '2026-10-04T23:00:00+00:00'
+    start, end = '2026-10-04T20:00:00+00:00', '2026-10-05T00:00:00+00:00'
     finding = {'code': 'EXTERNAL_ROTATION', 'person_id': 'p1', 'start': start, 'end': end}
     assert assignment_reason_allowed(data, finding) is rotation_blocks(data, 'p1', aware(start), aware(end)) is blocked
 
@@ -226,10 +226,10 @@ def test_one_reason_covers_one_blocked_person_and_never_saves_several(h):
 def test_reason_must_admit_every_blocker_on_create(h):
     person = h.seed['people'][0]
     workspace = h.workspace()
-    external_id = availability(h, person, 'external_commitment', '2026-10-04T08:00:00+03:00',
-                                '2026-10-04T09:00:00+03:00')
-    availability(h, person, 'protected_time', '2026-10-04T11:00:00+03:00',
-                 '2026-10-04T12:00:00+03:00')
+    external_id = availability(h, person, 'external_commitment', '2026-10-04T08:00:00+02:00',
+                                '2026-10-04T09:00:00+02:00')
+    availability(h, person, 'protected_time', '2026-10-04T11:00:00+02:00',
+                 '2026-10-04T12:00:00+02:00')
     refused = h.command('coordinator', 'shift.create',
                         payload(h, workspace, start=START, end=END, override_reason=REASON),
                         revision=workspace['revision'], status=422)['error']
@@ -256,8 +256,8 @@ def test_overlapping_admissible_record_never_admits_a_blocking_one(h, update):
     if update:
         workspace = h.shift(workspace, people=[])['workspace']
         shift = h.detail(workspace)['shifts'][0]
-    availability(h, person, 'external_commitment', '2026-10-04T08:00:00+03:00', '2026-10-04T10:00:00+03:00')
-    availability(h, person, 'protected_time', '2026-10-04T09:00:00+03:00', '2026-10-04T11:00:00+03:00')
+    availability(h, person, 'external_commitment', '2026-10-04T08:00:00+02:00', '2026-10-04T10:00:00+02:00')
+    availability(h, person, 'protected_time', '2026-10-04T09:00:00+02:00', '2026-10-04T11:00:00+02:00')
     before = h.detail(workspace)
     refused = h.command('coordinator', 'shift.update' if update else 'shift.create',
                         payload(h, workspace, shift, override_reason=REASON),
@@ -279,7 +279,7 @@ def test_manual_create_saves_rest_and_next_day_findings_without_a_reason(h, rule
     h.policy({k: [h.seed['type']] if v == ['{type}'] else v for k, v in rule.items()})
     workspace = h.shift(h.workspace(), people=[person])['workspace']
     saved = h.command('coordinator', 'shift.create',
-                      payload(h, workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00'),
+                      payload(h, workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00'),
                       revision=workspace['revision'])
     assert any(f['code'] == code and f['severity'] == 'error' for f in saved['validation']['findings']), saved
     assert h.lifecycle(saved['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
@@ -320,8 +320,8 @@ def test_override_audit_names_blocker_without_private_reason(h):
 
 
 def test_moving_existing_assignment_into_leave_requires_reason(h):
-    workspace = h.shift(h.workspace(), start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(h.workspace(), start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00')['workspace']
     shift = h.detail(workspace)['shifts'][0]
     absence(h, 'approved_leave')
     refused = h.command('coordinator', 'shift.update', payload(h, workspace, shift),

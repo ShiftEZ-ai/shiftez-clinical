@@ -88,13 +88,13 @@ def test_review_uses_the_current_workload_number_and_keeps_captured_safety(h, mo
     from .test_rule_catalogue_api import approve, line, person, propose
     from .test_rule_catalogue_v2_api import proposed
 
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     conversion = proposed(h)
     h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent conversion review'},
               conversion['id'], conversion['revision'])
     rota = h.workspace('Captured mixed workload')
     for day in ('05', '06', '07'):
-        rota = h.shift(rota, start=f'2026-10-{day}T08:00:00+03:00', end=f'2026-10-{day}T12:00:00+03:00')['workspace']
+        rota = h.shift(rota, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00')['workspace']
     cap = line(numbers={'max': {'value': 1}}, settings={'max_duties': {'window': 'week'}})
     restricted = h.seed['people'][0 if blocked else 1]
     restriction = line(who=person(restricted), numbers={'apply': {}}, weekdays=[1], settings={'restriction': {}})
@@ -322,7 +322,7 @@ def test_draft_fingerprint_tracks_live_bound_inputs(h):
         after_rule = fingerprint(db, db.get(m.Workspace, draft["id"]))
     assert after_rule != before
     h.command("coordinator", "availability.record", {"person_id": h.seed["people"][0], "kind": "recorded_leave",
-        "start": "2026-10-04T00:00:00+03:00", "end": "2026-10-05T00:00:00+03:00", "private_reason": "test leave"})
+        "start": "2026-10-04T00:00:00+02:00", "end": "2026-10-05T00:00:00+02:00", "private_reason": "test leave"})
     with transaction(h.app.state.engine) as db:
         after_leave = fingerprint(db, db.get(m.Workspace, draft["id"]))
     assert after_leave != after_rule
@@ -361,8 +361,8 @@ def test_single_and_batch_fingerprints_share_the_live_overlay(h, with_sessions):
                          exception["id"], exception["revision"])["record"]
     assert approved["status"] == "approved"
     h.command("coordinator", "availability.record", {
-        "person_id": person, "kind": "recorded_leave", "start": "2026-10-04T00:00:00+03:00",
-        "end": "2026-10-05T00:00:00+03:00", "private_reason": "Fingerprint invariant",
+        "person_id": person, "kind": "recorded_leave", "start": "2026-10-04T00:00:00+02:00",
+        "end": "2026-10-05T00:00:00+02:00", "private_reason": "Fingerprint invariant",
     })
     checked = h.lifecycle(draft, "validate")["workspace"]
     after = values(checked)

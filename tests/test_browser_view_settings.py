@@ -324,7 +324,7 @@ def test_grid_person_rows_show_leave_and_wishes_when_the_view_shows_them(browser
     checked_rota(h)
     person = h.seed["people"][0]
     h.command("coordinator", "availability.record", {"person_id": person, "kind": "recorded_leave", "leave_type": "Annual leave",
-        "start": "2026-10-06T00:00:00+03:00", "end": "2026-10-07T00:00:00+03:00", "private_reason": "Fictional leave"})
+        "start": "2026-10-06T00:00:00+02:00", "end": "2026-10-07T00:00:00+02:00", "private_reason": "Fictional leave"})
     for name, on in (("Fictional codes without leave", False), ("Fictional codes with leave", True)):
         h.command("coordinator", "table_view.create", {"table_key": "planner", "name": name, "definition": {"planner": {
             "mode": "timeline", "range": "week", "properties": [{"key": "leave", "on": on, "form": "text"}]}}})

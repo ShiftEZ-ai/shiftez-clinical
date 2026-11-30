@@ -31,7 +31,7 @@ def context(h, bounded):
 
 def add_own(db, h, workspace, day):
     typ = db.get(m.AssignmentType, h.seed['type'])
-    start, end = (datetime.fromisoformat(f'2026-11-{day:02}T{clock}:00+00:00') for clock in ('05:00', '09:00'))
+    start, end = (datetime.fromisoformat(f'2026-11-{day:02}T{clock}:00+00:00') for clock in ('06:00', '10:00'))
     row = m.Shift(id=m.uid(), workspace_id=workspace.id, assignment_type_id=typ.id, type_revision=typ.revision,
                   type_snapshot=record(typ), location_id=h.seed['locations'][0], start=start, end=end)
     db.add(row)
@@ -112,12 +112,12 @@ def test_reused_inputs_keep_event_protection_fresh_after_change_and_savepoint_ro
     h.command('coordinator', 'tag.members', {'add': [{'kind': 'people', 'id': h.seed['people'][0]}],
         'reason': 'Synthetic tag membership'}, tag['id'], tag['revision'])
     occurrence = event_row(h, settings={'blocks_duties': True}, audience={'person_ids': [h.seed['people'][0]]},
-                           start='2026-11-01T08:00:00+03:00', end='2026-11-01T09:00:00+03:00')
+                           start='2026-11-01T08:00:00+02:00', end='2026-11-01T09:00:00+02:00')
     w, prior, _ = context(h, False)
     cap = h.policy({'kind': 'max_hours', 'hours': 80, 'window': 'week'})
     absent = h.seed['people'][1]
     h.command('coordinator', 'availability.record', {'person_id': absent, 'kind': 'recorded_leave',
-        'start': '2026-11-03T00:00:00+03:00', 'end': '2026-11-04T00:00:00+03:00',
+        'start': '2026-11-03T00:00:00+02:00', 'end': '2026-11-04T00:00:00+02:00',
         'private_reason': 'Synthetic leave'})
     eligibility_ids = sorted((m.uid(), m.uid()), reverse=True)
     with transaction(h.app.state.engine, write=True) as db:
@@ -239,10 +239,10 @@ def test_template_booking_window_keeps_crossing_boundaries_and_batch_collisions(
     prior = h.workspace('Published neighbouring bookings', start='2026-10-31', end='2026-11-09')
     bookings = {}
     for name, pid, start, end in (
-            ('touch_start', first, '2026-10-31T20:00:00+03:00', '2026-11-01T00:00:00+03:00'),
-            ('cross_start', second, '2026-10-31T22:00:00+03:00', '2026-11-01T02:00:00+03:00'),
-            ('cross_end', second, '2026-11-07T22:00:00+03:00', '2026-11-08T02:00:00+03:00'),
-            ('touch_end', first, '2026-11-08T00:00:00+03:00', '2026-11-08T04:00:00+03:00')):
+            ('touch_start', first, '2026-10-31T20:00:00+02:00', '2026-11-01T00:00:00+02:00'),
+            ('cross_start', second, '2026-10-31T22:00:00+02:00', '2026-11-01T02:00:00+02:00'),
+            ('cross_end', second, '2026-11-07T22:00:00+02:00', '2026-11-08T02:00:00+02:00'),
+            ('touch_end', first, '2026-11-08T00:00:00+02:00', '2026-11-08T04:00:00+02:00')):
         changed = h.shift(prior, typ=typ, start=start, end=end, people=[pid])
         prior = changed['workspace']
         bookings[name] = changed['shifts'][0]['id']
@@ -250,7 +250,7 @@ def test_template_booking_window_keeps_crossing_boundaries_and_batch_collisions(
 
     def series(pid, weekday, start, end):
         return template(h, acknowledge_overlaps=True, assignment_type_id=typ, ends_on='2026-11-09', definition={
-            'anchor': '2026-10-04', 'days': [{'weekday': weekday, 'start_time': start, 'end_time': end}],
+            'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'days': [{'weekday': weekday, 'start_time': start, 'end_time': end}],
             'service_ids': [h.seed['services'][0]], 'default_person_ids': [pid], 'usual_assignees_fixed': False})
     later = series(first, 6, '08:00', '12:00')
     earlier = series(second, 6, '00:00', '04:00')

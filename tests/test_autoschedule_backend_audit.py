@@ -69,8 +69,8 @@ def test_deferred_generation_progress_stage_never_steps_back(h):
 def test_succeeded_generation_progress_uses_the_saved_score(h, monkeypatch):
     monkeypatch.setattr(SolverControl, 'SCORE_INTERVAL_SECONDS', 3600)
     workspace = h.shift(h.workspace('Final progress score'), people=[h.seed['people'][0]])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     job = run_job(h, workspace, generation_options={'mode': 'fill_gaps', 'search_minutes': 1})
     assert job['status'] == 'succeeded', job
     saved = job['result']['summary']['score_saved']
@@ -82,8 +82,8 @@ def test_inherited_keep_is_used_by_the_direct_solver_and_explicit_rebalance_stil
     h.policy({'kind': 'min_rest', 'hours': 24})
     h.policy({'kind': 'restriction', 'weekdays': [0]}, {'person_id': first_only})
     workspace = h.shift(h.workspace(), people=[flexible])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     source['people'] = {pid: source['people'][pid] for pid in (flexible, first_only)}
     for options in ({}, {'shortlist_width': 0}):
@@ -106,8 +106,8 @@ def drain(h):
 @pytest.mark.parametrize('mode', ['fill_gaps', 'rebalance'])
 def test_score_saved_matches_apply_with_changes_kept_as_a_separate_fact(h, mode):
     workspace = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     job = run_job(h, workspace, generation_options={'mode': mode})
     summary = job['result']['summary']
     assert summary['existing_assignments'] == 1
@@ -152,8 +152,8 @@ def test_empty_focus_counts_fixed_rule_opportunities_and_solver_fills_unmet_opti
         'definition': {'requirements': [{'minimum': 0, 'maximum': 1}]}})['record']['id']
     workspace = h.shift(h.workspace(), typ=typ, people=[])['workspace']
     if outside_work:
-        workspace = h.shift(workspace, typ=typ, start='2026-10-05T08:00:00+03:00',
-                            end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, typ=typ, start='2026-10-05T08:00:00+02:00',
+                            end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
               'metric': 'duties', 'comparison': 'target', 'amount': 1}, {'person_id': person}, severity='advisory')
     h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'amount': 2},
@@ -241,13 +241,13 @@ def test_infeasible_summary_counts_places_and_sessions_without_claiming_stalenes
     assert fresh['result_stale'] is False
     assert fresh['result']['summary']['open_places_count'] == 1
     assert fresh['result']['summary']['proven_open_places'] == 1
-    h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+    h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     assert h.get('coordinator', '/api/jobs/' + job_id)['job']['result_stale'] is True
 
 
 def test_december_requirements_conflict_cannot_be_applied_or_change_the_draft(h):
     workspace = h.shift(h.workspace('December 2026 proposal', '2026-12-01', '2027-01-01'),
-                        start='2026-12-01T08:00:00+03:00', end='2026-12-01T12:00:00+03:00', people=[])["workspace"]
+                        start='2026-12-01T08:00:00+02:00', end='2026-12-01T12:00:00+02:00', people=[])["workspace"]
     source = h.snapshot(workspace)
     with transaction(h.app.state.engine, write=True) as db:
         row = m.Job(department_id=workspace['department_id'], workspace_id=workspace['id'],
@@ -269,8 +269,8 @@ def test_conflict_explanation_names_rule_without_solver_jargon(h):
     person = h.seed['people'][0]
     policy = h.policy({'kind': 'min_rest', 'hours': 24})
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     source['people'] = {person: source['people'][person]}
     result = generate(source, 5)
@@ -286,8 +286,8 @@ def test_top_reasons_do_not_attribute_a_conflict_to_unrelated_open_sessions(h):
     from packages.domain.solver_summary import summarise
     workspace = h.workspace()
     for day in (4, 5, 6):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     diagnostics = [{'code': 'CONFLICTING_REQUIREMENTS', 'requirements': [
         {'kind': 'policy', 'rule_id': 'rest', 'name': 'Rest'},
@@ -330,8 +330,8 @@ def test_direct_shortages_are_top_reasons_instead_of_needed_elsewhere(h, capabil
 def test_proven_open_places_distinguish_impossible_from_fillable_unfilled_sessions(h, diagnostic_proposal):
     h.policy({'kind': 'restriction', 'weekdays': [6]})
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     result = generate(h.snapshot(workspace), 5, diagnostic_proposal=diagnostic_proposal)
     assert result['status'] == ('candidate_with_gaps' if diagnostic_proposal else 'requirements_conflict')
     assert result['summary']['proven_open_places'] == 1

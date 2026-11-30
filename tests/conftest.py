@@ -16,10 +16,10 @@ os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe);
 # for the app (packages/domain/time.now), the tests and every browser page (test_browser.py), and time flows from
 # there. The suite therefore passes on any real date. ROTA_TEST_NOW moves it (e.g. to see what a later date would do).
 from packages.domain.time import pin_clock
-TEST_NOW = os.getenv("ROTA_TEST_NOW", "2026-10-03T06:00:00+00:00")
+TEST_NOW = os.getenv("ROTA_TEST_NOW", "2026-10-03T07:00:00+00:00")
 pin_clock(TEST_NOW)
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 from apps.api.main import create_app
 from apps.api.settings import Settings
 from apps.api.services.planning import MANUAL_PLACEMENT_BLOCKERS
@@ -75,6 +75,19 @@ def client_modules(tmp_path_factory):
     return prepare(tmp_path_factory.mktemp('compiled-client'), root)
 
 
+TEST_ZONE = "Etc/GMT-2"
+
+
+def seed_demo(db, passwords):
+    # Apply the fixture zone before the demo seed derives calendars from it.
+    def pin_organisation_zone(session, _context, _instances):
+        organisation, = (row for row in session.new if isinstance(row, m.Organisation))
+        organisation.timezone = TEST_ZONE
+
+    event.listen(db, "before_flush", pin_organisation_zone, once=True)
+    return demo_data(db, passwords)
+
+
 @pytest.fixture(scope="session")
 def database_template(tmp_path_factory):
     path = tmp_path_factory.mktemp("template") / "base.db"
@@ -82,7 +95,7 @@ def database_template(tmp_path_factory):
     migrate(url)
     engine = make_engine(url)
     with transaction(engine, write=True) as db:
-        seed = demo_data(db, {role: TEST_PASSWORD for role in ROLES})
+        seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
     engine.dispose()
     return path, seed
 
@@ -191,7 +204,7 @@ class Harness:
     def detail(self, workspace):
         return self.get("coordinator", "/api/workspaces/" + (workspace if isinstance(workspace,str) else workspace["id"]))
 
-    def shift(self, w, start="2026-10-04T08:00:00+03:00", end="2026-10-04T12:00:00+03:00", people=None, service=0, location=0, typ=None, attributes=None, status=200, role="coordinator", *, seed_restricted=False):
+    def shift(self, w, start="2026-10-04T08:00:00+02:00", end="2026-10-04T12:00:00+02:00", people=None, service=0, location=0, typ=None, attributes=None, status=200, role="coordinator", *, seed_restricted=False):
         """Strict shift.create unless seed_restricted opts into retaining a person a manual reason cannot place:
         restriction, non-admissible unavailability or away rotation.
 
@@ -590,7 +603,7 @@ def postgres_template(postgres_worker_url):
         migrate(scoped_url)
         engine=make_engine(scoped_url)
         try:
-            with transaction(engine,write=True) as db:seed=demo_data(db,{role:TEST_PASSWORD for role in ROLES})
+            with transaction(engine,write=True) as db:seed=seed_demo(db,{role:TEST_PASSWORD for role in ROLES})
         finally:
             engine.dispose()
         yield scoped_url,seed

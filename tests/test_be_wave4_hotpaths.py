@@ -124,7 +124,7 @@ def test_audit_keyset_paging_and_actor_picker_use_bounded_queries(h):
     assert first['events'][0]['id'] != next_page['events'][0]['id']
     assert next_page['events'] == h.get('auditor', '/api/audit?offset=1&limit=1')['events']
     offset_cursor = {**cursor, 'before_at': datetime.fromisoformat(cursor['before_at']).astimezone(
-        timezone(timedelta(hours=3))).isoformat()}
+        timezone(timedelta(hours=2))).isoformat()}
     assert h.get('auditor', '/api/audit?limit=1&' + urlencode(offset_cursor))['events'] == next_page['events']
     h.get('auditor', '/api/audit?before_id=' + first['events'][0]['id'], status=422)
 

@@ -79,7 +79,7 @@ def test_rota_switcher_groups_editable_and_in_review(browser, live_server, h):
     """SR-01: the switcher's rotas are grouped Drafts / In review / Published, not one list called Drafts."""
     editable = h.workspace('Group editable', '2026-10-04', '2026-10-11')
     review = h.shift(h.workspace('Group in review', '2026-10-11', '2026-10-18'),  # a session inside its own dates
-                     start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00')['workspace']
+                     start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00')['workspace']
     h.lifecycle(review, 'submit')
     context, page = sign_in(browser, live_server, 'coordinator')
     try:

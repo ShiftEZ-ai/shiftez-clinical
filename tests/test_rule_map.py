@@ -14,9 +14,9 @@ from packages.domain.time import aware
 from .test_rule_conditions import line, tree
 from .test_rule_templates import activate, propose
 
-A0, A1 = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'   # Sunday, day 0
-B0, B1 = '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00'   # Monday, day 1
-C0, C1 = '2026-10-06T13:00:00+03:00', '2026-10-06T17:00:00+03:00'   # Tuesday afternoon, day 2
+A0, A1 = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'   # Sunday, day 0
+B0, B1 = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'   # Monday, day 1
+C0, C1 = '2026-10-06T13:00:00+02:00', '2026-10-06T17:00:00+02:00'   # Tuesday afternoon, day 2
 EVERY = [[0, 7]]
 
 
@@ -159,12 +159,12 @@ def test_clinic_place_duty_type_and_clock_rules_select_sessions(h):
 
 
 @pytest.mark.parametrize('zone, first, last, times, expected_days', [
-    ('Asia/Riyadh', '2026-10-04', '2026-10-11', [
-        ('2026-10-03T23:30:00+03:00', '2026-10-04T00:30:00+03:00'),
-        ('2026-10-04T00:00:00+03:00', '2026-10-04T01:00:00+03:00'),
-        ('2026-10-05T00:00:00+03:00', '2026-10-05T01:00:00+03:00'),
-        ('2026-10-10T23:30:00+03:00', '2026-10-11T00:30:00+03:00'),
-        ('2026-10-11T00:00:00+03:00', '2026-10-11T01:00:00+03:00'),
+    ('Etc/GMT-2', '2026-10-04', '2026-10-11', [
+        ('2026-10-03T23:30:00+02:00', '2026-10-04T00:30:00+02:00'),
+        ('2026-10-04T00:00:00+02:00', '2026-10-04T01:00:00+02:00'),
+        ('2026-10-05T00:00:00+02:00', '2026-10-05T01:00:00+02:00'),
+        ('2026-10-10T23:30:00+02:00', '2026-10-11T00:30:00+02:00'),
+        ('2026-10-11T00:00:00+02:00', '2026-10-11T01:00:00+02:00'),
     ], [0, 1, 6]),
     ('America/New_York', '2026-10-31', '2026-11-03', [
         ('2026-10-30T23:30:00-04:00', '2026-10-31T00:30:00-04:00'),
@@ -265,7 +265,7 @@ def test_leave_buffer_restrictions_touch_only_sessions_near_the_persons_leave(h)
     w, data = base(h)
     a, b, c = h.seed['people']
     data['availability'].append({'id': 'leave', 'person_id': b, 'kind': 'approved_leave',
-                                 'start': '2026-10-06T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00'})   # day 2
+                                 'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00'})   # day 2
     every = list(range(7))
     result = mapped(data, rule(data, 'near-leave', {'kind': 'restriction', 'weekdays': every, 'start_time': '00:00', 'end_time': '24:00', 'leave_buffer_days': 1}),
                     rule(data, 'near-leave-mornings', {'kind': 'restriction', 'weekdays': every, 'start_time': '08:00', 'end_time': '12:00', 'leave_buffer_days': 1}),
@@ -354,7 +354,7 @@ def test_submitted_map_shows_a_cap_tightened_after_submit(h):
     captured = h.policy(cap, scope)
     w = h.workspace()
     for day in ('04', '05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=[person])['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=[person])['workspace']
     submitted = h.lifecycle(w, 'submit')['workspace']
     assert submitted['status'] == 'submitted'
     before = entry(h.get('approver', url(submitted)), captured['id'])
@@ -376,7 +376,7 @@ def test_draft_map_keeps_captured_values_and_shows_live_mandatory_caps(h):
     loosened = h.policy({**cap, 'window': 'day'}, {'person_id': people[2]})
     w, _ = base(h)
     for day in ('05', '06'):
-        w = h.shift(w, f'2026-10-{day}T16:00:00+03:00', f'2026-10-{day}T20:00:00+03:00', people=[people[0]])['workspace']
+        w = h.shift(w, f'2026-10-{day}T16:00:00+02:00', f'2026-10-{day}T20:00:00+02:00', people=[people[0]])['workspace']
     proposals = []
     for policy, maximum in ((revised, 2), (advisory, 2), (loosened, 8)):
         definition = policy['definition']
@@ -414,7 +414,7 @@ def test_draft_map_shows_the_changed_catalogue_line_from_an_approved_replacement
     policy = approve_catalogue(h, propose_catalogue(h, 'duties_per_week', [everyone, own, other])['record'])
     w, _ = base(h)
     for day in ('05', '06'):
-        w = h.shift(w, f'2026-10-{day}T16:00:00+03:00', f'2026-10-{day}T20:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+        w = h.shift(w, f'2026-10-{day}T16:00:00+02:00', f'2026-10-{day}T20:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     revised = {**own, 'numbers': {'max': {'value': 2}}}
     proposal = propose_catalogue(h, 'duties_per_week', [everyone, revised, other],
                                  policy_id=policy['id'], revision=policy['revision'])['record']
@@ -580,7 +580,7 @@ def test_rule_map_preserves_canonical_output_without_loading_fairness_history(h,
     goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share', 'period': 'month'},
                     severity='advisory')
     previous = h.workspace('Earlier fairness history', '2026-10-01', '2026-10-04')
-    previous = h.shift(previous, '2026-10-01T08:00:00+03:00', '2026-10-01T12:00:00+03:00',
+    previous = h.shift(previous, '2026-10-01T08:00:00+02:00', '2026-10-01T12:00:00+02:00',
                        people=[h.seed['people'][0]])['workspace']
     h.publish(previous)
     workspace, data = base(h)
@@ -622,7 +622,7 @@ def test_status_etag_and_roles(h):
     assert [d[:3] for d in entry(result, advisory['id'])['short_days']] == [[0, 0, 1]] and entry(result, fine['id'])['short_days'] == []
     again = h.client('coordinator').get(url(w), headers={'if-none-match': first.headers['etag']})
     assert again.status_code == 304 and again.headers['etag'] == first.headers['etag']
-    w = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[a])['workspace']
+    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[a])['workspace']
     assert h.client('coordinator').get(url(w), headers={'if-none-match': first.headers['etag']}).status_code == 200
     assert entry(h.get('coordinator', url(w)), broken['id'])['sessions'] == [0, 3]
     h.policy({'kind': 'max_hours', 'hours': 90})   # the rules changed since the last check
@@ -660,7 +660,7 @@ def test_why_panel_rows(h):
 def big_department(seed=11):
     """A month: 142 people, ~534 sessions, ~974 active rules of every sort, built as a snapshot directly."""
     rng = Random(seed)
-    dept, zone = 'dept', 'Asia/Riyadh'
+    dept, zone = 'dept', 'Etc/GMT-2'
     ids = lambda name, n: [U(f'{name}{i}') for i in range(n)]
     people = [U(f'p{i:03}') for i in range(142)]
     ranks, skills, tags = ids('R', 5), ids('S', 6), ['night', 'senior', 'weekend']
@@ -691,7 +691,7 @@ def big_department(seed=11):
                                    'starts_on': rng.choice(['2020-01-01', '2026-10-10']), 'revoked': False})
         if n % 6 == 0:   # a week of leave for one in six
             data['availability'].append({'id': f'l{n}', 'person_id': p, 'kind': 'approved_leave',
-                                         'start': f'2026-10-{1 + n % 20:02}T00:00:00+03:00', 'end': f'2026-10-{8 + n % 20:02}T00:00:00+03:00'})
+                                         'start': f'2026-10-{1 + n % 20:02}T00:00:00+02:00', 'end': f'2026-10-{8 + n % 20:02}T00:00:00+02:00'})
         if n % 3 == 0:
             data['programme_memberships'].append({'id': f'pm{n}', 'person_id': p, 'programme_id': programmes[n % 9 // 3], 'starts_on': '2026-09-01', 'ends_on': '2026-10-20'})
         if n % 5 == 0:
@@ -701,7 +701,7 @@ def big_department(seed=11):
         for k in range(17 + (day % 7 == 0)):
             typ = types[k % 3]
             hours = [('08:00', '12:00'), ('13:00', '17:00'), ('20:00', '23:00')][k % 3]
-            start, end = (f'2026-10-{day:02}T{t}:00+03:00' for t in hours)
+            start, end = (f'2026-10-{day:02}T{t}:00+02:00' for t in hours)
             sid = f's{day}-{k}'
             data['focus_ids'].append(sid)
             data['shifts'].append({'id': sid, 'workspace_id': 'w', 'start': start, 'end': end, 'cancelled': False, 'assignment_type_id': typ,
@@ -744,7 +744,7 @@ def test_map_subview_caches_preserve_uncached_clinic_overnight_and_source_pool_a
 
     data = big_department()
     overnight = data['shifts'][0]
-    overnight['end'] = '2026-10-02T12:00:00+03:00'
+    overnight['end'] = '2026-10-02T12:00:00+02:00'
     for participant in overnight['participants']:
         participant['end'] = overnight['end']
     person_id = U('p000')

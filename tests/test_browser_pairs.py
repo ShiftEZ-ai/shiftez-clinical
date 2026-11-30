@@ -8,7 +8,7 @@ from .test_browser import browser, live_server, sign_in, navigate, view_settings
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 def paired(h, w):
@@ -87,7 +87,7 @@ def test_supervision_team_grouping_follows_each_sessions_recorded_supervisor(bro
     trainee, first, second = h.seed['people']
     w = paired(h, h.workspace('Changing named supervision'))
     initial = h.detail(w)['shifts'][0]
-    start, end = '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00'
+    start, end = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'
     w = h.shift(w, start, end, typ=initial['assignment_type_id'], people=[
         {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': second},
         {'person_id': second, 'start': start, 'end': end, 'participation': 'supervisor'}])['workspace']

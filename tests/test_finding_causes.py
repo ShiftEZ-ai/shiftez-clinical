@@ -21,8 +21,8 @@ def cause_snapshot(scale_harness):
     workspace = h.shift(h.workspace('Cause explanations'), people=[])['workspace']
     data = h.snapshot(workspace)
     data['policies'], data['availability'], data['rotations'], data['recurring_series'] = [], [], [], []
-    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+03:00',
-                             'end': '2026-11-01T00:00:00+03:00', 'publications': []}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+02:00',
+                             'end': '2026-11-01T00:00:00+02:00', 'publications': []}
     return data, h.seed['people'][0]
 
 
@@ -73,14 +73,14 @@ def away(data, pid, first, last):
 def test_approved_leave_duty_classification_only_marks_overlapping_active_duties():
     person = 'person-1'
     data = {'availability': [{'person_id': person, 'kind': 'approved_leave',
-                              'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'}],
+                              'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}],
             'shifts': [
                 {'id': 'overlap', 'participants': [{'person_id': person,
-                    'start': '2026-10-04T10:00:00+03:00', 'end': '2026-10-04T11:00:00+03:00'}]},
+                    'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T11:00:00+02:00'}]},
                 {'id': 'outside', 'participants': [{'person_id': person,
-                    'start': '2026-10-04T13:00:00+03:00', 'end': '2026-10-04T14:00:00+03:00'}]},
+                    'start': '2026-10-04T13:00:00+02:00', 'end': '2026-10-04T14:00:00+02:00'}]},
                 {'id': 'closed', 'closed': True, 'participants': [{'person_id': person,
-                    'start': '2026-10-04T10:00:00+03:00', 'end': '2026-10-04T11:00:00+03:00'}]},
+                    'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T11:00:00+02:00'}]},
             ]}
     assert approved_leave_duty_ids(data, person) == {'overlap'}
 
@@ -125,9 +125,9 @@ def test_candidate_sessions_follow_exact_scope_and_active_state(cause_data, diff
     elif difference == 'location':
         shift['location_id'] = next(lid for lid in data['locations'] if lid != scope['location_id'])
     elif difference == 'weekday':
-        shift.update(start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+        shift.update(start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     elif difference == 'time':
-        shift.update(start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00')
+        shift.update(start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00')
     else:
         shift[difference] = True
     result = finding(data)
@@ -152,7 +152,7 @@ def test_leave_and_full_away_rotation_prorate_commitment_to_zero(cause_data, blo
     quota(data, pid)
     if blocker == 'leave':
         data['availability'] = [{'id': uid('leave'), 'person_id': pid, 'kind': 'approved_leave',
-            'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-11T00:00:00+03:00'}]
+            'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00'}]
     else:
         away(data, pid, '2026-10-04', '2026-10-11')
     checked = evaluate(data)
@@ -166,7 +166,7 @@ def test_partial_leave_keeps_unreachable_minimum_cause_and_privacy(cause_data):
     data, pid = cause_data
     quota(data, pid, amount=1)
     data['availability'] = [{'id': uid('partial-leave'), 'person_id': pid, 'kind': 'approved_leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-08T00:00:00+03:00'}]
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-08T00:00:00+02:00'}]
 
     result = finding(data)
 
@@ -364,7 +364,7 @@ def test_missing_sessions_hint_reuses_only_matching_recurring_templates(cause_da
     shift = data['shifts'][0]
     quota(data, pid, scope={'service_id': shift['service_ids'][0], 'location_id': shift['location_id']},
           assignment_type_ids=[shift['assignment_type_id']])
-    definition = SeriesDefinition(anchor='2026-09-06', service_ids=shift['service_ids'],
+    definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2026-09-06', service_ids=shift['service_ids'],
         days=[{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}]).model_dump(mode='json')
     base = {'department_id': data['workspace']['department_id'], 'assignment_type_id': shift['assignment_type_id'],
             'location_id': shift['location_id'], 'revision': 1, 'starts_on': '2026-09-01', 'ends_on': '2026-10-01',

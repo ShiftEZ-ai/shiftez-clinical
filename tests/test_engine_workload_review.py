@@ -37,21 +37,21 @@ def programme_scope(nested):
 
 CASES = [
     ('duties', {'kind': 'max_duties', 'maximum': 1, 'window': 'week'},
-        [('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', 0),
-         ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', 0)], '2026-10-05'),
+        [('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', 0),
+         ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', 0)], '2026-10-05'),
     ('hours', {'kind': 'max_hours', 'hours': 4, 'window': 'week'},
-        [('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', 0),
-         ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', 0)], '2026-10-05'),
+        [('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', 0),
+         ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', 0)], '2026-10-05'),
     ('days', {'kind': 'max_consecutive_days', 'maximum': 1},
-        [('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', 0),
-         ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', 0)], '2026-10-05'),
+        [('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', 0),
+         ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', 0)], '2026-10-05'),
     ('weekends', {'kind': 'max_consecutive_weekends', 'maximum': 1,
         'weekend_start': 4, 'weekend_days': 2},
-        [('2026-10-02T08:00:00+03:00', '2026-10-02T12:00:00+03:00', 0),
-         ('2026-10-09T08:00:00+03:00', '2026-10-09T12:00:00+03:00', 0)], '2026-10-09'),
+        [('2026-10-02T08:00:00+02:00', '2026-10-02T12:00:00+02:00', 0),
+         ('2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00', 0)], '2026-10-09'),
     ('travel', {'kind': 'travel_buffer', 'minutes': 31},
-        [('2026-10-04T23:00:00+03:00', '2026-10-04T23:30:00+03:00', 0),
-         ('2026-10-05T00:00:00+03:00', '2026-10-05T00:30:00+03:00', 1)], '2026-10-05'),
+        [('2026-10-04T23:00:00+02:00', '2026-10-04T23:30:00+02:00', 0),
+         ('2026-10-05T00:00:00+02:00', '2026-10-05T00:30:00+02:00', 1)], '2026-10-05'),
 ]
 
 
@@ -97,8 +97,8 @@ def test_workload_counts_only_duties_inside_dated_scope(h, kind, rule, shifts, b
 def test_external_workload_counts_known_dated_membership(h, membership, external_matches):
     pid = h.seed['people'][0]
     day = 5 if membership == 'join' else 4
-    workspace = h.shift(h.workspace(), start=f'2026-10-{day:02}T08:00:00+03:00',
-        end=f'2026-10-{day:02}T12:00:00+03:00', people=[pid])['workspace']
+    workspace = h.shift(h.workspace(), start=f'2026-10-{day:02}T08:00:00+02:00',
+        end=f'2026-10-{day:02}T12:00:00+02:00', people=[pid])['workspace']
     data = one_person(h.snapshot(workspace), pid)
     data['organisation']['week_start'] = 6
     data['programmes'][PROGRAMME] = {'active': True, 'starts_on': '2020-01-01', 'ends_on': None}
@@ -107,8 +107,8 @@ def test_external_workload_counts_known_dated_membership(h, membership, external
         'ends_on': '2026-11-01' if membership == 'join' else '2026-10-05'}]
     external_day = day if external_matches else 9 - day
     data['availability'].append({'id': 'synthetic-external-work', 'person_id': pid,
-        'kind': 'external_commitment', 'start': f'2026-10-{external_day:02}T04:00:00+03:00',
-        'end': f'2026-10-{external_day:02}T08:00:00+03:00'})
+        'kind': 'external_commitment', 'start': f'2026-10-{external_day:02}T04:00:00+02:00',
+        'end': f'2026-10-{external_day:02}T08:00:00+02:00'})
     for nested in (False, True):
         candidate = copy.deepcopy(data)
         candidate['policies'] = [policy(candidate, {'kind': 'max_hours', 'hours': 4, 'window': 'week'},
@@ -129,8 +129,8 @@ def test_unrelated_exception_does_not_change_advisory_run_penalty(h, exception):
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
     workspace = h.workspace()
     for day in (4, 5, 6, 7):
-        workspace = h.shift(workspace, typ=typ['id'], start=f'2026-10-{day:02}T08:00:00+03:00',
-            end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, typ=typ['id'], start=f'2026-10-{day:02}T08:00:00+02:00',
+            end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     pid = h.seed['people'][0]
     data = one_person(h.snapshot(workspace), pid)
     data['policies'] = [policy(data, {'kind': 'max_consecutive_days', 'maximum': 1},

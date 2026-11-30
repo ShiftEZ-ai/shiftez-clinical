@@ -27,8 +27,8 @@ def test_balance_goal_is_stable_across_python_hash_seeds(pg, tmp_path, metric):
               'balance_window': 'rolling', 'balance_window_days': 7}, severity='advisory')
     w = h.workspace(end='2026-10-18' if metric == 'weekends' else '2026-10-11')
     for day in (9, 10, 16, 17) if metric == 'weekends' else (4, 5, 6, 7):
-        w = h.shift(w, typ=typ, people=[], start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00')['workspace']
+        w = h.shift(w, typ=typ, people=[], start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00')['workspace']
     data = h.snapshot(w)
     for shift in data['shifts']:
         shift['service_ids'] = h.seed['services'][:2]

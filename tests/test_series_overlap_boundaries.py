@@ -47,7 +47,7 @@ def test_series_replaced_publication_days_offer_executable_template_cancellation
     publication_id = h.publish(workspace)['publication_id']
     replacement = h.command('coordinator', 'workspace.create', {'name': 'Synthetic replacement',
         'starts_on': '2026-10-05', 'ends_on': '2026-10-11', 'replaces_publication_id': publication_id})['workspace']
-    replacement = h.shift(replacement, '2026-10-05T13:00:00+03:00', '2026-10-05T17:00:00+03:00',
+    replacement = h.shift(replacement, '2026-10-05T13:00:00+02:00', '2026-10-05T17:00:00+02:00',
                           people=[h.seed['people'][1]])['workspace']
     h.publish(replacement)
     conflict = next(row for row in preview(h, candidate(h))['conflicts'] if row['date'] == '2026-10-05')

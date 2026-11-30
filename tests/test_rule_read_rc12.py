@@ -43,7 +43,7 @@ def reach_details_measurement(request):
     if not loaded:
         data.pop('workspace')
         data.pop('shifts')
-    a, b = (local_midnight(day, 'Asia/Riyadh') for day in (date(2026, 10, 1), date(2026, 10, 8)))
+    a, b = (local_midnight(day, 'Etc/GMT-2') for day in (date(2026, 10, 1), date(2026, 10, 8)))
     started = time.process_time()
     wall_started = time.perf_counter()
     found = reach(data, [policy], a, b, details=True)
@@ -226,7 +226,7 @@ def test_session_selection_cache_preserves_distinct_source_where_paths(h):
                     numbers={'max': {'value': 6}}) for person in h.seed['people']]
     policy = rule(data, 'cache-source-paths', {'kind': 'catalogue', 'id': 'duties_per_week', 'lines': sources})
     data['policies'] = [policy]
-    a, b = (local_midnight(day, 'Asia/Riyadh') for day in (date(2026, 10, 4), date(2026, 10, 11)))
+    a, b = (local_midnight(day, 'Etc/GMT-2') for day in (date(2026, 10, 4), date(2026, 10, 11)))
     combined = reach(data, [policy], a, b, details=True)['details'][policy['id']]['lines']
     for source, row in zip(sources, combined):
         alone = copy.deepcopy(policy)
@@ -244,7 +244,7 @@ def test_reach_record_labels_keep_each_lines_field_and_branch_identity(h):
                for person, where in zip(h.seed['people'], (filters, list(reversed(filters))))]
     policy = rule(data, 'source-record-paths', {'kind': 'catalogue', 'id': 'duties_per_week', 'lines': sources})
     data['policies'] = [policy]
-    a, b = (local_midnight(day, 'Asia/Riyadh') for day in (date(2026, 10, 4), date(2026, 10, 11)))
+    a, b = (local_midnight(day, 'Etc/GMT-2') for day in (date(2026, 10, 4), date(2026, 10, 11)))
     rows = reach(data, [policy], a, b, details=True)['details'][policy['id']]['lines']
     assert len(rows) == 2
     for index, row in enumerate(rows):

@@ -46,7 +46,7 @@ def published_absence_case(h, request):
     kind = getattr(request, 'param', 'leave')
     assert kind in ('leave', 'pattern')
     own, other = h.seed['people'][:2]
-    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     created = h.shift(h.workspace('Fictional issued absence journey'), start, end, people=[own])
     own_shift = created['shift_id']
     created = h.shift(created['workspace'], start, end, people=[other], location=1)
@@ -56,7 +56,7 @@ def published_absence_case(h, request):
     assert attention(h) == []
     absence(h, kind)
     h.command('coordinator', 'availability.record', {'person_id': other, 'kind': 'actual_absence',
-        'start': '2026-10-06T09:00:00+03:00', 'end': '2026-10-06T10:00:00+03:00',
+        'start': '2026-10-06T09:00:00+02:00', 'end': '2026-10-06T10:00:00+02:00',
         'private_reason': 'PRIVATE_OTHER_ISSUED_ABSENCE'})
     team, = attention(h)
     # Cover is the coordinator's work (maintenance, SW3-C-01): staff Home has no row; they read their own warning on Schedule.

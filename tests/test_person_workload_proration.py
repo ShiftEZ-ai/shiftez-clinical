@@ -15,7 +15,7 @@ def test_month_workload_prorates_once_when_the_quota_window_is_published(h):
     person = h.seed['people'][0]
     for first, last in (('2026-10-01', '2026-11-01'), ('2026-11-01', '2026-12-01'), ('2026-12-01', '2027-01-01')):
         rota = h.workspace('Published workload period', first, last)
-        rota = h.shift(rota, f'{first}T08:00:00+03:00', f'{first}T12:00:00+03:00', people=[person])['workspace']
+        rota = h.shift(rota, f'{first}T08:00:00+02:00', f'{first}T12:00:00+02:00', people=[person])['workspace']
         h.publish(rota)
     quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 12,
         'starts_on': '2026-10-01', 'ends_on': '2027-01-01', 'proration_basis': 'countable_session_days'},
@@ -34,13 +34,13 @@ def test_month_workload_prorates_once_when_the_quota_window_is_published(h):
 def test_month_workload_includes_the_selected_draft_outside_the_displayed_period(h):
     person = h.seed['people'][0]
     earlier = h.workspace('Published quota period', '2026-10-02', '2026-11-01')
-    earlier = h.shift(earlier, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace']
+    earlier = h.shift(earlier, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
     h.publish(earlier)
     quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 12,
         'starts_on': '2026-10-02', 'ends_on': '2026-12-31', 'proration_basis': 'countable_session_days'},
         {'person_id': person})
     draft = h.workspace('Selected quota draft', '2026-11-01', '2026-12-01')
-    draft = h.shift(draft, '2026-11-03T08:00:00+03:00', '2026-11-03T12:00:00+03:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-11-03T08:00:00+02:00', '2026-11-03T12:00:00+02:00', people=[])['workspace']
 
     result = h.get('coordinator', f"/api/people/{person}/workload?on=2026-10-06&workspace_id={draft['id']}")
     [month] = [period for period in result['periods'] if period['key'] == 'this_month']
@@ -63,8 +63,8 @@ def test_person_workload_and_fairness_keep_shared_partial_week_amounts(request, 
         {'person_id': person}, severity='advisory')
     workspace = h.workspace('Partial week workload', '2026-10-01', proration['ends_on'])
     for start, end in [('08:00', '10:00'), ('13:00', '15:00')]:
-        workspace = h.shift(workspace, start=f'2026-10-01T{start}:00+03:00',
-                            end=f'2026-10-01T{end}:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-01T{start}:00+02:00',
+                            end=f'2026-10-01T{end}:00+02:00', people=[person])['workspace']
     workspace = h.lifecycle(workspace, 'validate')['workspace']
     checked = h.detail(workspace)['workspace']['validation']
     reference = rows_for(checked, policy)

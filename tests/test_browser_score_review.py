@@ -22,8 +22,8 @@ def _world(h):
     cap = v2_rule(h, 'workload_limit', [line({'max': {'value': 1, 'level': 'medium'}}, measure='duties', period={'kind': 'calendar_week'})])
     v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
     a = h.seed['people'][0]
-    w = h.shift(h.workspace('Score review draft'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[a])['workspace']
-    w = h.shift(w, start='2026-10-05T13:00:00+03:00', end='2026-10-05T17:00:00+03:00', people=[a])['workspace']
+    w = h.shift(h.workspace('Score review draft'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[a])['workspace']
+    w = h.shift(w, start='2026-10-05T13:00:00+02:00', end='2026-10-05T17:00:00+02:00', people=[a])['workspace']
     w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
     review = h.get('coordinator', f"/api/workspaces/{w['id']}/score-review")
     soft = next(l for l in review['lines'] if l['rule_id'] == cap['id'])

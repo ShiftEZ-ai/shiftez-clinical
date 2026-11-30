@@ -327,8 +327,8 @@ def test_rule_what_if_edits_the_visible_condition_tree_without_hidden_original_s
 def test_scoped_no_change_candidate_never_claims_the_whole_rota_is_ready(browser, cp_server, h):
     h.policy({'kind': 'min_rest', 'hours': 12})
     workspace = h.shift(h.workspace('Scoped readiness audit'))['workspace']
-    workspace = h.shift(workspace, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00')['workspace']
-    workspace = h.shift(workspace, start='2026-10-10T08:00:00+03:00', end='2026-10-10T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-10T08:00:00+02:00', end='2026-10-10T12:00:00+02:00')['workspace']
     selected = max(h.detail(workspace)['shifts'], key=lambda shift: shift['start'])
     client = h.client('coordinator')
     with transaction(h.app.state.engine, write=True) as db:
@@ -369,7 +369,7 @@ def test_historical_candidate_stays_read_only_when_its_rota_inputs_change(browse
     completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     assert completed['status'] == 'succeeded' and completed['result']['additions']
     if change == 'inputs':
-        workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     elif change == 'archive':
         workspace = h.command('coordinator', 'workspace.archive', {'reason': 'Keep this run as history'},
                               workspace['id'], workspace['revision'])['workspace']
@@ -513,7 +513,7 @@ def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(
     person = h.seed['people'][0]
     private_reason = 'Synthetic annual leave for historical conflict review'
     leave = h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': private_reason})['record']
     workspace = h.shift(h.workspace('Historical conflict audit'), people=[person])['workspace']
     original = h.detail(workspace)['shifts'][0]
@@ -568,7 +568,7 @@ def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(
             page.keyboard.press('Escape')
             expect(dialog).to_have_count(0)
             # Same session/person IDs, but a different assignment for valid work on a new day.
-            start, end = '2026-10-08T08:00:00+03:00', '2026-10-08T12:00:00+03:00'
+            start, end = '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00'
             workspace = h.command('coordinator', 'shift.update', {'workspace_id': workspace['id'],
                 'shift_id': original['id'], 'assignment_type_id': original['assignment_type_id'],
                 'location_id': original['location_id'], 'service_ids': original['service_ids'],

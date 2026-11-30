@@ -27,12 +27,12 @@ def foreign_absence(h, viewer_mode, source_mode, *, local=False):
         db.add(other)
         db.flush()
         absence = m.Availability(department_id=other.id, person_id=h.seed['people'][0], kind='recorded_leave',
-            start=aware('2026-10-03T00:00:00+03:00'), end=aware('2026-10-06T00:00:00+03:00'),
+            start=aware('2026-10-03T00:00:00+02:00'), end=aware('2026-10-06T00:00:00+02:00'),
             leave_type=FOREIGN_TYPE, private_reason=FOREIGN_NOTE, recorded_by=h.seed['identities']['coordinator'])
         db.add(absence)
         if local:
             db.add(m.Availability(department_id=department.id, person_id=h.seed['people'][0], kind='recorded_leave',
-                start=aware('2026-10-04T00:00:00+03:00'), end=aware('2026-10-05T00:00:00+03:00'),
+                start=aware('2026-10-04T00:00:00+02:00'), end=aware('2026-10-05T00:00:00+02:00'),
                 leave_type='Annual leave', private_reason=LOCAL_NOTE, recorded_by=h.seed['identities']['coordinator']))
         org.input_revision += 1
         org.availability_revision += 1
@@ -47,7 +47,7 @@ def test_foreign_department_absence_blocks_duties_without_disclosing_details(req
     h = request.getfixturevalue(database)
     w = h.shift(h.workspace('Shared person absence privacy'))['workspace']
     # Why evaluates unassigned candidates; keep the original assigned duty to verify its safety finding too.
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00', people=[])['workspace']
     absence_id, _ = foreign_absence(h, viewer_mode, source_mode)
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
 

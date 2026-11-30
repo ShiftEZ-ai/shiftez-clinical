@@ -43,7 +43,7 @@ def mixed_rota(h):
 def draft_with_duties(h, person, *, occupied=False):
     draft = h.workspace('Synthetic mixed duty limits')
     for day in ('04', '05', '06'):
-        session = h.shift(draft, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00',
+        session = h.shift(draft, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
                           people=[] if day == '06' and not occupied else [person])
         draft = session['workspace']
     target = next(shift for shift in h.detail(draft)['shifts'] if shift['id'] == session['shift_id'])

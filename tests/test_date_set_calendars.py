@@ -23,7 +23,7 @@ def date_set(h, first='2026-10-04', last='2026-10-04'):
 
 def opening(h, holiday):
     calendar = h.configure('operating_calendars', {'name': 'Clinic holiday opening', 'starts_on': '2020-01-01',
-        'definition': {'timezone': 'Asia/Riyadh', 'week': [
+        'definition': {'timezone': 'Etc/GMT-2', 'week': [
             {'weekday': day, 'windows': [{'start_time': '08:00', 'end_time': '12:00'}]} for day in range(7)],
             'date_set_rules': [{'date_set_id': holiday['id'], 'windows': []}]}})['record']
     service = next(row for row in h.get('admin', '/api/catalogues')['services'] if row['id'] == h.seed['services'][0])
@@ -32,12 +32,12 @@ def opening(h, holiday):
 
 
 def test_legacy_weekly_and_dated_openings_do_not_change():
-    calendar = {'active': True, 'starts_on': '2020-01-01', 'definition': {'timezone': 'Asia/Riyadh',
+    calendar = {'active': True, 'starts_on': '2020-01-01', 'definition': {'timezone': 'Etc/GMT-2',
         'week': [{'weekday': 6, 'windows': [{'start_time': '08:00', 'end_time': '12:00'}]}],
         'overrides': [{'on': '2026-10-04', 'windows': [{'start_time': '09:00', 'end_time': '11:00'}]}]}}
     before = deepcopy(calendar)
-    start, end = aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00')
-    expected = [(start, aware('2026-10-04T09:00:00+03:00')), (aware('2026-10-04T11:00:00+03:00'), end)]
+    start, end = aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00')
+    expected = [(start, aware('2026-10-04T09:00:00+02:00')), (aware('2026-10-04T11:00:00+02:00'), end)]
     assert closed_intervals(calendar, start, end) == expected
     assert closed_intervals(calendar, start, end, {}) == expected
     calendar['definition']['date_set_rules'] = []
@@ -47,9 +47,9 @@ def test_legacy_weekly_and_dated_openings_do_not_change():
 
 @pytest.mark.parametrize('closed', [False, True])
 def test_explicit_dated_override_wins_without_out_of_range_hijri_conversion(closed):
-    start, end = aware('2080-01-04T08:00:00+03:00'), aware('2080-01-04T12:00:00+03:00')
+    start, end = aware('2080-01-04T08:00:00+02:00'), aware('2080-01-04T12:00:00+02:00')
     windows = [] if closed else [{'start_time': '08:00', 'end_time': '12:00'}]
-    calendar = {'starts_on': '2020-01-01', 'definition': {'timezone': 'Asia/Riyadh', 'week': [],
+    calendar = {'starts_on': '2020-01-01', 'definition': {'timezone': 'Etc/GMT-2', 'week': [],
         'overrides': [{'on': '2080-01-04', 'windows': windows}],
         'date_set_rules': [{'date_set_id': 'holidays', 'windows': []}]}}
     sets = {'holidays': {'name': 'Public holidays', 'entries': [{'id': 'eid', 'name': 'Eid',
@@ -64,8 +64,8 @@ def test_explicit_dated_override_wins_without_out_of_range_hijri_conversion(clos
 
 
 def test_calendar_entry_selection_precedes_hijri_resolution_and_later_rules():
-    start, end = aware('2080-09-23T08:00:00+03:00'), aware('2080-09-23T12:00:00+03:00')
-    calendar = {'starts_on': '2020-01-01', 'definition': {'timezone': 'Asia/Riyadh', 'week': [],
+    start, end = aware('2080-09-23T08:00:00+02:00'), aware('2080-09-23T12:00:00+02:00')
+    calendar = {'starts_on': '2020-01-01', 'definition': {'timezone': 'Etc/GMT-2', 'week': [],
         'overrides': [], 'date_set_rules': [
             {'date_set_id': 'holidays', 'entry_names': ['National Day'],
              'windows': [{'start_time': '08:00', 'end_time': '12:00'}]},
@@ -83,7 +83,7 @@ def test_calendar_set_entry_filter_first_match_and_explicit_override_precedence(
     holiday = date_set(h)
     calendar = opening(h, holiday)
     data = {holiday['id']: holiday}
-    start, end = aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00')
+    start, end = aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00')
     assert closed_intervals(calendar, start, end, data) == [(start, end)]
     rule = calendar['definition']['date_set_rules'][0]
     rule['entry_names'] = ['Different entry']
@@ -92,7 +92,7 @@ def test_calendar_set_entry_filter_first_match_and_explicit_override_precedence(
     rule['windows'] = [{'start_time': '09:00', 'end_time': '11:00'}]
     calendar['definition']['date_set_rules'].append({'date_set_id': holiday['id'], 'windows': []})
     assert closed_intervals(calendar, start, end, data) == [
-        (start, aware('2026-10-04T09:00:00+03:00')), (aware('2026-10-04T11:00:00+03:00'), end)]
+        (start, aware('2026-10-04T09:00:00+02:00')), (aware('2026-10-04T11:00:00+02:00'), end)]
     calendar['definition']['overrides'] = [{'on': '2026-10-04', 'windows': [
         {'start_time': '08:00', 'end_time': '12:00'}]}]
     assert closed_intervals(calendar, start, end, data) == []
@@ -135,19 +135,19 @@ def test_short_set_opening_keeps_template_sessions_for_calendar_validation(h, me
     shifts = h.detail(result['workspace'])['shifts']
     assert [row['occurrence_on'] for row in shifts] == ['2026-10-04', '2026-10-05']
     assert (aware(shifts[0]['start']), aware(shifts[0]['end'])) == (
-        aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00'))
+        aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00'))
     assert 'CALENDAR_CLOSED' in {finding['code'] for finding in result['validation']['findings']}
 
 
 @pytest.mark.parametrize('explicit_override', [False, True])
 def test_nonoverlapping_opening_is_a_validation_conflict_not_a_closed_day(explicit_override):
     opening = {'windows': [{'start_time': '13:00', 'end_time': '14:00'}]}
-    calendar = {'starts_on': '2020-01-01', 'definition': {'timezone': 'Asia/Riyadh', 'week': [],
+    calendar = {'starts_on': '2020-01-01', 'definition': {'timezone': 'Etc/GMT-2', 'week': [],
         'overrides': [{'on': '2026-10-04', **opening}] if explicit_override else [],
         'date_set_rules': [{'date_set_id': 'holiday', **({'windows': []} if explicit_override else opening)}]}}
     sets = {'holiday': {'name': 'Public holiday', 'entries': [{'id': 'eid', 'name': 'Eid',
         'first_day': '2026-10-04', 'last_day': '2026-10-04'}]}}
-    start, end = aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00')
+    start, end = aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00')
     assert date_set_closes(calendar, start, end, sets) is False
     assert closed_intervals(calendar, start, end, sets) == [(start, end)]
 
@@ -161,7 +161,7 @@ def test_template_calendar_and_wall_time_resolution_errors_return_422(h, method,
              'first_day': '1447-10-01', 'last_day': '1447-10-04'}]})['record']
         opening(h, holiday)
         first, last = '2080-01-04', '2080-01-05'
-        series = template(h, starts_on=first, ends_on=last, definition={'anchor': first,
+        series = template(h, starts_on=first, ends_on=last, definition={'timezone': 'Etc/GMT-2', 'anchor': first,
             'days': [{'weekday': date.fromisoformat(first).weekday(), 'start_time': '08:00', 'end_time': '12:00'}],
             'service_ids': [h.seed['services'][0]]})
         code, message = 'DATE_SET_RANGE', 'Umm al-Qura'
@@ -192,7 +192,7 @@ def test_template_calendar_and_wall_time_resolution_errors_return_422(h, method,
 
 def test_legacy_template_snapshot_without_operating_calendars_keeps_occurrences():
     clinic = '00000000-0000-0000-0000-000000000001'
-    definition = SeriesDefinition(anchor='2026-10-04',
+    definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2026-10-04',
         days=[{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}], service_ids=[clinic])
     snapshot = {'services': {clinic: {'calendar_id': 'missing'}}, 'locations': {'site': {}},
         'types': {'duty': {'definition': {'resources': [{'resource_pool_id': 'pool', 'from_minute': 0}]}}},
@@ -201,7 +201,7 @@ def test_legacy_template_snapshot_without_operating_calendars_keeps_occurrences(
     before = deepcopy(snapshot)
     series = SimpleNamespace(location_id='site', assignment_type_id='duty')
     assert series_occurrences(snapshot, series, definition, date(2026, 10, 4), date(2026, 10, 5)) == [
-        {'start': aware('2026-10-04T08:00:00+03:00'), 'end': aware('2026-10-04T12:00:00+03:00')}]
+        {'start': aware('2026-10-04T08:00:00+02:00'), 'end': aware('2026-10-04T12:00:00+02:00')}]
     assert snapshot == before
 
 
@@ -310,6 +310,6 @@ def test_calendar_feed_keeps_published_names_and_named_markers_without_duties(h)
 def test_calendar_marker_uses_department_local_day(h):
     holiday = date_set(h, first='2026-10-04', last='2026-10-04')
     from packages.domain.reports import date_set_label
-    snapshot = {'timezone': 'Asia/Riyadh', 'date_sets': {holiday['id']: holiday}}
-    assert date_set_label(snapshot, '2026-10-03T21:30:00Z') == 'Public holidays: Synthetic Eid'
-    assert date_set_label(snapshot, '2026-10-03T20:30:00Z') == ''
+    snapshot = {'timezone': 'Etc/GMT-2', 'date_sets': {holiday['id']: holiday}}
+    assert date_set_label(snapshot, '2026-10-03T22:30:00Z') == 'Public holidays: Synthetic Eid'
+    assert date_set_label(snapshot, '2026-10-03T21:30:00Z') == ''

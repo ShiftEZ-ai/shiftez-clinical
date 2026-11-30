@@ -54,8 +54,8 @@ def _violations(data, kind, blocked, supervisor):
                 for following, finish in rows[index + 1:]:
                     if kind == "overlap" and start < finish and following < end:
                         failures.append(person)
-                    if kind == "next_day" and (following.astimezone(ZoneInfo("Asia/Riyadh")).date()
-                                               - start.astimezone(ZoneInfo("Asia/Riyadh")).date()).days == 1:
+                    if kind == "next_day" and (following.astimezone(ZoneInfo("Etc/GMT-2")).date()
+                                               - start.astimezone(ZoneInfo("Etc/GMT-2")).date()).days == 1:
                         failures.append(person)
                 if kind == "rest" and index + 1 < len(rows) and rows[index + 1][0] - end < timedelta(hours=24):
                     failures.append(person)
@@ -81,15 +81,15 @@ def test_overnight_trainee_rank_boundary_has_a_valid_named_pair(h, engine):
         "definition": {"requirements": [{"minimum": 2, "maximum": 2}], "supervision": {
             "trainee_category_ids": [h.seed["trainee_category"]], "capability_id": h.seed["supervisor_capability"],
             "trainees_per_supervisor": 1, "require_pairing": True}}})["record"]["id"]
-    workspace = h.shift(h.workspace(), people=[], typ=typ, start="2026-10-04T20:00:00+03:00",
-                        end="2026-10-05T04:00:00+03:00")["workspace"]
+    workspace = h.shift(h.workspace(), people=[], typ=typ, start="2026-10-04T20:00:00+02:00",
+                        end="2026-10-05T04:00:00+02:00")["workspace"]
     data = h.snapshot(workspace)
     data["people"] = {p: data["people"][p] for p in (trainee, supervisor)}
     witness = copy.deepcopy(data)
     shift = witness["shifts"][0]
     shift["participants"] = [_assignment(shift, trainee, participation="trainee", supervisor_person_id=supervisor),
                              _assignment(shift, supervisor, participation="supervisor")]
-    assert _stamp(shift["start"]).astimezone(ZoneInfo("Asia/Riyadh")).date().isoformat() == "2026-10-04"
+    assert _stamp(shift["start"]).astimezone(ZoneInfo("Etc/GMT-2")).date().isoformat() == "2026-10-04"
     assert _stamp(shift["end"]).date().isoformat() == "2026-10-05"
     assert not _violations(witness, "supervision", trainee, supervisor)
     assert evaluate(witness)["valid"], evaluate(witness)
@@ -111,8 +111,8 @@ def test_rank_boundary_pairing_requires_authority_for_each_trainee_segment(h, en
         "definition": {"requirements": [{"minimum": 2, "maximum": 2}], "supervision": {
             "trainee_category_ids": [rank], "capability_id": h.seed["supervisor_capability"],
             "trainees_per_supervisor": 1, "require_pairing": True}}})["record"]["id"]
-    workspace = h.shift(h.workspace(), people=[], typ=typ, start="2026-10-04T20:00:00+03:00",
-                        end="2026-10-05T04:00:00+03:00")["workspace"]
+    workspace = h.shift(h.workspace(), people=[], typ=typ, start="2026-10-04T20:00:00+02:00",
+                        end="2026-10-05T04:00:00+02:00")["workspace"]
     data = h.snapshot(workspace)
     data["people"] = {p: data["people"][p] for p in (trainee, supervisor)}
     for grant in data["grants"]:
@@ -149,8 +149,8 @@ def test_nonoverlapping_trainee_segments_share_one_supervisor_place(h, engine):
         "definition": {"requirements": [{"minimum": 3, "maximum": 3}], "supervision": {
             "trainee_category_ids": [rank], "capability_id": h.seed["supervisor_capability"],
             "trainees_per_supervisor": 1, "require_pairing": True}}})["record"]["id"]
-    workspace = h.shift(h.workspace(), people=[], typ=typ, start="2026-10-04T20:00:00+03:00",
-                        end="2026-10-05T04:00:00+03:00")["workspace"]
+    workspace = h.shift(h.workspace(), people=[], typ=typ, start="2026-10-04T20:00:00+02:00",
+                        end="2026-10-05T04:00:00+02:00")["workspace"]
     data = h.snapshot(workspace)
     data["grants"] = [g for g in data["grants"] if g["person_id"] not in {first, second}]
     witness = copy.deepcopy(data)

@@ -188,7 +188,7 @@ def issue_overlapping_duty(h, location_id):
         'name': 'Issued rota fixture', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
         'purpose': 'integrated',
     })['workspace']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     workspace = h.command('coordinator', 'shift.create', {
         'workspace_id': workspace['id'], 'start': start, 'end': end,
         'assignment_type_id': h.seed['type'], 'location_id': location_id,

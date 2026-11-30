@@ -71,7 +71,7 @@ def test_staff_see_only_publications_they_are_on(h):
     me = h.get("staff", "/api/me")["person_id"]
     other = next(p for p in h.seed["people"] if p != me)
     mine = h.publish(h.shift(h.workspace("Mine"), people=[me])["workspace"])
-    h.publish(h.shift(h.workspace("Not mine", "2026-10-11", "2026-10-18"), start="2026-10-11T08:00:00+03:00", end="2026-10-11T12:00:00+03:00", people=[other])["workspace"])
+    h.publish(h.shift(h.workspace("Not mine", "2026-10-11", "2026-10-18"), start="2026-10-11T08:00:00+02:00", end="2026-10-11T12:00:00+02:00", people=[other])["workspace"])
     listed = h.get("staff", "/api/publications")["publications"]
     assert [p["id"] for p in listed] == [mine["publication_id"]] and listed[0]["name"] == "Mine"
     assert len(h.get("coordinator", "/api/publications")["publications"]) == 2

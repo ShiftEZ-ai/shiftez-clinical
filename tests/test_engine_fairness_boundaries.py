@@ -40,8 +40,8 @@ def test_overnight_dated_fairness_scope_is_unchanged_by_publication(h, transitio
         if nested else {'programme_id': programme})
     saved = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'period': 'custom',
         'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, scope=scope, severity='advisory')
-    workspace = h.shift(h.workspace(), start='2026-10-04T22:00:00+03:00',
-                        end='2026-10-05T02:00:00+03:00', people=[person])['workspace']
+    workspace = h.shift(h.workspace(), start='2026-10-04T22:00:00+02:00',
+                        end='2026-10-05T02:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(workspace)
     goal = next(goal for goal in data['policies'] if goal['id'] == saved['id'])
     [before] = f.goal_report(data, goal)['people']

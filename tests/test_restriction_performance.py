@@ -178,7 +178,7 @@ def test_cached_points_keep_interval_boundaries_and_do_not_survive_a_new_check(h
     data['programme_memberships'][0]['starts_on'] = '2026-10-06'
     assert not any(f['rule_id'] == POLICY for f in evaluate(data)['findings'])
     data['_person_rows'], data['_person_dates_cache'] = index_person_rows(data), {}
-    a, b, c = map(aware, ('2026-10-05T00:00:00+03:00', '2026-10-06T00:00:00+03:00', '2026-10-07T00:00:00+03:00'))
+    a, b, c = map(aware, ('2026-10-05T00:00:00+02:00', '2026-10-06T00:00:00+02:00', '2026-10-07T00:00:00+02:00'))
     assert change_points(data, pid, a, c) == [a, b]
     assert change_points(data, pid, b, c) == [b]
     points = change_points(data, pid, a, b)
@@ -268,7 +268,7 @@ def test_restriction_clock_cache_keeps_effective_dates_and_returns_fresh_interva
             assert result == expected
             result.clear()
             assert restricted_intervals(data, policy, a, b, '1') == expected
-    data['organisation']['timezone'] = 'Asia/Riyadh'
+    data['organisation']['timezone'] = 'Etc/GMT-2'
     assert restricted_intervals(data, policy, a, b, '0') == restricted_intervals(uncached, policy, a, b, '0')
 
 

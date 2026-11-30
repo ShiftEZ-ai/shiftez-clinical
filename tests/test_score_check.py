@@ -512,8 +512,8 @@ def test_import_is_an_editable_normal_draft_with_same_score_and_independent_appr
     refused = change(h, result['batch'], 'save', status=409)
     assert refused['error']['code'] == 'IMPORT_STATE'
     # Ordinary Planner edits keep the imported origin and re-use its normal evaluator.
-    edited = h.shift(detail['workspace'], start='2026-10-05T08:00:00+03:00',
-                     end='2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    edited = h.shift(detail['workspace'], start='2026-10-05T08:00:00+02:00',
+                     end='2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     assert edited['origin'] == 'import' and edited['revision'] > imported['revision']
     submitted = h.lifecycle(edited, 'submit')['workspace']
     h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['coordinator'],

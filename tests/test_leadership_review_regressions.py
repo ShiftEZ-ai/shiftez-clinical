@@ -18,9 +18,9 @@ from .test_governed_leadership import START, END, activate, context_actor, line,
 
 pytestmark = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 
-NINE = '2026-10-04T09:00:00+03:00'
-TEN = '2026-10-04T10:00:00+03:00'
-ELEVEN = '2026-10-04T11:00:00+03:00'
+NINE = '2026-10-04T09:00:00+02:00'
+TEN = '2026-10-04T10:00:00+02:00'
+ELEVEN = '2026-10-04T11:00:00+02:00'
 
 
 def presence(gap_start, gap_end):
@@ -176,7 +176,7 @@ def test_reach_and_validator_share_availability_restriction_and_authority_cuts(h
     start, end = START, END
     expected = [(START, NINE, 1), (NINE, TEN, 0), (TEN, END, 1)]
     if boundary == 'authority':
-        start, midnight, end = '2026-10-04T22:00:00+03:00', '2026-10-05T00:00:00+03:00', '2026-10-05T02:00:00+03:00'
+        start, midnight, end = '2026-10-04T22:00:00+02:00', '2026-10-05T00:00:00+02:00', '2026-10-05T02:00:00+02:00'
         shift.update(start=start, end=end)
         for p in shift['participants']:
             p.update(start=start, end=end)

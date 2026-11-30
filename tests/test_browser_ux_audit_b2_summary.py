@@ -39,7 +39,7 @@ def counted_rota(h):
     w = h.workspace('Counted rota', day.isoformat(), (day + timedelta(days=7)).isoformat())
     for i, staff in enumerate(([h.seed['people'][0]], [], h.seed['people'][:2])):
         d = (day + timedelta(days=i)).isoformat()
-        w = h.shift(w, start=f'{d}T08:00:00+03:00', end=f'{d}T12:00:00+03:00', people=staff, typ=typ)['workspace']
+        w = h.shift(w, start=f'{d}T08:00:00+02:00', end=f'{d}T12:00:00+02:00', people=staff, typ=typ)['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     return w, h.get('coordinator', f"/api/workspaces/{w['id']}/summary")
 

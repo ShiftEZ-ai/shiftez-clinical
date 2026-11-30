@@ -7,7 +7,7 @@ from packages.domain import generation
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
 
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 def setup(h, strength='required', **attachment):
@@ -120,7 +120,7 @@ def test_solver_keeps_an_attached_trainee_with_their_consultant(h):
     # An attachment selects the consultant when assigned; the quota requests the trainee's duty.
     h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
               'metric': 'duties', 'comparison': 'minimum', 'amount': 1}, {'person_id': trainee})
-    later = ('2026-10-04T13:00:00+03:00', '2026-10-04T17:00:00+03:00')
+    later = ('2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00')
     w = h.shift(h.workspace(), typ=typ, people=[{'person_id': c, 'start': START, 'end': END, 'participation': 'supervisor', 'fixed': True}])['workspace']
     w = h.shift(w, start=later[0], end=later[1], typ=typ, people=[{'person_id': b, 'start': later[0], 'end': later[1], 'participation': 'supervisor', 'fixed': True}])['workspace']
     data = h.snapshot(w)

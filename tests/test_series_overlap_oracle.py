@@ -16,7 +16,7 @@ from tests.test_series_overlap_schedule import publish_synthetic_rows
 
 
 @pytest.fixture(params=[(zone, transition) for transition in ('2026-03-08', '2026-11-01')
-                       for zone in ('America/New_York', 'Asia/Riyadh')])
+                       for zone in ('America/New_York', 'Etc/GMT-2')])
 def random_duty_overlap_cases(h, request):
     zone, transition = request.param
     began = process_time()

@@ -22,7 +22,7 @@ def paired_publication(h, move=None):
         'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
     def participants(day, lead, learner):
-        start, end = f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00'
+        start, end = f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00'
         return start, end, [
             {'person_id': learner, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': lead},
             {'person_id': lead, 'start': start, 'end': end, 'participation': 'supervisor'}]

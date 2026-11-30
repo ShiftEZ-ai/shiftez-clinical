@@ -31,7 +31,7 @@ def busy_week(h):
     people, services, locations = h.seed["people"], h.seed["services"], h.seed["locations"]
     times = [(4, 8)] * 12 + [(5 + i % 5, 7 + i) for i in range(8)]
     for i, (day, hour) in enumerate(times):
-        w = h.shift(w, f"2026-10-{day:02d}T{hour:02d}:00:00+03:00", f"2026-10-{day:02d}T{hour + 3:02d}:00:00+03:00",
+        w = h.shift(w, f"2026-10-{day:02d}T{hour:02d}:00:00+02:00", f"2026-10-{day:02d}T{hour + 3:02d}:00:00+02:00",
                     people=[people[i % len(people)]], service=i % len(services), location=i % len(locations))["workspace"]
     h.lifecycle(w, "validate")
     return w
@@ -79,7 +79,7 @@ def test_timeline_cell_counts_a_repeated_duty_code_and_lists_it(browser, live_se
     w = h.workspace("Twice a day", "2026-10-04", "2026-10-11")
     person = h.seed["people"][0]
     for start, end in (("08:00", "10:00"), ("13:00", "15:00")):
-        w = h.shift(w, f"2026-10-04T{start}:00+03:00", f"2026-10-04T{end}:00+03:00", people=[person])["workspace"]
+        w = h.shift(w, f"2026-10-04T{start}:00+02:00", f"2026-10-04T{end}:00+02:00", people=[person])["workspace"]
     context, page = sign_in(browser, live_server, "coordinator")
     try:
         navigate(page, f"schedule/timeline/2026-10-04?edit={w['id']}")

@@ -90,7 +90,7 @@ def idle_planner_bar_ms(page, h, w, seconds):
     started = page.evaluate('performance.now()')
     n = 0
     while page.evaluate('performance.now()') - started < seconds * 1000:
-        other = h.shift(other, start=f'2027-02-07T{8 + n % 8:02}:00:00+03:00', end=f'2027-02-07T{9 + n % 8:02}:00:00+03:00')['workspace']
+        other = h.shift(other, start=f'2027-02-07T{8 + n % 8:02}:00:00+02:00', end=f'2027-02-07T{9 + n % 8:02}:00:00+02:00')['workspace']
         n += 1
         mark = page.evaluate('performance.now()')
         page.wait_for_function('t => performance.now() - t > 5000', arg=mark, timeout=30_000)

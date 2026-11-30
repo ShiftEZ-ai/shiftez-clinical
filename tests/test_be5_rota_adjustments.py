@@ -43,7 +43,7 @@ def test_scoped_adjustment_applies_immediately_only_to_person_line_and_dates_and
     snapshot = h.snapshot(rota)
     resolved = active_rules(snapshot['policies'], context=snapshot)
     for pid, expected in ((h.seed['people'][0], 2), (h.seed['people'][1], 1)):
-        a, b = aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00')
+        a, b = aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00')
         matches = [p for p in resolved if p['id'] == policy['id'] and p['starts_on'] <= '2026-10-04'
                    and (not p.get('ends_on') or '2026-10-04' < p['ends_on']) and
                    scope_applies(snapshot, p['definition']['scope'], pid, snapshot['shifts'][0], a, b)]
@@ -208,10 +208,10 @@ def test_department_scale_person_projection_stays_disjoint_with_bounded_conditio
     def depth(tree):
         return 1 + max((depth(row) for row in (tree or {}).get('conditions', [])), default=0)
     assert max(depth(row.get('who')) for row in result['definition']['rule']['lines']) <= 3
-    a, b = aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00')
+    a, b = aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00')
     for pid, maximum in ((people[0], 2), (people[-1], 2), (str(uuid4()), 1)):
         assert [p['definition']['rule']['maximum'] for p in copies
-                if scope_applies({'organisation': {'timezone': 'Asia/Riyadh'}}, p['definition']['scope'], pid, None, a, b)] == [maximum]
+                if scope_applies({'organisation': {'timezone': 'Etc/GMT-2'}}, p['definition']['scope'], pid, None, a, b)] == [maximum]
 
 
 def preview(h, rota, adjustment, status=200, **more):
@@ -269,9 +269,9 @@ def test_adjustment_effect_is_read_only_and_matches_command_then_replacement_and
 def test_cap_fit_uses_eligibility_current_absence_and_joint_overlap_without_saving(h):
     binding, policy, rota = binding_fixture(h)
     for _ in range(2):
-        rota = h.shift(rota, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+        rota = h.shift(rota, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][2], 'kind': 'actual_absence',
-        'start': '2026-10-06T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00',
+        'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00',
         'private_reason': 'Private absence must never appear in ranked fit'})
     value = scoped_payload(policy, binding, h.seed['people'][0], amount=3)
     stored, detail = state(h), h.detail(rota)
@@ -297,7 +297,7 @@ def test_cap_fit_excludes_full_lead_only_sessions_from_open_place_ranking(h):
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}],
                        'lead': {'minimum': 1, 'maximum': 1,
                                 'capability_ids': [h.seed['supervisor_capability']], 'category_ids': []}}})['id']
-    full = h.shift(rota, start='2026-10-07T08:00:00+03:00', end='2026-10-07T12:00:00+03:00',
+    full = h.shift(rota, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00',
                    typ=typ, people=h.seed['people'][1:])['workspace']
     lead_shift_id = h.detail(full)['shifts'][-1]['id']
     result = preview(h, full, scoped_payload(policy, binding, h.seed['people'][0], amount=3),

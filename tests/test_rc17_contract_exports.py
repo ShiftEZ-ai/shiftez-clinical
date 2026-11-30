@@ -21,7 +21,7 @@ def test_presentation_metadata_is_exported_without_changing_values(name):
 
 def test_series_default_is_the_schema_default_and_respects_no_assignees():
     assert s.USUAL_ASSIGNEES_FIXED_DEFAULT is s.SeriesDefinition.model_fields['usual_assignees_fixed'].default
-    definition = {'anchor': '2026-10-01', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}]}
+    definition = {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-01', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}]}
     assert s.SeriesDefinition(**definition).usual_assignees_fixed is False
     assert s.SeriesDefinition(**definition, default_person_ids=['00000000-0000-0000-0000-000000000001']).usual_assignees_fixed is s.USUAL_ASSIGNEES_FIXED_DEFAULT
 

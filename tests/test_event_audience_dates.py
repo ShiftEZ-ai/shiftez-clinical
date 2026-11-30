@@ -39,7 +39,7 @@ def assert_visibility_and_protection(h, row, audience, expected_days):
         assert (identity_id in reached) is expected
         next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
         workspace = h.shift(h.workspace(start=day, end=next_day),
-            start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00', people=[person], seed_restricted=expected)['workspace']
+            start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00', people=[person], seed_restricted=expected)['workspace']
 
         def conflict(validation):
             return any(f['code'] == EVENT_CONFLICT and f.get('person_id') == person
@@ -122,9 +122,9 @@ def test_occurrence_date_uses_department_local_day_at_utc_boundary(request, data
     h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'], 'role': 'credentialer',
         'starts_on': '2026-10-04', 'reason': 'Synthetic local-date meeting role'})
     row = event(h, event_type(h, blocks_duties=True), audience={'roles': ['credentialer']},
-        start='2026-10-03T21:30:00+00:00', end='2026-10-03T22:00:00+00:00')
+        start='2026-10-03T22:30:00+00:00', end='2026-10-03T23:00:00+00:00')
     assert {item['event_id'] for item in occurrences(h, 'staff')} == {row['id']}
     workspace = h.shift(h.workspace(start='2026-10-04', end='2026-10-05'),
-        start='2026-10-04T00:00:00+03:00', end='2026-10-04T01:30:00+03:00', people=[person], seed_restricted=True)['workspace']
+        start='2026-10-04T00:00:00+02:00', end='2026-10-04T01:30:00+02:00', people=[person], seed_restricted=True)['workspace']
     assert any(f['code'] == EVENT_CONFLICT and f.get('person_id') == person
         for f in workspace['validation']['findings'])

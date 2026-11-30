@@ -13,7 +13,7 @@ from .governance_support import identity
 def staged_change(h):
     row = h.command("coordinator", "availability.record", {
         "person_id": h.seed["people"][0], "kind": "actual_absence",
-        "start": "2026-10-04T10:00:00+03:00", "end": "2026-10-04T11:00:00+03:00",
+        "start": "2026-10-04T10:00:00+02:00", "end": "2026-10-04T11:00:00+02:00",
         "private_reason": "Synthetic private leave detail"})["record"]
     payload = {"item_kind": "availability.retract", "reason": "Resolve this staged test change",
         "items": [{"target_id": row["id"], "expected_revision": row["revision"], "payload": {}}],

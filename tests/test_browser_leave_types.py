@@ -22,8 +22,8 @@ def configure(h, code, **changes):
 
 def ask(h, code, role='staff', person=None, on=None):
     on = on or day()
-    return h.command(role, 'request.create', {'person_id': person or h.seed['people'][0], 'start': f'{on}T00:00:00+03:00',
-        'end': f'{on}T23:59:00+03:00', 'private_reason': 'Synthetic private note', 'leave_type_id': selected(h, code)['id']})['record']
+    return h.command(role, 'request.create', {'person_id': person or h.seed['people'][0], 'start': f'{on}T00:00:00+02:00',
+        'end': f'{on}T23:59:00+02:00', 'private_reason': 'Synthetic private note', 'leave_type_id': selected(h, code)['id']})['record']
 
 
 def type_choices(dialog):
@@ -178,8 +178,8 @@ def test_coordinator_records_leave_with_a_type_and_the_timeline_shows_it(browser
         context.close()
     jordan = h.seed['people'][1]
     assert h.get('coordinator', '/api/availability')['availability'][0]['leave_type_id'] == selected(h, 'ANNUAL')['id']
-    h.command('coordinator', 'availability.record', {'person_id': jordan, 'kind': 'recorded_leave', 'start': '2026-10-05T08:00:00+03:00',
-        'end': '2026-10-05T16:00:00+03:00', 'private_reason': 'Synthetic course', 'leave_type_id': selected(h, 'STUDY')['id']})
+    h.command('coordinator', 'availability.record', {'person_id': jordan, 'kind': 'recorded_leave', 'start': '2026-10-05T08:00:00+02:00',
+        'end': '2026-10-05T16:00:00+02:00', 'private_reason': 'Synthetic course', 'leave_type_id': selected(h, 'STUDY')['id']})
     for mode, blocking, soft in [('type', 'On leave or away · Annual', 'Study/Conference · does not block duties'),
                                  ('none', 'On leave or away', 'Leave · does not block duties')]:
         setting(h, mode)

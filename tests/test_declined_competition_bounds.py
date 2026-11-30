@@ -36,7 +36,7 @@ def department_replacement_proofs(scale_harness):
     participant = template['participants'][0]
     data['shifts'], data['wishes'] = [], []
     for day in range(4, 14):
-        first, last = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        first, last = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         for clinic, lid in enumerate(locations):
             # The honoured incumbent is on each day's representative session; all 50 sessions overlap.
             sid = str(uuid.UUID(int=10000 + day * 50 + clinic))
@@ -125,7 +125,7 @@ def test_competitor_replacement_preserves_cover_on_overlapping_peer_sessions(h, 
     lower = wish(h, '2026-10-04', kind='prefer_on', points=1)['wish']
     wish(h, '2026-10-04', kind='prefer_on', points=4, person=incumbent, role='coordinator')
     workspace = h.shift(h.workspace(), people=[incumbent], typ=typ)['workspace']
-    workspace = h.shift(workspace, start='2026-10-04T09:00:00+03:00', end='2026-10-04T13:00:00+03:00',
+    workspace = h.shift(workspace, start='2026-10-04T09:00:00+02:00', end='2026-10-04T13:00:00+02:00',
                         people=[colleague], typ=typ, service=1, location=1)['workspace']
     data = h.snapshot(workspace)
     for row in data['memberships']:

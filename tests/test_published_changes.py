@@ -26,7 +26,7 @@ def h(pg):
 def issued(h):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     w = h.shift(h.workspace())["workspace"]
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pub = h.publish(w)['publication_id']
     shifts = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
     return pub, shifts
@@ -335,7 +335,7 @@ def test_fill_options_counts_focus_instead_of_1054_context_duties(h, monkeypatch
     original = copy.deepcopy(source)
     peer = source['shifts'][0]
     context = [{**peer, 'id': m.uid(), 'workspace_id': m.uid(), 'participants': [],
-                'start': '2026-09-01T08:00:00+03:00', 'end': '2026-09-01T12:00:00+03:00'} for _ in range(1054)]
+                'start': '2026-09-01T08:00:00+02:00', 'end': '2026-09-01T12:00:00+02:00'} for _ in range(1054)]
     monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args: {**copy.deepcopy(original), 'shifts': copy.deepcopy(original['shifts'] + context)})
     sid, aid = peer['id'], peer['participants'][0]['id']
     result = h.client('coordinator').post('/api/planner/fill-options', json={'workspace_id': draft['id'], 'expected_revision': draft['revision'], 'shift_id': sid, 'replace_assignment_id': aid})
@@ -585,7 +585,7 @@ def test_narrowing_legacy_rule_checks_every_context_without_changing_publication
     pub, shifts = issued(h)
     pending = change(h, pub, shifts[0])['workspace']
     draft = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-                    start='2026-10-15T08:00:00+03:00', end='2026-10-15T12:00:00+03:00')['workspace']
+                    start='2026-10-15T08:00:00+02:00', end='2026-10-15T12:00:00+02:00')['workspace']
     proposal = propose(h, rule, scope={'weekdays': [0, 1, 2, 6]}, replaces_id=source['id'])
     before_shifts = {w['id']: h.detail(w)['shifts'] for w in (draft, pending)}
     with transaction(h.app.state.engine) as db:

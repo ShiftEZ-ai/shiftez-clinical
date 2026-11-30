@@ -59,7 +59,7 @@ def test_structural_availability_controls_fallback_in_both_engines(h, block, eng
     if block in ('leave', 'external_commitment'):
         data['availability'].append({'id': 'synthetic-ordered-absence', 'person_id': first,
             'kind': 'recorded_leave' if block == 'leave' else block,
-            'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00'})
+            'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'})
     elif block == 'permission':
         data['eligibilities'] = [row for row in data['eligibilities'] if row['person_id'] != first]
     elif block == 'rotation':
@@ -153,11 +153,11 @@ def test_week_selection_uses_configured_calendar_and_does_not_claim_local_fallba
     first, second, _ = h.seed['people']
     shift = data['shifts'][0]
     peer = copy.deepcopy(shift)
-    shift.update(start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+    shift.update(start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     peer['id'] = str(uuid.uuid4())
     data['shifts'].append(peer)
     data['availability'].append({'id': 'synthetic-ordered-week-absence', 'person_id': first, 'kind': 'recorded_leave',
-        'start': '2026-10-05T00:00:00+03:00', 'end': '2026-10-06T00:00:00+03:00'})
+        'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-06T00:00:00+02:00'})
     assert set(count(data, [second])) == {second}  # Duty-specific fallback.
     data['policies'][0]['definition']['rule']['selection_period'] = 'week'
     assert count(data, [second]) == {}  # The higher tier is available on another duty in this same week.
@@ -172,12 +172,12 @@ def test_engines_keep_the_configured_weekly_tier_when_a_later_duty_has_a_gap(h, 
     first = h.seed['people'][0]
     shift = data['shifts'][0]
     peer = copy.deepcopy(shift)
-    shift.update(start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+    shift.update(start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     peer['id'] = str(uuid.uuid4())
     data['shifts'].append(peer)
     data['focus_ids'].append(peer['id'])
     data['availability'].append({'id': 'synthetic-ordered-week-absence', 'person_id': first, 'kind': 'recorded_leave',
-        'start': '2026-10-05T00:00:00+03:00', 'end': '2026-10-06T00:00:00+03:00'})
+        'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-06T00:00:00+02:00'})
     result = solve(data, engine)
     assert (result['status'] == 'candidate_feasible') == (period == 'duty'), result
     if period == 'duty':
@@ -189,22 +189,22 @@ def test_week_selection_uses_matching_clocks_and_dated_person_facts(h):
     first, second, _ = h.seed['people']
     shift = data['shifts'][0]
     peer = copy.deepcopy(shift)
-    shift.update(start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')
+    shift.update(start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')
     peer['id'] = str(uuid.uuid4())
     data['shifts'].append(peer)
     data['policies'][0]['definition']['scope'] = {'start_time': '08:00', 'end_time': '10:00'}
     data['availability'].extend([
         {'id': 'synthetic-ordered-absence-a', 'person_id': first, 'kind': 'recorded_leave',
-         'start': '2026-10-04T10:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'},
+         'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
         {'id': 'synthetic-ordered-absence-b', 'person_id': first, 'kind': 'recorded_leave',
-         'start': '2026-10-06T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00'},
+         'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00'},
     ])
     configured = data['policies'][0]
-    assert selected_tier(data, configured, shift, aware(shift['start']), aware('2026-10-06T10:00:00+03:00')) == 0
+    assert selected_tier(data, configured, shift, aware(shift['start']), aware('2026-10-06T10:00:00+02:00')) == 0
     for row in data['memberships']:
         if row['person_id'] == first:
             row['starts_on'] = '2026-10-05'
-    assert selected_tier(data, configured, shift, aware(shift['start']), aware('2026-10-06T10:00:00+03:00')) == 1
+    assert selected_tier(data, configured, shift, aware(shift['start']), aware('2026-10-06T10:00:00+02:00')) == 1
 
 
 def test_conditional_companions_must_belong_to_the_selected_tier(h):

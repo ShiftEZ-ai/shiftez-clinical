@@ -17,9 +17,9 @@ def test_coverage_candidates_are_qualified_for_the_observed_interval(cause_data,
     if blocker == 'leave':
         type_definition(data, requirements=[{'from_minute': 0, 'to_minute': 120, 'minimum': 1}])
         data['availability'] = [{'id': uid('late-leave-' + pid), 'person_id': pid, 'kind': 'approved_leave',
-            'start': '2026-10-04T10:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'} for pid in data['people']]
+            'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'} for pid in data['people']]
     else:
-        shift.update(start='2026-10-04T20:00:00+03:00', end='2026-10-05T04:00:00+03:00')
+        shift.update(start='2026-10-04T20:00:00+02:00', end='2026-10-05T04:00:00+02:00')
         type_definition(data, requirements=[{'from_minute': 0, 'to_minute': 240, 'minimum': 1}])
         for membership in data['memberships']:
             membership['ends_on'] = '2026-10-05'
@@ -33,14 +33,14 @@ def test_coverage_candidate_cache_does_not_share_answers_across_intervals(cause_
     type_definition(data, requirements=[{'minimum': 1}])
     for person in data['people']:
         data['availability'].append({'id': uid('mid-session-' + person), 'person_id': person,
-            'kind': 'approved_leave', 'start': '2026-10-04T10:00:00+03:00',
-            'end': '2026-10-04T12:00:00+03:00'})
+            'kind': 'approved_leave', 'start': '2026-10-04T10:00:00+02:00',
+            'end': '2026-10-04T12:00:00+02:00'})
     # A rule clock makes both intervals explicit even without assigned people.
     policy(data, {'kind': 'minimum_cover', 'minimum': 1},
            {'start_time': '08:00', 'end_time': '10:00'}, 'morning-boundary')
     rows = [row for row in evaluate(data)['findings'] if row['code'] == 'COVERAGE_GAP']
-    early = next(row for row in rows if aware(row['start']) == aware('2026-10-04T08:00:00+03:00'))
-    late = next(row for row in rows if aware(row['start']) == aware('2026-10-04T10:00:00+03:00'))
+    early = next(row for row in rows if aware(row['start']) == aware('2026-10-04T08:00:00+02:00'))
+    late = next(row for row in rows if aware(row['start']) == aware('2026-10-04T10:00:00+02:00'))
     assert (early['cause']['code'], early['cause']['eligible_people']) == ('unfilled', len(data['people']))
     assert (late['cause']['code'], late['cause']['eligible_people']) == ('person_unavailable', 0)
     assert [hint['action'] for hint in late['fix_hints']] == ['open_leave']
@@ -161,7 +161,7 @@ def test_matching_template_keeps_its_usual_assignee_condition_context(cause_data
     shift = data['shifts'][0]
     quota(data, pid, scope={'conditions': {'conditions': [{'field': 'usual_assignee_ids', 'values': [pid]}]}},
           assignment_type_ids=[shift['assignment_type_id']])
-    definition = SeriesDefinition(anchor='2026-09-06', service_ids=shift['service_ids'],
+    definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2026-09-06', service_ids=shift['service_ids'],
         default_person_ids=[pid], usual_assignees_fixed=bool(fixed),
         days=[{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}]).model_dump(mode='json')
     if fixed is None:
@@ -206,13 +206,13 @@ def test_unavailable_coverage_pools_share_one_scan_per_interval(cause_data, monk
     type_definition(data, requirements=[{'minimum': 1, 'maximum': 2}])
     shift = data['shifts'][0]
     data['shifts'] = [{**copy.deepcopy(shift), 'id': uid(f'empty-pool-{blocker}-{n}'),
-        **({'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00'} if n == 7 else {})}
+        **({'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'} if n == 7 else {})}
         for n in range(8)]
     data['focus_ids'] = [row['id'] for row in data['shifts']]
     if blocker == 'leave':
         data['availability'] = [{'id': uid('empty-pool-leave-' + pid), 'person_id': pid,
-            'kind': 'approved_leave', 'start': '2026-10-04T00:00:00+03:00',
-            'end': '2026-10-06T00:00:00+03:00'} for pid in data['people']]
+            'kind': 'approved_leave', 'start': '2026-10-04T00:00:00+02:00',
+            'end': '2026-10-06T00:00:00+02:00'} for pid in data['people']]
     else:
         data['rotations'] = [{'id': uid('empty-pool-rotation-' + pid), 'person_id': pid,
             'department_id': data['workspace']['department_id'], 'starts_on': '2026-10-04',
@@ -251,7 +251,7 @@ def test_empty_coverage_pool_respects_rotation_boundary_and_fresh_evaluation(cau
     type_definition(data, requirements=[{'minimum': 1}])
     first = data['shifts'][0]
     second = {**copy.deepcopy(first), 'id': uid('after-away-boundary'),
-              'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00'}
+              'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'}
     data['shifts'].append(second)
     data['focus_ids'].append(second['id'])
     data['rotations'] = [{'id': uid('boundary-away-' + pid), 'person_id': pid,
@@ -398,7 +398,7 @@ def test_coverage_absence_actions_reuse_records_once_per_person_interval_and_ref
     type_definition(data, requirements=[{'minimum': 1}])
     shift = data['shifts'][0]
     data['shifts'] = [{**copy.deepcopy(shift), 'id': uid(f'absence-record-peer-{n}'),
-        **({'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00'} if n == 7 else {})}
+        **({'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'} if n == 7 else {})}
         for n in range(8)]
     data['focus_ids'] = [s['id'] for s in data['shifts']]
     data['rotations'] = [{'id': uid('record-away-' + pid), 'person_id': pid,
@@ -461,7 +461,7 @@ def test_coverage_rotation_facts_follow_local_midnight_boundaries(cause_data, st
     data, _ = cause_data
     type_definition(data, requirements=[{'minimum': 1}])
     shift = data['shifts'][0]
-    shift.update(start='2026-10-04T19:00:00+00:00', end='2026-10-04T23:00:00+00:00')
+    shift.update(start='2026-10-04T20:00:00+00:00', end='2026-10-05T00:00:00+00:00')
     data['rotations'] = [{'id': uid('boundary-fact-' + pid), 'person_id': pid,
         'department_id': data['workspace']['department_id'], 'starts_on': starts_on,
         'ends_on': ends_on, 'department_available': False} for pid in data['people']]

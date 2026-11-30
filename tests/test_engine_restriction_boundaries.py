@@ -13,9 +13,9 @@ from packages.domain.validation import evaluate, restriction_blocks
 POLICY = "00000000-0000-4000-8000-000000000092"
 QUOTA = "00000000-0000-4000-8000-000000000093"
 SELECTED = "00000000-0000-4000-8000-000000000091"
-START = "2026-10-04T22:00:00+03:00"
-MIDNIGHT = "2026-10-05T00:00:00+03:00"
-END = "2026-10-05T02:00:00+03:00"
+START = "2026-10-04T22:00:00+02:00"
+MIDNIGHT = "2026-10-05T00:00:00+02:00"
+END = "2026-10-05T02:00:00+02:00"
 FIELDS = ("programme_ids", "category_ids", "capability_ids", "rotation_type_ids", "cohort_ids", "eligible_service_ids")
 
 
@@ -65,7 +65,7 @@ def snapshot(h):
 @pytest.mark.parametrize("transition", ("join", "leave"))
 def test_equivalent_dated_scopes_block_the_same_midnight_part(field, transition):
     shift = {"id": "duty", "assignment_type_id": "type", "service_ids": ["clinic"], "location_id": None}
-    data = {"organisation": {"timezone": "Asia/Riyadh"}, "types": {"type": {"department_id": "department"}},
+    data = {"organisation": {"timezone": "Etc/GMT-2"}, "types": {"type": {"department_id": "department"}},
             "shifts": [shift], "people": {"person": {"tags": []}}, "categories": {}, "capabilities": {},
             "programmes": {}, "memberships": [], "grants": [], "programme_memberships": [], "exceptions": []}
     dated_scope(data, "person", field, transition)
@@ -115,9 +115,9 @@ def test_definition_dates_split_unchanged_person_records(h, field, records, defi
 
 @pytest.mark.parametrize("dates,scope_clock,rule_clock,transition,expected", [
     ({"starts_on": "2026-10-05"}, ("23:00", "01:00"), ("00:30", "02:00"), "join",
-     ("2026-10-05T00:30:00+03:00", "2026-10-05T01:00:00+03:00")),
+     ("2026-10-05T00:30:00+02:00", "2026-10-05T01:00:00+02:00")),
     ({"ends_on": "2026-10-05"}, ("23:00", "01:00"), ("22:30", "00:30"), "leave",
-     ("2026-10-04T23:00:00+03:00", MIDNIGHT)),
+     ("2026-10-04T23:00:00+02:00", MIDNIGHT)),
     ({}, ("00:00", "24:00"), ("00:00", "02:00"), "leave", None),
     ({}, ("00:00", "24:00"), ("22:00", "24:00"), "join", None),
 ])
@@ -152,8 +152,8 @@ def test_neither_engine_fills_a_quota_with_an_overnight_restricted_duty(h, engin
     definition = TypeDefinition(requirements=[{"minimum": 0, "maximum": 1}]).model_dump(mode="json")
     shift["type_snapshot"]["definition"] = definition
     data["types"][shift["assignment_type_id"]]["definition"] = definition
-    data["quota_context"] = {"complete": True, "start": "2026-10-04T00:00:00+03:00",
-                             "end": "2026-10-06T00:00:00+03:00", "publications": []}
+    data["quota_context"] = {"complete": True, "start": "2026-10-04T00:00:00+02:00",
+                             "end": "2026-10-06T00:00:00+02:00", "publications": []}
     quota = policy(data, {"kind": "block_quota", "metric": "duties", "comparison": "minimum", "amount": 1,
                           "starts_on": "2026-10-04", "ends_on": "2026-10-06"}, {"person_id": person}, QUOTA)
     for field in FIELDS:

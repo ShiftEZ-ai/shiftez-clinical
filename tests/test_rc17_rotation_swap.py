@@ -170,7 +170,7 @@ def test_final_pair_checks_overlap_cohort_membership_and_leave(swap):
     assert propose(h, [rows[0], peer], role="coordinator", status=409)["error"]["code"] == "ROTATION_OVERLAP"
     pending = propose(h, rows)["record"]
     h.command("coordinator", "availability.record", {"person_id": people[0], "kind": "off_duty",
-        "start": "2026-11-02T00:00:00+03:00", "end": "2026-11-03T00:00:00+03:00", "private_reason": REASON})
+        "start": "2026-11-02T00:00:00+02:00", "end": "2026-11-03T00:00:00+02:00", "private_reason": REASON})
     assert decide(h, pending, status=409)["error"]["code"] == "ROTATION_LEAVE_NOT_ALLOWED"
     assert rotations(h, rows) == rows
 

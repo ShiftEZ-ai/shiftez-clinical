@@ -29,7 +29,7 @@ RANK = {T1: 'FR2', T2: 'FR1', T3: 'FR1', T4: 'FR2', T5: 'FR2'}
 
 
 def day(n, start='08:00', end='12:00'):
-    return f'2026-10-0{4 + n}T{start}:00+03:00', f'2026-10-0{4 + n}T{end}:00+03:00'
+    return f'2026-10-0{4 + n}T{start}:00+02:00', f'2026-10-0{4 + n}T{end}:00+02:00'
 
 
 def fixture(h):

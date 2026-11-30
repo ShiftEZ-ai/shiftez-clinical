@@ -166,7 +166,7 @@ def test_decided_sort_pages_complete_history_and_keeps_unknown_last(both, direct
 def test_other_request_kinds_expose_evidence_time_without_request_date_fallback(both):
     h = both
     recorded = h.command("coordinator", "availability.record", {"person_id": h.seed["people"][0],
-        "kind": "actual_absence", "start": "2026-11-01T08:00:00+03:00", "end": "2026-11-01T10:00:00+03:00",
+        "kind": "actual_absence", "start": "2026-11-01T08:00:00+02:00", "end": "2026-11-01T10:00:00+02:00",
         "private_reason": "Synthetic recorded absence"})["record"]
     wish = h.command("staff", "wish.create", {"person_id": h.seed["people"][0], "first_day": "2026-11-03",
         "last_day": "2026-11-03", "kind": "prefer_off", "points": 1, "note": "Synthetic wish"})["wish"]

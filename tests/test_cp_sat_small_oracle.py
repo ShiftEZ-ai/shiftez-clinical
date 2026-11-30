@@ -61,11 +61,11 @@ def test_small_fm_clinic_and_ucc_rule_combinations_match_exhaustive_oracle(h):
                                  'to_type_ids': [ucc_type]})['id'],
     }
     w = h.shift(h.workspace(), typ=fm_type, people=[{'person_id': people[0],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'fixed': True}])['workspace']
-    w = h.shift(w, typ=fm_type, start='2026-10-04T13:00:00+03:00',
-                end='2026-10-04T17:00:00+03:00', people=[])['workspace']
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'fixed': True}])['workspace']
+    w = h.shift(w, typ=fm_type, start='2026-10-04T13:00:00+02:00',
+                end='2026-10-04T17:00:00+02:00', people=[])['workspace']
     w = h.shift(w, typ=ucc_type, service=1, location=1,
-                start='2026-10-05T08:00:00+03:00', end='2026-10-05T16:00:00+03:00', people=[])['workspace']
+                start='2026-10-05T08:00:00+02:00', end='2026-10-05T16:00:00+02:00', people=[])['workspace']
     baseline = h.snapshot(w)
     assert len(baseline['shifts']) == 3
     rng = Random(621)
@@ -153,8 +153,8 @@ def test_small_staffing_combinations_match_exhaustive_oracle(h):
     ceiling = h.policy({'kind': 'maximum_participants', 'maximum': 3}, scope)['id']
     activate(h, proposal(h, [line(typ, [lead])]))
     w = h.shift(h.workspace(), people=[lead])['workspace']
-    w = h.shift(w, typ=typ, people=[], start='2026-10-04T13:00:00+03:00',
-                end='2026-10-04T17:00:00+03:00')['workspace']
+    w = h.shift(w, typ=typ, people=[], start='2026-10-04T13:00:00+02:00',
+                end='2026-10-04T17:00:00+02:00')['workspace']
     baseline = h.snapshot(w)
 
     for ceiling_count, capacity, valid_count in [(2, 2, 2), (3, 1, 2), (3, 2, 3), (3, 0, 0)]:

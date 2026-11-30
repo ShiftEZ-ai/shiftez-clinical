@@ -38,7 +38,7 @@ def test_independent_weekly_quota_lines_are_one_issue_and_every_surface_agrees(p
                   numbers={'min': {'value': 1}}, settings={'block_quota': dates})
              for services in ([a], [b], [a, b])]
     policy = approve(h, propose(h, 'duties_per_week', lines)['record'])
-    created = h.shift(h.workspace(), start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00',
+    created = h.shift(h.workspace(), start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00',
                       people=[h.seed['people'][1]])
     w = created['workspace']
     data = h.snapshot(w)
@@ -77,7 +77,7 @@ def test_independent_weekly_quota_lines_are_one_issue_and_every_surface_agrees(p
             assert db.get(m.Workspace, w['id']).validation == old
 
     # Filling one clinic cannot satisfy the separate clinic requirement hidden under the same visible issue.
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[who], service=0)['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[who], service=0)['workspace']
     remaining = [f for f in h.detail(w)['workspace']['validation']['findings'] if f['rule_id'] == policy['id']]
     assert len(remaining) == 1 and remaining[0]['detail']['line'] == 1
     assert not h.detail(w)['workspace']['validation']['valid']
@@ -110,7 +110,7 @@ def test_scoped_cover_lines_keep_strictest_gate_and_advisory_score(pg, severity)
     check = h.detail(w)['workspace']['validation']
     assert check['findings'] == validation['findings']
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][2], 'kind': 'recorded_leave',
-        'start': '2026-12-01T00:00:00+03:00', 'end': '2026-12-02T00:00:00+03:00', 'private_reason': 'Unrelated period'})
+        'start': '2026-12-01T00:00:00+02:00', 'end': '2026-12-02T00:00:00+02:00', 'private_reason': 'Unrelated period'})
     preview = h.client('coordinator').post('/api/planner/issues/replace-preview', json={
         'workspace_id': w['id'], 'expected_revision': w['revision'], 'keys': [issue_key(findings[0])]})
     assert preview.status_code == 200, preview.text
@@ -148,7 +148,7 @@ def test_greedy_does_not_hide_new_secondary_breach_behind_a_tolerated_fixed_brea
               line(where={'conditions': [{'field': 'service_ids', 'values': clinics[1:]}]}, numbers={'max': {'value': 1}})]
     policy = approve(h, propose(h, 'people_per_session', limits)['record'])
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     w = h.shift(h.workspace(), people=[{'person_id': a, 'start': start, 'end': end, 'fixed': True}])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (a, b)}
@@ -166,19 +166,19 @@ def test_greedy_does_not_hide_new_secondary_breach_behind_a_tolerated_fixed_brea
 def test_new_secondary_overflow_is_detected_per_line_and_count_bucket():
     def overflow(line, scheduled):
         return {'code': 'CAPACITY_OVERFLOW', 'rule_id': 'q', 'shift_id': 's', 'person_id': None, 'severity': 'warning',
-                'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+                'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
                 'detail': {'line': line, 'count_bucket': [['category_ids', str(line)]], 'scheduled': scheduled}}
     primary, old_secondary, new_secondary = overflow(0, 4), overflow(1, 2), overflow(1, 3)
     before = {'findings': [{**primary, 'detail': {**primary['detail'], 'derived_findings': [old_secondary]}}]}
     after = {'findings': [{**primary, 'detail': {**primary['detail'], 'derived_findings': [new_secondary]}}]}
     assert introduced_overflow(before, after) == [new_secondary]
-    split = {**old_secondary, 'start': '2026-10-04T09:00:00+03:00'}
+    split = {**old_secondary, 'start': '2026-10-04T09:00:00+02:00'}
     assert introduced_overflow(before, {'findings': [split]}) == []
 
 
 def test_stripping_display_needs_keeps_empty_safety_detail_identity():
     base = {'code': 'UNAVAILABLE', 'rule_id': None, 'shift_id': 's', 'person_id': 'p', 'severity': 'error',
-            'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'detail': None}
+            'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'detail': None}
     grouped = {**base, 'detail': {'derived_findings': [{'code': 'COVERAGE_GAP', 'severity': 'error',
                 'detail': {'required': 1, 'available': 0}}]}}
     observation = next(finding_observations({'findings': [grouped]}))
@@ -190,7 +190,7 @@ def test_rule_attention_attributes_secondary_lines_without_counting_them_twice()
     row = attention_rule('people_per_session', [{'numbers': {'min': {'value': 2}}},
         {'who': person('p'), 'numbers': {'min': {'value': 1}}}])
     findings = [{'code': 'SCOPED_COVERAGE_GAP', 'rule_id': row['id'], 'shift_id': 's', 'person_id': None,
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'severity': 'error',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'severity': 'error',
         'message': 'Synthetic cover gap', 'workspace_id': 'w', 'workspace': 'Synthetic draft',
         'detail': {'line': n, 'required': 2 - n, 'available': 0}} for n in (0, 1)]
     grouped = grouped_rule_findings(findings, [])
@@ -205,7 +205,7 @@ def test_rule_attention_attributes_secondary_lines_without_counting_them_twice()
 def test_cp_sat_checks_secondary_clipped_window_inside_selected_scope(pg, monkeypatch, new_secondary):
     h = pg
     w = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
-    added = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])
+    added = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
     data = h.snapshot(added['workspace'])
     selected = added['shift_id']
     data['generation_session_ids'] = [selected]
@@ -215,12 +215,12 @@ def test_cp_sat_checks_secondary_clipped_window_inside_selected_scope(pg, monkey
         result = original_evaluate(candidate, **kwargs)
         primary = {'code': 'QUOTA_ABOVE_MAXIMUM', 'rule_id': 'synthetic-validator-guard', 'shift_id': None,
                    'person_id': h.seed['people'][0], 'severity': 'error', 'message': 'Synthetic retained quota breach',
-                   'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+                   'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
                    'detail': {'line': 0, 'actual': 3, 'amount': 1, 'difference': 2}}
         observations = [primary]
         has_new_work = any(s['id'] == selected and s['participants'] for s in candidate['shifts'])
         if not new_secondary or has_new_work:
-            observations.append({**primary, 'end': '2026-10-07T00:00:00+03:00',
+            observations.append({**primary, 'end': '2026-10-07T00:00:00+02:00',
                 'message': 'Synthetic secondary quota breach', 'detail': {'line': 1, 'actual': 2, 'amount': 1, 'difference': 1}})
         findings = [*result['findings'], *grouped_rule_findings(observations, [])]
         return {**result, 'findings': findings, 'valid': False,
@@ -242,7 +242,7 @@ def test_cp_sat_checks_secondary_clipped_window_inside_selected_scope(pg, monkey
 def test_conversion_proof_compares_every_grouped_constraint_and_rejects_missing_secondary():
     def gap(rule, required):
         return {'code': 'SCOPED_COVERAGE_GAP', 'rule_id': rule, 'shift_id': 's', 'person_id': None, 'severity': 'error',
-                'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+                'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
                 'detail': {'required': required, 'available': 0}}
     before = {'findings': [gap('old-a', 2), gap('old-b', 3)]}
     after = {'findings': grouped_rule_findings([gap('q', 2), gap('q', 3)], [])}

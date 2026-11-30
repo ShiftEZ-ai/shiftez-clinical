@@ -47,8 +47,8 @@ def _seven(data):
     data['shifts'] = []
     for n in range(7):
         shift = copy.deepcopy(first)
-        shift.update(id=f'count-duty-{n}', start=f'2026-10-{4+n:02}T08:00:00+03:00',
-                     end=f'2026-10-{4+n:02}T12:00:00+03:00', locked=True,
+        shift.update(id=f'count-duty-{n}', start=f'2026-10-{4+n:02}T08:00:00+02:00',
+                     end=f'2026-10-{4+n:02}T12:00:00+02:00', locked=True,
                      service_ids=clinics[:1] if n < 3 else clinics[1:] if n < 6 else clinics)
         for p in shift['participants']:
             p.update(id=f'count-participant-{n}', shift_id=shift['id'], start=shift['start'], end=shift['end'])
@@ -79,8 +79,8 @@ def _quota(data, clinics, count, *, comparison='maximum', amount=6):
     rule = {'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
             'metric': 'duties', 'comparison': comparison, 'amount': amount}
     data['policies'] = [_policy(data, rule, scope)]
-    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
-                             'end': '2026-10-11T00:00:00+03:00', 'publications': []}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
+                             'end': '2026-10-11T00:00:00+02:00', 'publications': []}
 
 
 def test_quota_rows_count_a_shared_duty_once_in_each_bucket_and_export_the_keys(h):
@@ -259,12 +259,12 @@ def test_explicit_together_keeps_legacy_validation_and_score_outputs(h):
 def test_each_balance_goal_reads_frozen_duties_for_separate_history_and_planned_counts(h):
     person = h.seed['people'][0]
     w = h.shift(h.workspace(), people=[person])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[person], service=1)['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[person], service=1)['workspace']
     h.publish(w)
     policy = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'period': 'month', 'aim': 'target', 'amount': 1},
                       _count_scope(h.seed['services'], 'each'), severity='advisory')
     current = h.workspace(start='2026-10-11', end='2026-10-18')
-    current = h.shift(current, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00', people=[person])['workspace']
+    current = h.shift(current, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(current)
     reports = [g for g in evaluate(data)['goals'] if g['policy_id'] == policy['id']]
     by_clinic = {g['count_bucket'][-1][1]: next(r for r in g['people'] if r['person_id'] == person) for g in reports}
@@ -283,10 +283,10 @@ def test_each_balance_goal_reads_frozen_duties_for_separate_history_and_planned_
 def test_counted_catalogue_goal_lines_keep_separate_people_and_history(h):
     a, b, _ = h.seed['people']
     w = h.shift(h.workspace(), people=[a])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[b])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[b])['workspace']
     h.publish(w)
     data = h.snapshot(h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-                             '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00', people=[])['workspace'])
+                             '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00', people=[])['workspace'])
     clinic = data['shifts'][0]['service_ids'][0]
     lines = [{'id': str(uuid.uuid4()), 'who': {'conditions': [_line('person_ids', [pid])]},
               'where': {'conditions': [_line('service_ids', [clinic], 'each')]},
@@ -325,7 +325,7 @@ def test_counted_history_uses_each_publications_frozen_place_ancestry(h, metric,
     for index, day in enumerate(days):
         shift = copy.deepcopy(data['shifts'][0])
         shift.update(id='historical-place-' + str(0 if same_id else index), location_id=room,
-                     start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')
+                     start=f'2026-10-{day:02}T08:00:00+02:00', end=f'2026-10-{day:02}T12:00:00+02:00')
         shift['participants'] = [{**shift['participants'][0], 'shift_id': shift['id'],
                                   'start': shift['start'], 'end': shift['end']}]
         publications.append(SimpleNamespace(id='publication-' + str(index), workspace_id='past-' + str(index), effective_until=None,
@@ -336,7 +336,7 @@ def test_counted_history_uses_each_publications_frozen_place_ancestry(h, metric,
     for index, place in enumerate((north, south)):
         duty = copy.deepcopy(data['shifts'][0])
         duty.update(id='future-place-' + str(index), location_id=place, participants=[],
-                    start=f'2026-10-{15 + index:02}T08:00:00+03:00', end=f'2026-10-{15 + index:02}T12:00:00+03:00')
+                    start=f'2026-10-{15 + index:02}T08:00:00+02:00', end=f'2026-10-{15 + index:02}T12:00:00+02:00')
         focused.append(duty)
     data['shifts'], data['focus_ids'] = focused, [duty['id'] for duty in focused]
     data['policies'] = [_policy(data, {'kind': 'balance_goal', 'metric': metric, 'period': 'month',
@@ -357,7 +357,7 @@ def test_counted_quota_inherits_the_strength_of_its_own_repeating_window(h):
     pid = h.seed['people'][0]
     w = h.workspace(start='2026-10-04', end='2026-10-18')
     for day in (5, 12):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[pid])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[pid])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid]}
     clinics = list(data['services'])[:2]
@@ -374,7 +374,7 @@ def test_counted_quota_inherits_the_strength_of_its_own_repeating_window(h):
                   'where': where, 'numbers': {'min': {'value': 2, 'level': None}}, **dates})
     data['policies'] = [_policy(data, {'kind': 'catalogue', 'id': 'duties_per_week', 'lines': lines,
         'settings': {'block_quota': {**dates, 'window_alignment': 'calendar_week'}}}, {})]
-    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-18T00:00:00+03:00'}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-18T00:00:00+02:00'}
     rows = evaluate(data)['quota_report']['rows']
     assert {(row['starts_on'], row['count_bucket'][-1][1], row['strength'], row['actual']) for row in rows} == {
         (start, clinic, strength, 1 if clinic == data['shifts'][0]['service_ids'][0] else 0)
@@ -428,7 +428,7 @@ def test_supervision_limits_keep_each_matching_supervisor_bucket(h):
     typ = h.configure('assignment_types', {'name': 'Counted named supervision', 'starts_on': '2020-01-01',
         'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 3, 'require_pairing': True}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     people = [{'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
               {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'}]
     data = h.snapshot(h.shift(h.workspace(), typ=typ['id'], people=people)['workspace'])
@@ -460,13 +460,13 @@ def _supervision_zero_snapshot(h, *, locked):
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}],
             'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 3, 'require_pairing': True}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     people = [{'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
               {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'}]
     workspace = h.shift(h.workspace(), typ=typ['id'], people=people)['workspace']
     if locked:
-        workspace = h.shift(workspace, typ=typ['id'], people=[], start='2026-10-05T08:00:00+03:00',
-                            end='2026-10-05T12:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, typ=typ['id'], people=[], start='2026-10-05T08:00:00+02:00',
+                            end='2026-10-05T12:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     for membership in data['memberships']:
         if membership['person_id'] == trainee:

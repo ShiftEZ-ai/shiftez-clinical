@@ -141,8 +141,8 @@ def test_placement_effects_explain_fair_share_and_wishes(h):
     a, b, c = h.seed['people'][:3]
     w = h.workspace(start='2026-10-01', end='2026-10-08')
     for day, people in ((1, [a]), (2, [a]), (3, [a]), (4, [b]), (5, [])):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T16:00:00+03:00', people=people)['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T16:00:00+02:00', people=people)['workspace']
     d = h.snapshot(w)
     sid = next(s['id'] for s in d['shifts'] if not s['participants'])
     d['wishes'] = [{'id': 'w', 'person_id': c, 'kind': 'prefer_off', 'first_day': '2026-10-05', 'last_day': '2026-10-05', 'weight': 1}]
@@ -192,7 +192,7 @@ def test_placement_effects_use_fresh_validation_and_shared_component_points(h, w
     a, b = h.seed['people'][:2]
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     w = h.shift(h.workspace(), people=[a, b])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T16:00:00+03:00', people=[a])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T16:00:00+02:00', people=[a])['workspace']
     d = h.snapshot(w)
     target = next(s for s in d['shifts'] if s['start'].startswith('2026-10-05'))
     baseline = {(s['id'], p['person_id']): flags(p) for s in d['shifts'] for p in s['participants']}

@@ -158,7 +158,7 @@ def test_resolve_and_parser_request_contracts_bound_and_type_inputs():
 def test_parser_absolute_month_range_can_be_saved_as_the_chosen_operand():
     from datetime import date
     from packages.domain.conditions import EvaluationContext, parse_date_short_form
-    context = EvaluationContext(timezone='Asia/Riyadh', week_start=6, today=date(2026, 10, 18))
+    context = EvaluationContext(timezone='Etc/GMT-2', week_start=6, today=date(2026, 10, 18))
     matches = parse_date_short_form('oct', context)
     operand = matches[0]['operand']
     assert s.Condition(field='ends_on', op='is', value=operand).model_dump(mode='json')['value'] == operand

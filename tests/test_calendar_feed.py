@@ -108,7 +108,7 @@ def test_private_calendar_link_lists_only_my_published_duties_and_can_be_revoked
     me = h.get('staff', '/api/me')['person_id']
     other = next(p for p in h.seed['people'] if p != me)
     w = h.shift(h.workspace(), people=[me])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[other])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[other])['workspace']
     h.publish(w)
     assert h.get('staff', '/api/calendar-feed')['active'] is False
     path = h.command('staff', 'calendar_feed.create', {})['path']
@@ -277,8 +277,8 @@ def test_copied_duplicate_session_keys_keep_uid_per_personal_reservation(h, subs
     first, = snapshot['shifts']
     second = deepcopy(first)
     second['id'] = 'second-session'
-    first['participants'][0]['end'] = '2026-10-04T10:00:00+03:00'
-    second['participants'][0]['start'] = '2026-10-04T10:00:00+03:00'
+    first['participants'][0]['end'] = '2026-10-04T10:00:00+02:00'
+    second['participants'][0]['start'] = '2026-10-04T10:00:00+02:00'
     snapshot['shifts'] = [first, second]
     # No presence gaps: each reservation is a single event, including for legacy snapshots.
     for shift in snapshot['shifts']:
@@ -343,8 +343,8 @@ def test_presence_time_edit_updates_the_existing_event(h, subscription):
     other = next(p for p in h.seed['people'] if p != participant['person_id'])
     payload['participants'] = [
         {'person_id': participant['person_id'], 'start': participant['start'], 'end': participant['end'],
-         'segments': [{'start': participant['start'], 'end': '2026-10-04T09:00:00+03:00'},
-                      {'start': '2026-10-04T10:00:00+03:00', 'end': participant['end']}]},
+         'segments': [{'start': participant['start'], 'end': '2026-10-04T09:00:00+02:00'},
+                      {'start': '2026-10-04T10:00:00+02:00', 'end': participant['end']}]},
         {'person_id': other, 'start': participant['start'], 'end': participant['end']}]
     edited = h.command('coordinator', 'shift.update', payload, revision=amendment['revision'])['workspace']
     h.publish(edited)
@@ -356,7 +356,7 @@ def test_presence_time_edit_updates_the_existing_event(h, subscription):
 def test_replace_from_date_preserves_earlier_duty_uid_and_invalidates_etag(h, subscription):
     client, path, original, _ = subscription
     me = h.get('staff', '/api/me')['person_id']
-    later_times = {'start': '2026-10-09T08:00:00+03:00', 'end': '2026-10-09T12:00:00+03:00'}
+    later_times = {'start': '2026-10-09T08:00:00+02:00', 'end': '2026-10-09T12:00:00+02:00'}
     extended = h.workspace('Include a duty after the replacement date', base=original['publication_id'])
     original = h.publish(h.shift(extended, people=[me], **later_times)['workspace'])
     first = client.get(path)
@@ -382,7 +382,7 @@ def test_replacement_reusing_a_moved_dutys_slot_keeps_both_identities(h):
     person = h.get('staff', '/api/me')['person_id']
     path = h.command('staff', 'calendar_feed.create', {})['path']
     replacement_start, replacement_end = '2026-10-06', '2026-10-11'
-    slot = {'start': '2026-10-06T08:00:00+03:00', 'end': '2026-10-06T12:00:00+03:00'}
+    slot = {'start': '2026-10-06T08:00:00+02:00', 'end': '2026-10-06T12:00:00+02:00'}
     original = h.publish(h.shift(h.workspace(), people=[person], **slot)['workspace'])
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         first, = events(client.get(path))
@@ -424,8 +424,8 @@ def test_replacement_keeps_the_surviving_reservation_uid_in_a_shared_slot(h):
     person = h.get('staff', '/api/me')['person_id']
     path = h.command('staff', 'calendar_feed.create', {})['path']
     first_day, last_day = '2026-10-06', '2026-10-11'
-    start, middle, end = ('2026-10-06T08:00:00+03:00', '2026-10-06T10:00:00+03:00',
-                          '2026-10-06T12:00:00+03:00')
+    start, middle, end = ('2026-10-06T08:00:00+02:00', '2026-10-06T10:00:00+02:00',
+                          '2026-10-06T12:00:00+02:00')
 
     def historical_bounds(mapper, connection, publication):
         # Older publications could store a reservation shorter than its session.
@@ -472,7 +472,7 @@ def test_new_publication_changes_etag(h, subscription):
     first = client.get(path)
     me = h.get('staff', '/api/me')['person_id']
     w = h.workspace('Next rota', start='2026-10-11', end='2026-10-18')
-    w = h.shift(w, start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00', people=[me])['workspace']
+    w = h.shift(w, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[me])['workspace']
     h.publish(w)
     response = client.get(path, headers={'If-None-Match': first.headers['etag']})
     assert response.status_code == 200 and response.headers['etag'] != first.headers['etag']
@@ -566,8 +566,8 @@ def test_large_feed_etag_identifies_the_same_bytes_for_gzip_and_identity(h):
     me = h.get('staff', '/api/me')['person_id']
     w = h.workspace()
     for day in (4, 5, 6):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=[me])['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[me])['workspace']
     h.publish(w)
     path = h.command('staff', 'calendar_feed.create', {})['path']
     with TestClient(h.app, base_url=h.settings.public_origin) as client:

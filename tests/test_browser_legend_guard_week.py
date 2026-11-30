@@ -21,7 +21,7 @@ DESKTOP, PHONE = {'width': 1440, 'height': 900}, {'width': 390, 'height': 844}
 
 
 def at(day, start='08', end='12'):
-    return f'2026-10-{day:02}T{start}:00:00+03:00', f'2026-10-{day:02}T{end}:00:00+03:00'
+    return f'2026-10-{day:02}T{start}:00:00+02:00', f'2026-10-{day:02}T{end}:00:00+02:00'
 
 
 def marked_draft(h):
@@ -37,7 +37,7 @@ def marked_draft(h):
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [locked], 'action': 'lock',
                   'reason': 'Keep the manual assignment'}, revision=w['revision'])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': c, 'kind': 'recorded_leave',
-              'start': '2026-10-08T00:00:00+03:00', 'end': '2026-10-09T00:00:00+03:00', 'private_reason': 'Leave'})
+              'start': '2026-10-08T00:00:00+02:00', 'end': '2026-10-09T00:00:00+02:00', 'private_reason': 'Leave'})
     h.command('staff', 'wish.create', {'person_id': a, 'first_day': '2026-10-04', 'last_day': '2026-10-04', 'kind': 'prefer_off', 'points': 1})
     return h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
 

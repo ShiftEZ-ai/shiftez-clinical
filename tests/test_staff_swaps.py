@@ -57,9 +57,9 @@ def source_pair(h, third=False):
     identity(h, "staff_two", ["staff"], h.seed["people"][1])
     identity(h, "staff_three", ["staff"], h.seed["people"][2])
     w = h.shift(h.workspace())["workspace"]
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[h.seed["people"][1]])["workspace"]
+    w = h.shift(w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     if third:
-        w = h.shift(w, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00", people=[h.seed["people"][2]])["workspace"]
+        w = h.shift(w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[h.seed["people"][2]])["workspace"]
     pub = h.publish(w)
     source = h.get("coordinator", "/api/publications/" + pub["publication_id"])["snapshot"]
     first, second = [shift["participants"][0]["id"] for shift in source["shifts"][:2]]
@@ -459,7 +459,7 @@ def test_revoked_recipient_after_approval_cannot_complete_publication(h, kind):
 def test_failed_complete_validation_rolls_back_substitutions_workspace_and_events(h, kind):
     row, source = accepted(h, kind)
     h.command("coordinator", "availability.record", {"person_id": h.seed["people"][1],
-        "start": "2026-10-04T08:00:00+03:00", "end": "2026-10-04T12:00:00+03:00",
+        "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00",
         "kind": "actual_absence", "private_reason": "Must not appear in a swap projection"})
     with transaction(h.app.state.engine) as db:
         before = [db.scalar(select(func.count()).select_from(model)) for model in (m.Workspace, m.Assignment, m.SwapEvent, m.Outbox)]
@@ -671,7 +671,7 @@ def test_ineligible_bindings_are_neither_recipients_nor_offer_targets(h, state):
             db.add(department); db.flush()
             binding.department_id = department.id
         else:
-            organisation = m.Organisation(name='Other organisation')
+            organisation = m.Organisation(timezone='Etc/GMT-2', name='Other organisation')
             db.add(organisation); db.flush()
             person.organisation_id = organisation.id
     assert person_id not in {r['id'] for r in h.get('staff', '/api/swaps/options')['recipients']}

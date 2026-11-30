@@ -80,7 +80,7 @@ def test_completed_check_keeps_its_revision_after_a_newer_edit(h, queued_check):
     assert delta['stale'] is False and not delta['partial']
     assert delta['current_fingerprint'] == delta['validation']['fingerprint']
 
-    newer = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    newer = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     late = h.get('coordinator', path)['job']['delta']
     assert late == {**delta, 'stale': True}
     detail = h.detail(newer)['workspace']

@@ -12,7 +12,7 @@ pytestmark = pytest.mark.browser
 def test_rota_changes_a_department_rule_from_the_planner(browser, live_server, h):
     rest = h.policy({'kind': 'min_rest', 'hours': 12})
     w = h.workspace('Rules rota', '2026-10-04', '2026-10-11')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')

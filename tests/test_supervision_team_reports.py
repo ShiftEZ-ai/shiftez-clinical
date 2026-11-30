@@ -12,12 +12,12 @@ from .test_home_team_payload import supervision_type
 
 
 def snapshot():
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     rows = [{'id': pid, 'person_id': pid, 'start': start, 'end': end, 'overtime': False,
              'supervisor_person_id': sup, 'rank': rank}
             for pid, sup, rank in [('a', 's', 'R2'), ('s', None, ''), ('b', 's', 'R1'), ('other', None, '')]]
     return {'workspace': {'name': 'Synthetic rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'status': 'published'},
-            'timezone': 'Asia/Riyadh', 'people': {pid: {'display_name': name} for pid, name in
+            'timezone': 'Etc/GMT-2', 'people': {pid: {'display_name': name} for pid, name in
                 [('s', 'Dr X'), ('a', 'A'), ('b', 'B'), ('other', 'Other synthetic')]},
             'locations': {'l': {'name': 'Synthetic room'}}, 'services': {'c': {'name': 'Synthetic clinic'}},
             'shifts': [{'id': 'duty', 'assignment_type_id': 't', 'location_id': 'l', 'service_ids': ['c'],
@@ -70,7 +70,7 @@ def test_supervisor_personal_exports_include_only_their_issued_trainees(pg):
     trainee, supervisor, unrelated = h.seed['people']
     identity(h, 'synthetic_supervisor', ['staff'], supervisor)
     identity(h, 'synthetic_trainee', ['staff'], trainee)
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     w = h.shift(h.workspace(), typ=supervision_type(h), people=[
         {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
         {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'},
@@ -121,6 +121,6 @@ def test_legacy_attendance_without_ids_and_repeated_supervisor_rows_remain_expor
     data = snapshot()
     supervisor = data['shifts'][0]['participants'][1]
     data['shifts'][0]['participants'].append({**supervisor, 'id': 's-later',
-        'start': '2026-10-04T14:00:00+03:00', 'end': '2026-10-04T16:00:00+03:00'})
+        'start': '2026-10-04T14:00:00+02:00', 'end': '2026-10-04T16:00:00+02:00'})
     rows = list(csv.DictReader(io.StringIO(exports(data)[0])))
     assert rows[1]['team'] == rows[-1]['team'] == 'Supervisor: Dr X — R2 A, R1 B'

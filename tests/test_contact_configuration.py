@@ -366,7 +366,7 @@ def test_person_card_published_team_and_draft_boundary(pg):
         'definition': {'supervision': {'trainee_category_ids': [pg.seed['trainee_category']],
             'capability_id': pg.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
     workspace = pg.workspace(start='2026-10-03', end='2026-10-11')
-    start, end = '2026-10-03T08:00:00+03:00', '2026-10-03T12:00:00+03:00'
+    start, end = '2026-10-03T08:00:00+02:00', '2026-10-03T12:00:00+02:00'
     workspace = pg.shift(workspace, start, end, typ=typ['id'], people=[
         {'person_id': target, 'start': start, 'end': end, 'supervisor_person_id': supervisor},
         {'person_id': supervisor, 'start': start, 'end': end},

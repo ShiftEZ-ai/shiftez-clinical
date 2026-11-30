@@ -115,9 +115,9 @@ def test_cross_shift_required_cover_precedes_earlier_desired_shift(h, engine):
     h.policy({"kind": "allocation_preference", "priority": 0, "session_priority": 10},
              {"service_ids": [h.seed["services"][0]]}, "advisory")
     h.policy({"kind": "minimum_cover", "minimum": 1}, {"assignment_type_id": required})
-    workspace = h.shift(workspace := h.workspace(), start="2026-10-05T08:00:00+03:00",
-                        end="2026-10-05T12:00:00+03:00", people=[], typ=desired)["workspace"]
-    workspace = h.shift(workspace, start="2026-10-05T10:00:00+03:00", end="2026-10-05T14:00:00+03:00",
+    workspace = h.shift(workspace := h.workspace(), start="2026-10-05T08:00:00+02:00",
+                        end="2026-10-05T12:00:00+02:00", people=[], typ=desired)["workspace"]
+    workspace = h.shift(workspace, start="2026-10-05T10:00:00+02:00", end="2026-10-05T14:00:00+02:00",
                         people=[], typ=required, service=1, location=1)["workspace"]
     data = h.snapshot(workspace)
     data["people"] = {pid: data["people"][pid] for pid in h.seed["people"][:2]}
@@ -157,8 +157,8 @@ def test_skipping_empty_strict_sweep_preserves_greedy_additions(h, fixture, monk
     if fixture == "quota":
         h.policy({"kind": "block_quota", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
                   "metric": "duties", "comparison": "target", "amount": 1}, {"person_id": person}, "advisory")
-    data = h.snapshot(h.shift(h.workspace(), start="2026-10-05T08:00:00+03:00",
-                              end="2026-10-05T12:00:00+03:00", people=[], typ=duty)["workspace"])
+    data = h.snapshot(h.shift(h.workspace(), start="2026-10-05T08:00:00+02:00",
+                              end="2026-10-05T12:00:00+02:00", people=[], typ=duty)["workspace"])
     data["people"] = {person: data["people"][person]}
     data["generation_options"] = {"allocation_order": "tiered"}
 
@@ -226,11 +226,11 @@ def test_unfillable_mandatory_gap_does_not_stall_later_fill(h, engine):
         {"person_id": h.seed["people"][1]},
         "advisory",
     )
-    workspace = h.shift(h.workspace(), start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00",
+    workspace = h.shift(h.workspace(), start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00",
                         people=[], typ=desired)["workspace"]
-    workspace = h.shift(workspace, start="2026-10-05T13:00:00+03:00", end="2026-10-05T17:00:00+03:00",
+    workspace = h.shift(workspace, start="2026-10-05T13:00:00+02:00", end="2026-10-05T17:00:00+02:00",
                         people=[], typ=quota_duty, service=1)["workspace"]
-    required_start, required_end = "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00"
+    required_start, required_end = "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00"
     workspace = h.shift(workspace, start=required_start, end=required_end, people=[], typ=required, service=1, location=1)["workspace"]
     data = h.snapshot(workspace)
     data["people"] = {pid: data["people"][pid] for pid in h.seed["people"][:2]}

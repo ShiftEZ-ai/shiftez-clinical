@@ -116,7 +116,7 @@ def test_usual_people_rule_scope_has_review_undo_audit_and_reference_permissions
     with transaction(h.app.state.engine) as db:
         assert list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == newer['id'])))
     with transaction(h.app.state.engine, write=True) as db:
-        organisation = m.Organisation(name='Separate test organisation')
+        organisation = m.Organisation(timezone='Etc/GMT-2', name='Separate test organisation')
         db.add(organisation)
         db.flush()
         foreign = m.Person(organisation_id=organisation.id, display_name='Separate test person')
@@ -141,8 +141,8 @@ def condition_snapshot(h):
     h.policy(restriction, {'person_id': excluded})
     h.policy({'kind': 'allocation_preference', 'priority': 100}, {'person_id': person}, 'advisory')
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     source['shifts'] = [configured(shift, owner) for shift, owner in zip(source['shifts'], (person, alternate))]
     return source, blocked, person, alternate

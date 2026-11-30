@@ -55,9 +55,9 @@ def proposal(data, result):
 def dated_programme_rest(h, *, nested, assigned=False):
     person = h.seed["people"][0]
     w = h.workspace()
-    w = h.shift(w, start="2026-10-04T18:00:00+03:00", end="2026-10-04T22:00:00+03:00",
+    w = h.shift(w, start="2026-10-04T18:00:00+02:00", end="2026-10-04T22:00:00+02:00",
                 people=[person])["workspace"]
-    w = h.shift(w, start="2026-10-04T23:00:00+03:00", end="2026-10-05T03:00:00+03:00",
+    w = h.shift(w, start="2026-10-04T23:00:00+02:00", end="2026-10-05T03:00:00+02:00",
                 people=[person] if assigned else [])["workspace"]
     data = h.snapshot(w)
     data["people"] = {person: data["people"][person]}
@@ -77,7 +77,7 @@ def dated_programme_rest(h, *, nested, assigned=False):
 
 def independent_programme_rest_breaches(data, person):
     """Any worked portion after programme entry needs the programme's four-hour rest."""
-    entry = datetime.fromisoformat("2026-10-05T00:00:00+03:00")
+    entry = datetime.fromisoformat("2026-10-05T00:00:00+02:00")
     rows = sorted((datetime.fromisoformat(p["start"]), datetime.fromisoformat(p["end"]))
                   for s in data["shifts"] for p in s["participants"] if p["person_id"] == person)
     return [(a, b) for (_, previous_end), (a, b) in zip(rows, rows[1:])
@@ -101,7 +101,7 @@ def test_validator_nested_programme_rest_detects_cross_midnight_mutation(h):
 
 def midnight_rank_cover(h, *, assigned=False):
     person = h.seed['people'][0]
-    start, end = '2026-10-04T23:00:00+03:00', '2026-10-05T03:00:00+03:00'
+    start, end = '2026-10-04T23:00:00+02:00', '2026-10-05T03:00:00+02:00'
     workspace = h.shift(h.workspace(), start=start, end=end, people=[person] if assigned else [])['workspace']
     data = h.snapshot(workspace)
     data['people'] = {person: data['people'][person]}
@@ -126,7 +126,7 @@ def test_validator_midnight_rank_does_not_satisfy_cover_before_membership(h):
     data, _, policy = midnight_rank_cover(h, assigned=True)
     findings = [f for f in evaluate(data)['findings'] if f.get('rule_id') == policy['id']]
     assert any(f['code'] == 'SCOPED_COVERAGE_GAP' and f['severity'] == 'error'
-               and aware(f['start']) < aware('2026-10-05T00:00:00+03:00') for f in findings), findings
+               and aware(f['start']) < aware('2026-10-05T00:00:00+02:00') for f in findings), findings
     [resolved] = active_rules([policy])
     shift = data['shifts'][0]
     counts = staffing_counts(data, resolved, shift, aware(shift['start']), aware(shift['end']))
@@ -153,7 +153,7 @@ def test_midnight_specific_line_does_not_relax_general_before_it_holds(h, select
         data['policies'] = [specific]
         value = specific['id']
     assert not rule_holds(data, person, shift, a, b)(selector, [value])
-    assert rule_holds(data, person, shift, aware('2026-10-05T00:00:00+03:00'), b)(selector, [value])
+    assert rule_holds(data, person, shift, aware('2026-10-05T00:00:00+02:00'), b)(selector, [value])
 
 
 @pytest.mark.parametrize('field', ['programme_ids', 'category_ids', 'rotation_type_ids'])
@@ -189,11 +189,11 @@ def test_existing_flat_rule_scope_roundtrip_matches_nested_obligation(h, field, 
     rows = h.get('coordinator', '/api/policies?status=active')['policies']
     saved = next(p for p in rows if p['id'] == legacy['id'])
     assert saved['definition']['scope'][flat] == scope[flat]
-    start, end = '2026-10-05T23:00:00+03:00', '2026-10-06T03:00:00+03:00'
+    start, end = '2026-10-05T23:00:00+02:00', '2026-10-06T03:00:00+02:00'
     workspace = h.shift(h.workspace(), start=start, end=end, people=[])['workspace']
     data = h.snapshot(workspace)
     shift = data['shifts'][0]
-    for a, b, expected in [(start, '2026-10-06T00:00:00+03:00', False),
-                           ('2026-10-06T00:00:00+03:00', end, True), (start, end, True)]:
+    for a, b, expected in [(start, '2026-10-06T00:00:00+02:00', False),
+                           ('2026-10-06T00:00:00+02:00', end, True), (start, end, True)]:
         assert policy_applies(data, legacy, h.seed['people'][0], shift, aware(a), aware(b)) == expected
         assert policy_applies(data, nested, h.seed['people'][0], shift, aware(a), aware(b)) == expected

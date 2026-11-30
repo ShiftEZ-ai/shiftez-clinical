@@ -15,11 +15,11 @@ def working_data(cause_data):
     data, pid = cause_data
     data['organisation']['week_start'] = 6
     data['workspace'].update(starts_on='2026-09-27', ends_on='2026-10-04')
-    data['shifts'][0].update(start='2026-10-01T08:00:00+03:00', end='2026-10-01T12:00:00+03:00')
-    data['quota_context'].update(start='2026-09-01T00:00:00+03:00', end='2026-11-01T00:00:00+03:00')
+    data['shifts'][0].update(start='2026-10-01T08:00:00+02:00', end='2026-10-01T12:00:00+02:00')
+    data['quota_context'].update(start='2026-09-01T00:00:00+02:00', end='2026-11-01T00:00:00+02:00')
     calendar_id = uid('department-working-calendar')
     calendar = OperatingCalendarInput.model_validate({'name': 'Configured department working days',
-        'starts_on': '2020-01-01', 'definition': {'timezone': 'Asia/Riyadh', 'week': [
+        'starts_on': '2020-01-01', 'definition': {'timezone': 'Etc/GMT-2', 'week': [
             {'weekday': day, 'windows': [{'start_time': '00:00', 'end_time': '24:00'}]}
             for day in (6, 0, 1, 2, 3)]}}).model_dump(mode='json')
     data['operating_calendars'][calendar_id] = {'id': calendar_id,
@@ -60,7 +60,7 @@ def assert_proration(data, row, *, days, full=5, amount=2, configured=6,
 def test_session_basis_rejects_an_incomplete_nominal_window(working_data):
     data, pid = working_data
     add_quota(data, pid, starts_on='2026-10-01', proration_basis='countable_session_days')
-    data['quota_context']['start'] = '2026-10-01T00:00:00+03:00'
+    data['quota_context']['start'] = '2026-10-01T00:00:00+02:00'
     checked = evaluate(data)
     assert checked['quota_report']['complete'] is False
     assert 'QUOTA_CONTEXT_MISSING' in {finding['code'] for finding in checked['findings']}
@@ -69,13 +69,13 @@ def test_session_basis_rejects_an_incomplete_nominal_window(working_data):
 def test_session_basis_counts_distinct_matching_days_and_the_effective_overlap(working_data):
     data, pid = working_data
     current = data['shifts'][0]
-    earlier = {**current, 'id': uid('earlier-counted-duty'), 'start': '2026-09-27T08:00:00+03:00',
-               'end': '2026-09-27T12:00:00+03:00'}
+    earlier = {**current, 'id': uid('earlier-counted-duty'), 'start': '2026-09-27T08:00:00+02:00',
+               'end': '2026-09-27T12:00:00+02:00'}
     repeated = {**earlier, 'id': uid('same-counted-day')}
     other_type = uid('excluded-duty-type')
     data['types'][other_type] = {**data['types'][current['assignment_type_id']], 'id': other_type}
-    excluded = {**earlier, 'id': uid('excluded-duty'), 'start': '2026-09-28T08:00:00+03:00',
-                'end': '2026-09-28T12:00:00+03:00', 'assignment_type_id': other_type,
+    excluded = {**earlier, 'id': uid('excluded-duty'), 'start': '2026-09-28T08:00:00+02:00',
+                'end': '2026-09-28T12:00:00+02:00', 'assignment_type_id': other_type,
                 'type_snapshot': data['types'][other_type]}
     data['shifts'] += [earlier, repeated, excluded]
     add_quota(data, pid, starts_on='2026-10-01', proration_basis='countable_session_days', comparison='target',
@@ -114,7 +114,7 @@ def test_session_day_person_cache_keeps_a_dated_participation_change(working_dat
                                        'trainee_category_ids': [trainee_rank], 'trainees_per_supervisor': 2})
     first_duty = data['shifts'][0]
     data['shifts'].append({**first_duty, 'id': uid('later-proration-session'),
-                           'start': '2026-10-02T08:00:00+03:00', 'end': '2026-10-02T12:00:00+03:00'})
+                           'start': '2026-10-02T08:00:00+02:00', 'end': '2026-10-02T12:00:00+02:00'})
     data['_person_rows'] = index_person_rows(data)
     policy = add_quota(data, pid, proration_basis='countable_session_days', participation=['trainee'])
     present = (date(2026, 10, 1), date(2026, 10, 2))
@@ -240,7 +240,7 @@ def test_maximum_is_never_scaled_for_partial_windows(working_data, legacy_partia
     data, pid = working_data
     data['department']['operating_calendar_id'] = None
     data['availability'] = [{'id': uid('maximum-leave'), 'person_id': pid, 'kind': 'approved_leave',
-        'start': '2026-09-27T00:00:00+03:00', 'end': '2026-09-29T00:00:00+03:00'}]
+        'start': '2026-09-27T00:00:00+02:00', 'end': '2026-09-29T00:00:00+02:00'}]
     add_quota(data, pid, starts_on='2026-10-01', comparison='maximum', window_alignment='fixed',
               window_days=7, window_anchor_on='2026-09-27', prorate_partial_windows=legacy_partial_flag)
     _, row = checked_row(data)
@@ -270,7 +270,7 @@ def test_only_configured_holiday_closures_change_working_days(working_data, sour
 def test_validator_away_kinds_prorate_partial_window_minimum_and_finding(working_data, kind):
     data, pid = working_data
     data['availability'] = [{'id': uid('working-' + kind), 'person_id': pid, 'kind': kind,
-        'start': '2026-09-27T00:00:00+03:00', 'end': '2026-09-29T00:00:00+03:00'}]
+        'start': '2026-09-27T00:00:00+02:00', 'end': '2026-09-29T00:00:00+02:00'}]
     add_quota(data, pid, starts_on='2026-09-27')
     checked, row = checked_row(data)
     assert_proration(data, row, days=3, amount=4)
@@ -284,7 +284,7 @@ def test_full_window_off_duty_prorates_mandatory_minimum_to_zero_for_schedulers(
 
     data, pid = working_data
     data['availability'] = [{'id': uid('working-off-duty'), 'person_id': pid, 'kind': 'off_duty',
-        'counts_as_unavailable': True, 'start': '2026-09-27T00:00:00+03:00', 'end': '2026-10-04T00:00:00+03:00'}]
+        'counts_as_unavailable': True, 'start': '2026-09-27T00:00:00+02:00', 'end': '2026-10-04T00:00:00+02:00'}]
     type_definition(data, requirements=[])
     add_quota(data, pid)
     checked, row = checked_row(data)
@@ -320,7 +320,7 @@ def test_policy_validity_shortens_scope_without_restarting_the_week(working_data
 
 def test_opportunity_cache_keeps_separate_policy_validity_and_prefills(working_data):
     data, pid = working_data
-    data['shifts'][0].update(start='2026-09-27T08:00:00+03:00', end='2026-09-27T12:00:00+03:00')
+    data['shifts'][0].update(start='2026-09-27T08:00:00+02:00', end='2026-09-27T12:00:00+02:00')
     first = add_quota(data, pid, amount=1)
     second = copy.deepcopy(first)
     second.update(id=uid('later-validity-quota'), starts_on='2026-10-01')
@@ -393,7 +393,7 @@ def test_partial_proration_fails_closed_when_working_days_cannot_be_resolved(wor
         calendar.update({'active': False} if problem == 'inactive_calendar' else {'department_id': uid('foreign')})
     else:
         data['workspace'].update(starts_on='2080-10-01', ends_on='2080-10-04')
-        data['quota_context'].update(start='2080-09-01T00:00:00+03:00', end='2080-11-01T00:00:00+03:00')
+        data['quota_context'].update(start='2080-09-01T00:00:00+02:00', end='2080-11-01T00:00:00+02:00')
         add_quota(data, pid, starts_on='2080-10-01', ends_on='2080-10-04')
         holiday_id = uid('unresolved-hijri-holiday')
         data['date_sets'][holiday_id] = {'id': holiday_id, 'name': 'Configured Hijri holidays', 'active': True,
@@ -531,8 +531,8 @@ def test_rule_preview_and_report_display_use_the_same_proration(working_data, se
     assert report_row['display'] == expected
     [displayed] = project_report(checked['quota_report'], pid)['rows']
     assert displayed['display'] == expected and displayed['proration'] == report_row['proration']
-    details = reach(data, data['policies'], aware('2026-10-01T00:00:00+03:00'),
-                    aware('2026-10-04T00:00:00+03:00'), details=True)['details'][policy['id']]
+    details = reach(data, data['policies'], aware('2026-10-01T00:00:00+02:00'),
+                    aware('2026-10-04T00:00:00+02:00'), details=True)['details'][policy['id']]
     [line] = details['lines']
     [person] = line['people']
     [count] = person['counts']
@@ -550,17 +550,17 @@ def test_both_schedulers_use_the_shared_prorated_row_amount(working_data, engine
     if not selected_calendar:
         data['department']['operating_calendar_id'] = None
     data['availability'] = [{'id': uid('scheduler-leave'), 'person_id': pid, 'kind': 'approved_leave',
-        'start': '2026-09-27T00:00:00+03:00', 'end': '2026-09-29T00:00:00+03:00'}]
+        'start': '2026-09-27T00:00:00+02:00', 'end': '2026-09-29T00:00:00+02:00'}]
     type_definition(data, requirements=[])
     first = data['shifts'][0]
     second = copy.deepcopy(first)
-    second.update(id=uid('afternoon-proration-duty'), start='2026-10-01T13:00:00+03:00', end='2026-10-01T17:00:00+03:00')
+    second.update(id=uid('afternoon-proration-duty'), start='2026-10-01T13:00:00+02:00', end='2026-10-01T17:00:00+02:00')
     data['shifts'].append(second)
     data['focus_ids'].append(second['id'])
     for index, (start, end) in enumerate((('17:00', '19:00'), ('19:00', '21:00'))):
         extra = copy.deepcopy(first)
-        extra.update(id=uid(f'extra-proration-duty-{index}'), start=f'2026-10-01T{start}:00+03:00',
-                     end=f'2026-10-01T{end}:00+03:00')
+        extra.update(id=uid(f'extra-proration-duty-{index}'), start=f'2026-10-01T{start}:00+02:00',
+                     end=f'2026-10-01T{end}:00+02:00')
         data['shifts'].append(extra)
         data['focus_ids'].append(extra['id'])
     add_quota(data, pid)

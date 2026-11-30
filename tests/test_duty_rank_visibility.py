@@ -37,7 +37,7 @@ def test_every_duty_reader_receives_dated_rank_without_contacts(pg, role):
     typ = supervision_type(h)
     w = h.workspace()
     for day in ('04', '05'):
-        start, end = f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00'
+        start, end = f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00'
         w = h.shift(w, start=start, end=end, typ=typ, people=[
             {'person_id': me, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
             {'person_id': supervisor, 'start': start, 'end': end},
@@ -72,7 +72,7 @@ def test_every_duty_reader_receives_dated_rank_without_contacts(pg, role):
 
 @pytest.mark.postgres
 def test_rank_projection_batches_reads_and_skips_already_frozen_labels(pg):
-    start = '2026-10-04T08:00:00+03:00'
+    start = '2026-10-04T08:00:00+02:00'
     rows = [{'id': str(i), 'start': start, 'participants': [{'person_id': pid} for pid in pg.seed['people']]}
             for i in range(150)]
     statements = []
@@ -81,9 +81,9 @@ def test_rank_projection_batches_reads_and_skips_already_frozen_labels(pg):
     with transaction(pg.app.state.engine) as db:
         event.listen(pg.app.state.engine, 'before_cursor_execute', executed)
         try:
-            result = duty_ranks(db, pg.seed['department_id'], rows, 'Asia/Riyadh')
+            result = duty_ranks(db, pg.seed['department_id'], rows, 'Etc/GMT-2')
             assert all(p['rank'] for sh in result for p in sh['participants'])
-            assert duty_ranks(db, pg.seed['department_id'], result, 'Asia/Riyadh') == result
+            assert duty_ranks(db, pg.seed['department_id'], result, 'Etc/GMT-2') == result
         finally:
             event.remove(pg.app.state.engine, 'before_cursor_execute', executed)
     assert len(statements) <= 2, 'Membership and category reads must be batched, never per duty/person'

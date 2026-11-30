@@ -53,9 +53,9 @@ def test_legacy_person_rest_line_preserves_global_and_stricter_obligations(h, co
     person = h.seed['people'][0]
     saved = activate(h, propose(h, {'kind': 'min_rest', 'hours': 12},
         per_person=[{'person_id': person, 'amount': hours}]))
-    workspace = h.shift(h.workspace(), start='2026-10-04T08:00:00+03:00',
-                        end='2026-10-04T20:00:00+03:00', people=[])['workspace']
-    start = datetime.fromisoformat('2026-10-04T20:00:00+03:00') + timedelta(hours=gap)
+    workspace = h.shift(h.workspace(), start='2026-10-04T08:00:00+02:00',
+                        end='2026-10-04T20:00:00+02:00', people=[])['workspace']
+    start = datetime.fromisoformat('2026-10-04T20:00:00+02:00') + timedelta(hours=gap)
     workspace = h.shift(workspace, start=start.isoformat(), end=(start + timedelta(hours=4)).isoformat(),
                         people=[])['workspace']
     data = h.snapshot(workspace)
@@ -102,10 +102,10 @@ def test_historical_override_cannot_remove_a_protected_rest_rule(h):
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Policy, replacement['id'])
         row.definition = {**row.definition, 'overrides': [baseline['id']]}
-    workspace = h.shift(h.workspace(), start='2026-10-04T08:00:00+03:00',
-                        end='2026-10-04T20:00:00+03:00', people=[person])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T04:00:00+03:00',
-                        end='2026-10-05T08:00:00+03:00', people=[person])['workspace']
+    workspace = h.shift(h.workspace(), start='2026-10-04T08:00:00+02:00',
+                        end='2026-10-04T20:00:00+02:00', people=[person])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T04:00:00+02:00',
+                        end='2026-10-05T08:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(workspace)
     copies = active_rules(data['policies'], context=data)
     protected = next(p for p in copies if p['id'] == baseline['id'])

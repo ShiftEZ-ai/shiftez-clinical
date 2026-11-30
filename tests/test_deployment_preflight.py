@@ -609,7 +609,7 @@ def test_first_admin_recovery_refuses_generic_invite_with_coincident_transaction
         engine = make_engine(url, settings=settings)
         try:
             with transaction(engine, write=True) as db:
-                org = m.Organisation(name="Organisation (test)")
+                org = m.Organisation(timezone='Etc/GMT-2', name="Organisation (test)")
                 db.add(org)
                 db.flush()
                 dept = m.Department(organisation_id=org.id, name="Department (test)")

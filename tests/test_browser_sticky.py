@@ -60,7 +60,7 @@ def busy_draft(h):
     people = h.seed['people']
     for day in range(4, 11):
         for k, hour in enumerate((7, 9, 11, 14, 16, 18)):
-            w = h.shift(w, f'2026-10-{day:02}T{hour:02}:00:00+03:00', f'2026-10-{day:02}T{hour + 2:02}:00:00+03:00',
+            w = h.shift(w, f'2026-10-{day:02}T{hour:02}:00:00+02:00', f'2026-10-{day:02}T{hour + 2:02}:00:00+02:00',
                         people=[people[(day + k) % len(people)]], service=k % 2, location=k % 2)['workspace']
     return w
 
@@ -131,7 +131,7 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
     other = h.workspace('Another rota', '2026-11-01', '2026-11-29')
     for day in range(1, 8):
         for k, hour in enumerate((7, 9, 11, 14, 16, 18)):
-            other = h.shift(other, f'2026-11-{day:02}T{hour:02}:00:00+03:00', f'2026-11-{day:02}T{hour + 2:02}:00:00+03:00', service=k % 2, location=k % 2)['workspace']
+            other = h.shift(other, f'2026-11-{day:02}T{hour:02}:00:00+02:00', f'2026-11-{day:02}T{hour + 2:02}:00:00+02:00', service=k % 2, location=k % 2)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_rota(page, w['id'])

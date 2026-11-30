@@ -429,7 +429,7 @@ def test_rule_review_polls_reuse_each_drafts_feasibility_inputs(backend, monkeyp
         return original(db, workspace, *args, **kwargs)
     monkeypatch.setattr(snapshots, 'domain_snapshot', counted)
     assert h.get('approver', path) == first and built == []
-    h.shift(drafts[0], '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+    h.shift(drafts[0], '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
     built.clear()
     review = h.get('approver', path)
     assert built == []

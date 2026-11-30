@@ -56,32 +56,32 @@
     }},
     {"key": "s0", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {
       "workspace_id": "$workspace", "assignment_type_id": "$required", "location_id": "$location",
-      "service_ids": ["$service"], "start": "2027-03-01T08:00:00+03:00", "end": "2027-03-01T12:00:00+03:00",
+      "service_ids": ["$service"], "start": "2027-03-01T08:00:00+02:00", "end": "2027-03-01T12:00:00+02:00",
       "participants": []
     }},
     {"key": "s1", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {
       "workspace_id": "$workspace", "assignment_type_id": "$required", "location_id": "$location",
-      "service_ids": ["$service"], "start": "2027-03-02T08:00:00+03:00", "end": "2027-03-02T12:00:00+03:00",
+      "service_ids": ["$service"], "start": "2027-03-02T08:00:00+02:00", "end": "2027-03-02T12:00:00+02:00",
       "participants": []
     }},
     {"key": "s2", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {
       "workspace_id": "$workspace", "assignment_type_id": "$optional", "location_id": "$location",
-      "service_ids": ["$service"], "start": "2027-03-03T08:00:00+03:00", "end": "2027-03-03T12:00:00+03:00",
+      "service_ids": ["$service"], "start": "2027-03-03T08:00:00+02:00", "end": "2027-03-03T12:00:00+02:00",
       "participants": []
     }},
     {"key": "s3", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {
       "workspace_id": "$workspace", "assignment_type_id": "$optional", "location_id": "$location",
-      "service_ids": ["$service"], "start": "2027-03-04T08:00:00+03:00", "end": "2027-03-04T12:00:00+03:00",
+      "service_ids": ["$service"], "start": "2027-03-04T08:00:00+02:00", "end": "2027-03-04T12:00:00+02:00",
       "participants": []
     }},
     {"key": "s4", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {
       "workspace_id": "$workspace", "assignment_type_id": "$optional", "location_id": "$location",
-      "service_ids": ["$service"], "start": "2027-03-07T08:00:00+03:00", "end": "2027-03-07T12:00:00+03:00",
+      "service_ids": ["$service"], "start": "2027-03-07T08:00:00+02:00", "end": "2027-03-07T12:00:00+02:00",
       "participants": []
     }},
     {"key": "s5", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {
       "workspace_id": "$workspace", "assignment_type_id": "$optional", "location_id": "$location",
-      "service_ids": ["$service"], "start": "2027-03-08T08:00:00+03:00", "end": "2027-03-08T12:00:00+03:00",
+      "service_ids": ["$service"], "start": "2027-03-08T08:00:00+02:00", "end": "2027-03-08T12:00:00+02:00",
       "participants": []
     }},
     {"key": "minimum0", "role": "coordinator", "kind": "policy.create", "payload": {

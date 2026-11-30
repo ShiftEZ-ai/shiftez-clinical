@@ -17,7 +17,7 @@ pytestmark = pytest.mark.browser
 def test_a_compact_exchange_refusal_shows_its_clash_once_with_its_checks(browser, live_server, h, scheme):
     a, b = h.seed['people'][:2]
     w = two_people_week(h, 'Compact refusal rota')
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[a])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[a])['workspace']
     shifts = h.detail(w)['shifts']
     sunday = next(s for s in shifts if s['start'].startswith('2026-10-04'))['participants'][0]
     elsewhere = next(s for s in shifts if s['start'].startswith('2026-10-05') and s['participants'][0]['person_id'] == a)
@@ -25,7 +25,7 @@ def test_a_compact_exchange_refusal_shows_its_clash_once_with_its_checks(browser
     # The D65 shape: the clash sits on the other duty of the person moved (not one of the two exchanged sessions).
     refusal = {'error': {'code': 'SWAP_INVALID', 'message': clash, 'details': {'findings': [
         {'code': 'TIME_OVERLAP', 'message': clash, 'severity': 'error', 'person_id': a, 'shift_id': elsewhere['id'],
-         'start': '2026-10-05T05:00:00+00:00', 'end': '2026-10-05T09:00:00+00:00'}]}}}
+         'start': '2026-10-05T06:00:00+00:00', 'end': '2026-10-05T10:00:00+00:00'}]}}}
     context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme)
     try:
         page.route('**/api/planner/preview', lambda route: route.fulfill(status=422, json=refusal))

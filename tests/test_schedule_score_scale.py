@@ -26,7 +26,7 @@ def department():
     dept, rank, room, duty = (_id(name) for name in ('department', 'rank', 'room', 'duty'))
     definition = TypeDefinition(requirements=[{'minimum': 2, 'maximum': 3}]).model_dump(mode='json')
     data = {
-        'organisation': {'id': _id('organisation'), 'timezone': 'Asia/Riyadh', 'week_start': 6},
+        'organisation': {'id': _id('organisation'), 'timezone': 'Etc/GMT-2', 'week_start': 6},
         'department': {'id': dept},
         'workspace': {'id': _id('workspace'), 'department_id': dept, 'starts_on': '2026-10-01',
                       'ends_on': '2026-10-31', 'content_revision': 1, 'rule_adjustments': [], 'target_overrides': []},
@@ -52,7 +52,7 @@ def department():
         on = date(2026, 10, 1) + timedelta(days=day)
         for slot in range(15):
             hour = 8 + 4 * (slot % 3)
-            start, end = (f'{on}T{h:02}:00:00+03:00' for h in (hour, hour + 4))
+            start, end = (f'{on}T{h:02}:00:00+02:00' for h in (hour, hour + 4))
             sid = _id(f'session-{day}-{slot}')
             assigned = [people[(day * 15 + slot * 2 + n) % len(people)] for n in range(2)]
             data['shifts'].append({
@@ -67,7 +67,7 @@ def department():
             data['focus_ids'].append(sid)
     for n, pid in enumerate(people[::10]):
         data['availability'].append({'id': _id('leave-' + pid), 'person_id': pid, 'kind': 'approved_leave',
-            'start': f'2026-10-{1 + n:02}T00:00:00+03:00', 'end': f'2026-10-{8 + n:02}T00:00:00+03:00'})
+            'start': f'2026-10-{1 + n:02}T00:00:00+02:00', 'end': f'2026-10-{8 + n:02}T00:00:00+02:00'})
 
     def add(name, rule, scope=None, severity='advisory'):
         data['policies'].append({

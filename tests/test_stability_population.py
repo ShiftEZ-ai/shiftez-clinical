@@ -111,7 +111,7 @@ def test_applied_union_query_undo_redo_and_unrestricted_absorption(h, monkeypatc
     w = apply(h, w, first_job)['workspace']
     assert planning_population_people(h.snapshot(w)) == {first}
     # A second empty session lets the next population contribute its own pass.
-    w = h.shift(w, typ=typ['id'], people=[], start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, typ=typ['id'], people=[], start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     second_job = create(h, w, scope('person_ids', second))
     while h.get('coordinator', '/api/jobs/' + second_job['id'])['job']['status'] == 'queued':
         assert process_one(h.app.state.engine)
@@ -136,7 +136,7 @@ def test_applied_union_query_undo_redo_and_unrestricted_absorption(h, monkeypatc
     with transaction(h.app.state.engine) as db:
         receipt = db.get(m.Job, second_job['id']).result['reconciliation']
     assert union_population({**data, 'shifts': [], 'focus_ids': []}, [receipt]) == sorted({first, second})
-    w = h.shift(w, typ=typ['id'], people=[], start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')['workspace']
+    w = h.shift(w, typ=typ['id'], people=[], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
     unrestricted_job = create(h, w)
     while h.get('coordinator', '/api/jobs/' + unrestricted_job['id'])['job']['status'] == 'queued':
         assert process_one(h.app.state.engine)
@@ -198,7 +198,7 @@ def test_department_scale_population_apply_preserves_authorised_cover_gap_budget
     assert len(people) == 4
     for day, assigned in zip(range(25, 31), [people[:3], people[:3], people[:3], people[:3], people[:3], people]):
         w = h.shift(w, typ=gap_type['id'], people=assigned,
-            start=f'2026-10-{day:02d}T08:00:00+03:00', end=f'2026-10-{day:02d}T12:00:00+03:00')['workspace']
+            start=f'2026-10-{day:02d}T08:00:00+02:00', end=f'2026-10-{day:02d}T12:00:00+02:00')['workspace']
     gap_rule = h.policy({'kind': 'minimum_cover', 'minimum': 4}, {'assignment_type_id': gap_type['id']})
     detail = h.detail(w)
     synthetic = sorted([row for row in detail['shifts'] if row['assignment_type_id'] == gap_type['id']],

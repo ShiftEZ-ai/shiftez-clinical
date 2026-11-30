@@ -63,11 +63,11 @@ def test_explainer_when_text_separates_rule_dates_from_rota_dates():
     copy = {'starts_on': '2026-11-10', 'ends_on': '2026-11-15', 'definition': {'scope': {
         'weekdays': [2], 'start_time': '23:30', 'end_time': '01:30'}}}
 
-    assert _when_text(copy, workspace, 'Asia/Riyadh', rota=False) == \
+    assert _when_text(copy, workspace, 'Etc/GMT-2', rota=False) == \
         '10 November 2026–14 November 2026, Wednesday, 23:30–01:30'
-    assert _when_text(copy, workspace, 'Asia/Riyadh', rota=True) == \
+    assert _when_text(copy, workspace, 'Etc/GMT-2', rota=True) == \
         '11 November 2026–12 November 2026, Wednesday, 23:30–01:30'
-    assert _when_text({**copy, 'starts_on': None, 'ends_on': None}, workspace, 'Asia/Riyadh', rota=False) == \
+    assert _when_text({**copy, 'starts_on': None, 'ends_on': None}, workspace, 'Etc/GMT-2', rota=False) == \
         'Wednesday, 23:30–01:30'
 
 

@@ -253,7 +253,7 @@ def test_imported_leave_records_retyped_together(browser, live_server, h):
     people = h.seed['people']
     for n in range(35):
         h.command('coordinator', 'availability.record', {'person_id': people[n % 3], 'kind': 'recorded_leave', 'leave_type_id': first['id'],
-                  'start': f'2027-0{1 + n // 28}-{1 + n % 28:02d}T00:00:00+03:00', 'end': f'2027-0{1 + n // 28}-{1 + n % 28:02d}T23:00:00+03:00',
+                  'start': f'2027-0{1 + n // 28}-{1 + n % 28:02d}T00:00:00+02:00', 'end': f'2027-0{1 + n // 28}-{1 + n % 28:02d}T23:00:00+02:00',
                   'private_reason': 'Imported record'})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
@@ -318,7 +318,7 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     other = h.get('admin', '/api/catalogues')['leave_types'][1]
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
@@ -359,7 +359,7 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
         # page that brings Show more back (a new list instance used to start again at 200).
         with page.expect_response(reread) as again:
             h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind,
-                      'private_reason': 'Paged record', 'start': '2027-12-01T08:00:00+03:00', 'end': '2027-12-01T09:00:00+03:00'})
+                      'private_reason': 'Paged record', 'start': '2027-12-01T08:00:00+02:00', 'end': '2027-12-01T09:00:00+02:00'})
             page.clock.run_for(61_000)
         assert again.value.json()['count'] == 211 and len(again.value.json()['rows']) == 211
         expect(more).to_be_empty()
@@ -368,7 +368,7 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
             held.hold('**/api/leave-types*')
             with page.expect_request('**/api/leave-types*'):
                 h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind,
-                          'private_reason': 'Paged record', 'start': '2027-12-02T08:00:00+03:00', 'end': '2027-12-02T09:00:00+03:00'})
+                          'private_reason': 'Paged record', 'start': '2027-12-02T08:00:00+02:00', 'end': '2027-12-02T09:00:00+02:00'})
                 page.clock.run_for(61_000)
             toolbar(page.locator('#main'), 'Filter')
             # The sidebar counts are read in the same step as the open-popover check (refreshOnce): once that request
@@ -397,7 +397,7 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     held = []
     try:
@@ -840,8 +840,8 @@ def test_bulk_record_leave_keeps_whole_days_on_tab(browser, live_server, h):
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if r['person_id'] == person_id]
         assert len(made) == 1
-        assert made[0]['start'].startswith('2027-03-09T21:00')
-        assert made[0]['end'].startswith('2027-03-10T21:00')
+        assert made[0]['start'].startswith('2027-03-09T22:00')
+        assert made[0]['end'].startswith('2027-03-10T22:00')
     finally:
         context.close()
 
@@ -853,7 +853,7 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
     kind = h.get('admin', '/api/catalogues')['leave_types'][0]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind['id'], 'private_reason': 'Dated record'},
-              'items': [{'payload': {'start': '2027-02-01T08:00:00+03:00', 'end': '2027-02-01T17:00:00+03:00'}}]})
+              'items': [{'payload': {'start': '2027-02-01T08:00:00+02:00', 'end': '2027-02-01T17:00:00+02:00'}}]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -869,7 +869,7 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         submit(page)  # clean and small: applied at once (the light path)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]
-        assert len(made) == 1 and made[0]['start'].startswith('2027-03-10T06:00') and made[0]['end'].startswith('2027-03-10T10:30'), made  # +03:00
+        assert len(made) == 1 and made[0]['start'].startswith('2027-03-10T07:00') and made[0]['end'].startswith('2027-03-10T11:30'), made  # +02:00
         # The leave list: move a record's start to another time of the same day.
         their_leave(page)
         page.locator('#main tr', has_text='1 Feb 2027').locator('.bulk-check').check()  # in the department's time
@@ -880,7 +880,7 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         submit(page)
         expect(page.locator('.toast').filter(has_text='1 leave & availability changed')).to_be_visible()
         moved = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-02-01')]
-        assert len(moved) == 1 and moved[0]['start'].startswith('2027-02-01T07:15'), moved
+        assert len(moved) == 1 and moved[0]['start'].startswith('2027-02-01T08:15'), moved
         assert not errors, errors
     finally:
         context.close()
@@ -894,7 +894,7 @@ def test_condition_and_paste_select_every_match_beyond_the_loaded_page(browser, 
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -934,7 +934,7 @@ def test_a_server_selection_with_no_loaded_rows_still_offers_its_actions(browser
     def record(person, days):
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': person, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-                  'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+                  'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     record(alex, [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)])
     record(jordan, ['2028-01-03', '2028-01-04', '2028-01-05'])
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
@@ -1271,7 +1271,7 @@ def test_a_child_list_condition_is_evaluated_on_the_server_beyond_the_first_page
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)] + ['2026-01-05']
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -1377,7 +1377,7 @@ def test_select_by_condition_stays_within_the_lists_own_conditions(browser, live
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)] + ['2026-01-05']
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         their_leave(page)
@@ -1485,7 +1485,7 @@ def test_ticks_and_unticks_after_select_by_condition_overlay_the_server_selectio
         days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(count)]
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': person, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-                  'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+                  'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -1623,7 +1623,7 @@ def test_a_server_selection_holds_after_show_more_loads_the_last_page(browser, l
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -1737,7 +1737,7 @@ def leave_210(h, alex):
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     return kinds
 
 
@@ -2017,7 +2017,7 @@ def two_peoples_leave(h):
         days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(count)]
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': who, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-                  'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+                  'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     return alex, jordan, kinds
 
 
@@ -2163,14 +2163,14 @@ def test_a_link_with_another_day_opens_the_child_list_on_that_day(browser, live_
 
 
 def test_preview_shows_times_in_the_department_timezone(browser, live_server, h):
-    """Pre-review #10: a leave from 08:00 Riyadh time moved to 10:15 reads 08:00 to 10:15 in Preview (not UTC 05:00)."""
+    """Preview shows both clocks in the configured scheduling timezone."""
     from .test_browser_bulk_sheet import no_light_path
     no_light_path(h)
     alex = h.seed['people'][0]
     kind = h.get('admin', '/api/catalogues')['leave_types'][0]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind['id'], 'private_reason': 'Dated record'},
-              'items': [{'payload': {'start': '2027-02-01T08:00:00+03:00', 'end': '2027-02-01T17:00:00+03:00'}}]})
+              'items': [{'payload': {'start': '2027-02-01T08:00:00+02:00', 'end': '2027-02-01T17:00:00+02:00'}}]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -2184,7 +2184,7 @@ def test_preview_shows_times_in_the_department_timezone(browser, live_server, h)
         change = panel(page).locator('.ba').first
         expect(change).to_contain_text('08:00')
         expect(change).to_contain_text('10:15')
-        expect(change).not_to_contain_text('05:00')
+        expect(change).not_to_contain_text('06:00')
         assert not errors, errors
     finally:
         context.close()
@@ -2199,7 +2199,7 @@ def test_select_all_matching_keeps_the_records_selected_before(browser, live_ser
     kinds = leave_210(h, alex)
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': jordan, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'2027-03-{d:02d}T08:00:00+03:00', 'end': f'2027-03-{d:02d}T09:00:00+03:00'}} for d in range(1, 6)]})
+              'items': [{'payload': {'start': f'2027-03-{d:02d}T08:00:00+02:00', 'end': f'2027-03-{d:02d}T09:00:00+02:00'}} for d in range(1, 6)]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -2544,7 +2544,7 @@ def test_narrowing_a_child_lists_parents_keeps_only_their_selected_rows(browser,
     for who, day in ((alex, '2027-04-01'), (jordan, '2027-04-02')):
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': who, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Narrowed'},
-                  'items': [{'payload': {'start': f'{day}T08:00:00+03:00', 'end': f'{day}T09:00:00+03:00'}}]})
+                  'items': [{'payload': {'start': f'{day}T08:00:00+02:00', 'end': f'{day}T09:00:00+02:00'}}]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     sent = []
@@ -2586,7 +2586,7 @@ def test_narrowing_parents_keeps_a_selected_row_beyond_the_first_page(browser, l
     for who, dates in days.items():
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': who, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged'},
-                  'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in dates]})
+                  'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in dates]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -3107,7 +3107,7 @@ def test_select_all_matching_under_show_changed_takes_only_the_changed_rows(brow
     days = [f'2027-05-{d:02d}' for d in range(1, 22)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Changed view'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     sent = []

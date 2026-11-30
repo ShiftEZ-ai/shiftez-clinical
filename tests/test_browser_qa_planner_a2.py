@@ -20,7 +20,7 @@ def settled(page):
 def test_the_rota_and_view_survive_a_reload_and_a_shared_link(browser, live_server, h):
     first = h.shift(h.workspace('Address rota one'))['workspace']
     second = h.shift(h.workspace('Address rota two', '2026-10-11', '2026-10-18'),
-                     '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00')['workspace']
+                     '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner'); settled(page)
@@ -58,7 +58,7 @@ def test_the_approvers_return_reason_stays_on_the_draft(browser, live_server, h)
 
 def test_own_save_is_not_refreshed_twice_by_the_live_pulse(browser, live_server, h):
     w = h.shift(h.workspace('Pulse rota'))['workspace']
-    h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+    h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         # The live stream opens on the first periodic tick; its first pulse records the starting point.
@@ -86,8 +86,8 @@ def test_auto_schedule_on_open_sessions_reports_problems_elsewhere(browser, cp_s
     people = h.seed['people']
     h.policy({'kind': 'min_rest', 'hours': 12})
     w = h.shift(h.workspace('Open-only rota'), people=people[:1])['workspace']
-    w = h.shift(w, '2026-10-04T13:00:00+03:00', '2026-10-04T17:00:00+03:00', people=people[:1])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', people=people[:1])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator')
     try:
         navigate(page, 'planner'); settled(page)
@@ -126,8 +126,8 @@ def test_a_blocked_run_shows_each_conflict_as_a_card_with_who_which_session_and_
     rule = h.policy({'kind': 'min_rest', 'hours': 12})
     w = h.workspace('Conflicted rota')
     for day in range(4, 11):  # Alex works a morning and an afternoon every day: seven rest breaches
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[alex])['workspace']
-        w = h.shift(w, f'2026-10-{day:02}T13:00:00+03:00', f'2026-10-{day:02}T17:00:00+03:00', people=[alex])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[alex])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T13:00:00+02:00', f'2026-10-{day:02}T17:00:00+02:00', people=[alex])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator')
     try:
         navigate(page, 'planner'); settled(page)

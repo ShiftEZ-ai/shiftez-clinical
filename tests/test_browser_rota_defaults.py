@@ -23,10 +23,10 @@ def test_undated_schedule_and_home_only_offer_actionable_drafts(browser, live_se
     first = today - timedelta(days=(today.weekday() - organisation['week_start']) % 7)
     end = first + timedelta(days=7)
     published = h.shift(h.workspace('D001 published', str(first), str(end)),
-                        start=f'{today}T08:00:00+03:00', end=f'{today}T12:00:00+03:00')['workspace']
+                        start=f'{today}T08:00:00+02:00', end=f'{today}T12:00:00+02:00')['workspace']
     h.publish(published)
     draft = h.shift(h.workspace('D001 draft', str(today), str(today + timedelta(days=1))),
-                    start=f'{today}T13:00:00+03:00', end=f'{today}T14:00:00+03:00',
+                    start=f'{today}T13:00:00+02:00', end=f'{today}T14:00:00+02:00',
                     people=[])['workspace']
     check = h.command('coordinator', 'job.create', {'workspace_id': draft['id'], 'kind': 'validation'},
                       revision=draft['revision'])['job']

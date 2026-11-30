@@ -152,7 +152,7 @@ def test_another_organisations_admin_never_sees_the_last_accounts_access(browser
     """Review maintenance item 3 (security): sign out of account A, sign in as another organisation's admin (B) in the same
     tab, open Access: B's own read is made and drawn, and none of A's identities or role bindings appear."""
     with transaction(h.app.state.engine, write=True) as db:
-        org = m.Organisation(name='Other hospital', timezone='Asia/Riyadh', week_start=6)
+        org = m.Organisation(name='Other hospital', timezone='Etc/GMT-2', week_start=6)
         db.add(org); db.flush()
         dept = m.Department(organisation_id=org.id, name='Elsewhere')
         db.add(dept); db.flush()

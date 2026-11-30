@@ -50,8 +50,8 @@ def test_prorated_amount_display_and_calculation_agree_across_check_preview_and_
     h = request.getfixturevalue(backend)
     workspace, policy, person, proration = partial_rota(h, selected_calendar)
     for start, end in [('08:00', '10:00'), ('13:00', '15:00')]:
-        workspace = h.shift(workspace, start=f'2026-10-01T{start}:00+03:00',
-                            end=f'2026-10-01T{end}:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-01T{start}:00+02:00',
+                            end=f'2026-10-01T{end}:00+02:00', people=[person])['workspace']
     checked = h.lifecycle(workspace, 'validate')['workspace']
     check = h.detail(checked)['workspace']['validation']
     rows = rows_for(check, policy)
@@ -157,8 +157,8 @@ def test_neighbour_publication_satisfies_the_partial_rota_minimum_and_counts_tow
     who = h.seed['people'][0]
     prior = h.workspace('Earlier part of the same week', '2026-09-27', '2026-10-01')
     for start, end in [('08:00', '10:00'), ('13:00', '15:00')]:
-        prior = h.shift(prior, start=f'2026-09-27T{start}:00+03:00',
-                        end=f'2026-09-27T{end}:00+03:00', people=[who])['workspace']
+        prior = h.shift(prior, start=f'2026-09-27T{start}:00+02:00',
+                        end=f'2026-09-27T{end}:00+02:00', people=[who])['workspace']
     issued = h.publish(prior)
     policy = h.policy({'kind': 'block_quota', 'starts_on': '2026-09-27', 'ends_on': '2026-10-04',
         'window_alignment': 'calendar_week', 'metric': 'duties', 'comparison': 'range',

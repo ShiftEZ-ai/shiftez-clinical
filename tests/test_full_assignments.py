@@ -29,8 +29,8 @@ def test_whole_assignment_and_configured_shorter_duty(h):
 
 def test_configured_duration_handles_overnight_and_dst():
     definition = {'default_timing': {'start_time': '20:00', 'end_time': '04:00'}}
-    assert configured_duration_matches(definition, '2026-10-04T20:00:00+03:00', '2026-10-05T04:00:00+03:00', 'Asia/Riyadh')
-    assert not configured_duration_matches(definition, '2026-10-04T20:00:00+03:00', '2026-10-05T00:00:00+03:00', 'Asia/Riyadh')
+    assert configured_duration_matches(definition, '2026-10-04T20:00:00+02:00', '2026-10-05T04:00:00+02:00', 'Etc/GMT-2')
+    assert not configured_duration_matches(definition, '2026-10-04T20:00:00+02:00', '2026-10-05T00:00:00+02:00', 'Etc/GMT-2')
 
 
 @pytest.mark.parametrize('start,end,elapsed', [

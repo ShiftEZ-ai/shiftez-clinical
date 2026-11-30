@@ -191,7 +191,7 @@ def test_home_leave_clash_replace_opens_the_replacement_list_for_the_person_on_l
     person on leave (the second on the session, not its first) and focuses their chip."""
     a, b, _ = h.seed['people']
     day = local_today() + timedelta(days=5)
-    at = lambda hour: f'{day.isoformat()}T{hour:02}:00:00+03:00'  # noqa: E731
+    at = lambda hour: f'{day.isoformat()}T{hour:02}:00:00+02:00'  # noqa: E731
     w = h.workspace('Leave clash rota', day.isoformat(), (day + timedelta(days=7)).isoformat())
     w = h.shift(w, at(8), at(12), people=[a, b])['workspace']
     leave = h.command('coordinator', 'request.create', {'person_id': b, 'start': at(9), 'end': at(10),
@@ -218,7 +218,7 @@ def test_a_redraw_that_renames_the_focused_duty_chip_keeps_focus_on_it(browser, 
     grid again; focus stays on that duty's chip, found by its assignment, instead of dropping to the page."""
     a, b, _ = h.seed['people']
     w = h.workspace('Renamed chip rota', '2026-10-04', '2026-10-11')
-    h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[a, b])
+    h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[a, b])
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")

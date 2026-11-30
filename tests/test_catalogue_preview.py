@@ -60,8 +60,8 @@ def rank_cover_fixture(h):
     for kind, start, end, day in [('published', '2026-10-04', '2026-10-11', '2026-10-06'),
                                   ('draft', '2026-10-11', '2026-10-18', '2026-10-12')]:
         rota = h.workspace(f'Synthetic {kind} cover', start, end)
-        rota = h.shift(rota, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[person])['workspace']
-        rota = h.shift(rota, f'{day}T13:00:00+03:00', f'{day}T17:00:00+03:00', people=[unaffected])['workspace']
+        rota = h.shift(rota, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[person])['workspace']
+        rota = h.shift(rota, f'{day}T13:00:00+02:00', f'{day}T17:00:00+02:00', people=[unaffected])['workspace']
         duties[kind] = next(shift['id'] for shift in h.detail(rota)['shifts']
                             if any(item['person_id'] == person for item in shift['participants']))
         if kind == 'published':
@@ -167,9 +167,9 @@ def test_exact_proposed_content_and_reason_must_match(h,mutate):
 def test_current_input_and_draft_changes_invalidate_configuration_preview(h,mutate):
     r=pool(h);w=h.shift(h.workspace())['workspace'];cmd=change(r,capacity=2);p=preview(h,cmd)
     if mutate=='new_workspace':h.workspace('A new active draft')
-    elif mutate=='edit_workspace':h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00')
+    elif mutate=='edit_workspace':h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')
     elif mutate=='availability':h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],
-        'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T09:00:00+03:00','kind':'actual_absence','private_reason':'A secret never displayed'})
+        'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T09:00:00+02:00','kind':'actual_absence','private_reason':'A secret never displayed'})
     else:pool(h,name='Another configured pool')
     assert apply(h,cmd,p['source_fingerprint'],409)['error']['code']=='STALE_PREVIEW'
 
@@ -202,7 +202,7 @@ def test_failed_schema_preview_rolls_back_without_bumping_inputs(h):
 
 def test_new_catalogue_preview_and_apply_do_not_create_duplicate_records(h):
     cmd={'kind':'catalogue.create','payload':{'catalogue':'operating_calendars','value':{
-        'name':'Preview not a real row','starts_on':'2020-01-01','definition':{'timezone':'Asia/Riyadh'}},
+        'name':'Preview not a real row','starts_on':'2020-01-01','definition':{'timezone':'Etc/GMT-2'}},
         'reason':'Create bounded weekly opening'}}
     h.client('admin')  # Establish the audited sign-in before measuring preview side effects.
     before=state(h);p=preview(h,cmd)
@@ -219,7 +219,7 @@ def test_current_publications_included_without_rewriting_frozen_snapshot(h):
     old=h.get('coordinator','/api/publications/'+pub['publication_id'])['snapshot']
     cmd={'kind':'catalogue.update','target_id':cal['id'],'expected_revision':cal['revision'],
         'payload':{'catalogue':'operating_calendars','value':{'name':cal['name'],'starts_on':cal['starts_on'],
-            'definition':{'timezone':'Asia/Riyadh','week':[]}},'reason':'Propose closed opening'}}
+            'definition':{'timezone':'Etc/GMT-2','week':[]}},'reason':'Propose closed opening'}}
     p=preview(h,cmd);assert p['impacts'][0]['status']=='published'
     assert 'CALENDAR_CLOSED' in {f['code'] for f in p['impacts'][0]['introduced']}
     apply(h,cmd,p['source_fingerprint'])
@@ -269,8 +269,8 @@ def test_preview_bound_counts_only_upcoming_sessions(h, monkeypatch):
     from apps.api.services import catalogue_preview
     r=pool(h)
     w=h.workspace('Spans today','2026-10-01','2026-10-11')
-    w=h.shift(w,start='2026-10-02T08:00:00+03:00',end='2026-10-02T12:00:00+03:00')['workspace']
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00')['workspace']
+    w=h.shift(w,start='2026-10-02T08:00:00+02:00',end='2026-10-02T12:00:00+02:00')['workspace']
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')['workspace']
     monkeypatch.setattr(catalogue_preview, 'limits', lambda db: (40, 1))
     result=preview(h,change(r,capacity=2))
     assert not result['partial'] and result['session_count']==1
@@ -298,7 +298,7 @@ def test_programme_impact_is_operational_but_does_not_commit(h):
 def test_completed_periods_do_not_accumulate_against_forward_operational_preview(h):
     r=pool(h)
     old=h.workspace('Completed historical period','2025-01-06','2025-01-13')
-    old=h.shift(old,start='2025-01-06T08:00:00+03:00',end='2025-01-06T12:00:00+03:00')['workspace']
+    old=h.shift(old,start='2025-01-06T08:00:00+02:00',end='2025-01-06T12:00:00+02:00')['workspace']
     issued=h.publish(old);snapshot=h.get('coordinator','/api/publications/'+issued['publication_id'])['snapshot']
     current=h.shift(h.workspace())['workspace']
     value=preview(h,change(r,capacity=2))

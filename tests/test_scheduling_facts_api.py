@@ -282,7 +282,7 @@ def test_fact_replacement_preview_retires_predecessor_and_stale_receipt_blocks(h
         assert {r["id"]: r["status"] for r in proposed["scheduling_facts"]} == {
             original["id"]: "retired", replacement["id"]: "active"}
     assert process_one(h.app.state.engine)
-    h.shift(w, start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")
+    h.shift(w, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")
     with pytest.raises(Problem) as error:
         activate_checked(h, replacement, job["id"])
     assert error.value.code == "RULE_CHECK_REQUIRED"

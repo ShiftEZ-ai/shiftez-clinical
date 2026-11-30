@@ -285,7 +285,7 @@ def test_reactivating_a_calendar_preserves_unavailable_entry_names_until_explici
         {'name': 'A', 'repeat': 'once', 'first_day': '2026-10-06', 'last_day': '2026-10-06'},
         *([{'name': 'B', 'repeat': 'once', 'first_day': '2026-10-07', 'last_day': '2026-10-07'}] if change == 'rename' else [])])
     calendar = h.configure('operating_calendars', {'name': 'Narrow calendar', 'starts_on': '2020-01-01', 'active': False,
-        'definition': {'timezone': 'Asia/Riyadh', 'week': [{'weekday': d, 'windows': [{'start_time': '08:00', 'end_time': '16:00'}]} for d in range(7)],
+        'definition': {'timezone': 'Etc/GMT-2', 'week': [{'weekday': d, 'windows': [{'start_time': '08:00', 'end_time': '16:00'}]} for d in range(7)],
                        'date_set_rules': [{'date_set_id': record['id'], 'entry_names': ['A'], 'windows': []}]}})['record']
     if change == 'switch_set':
         replacement = date_set(h, 'Replacement days', [
@@ -463,7 +463,7 @@ def test_removing_final_date_set_hours_requires_explicit_repair_before_save(brow
     record = date_set(h, 'Clinic dates', [
         {'name': 'Holiday', 'repeat': 'once', 'first_day': '2026-10-06', 'last_day': '2026-10-06'}])
     calendar = h.configure('operating_calendars', {'name': 'Open holiday hours', 'starts_on': '2020-01-01',
-        'definition': {'timezone': 'Asia/Riyadh', 'week': [
+        'definition': {'timezone': 'Etc/GMT-2', 'week': [
             {'weekday': day, 'windows': [{'start_time': '08:00', 'end_time': '16:00'}]} for day in range(7)],
             'date_set_rules': [{'date_set_id': record['id'], 'entry_names': ['Holiday'],
                                 'windows': [{'start_time': '09:00', 'end_time': '13:00'}]}]}})['record']

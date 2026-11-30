@@ -12,7 +12,7 @@ from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate, finding_observations
 
 
-@pytest.mark.parametrize('zone', ['America/New_York', 'Asia/Riyadh', 'Pacific/Kiritimati', 'Etc/GMT+12'])
+@pytest.mark.parametrize('zone', ['America/New_York', 'Etc/GMT-2', 'Pacific/Kiritimati', 'Etc/GMT+12'])
 def test_overlap_envelope_includes_both_overnight_margins(zone):
     from zoneinfo import ZoneInfo
     start, end = (local_midnight(day, zone).astimezone(ZoneInfo(zone))
@@ -22,16 +22,16 @@ def test_overlap_envelope_includes_both_overnight_margins(zone):
 
 
 def shift(sid, start='08:00', end='12:00', *, day='2026-10-05', person='person', series=None, **extra):
-    a, b = f'{day}T{start}:00+03:00', f'{day}T{end}:00+03:00'
+    a, b = f'{day}T{start}:00+02:00', f'{day}T{end}:00+02:00'
     return {'id': sid, 'workspace_id': 'draft', 'start': a, 'end': b, 'assignment_type_id': 'type',
             'type_snapshot': {'name': 'Clinic session'}, 'service_ids': ['clinic'],
             'participants': [{'person_id': person, 'start': a, 'end': b}],
             'series_id': series, 'occurrence_on': day if series else None,
-            'series_snapshot': {'name': series, 'definition': {'timezone': 'Asia/Riyadh'}} if series else None, **extra}
+            'series_snapshot': {'name': series, 'definition': {'timezone': 'Etc/GMT-2'}} if series else None, **extra}
 
 
 def data(*shifts, **extra):
-    return {'organisation': {'timezone': 'Asia/Riyadh'}, 'shifts': list(shifts), 'availability': [],
+    return {'organisation': {'timezone': 'Etc/GMT-2'}, 'shifts': list(shifts), 'availability': [],
             'services': {'clinic': {'name': 'Synthetic clinic'}},
             'people': {'person': {'display_name': 'Synthetic person'}}, **extra}
 
@@ -45,8 +45,8 @@ def test_series_oneoff_and_second_series_are_named_and_mirrored_without_mutation
     first = conflicts[0]
     assert {k: first[k] for k in ('code', 'date', 'start', 'end', 'person_name', 'session_name',
                                   'other_session_name', 'clinic_names', 'other_clinic_names')} == {
-        'code': 'TIME_OVERLAP', 'date': '2026-10-05', 'start': '2026-10-05T06:00:00+00:00',
-        'end': '2026-10-05T07:00:00+00:00', 'person_name': 'Synthetic person',
+        'code': 'TIME_OVERLAP', 'date': '2026-10-05', 'start': '2026-10-05T07:00:00+00:00',
+        'end': '2026-10-05T08:00:00+00:00', 'person_name': 'Synthetic person',
         'session_name': 'Pediatrics', 'other_session_name': 'Autism',
         'clinic_names': ['Synthetic clinic'], 'other_clinic_names': ['Synthetic clinic']}
     flags = per_session_overlaps(source, conflicts)
@@ -67,19 +67,19 @@ def test_half_open_boundaries_people_and_inactive_occurrences_do_not_conflict():
 def test_reserved_presence_gap_and_cross_midnight_still_conflict():
     original = shift('a', '00:00', '04:00', series='Night clinic')
     original['participants'][0]['segments'] = [
-        {'start': '2026-10-05T00:00:00+03:00', 'end': '2026-10-05T01:00:00+03:00'},
-        {'start': '2026-10-05T03:00:00+03:00', 'end': '2026-10-05T04:00:00+03:00'}]
+        {'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-05T01:00:00+02:00'},
+        {'start': '2026-10-05T03:00:00+02:00', 'end': '2026-10-05T04:00:00+02:00'}]
     source = data(original, shift('gap', '01:00', '02:00'))
     conflict, = evaluate_overlaps(source)
     assert conflict['date'] == '2026-10-05'  # UTC is still the preceding day.
-    assert conflict['start'] == '2026-10-04T22:00:00+00:00'
+    assert conflict['start'] == '2026-10-04T23:00:00+00:00'
 
 
 def test_leave_time_away_and_unassigned_fixed_people_use_same_sweep_without_private_reasons():
     original = shift('a', series='Fixed clinic', participants=[])
     original['series_snapshot']['definition'].update(default_person_ids=['person'], usual_assignees_fixed=True)
     source = data(original, availability=[{'id': 'leave', 'person_id': 'person',
-        'start': '2026-10-05T09:00:00+03:00', 'end': '2026-10-05T10:00:00+03:00',
+        'start': '2026-10-05T09:00:00+02:00', 'end': '2026-10-05T10:00:00+02:00',
         'private_reason': 'Never disclose this reason'}], rotations=[{'id': 'rotation', 'person_id': 'person',
         'starts_on': '2026-10-05', 'ends_on': '2026-10-06', 'department_available': False}])
     assert evaluate_overlaps(source) == []
@@ -135,7 +135,7 @@ def test_multiple_pairs_keep_one_selectable_issue_and_independent_generation_evi
         row['id'] = f'other-{index}'
         row['series_snapshot']['name'] = f'Clinic {index}'
     if different_ends:
-        third['end'] = '2026-10-04T11:00:00+03:00'
+        third['end'] = '2026-10-04T11:00:00+02:00'
         for person in third['participants']:
             person['end'] = third['end']
     source['shifts'].extend((second, third))
@@ -160,8 +160,8 @@ def department_overlaps():
                   person=str(i % 150), series=f'series-{i % 50}') for i in range(500)]
     rows[-1] = {**copy.deepcopy(rows[0]), 'id': '499', 'series_id': 'other-series'}
     source = data(*rows, people={str(i): {'display_name': f'Person {i}'} for i in range(150)},
-        availability=[{'id': str(i), 'person_id': str(i), 'start': '2026-09-01T00:00:00+03:00',
-                       'end': '2026-09-02T00:00:00+03:00'} for i in range(150)])
+        availability=[{'id': str(i), 'person_id': str(i), 'start': '2026-09-01T00:00:00+02:00',
+                       'end': '2026-09-02T00:00:00+02:00'} for i in range(150)])
     started = time.process_time()
     conflicts = evaluate_overlaps(source)
     return source, conflicts, time.process_time() - started

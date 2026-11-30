@@ -94,7 +94,7 @@ def test_workspace_read_revalidates_changed_body(backend, change):
     assert unchanged.headers['etag'] == first.headers['etag']
 
     if change == 'assignment':
-        h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+        h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 people=[h.seed['people'][1]])
     else:
         with transaction(h.app.state.engine, write=True) as db:
@@ -155,7 +155,7 @@ def test_fairness_goals_revalidates_changed_body(backend, change, monkeypatch):
             return replacement_name
 
     if change == 'assignment':
-        h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[person])
+        h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])
     elif change == 'organisation':
         replacement_name = change_name()
     else:

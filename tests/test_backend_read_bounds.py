@@ -286,8 +286,8 @@ def test_workload_keeps_dated_facts_for_quota_context_outside_displayed_period(h
     h.publish(h.shift(h.workspace())['workspace'])
     later = h.workspace('Later quota work', '2026-11-01', '2026-11-08')
     for day in (5, 6):
-        later = h.shift(later, f'2026-11-{day:02}T08:00:00+03:00',
-                        f'2026-11-{day:02}T12:00:00+03:00')['workspace']
+        later = h.shift(later, f'2026-11-{day:02}T08:00:00+02:00',
+                        f'2026-11-{day:02}T12:00:00+02:00')['workspace']
     h.publish(later)
     quota = h.policy({'kind': 'block_quota', 'starts_on': '2026-09-01', 'ends_on': '2026-12-01',
         'metric': 'duties', 'comparison': 'maximum', 'amount': 1},

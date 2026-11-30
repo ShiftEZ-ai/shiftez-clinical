@@ -15,7 +15,7 @@ def input_revision(h):
 
 
 def month(h, name, start, end, day):
-    return h.shift(h.workspace(name, start, end), start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00')['workspace']
+    return h.shift(h.workspace(name, start, end), start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00')['workspace']
 
 
 def attention(h, role):
@@ -54,11 +54,11 @@ def test_submit_inside_a_reader_window_still_marks_the_reader_out_of_date(databa
     wish(h, '2026-10-07', points=4)
     saved = standing(h, points=3)['wish']
     base = h.shift(h.workspace('Published second half', '2026-10-15', '2026-11-01'), people=[other],
-                   start='2026-10-19T08:00:00+03:00', end='2026-10-19T12:00:00+03:00')['workspace']
+                   start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00')['workspace']
     override(h, saved, workspace_id=base['id'], skip=True)
     draft = h.workspace('Amend second half', '2026-10-15', '2026-11-01', base=h.publish(base)['publication_id'])
     first = h.shift(h.workspace('First half', '2026-10-01', '2026-10-15'), people=[other],
-                    start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+                    start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     before, revision = h.snapshot(draft), input_revision(h)
     assert [w['first_day'] for w in before['wishes'] if w.get('standing_wish_id')] == ['2026-10-19']
 

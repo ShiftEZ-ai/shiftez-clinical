@@ -62,8 +62,8 @@ def test_summary_names_the_canonical_candidate_exclusion(h, problem, code):
 
 def test_same_eligibility_code_keeps_each_clinic_name(h):
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, service=1, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, service=1, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     person = h.seed['people'][0]
     source['people'] = {person: source['people'][person]}

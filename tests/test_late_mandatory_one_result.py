@@ -16,7 +16,7 @@ from tests.test_publish_mandatory import activate_cap, assert_cap_refusal
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_late_mandatory_cap_binds_the_whole_rota_flow(h, monkeypatch):
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     proposal_draft, person = overtime_draft(h)
     target = h.detail(proposal_draft)['shifts'][0]
     duty_type = {'id': target['assignment_type_id']}

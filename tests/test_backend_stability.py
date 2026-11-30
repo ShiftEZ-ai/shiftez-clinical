@@ -302,8 +302,8 @@ def test_fairness_api_and_solver_use_same_catalogue_overtime_audience(backend):
     h.command('approver', 'policy.activate', {'reason': 'Independent offers'}, proposal['id'], proposal['revision'])
     goal = h.policy({'kind': 'balance_goal', 'metric': 'overtime_duties', 'share_by': 'offered'}, severity='advisory')
     typ = extra_type(h)
-    w = h.shift(h.workspace(), typ=typ['id'], people=[{'person_id': people[0], 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'overtime': True}])['workspace']
+    w = h.shift(h.workspace(), typ=typ['id'], people=[{'person_id': people[0], 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'overtime': True}])['workspace']
     snapshot = h.snapshot(w)
     from packages.domain.cp_sat import generate
     # Retained assignment fixes the planned amount; solve and read see the exact same saved work.

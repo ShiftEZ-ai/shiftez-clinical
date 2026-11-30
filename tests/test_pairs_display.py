@@ -1,5 +1,5 @@
 """Who is with whom: staff see their own pairs (their supervisor, the trainees who name them) and no other colleague."""
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 def paired_rota(h):

@@ -30,7 +30,7 @@ def disclosed(value):
 def leave_run(h, note):
     person = h.seed['people'][0]
     leave = h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': note})['record']
     workspace = h.shift(h.workspace('Synthetic changed-input apply'), people=[person])['workspace']
     client = h.client('coordinator')
@@ -69,7 +69,7 @@ def test_apply_after_input_change_retains_or_applies_against_current_inputs(requ
     h = request.getfixturevalue(backend)
     person = h.seed['people'][0]
     leave = h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': 'Synthetic leave for changed-input apply'})['record']
     workspace = h.shift(h.workspace('Synthetic changed-input apply'), people=[person])['workspace']
     original = h.detail(workspace)['shifts'][0]
@@ -85,7 +85,7 @@ def test_apply_after_input_change_retains_or_applies_against_current_inputs(requ
     [addition] = completed['result']['additions']
     assert not completed['result']['removals'] and addition['shift_id'] == original['id']
     if change == 'replacement':
-        start, end = '2026-10-08T08:00:00+03:00', '2026-10-08T12:00:00+03:00'
+        start, end = '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00'
         workspace = h.command('coordinator', 'shift.update', {'workspace_id': workspace['id'],
             'shift_id': original['id'], 'assignment_type_id': original['assignment_type_id'],
             'location_id': original['location_id'], 'service_ids': original['service_ids'],
@@ -124,7 +124,7 @@ def test_apply_after_input_change_retains_or_applies_against_current_inputs(requ
 def test_apply_after_proposed_person_becomes_unavailable_retains_without_writing(request, backend):
     h = request.getfixturevalue(backend)
     w = h.shift(h.workspace('Synthetic proposed-person leave'), people=h.seed['people'][:1])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     previous = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
         'generation_options': {'mode': 'fill_gaps'}}, revision=w['revision'])['job']
     assert process_one(h.app.state.engine)
@@ -135,7 +135,7 @@ def test_apply_after_proposed_person_becomes_unavailable_retains_without_writing
     [addition] = job['result']['additions']
     person = addition['participant']['person_id']
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'start': '2026-10-05T00:00:00+03:00', 'end': '2026-10-06T00:00:00+03:00',
+        'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-06T00:00:00+02:00',
         'private_reason': 'Synthetic proposed-person leave'})
     revision = h.detail(w)['workspace']['revision']
     refused = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': previous['id'],

@@ -81,7 +81,7 @@ def test_seed_creates_reviewable_configuration_and_linked_audit_only(installatio
             {definition["name"] for definition in EVENT_TYPE_DEFAULTS} if event_defaults_available else set())
         assert all(row.department_id == department.id for row in event_types)
         org = db.get(m.Organisation, department.organisation_id)
-        assert "fictional initial template" in org.name and org.timezone == "Asia/Riyadh"
+        assert "fictional initial template" in org.name and org.timezone == "Etc/GMT-2"
         assert count(db, m.Category) == 3 and count(db, m.Programme) == 2
         calendars = {r.id: r for r in db.scalars(select(m.OperatingCalendar))}
         assert len(calendars) == 2
@@ -216,7 +216,7 @@ def test_late_validation_failure_rolls_back_all_seed_records(installation, tmp_p
 def test_nonempty_installation_is_refused_without_changes(installation):
     engine, settings = installation
     with transaction(engine, write=True) as db:
-        row = m.Organisation(name="Owner's existing institution")
+        row = m.Organisation(timezone='Etc/GMT-2', name="Owner's existing institution")
         db.add(row)
     with pytest.raises(RuntimeError, match="nonempty installation"):
         initial_seed.load(engine, settings, 1, REASON)

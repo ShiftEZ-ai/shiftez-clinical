@@ -154,7 +154,7 @@ def test_staff_propose_coordinator_approves_and_checks_respect_it(h):
     me = h.get('staff', '/api/me')['person_id']
     # 2026-10-04 is a Sunday (weekday 6).
     w = h.workspace('Pattern rota', '2026-10-04', '2026-10-11')
-    w = h.shift(w, '2026-10-04T09:00:00+03:00', '2026-10-04T11:00:00+03:00', people=[me])['workspace']
+    w = h.shift(w, '2026-10-04T09:00:00+02:00', '2026-10-04T11:00:00+02:00', people=[me])['workspace']
     proposed = h.command('staff', 'availability_pattern.propose', pattern(me, note='School run'))['pattern']
     assert proposed['status'] == 'proposed'
     assert ('UNAVAILABLE', me) not in codes(h, w), 'a proposal does not count yet'

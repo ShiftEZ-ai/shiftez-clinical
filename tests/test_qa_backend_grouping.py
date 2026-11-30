@@ -16,7 +16,7 @@ def unavailable_assignment(h, locked=False, editable=False):
     workspace = h.shift(h.workspace(), typ=typ['id'], people=[person])['workspace']
     if editable:
         workspace = h.shift(workspace, typ=typ['id'], people=[],
-            start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+            start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     shift = next(s for s in data['shifts'] if s['participants'])
     shift['locked'] = locked
@@ -58,7 +58,7 @@ def test_supervised_trainee_counts_once_for_surplus_cover(h):
             'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
             'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']['id']
     workspace = h.shift(h.workspace(), typ=typ, people=[supervisor,
-        {'person_id': trainee, 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        {'person_id': trainee, 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
          'participation': 'trainee', 'supervisor_person_id': supervisor}])['workspace']
     checked = evaluate(h.snapshot(workspace))
     assert not [finding for finding in checked['findings'] if finding['code'] == 'SURPLUS_COVER']
@@ -70,7 +70,7 @@ def test_unavailable_nontrainee_does_not_count_toward_surplus_cover(h):
                     'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
     workspace = h.shift(h.workspace(), typ=typ, people=[absent, available])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': absent, 'kind': 'recorded_leave',
-              'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Synthetic'})
+              'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic'})
     checked = evaluate(h.snapshot(workspace))
     assert not [finding for finding in checked['findings'] if finding['code'] == 'SURPLUS_COVER']
 
@@ -85,10 +85,10 @@ def test_unavailable_trainee_does_not_count_toward_surplus_cover(h):
                         'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
                         'require_pairing': True}}})['record']['id']
     workspace = h.shift(h.workspace(), typ=typ, people=[supervisor,
-        {'person_id': trainee, 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        {'person_id': trainee, 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
          'participation': 'trainee', 'supervisor_person_id': supervisor}])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': trainee, 'kind': 'recorded_leave',
-              'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Synthetic'})
+              'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic'})
     checked = evaluate(h.snapshot(workspace))
     assert not [finding for finding in checked['findings'] if finding['code'] == 'SURPLUS_COVER']
 
@@ -103,10 +103,10 @@ def test_unavailable_trainee_does_not_hide_available_surplus(h):
                         'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
                         'require_pairing': True}}})['record']['id']
     workspace = h.shift(h.workspace(), typ=typ, people=[supervisor, available,
-        {'person_id': trainee, 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        {'person_id': trainee, 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
          'participation': 'trainee', 'supervisor_person_id': supervisor}])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': trainee, 'kind': 'recorded_leave',
-              'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Synthetic'})
+              'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic'})
     checked = evaluate(h.snapshot(workspace))
     assert any(finding['code'] == 'SURPLUS_COVER' for finding in checked['findings'])
 

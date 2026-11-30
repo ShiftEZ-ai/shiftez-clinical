@@ -132,7 +132,7 @@ def test_matches_cannot_disclose_another_department_or_persons_private_rows(h):
     result = resolve(h, {"collection": "people", "names": ["FOREIGN"]})
     assert result["matches"] == [{"line": "FOREIGN", "ids": []}]
     h.command("coordinator", "availability.record", {"person_id": h.seed["people"][1], "kind": "recorded_leave",
-        "start": "2026-11-01T00:00:00+03:00", "end": "2026-11-02T00:00:00+03:00", "private_reason": "Private synthetic note"})
+        "start": "2026-11-01T00:00:00+02:00", "end": "2026-11-02T00:00:00+02:00", "private_reason": "Private synthetic note"})
     with transaction(h.app.state.engine) as db:
         other_name = db.get(m.Person, h.seed["people"][1]).display_name
     result = resolve(h, {"collection": "availability", "names": [other_name]}, role="staff")

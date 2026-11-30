@@ -114,11 +114,11 @@ def test_migrated_programme_condition_still_requires_membership_throughout_the_d
     scope = {'conditions': {'conditions': [atom]}}
     who, where = rule_catalogue_migration.who_where(scope)
     converted = rule_lines.scope_of({'who': who, 'where': where})
-    a, b = aware('2026-09-30T20:00:00+03:00'), aware('2026-10-01T02:00:00+03:00')
+    a, b = aware('2026-09-30T20:00:00+02:00'), aware('2026-10-01T02:00:00+02:00')
     source = data()
     assert not scope_matches_throughout(source, scope, 'p', None, a, b)
     assert not scope_matches_throughout(source, converted, 'p', None, a, b)
-    a = aware('2026-10-01T00:00:00+03:00')
+    a = aware('2026-10-01T00:00:00+02:00')
     assert scope_matches_throughout(source, scope, 'p', None, a, b)
     assert scope_matches_throughout(source, converted, 'p', None, a, b)
 

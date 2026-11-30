@@ -117,7 +117,7 @@ def test_staff_cant_make_it_tells_the_coordinator(browser, live_server, h, theme
     me = h.get('staff', '/api/me')['person_id']
     day = local_today() + timedelta(days=1)
     w = h.workspace('Can’t make it rota', day.isoformat(), (day + timedelta(days=7)).isoformat())
-    w = h.shift(w, start=f'{day}T13:00:00+03:00', end=f'{day}T16:00:00+03:00', people=[me])['workspace']
+    w = h.shift(w, start=f'{day}T13:00:00+02:00', end=f'{day}T16:00:00+02:00', people=[me])['workspace']
     h.publish(w)
     sent = []
 
@@ -207,7 +207,7 @@ def test_a_slow_home_card_says_still_loading_and_retries_alone(browser, live_ser
 def stale_draft(h):
     day = local_today() + timedelta(days=40)
     w = h.workspace('Check timing draft', day.isoformat(), (day + timedelta(days=7)).isoformat())
-    return h.shift(w, start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00')['workspace'], day
+    return h.shift(w, start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00')['workspace'], day
 
 
 def unchecked(page, rota):

@@ -61,8 +61,8 @@ def test_leaving_replace_after_mark_absent_keeps_the_absence(browser, live_serve
 def test_an_apply_whose_answer_was_lost_still_reads_applied_with_undo(browser, live_server, h):
     """SW3-A-04/05: the apply went through but its answer was lost (a 502 from the gateway under load). The panel reads
     the run as applied: no Apply to press again, and the run row offers its Undo (never "Undo not available")."""
-    w = h.shift(h.workspace('FE-C11 lost apply'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FE-C11 lost apply'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)
@@ -125,7 +125,7 @@ def test_a_fixed_assignment_on_the_integrated_rota_is_not_offered_to_change(brow
     fixed, with no Replace (the server refuses it: SESSION_DEFINITION_AUTHORITY), and the fill panel says why."""
     from .test_browser import open_rota
     from .test_browser_p2_groups import real_rota
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     rota, shift, _ = real_rota(h, people=[{'person_id': h.seed['people'][0], 'start': start, 'end': end, 'fixed': True}])
     assert h.detail(rota)['shifts'][0]['participants'][0]['fixed']
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
@@ -145,10 +145,10 @@ def test_a_coordinator_who_is_not_the_rota_coordinator_sees_why_sessions_are_hel
     the session panel says why before anything is pressed. Decided from the rota read's can_change_fixed."""
     from .test_browser import open_rota
     from .test_browser_p2_groups import real_rota
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     rota, _, _ = real_rota(h, people=[{'person_id': h.seed['people'][0], 'start': start, 'end': end}])
     # A second session the Rota Coordinator locked: its lock mark unlocks for those who may.
-    added = h.shift(rota, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[], role='admin')
+    added = h.shift(rota, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[], role='admin')
     locked = added['shifts'][0]['id']
     h.command('admin', 'shift.action', {'workspace_id': rota['id'], 'shift_ids': [locked], 'action': 'lock',
         'reason': 'Kept as planned'}, revision=added['workspace']['revision'])

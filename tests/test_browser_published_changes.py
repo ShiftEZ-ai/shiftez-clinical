@@ -25,14 +25,14 @@ DESKTOP = {'width': 1440, 'height': 900}
 
 
 def local_today():
-    return clock_now().astimezone(ZoneInfo('Asia/Riyadh')).date()
+    return clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date()
 
 
 def published(h):
     """A published rota from today for two weeks: tomorrow afternoon Alex and Jordan, in three days Taylor."""
     a, b, c = h.seed['people']
     day = local_today()
-    at = lambda d, hour: f'{d.isoformat()}T{hour:02}:00:00+03:00'
+    at = lambda d, hour: f'{d.isoformat()}T{hour:02}:00:00+02:00'
     w = h.workspace('Published changes rota', day.isoformat(), (day + timedelta(days=14)).isoformat())
     for d, people in ((day + timedelta(days=1), [a, b]), (day + timedelta(days=3), [c])):
         w = h.shift(w, start=at(d, 13), end=at(d, 16), people=[{'person_id': p, 'start': at(d, 13), 'end': at(d, 16)} for p in people])['workspace']

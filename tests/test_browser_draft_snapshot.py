@@ -70,7 +70,7 @@ def test_custom_draft_baseline_survives_reload_and_opens_refresh_review(browser,
 def test_submit_refusal_offers_refresh_for_a_revised_department_limit(browser, live_server, h):
     policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'})
     draft = h.shift(h.workspace('Review after a rule change'))['workspace']
-    draft = h.shift(draft, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    draft = h.shift(draft, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, f"planner/{draft['id']}")
@@ -92,7 +92,7 @@ def test_earlier_draft_for_checks_can_be_saved_and_cleared(browser, live_server,
     earlier = h.workspace('Earlier planning rota', '2026-10-04', '2026-10-11')
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
-        page.clock.set_fixed_time('2026-10-03T09:00:00+03:00')
+        page.clock.set_fixed_time('2026-10-03T09:00:00+02:00')
         navigate(page, f"planner/{earlier['id']}")
         new_draft(page)
         dialog = page.get_by_role('dialog', name='New rota', exact=True)

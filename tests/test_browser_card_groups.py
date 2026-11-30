@@ -11,7 +11,7 @@ pytestmark = pytest.mark.browser
 def test_a_long_group_name_wraps_beside_its_box_on_a_phone(browser, live_server, h):
     w, _ = conflicted(h)
     # An open place of its own (a leave's cover gap is said inside its one leave issue): the long-named group.
-    w = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
     try:

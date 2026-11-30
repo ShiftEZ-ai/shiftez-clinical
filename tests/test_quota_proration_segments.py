@@ -11,7 +11,7 @@ MONTH_END = '2026-11-01'
 
 def _month(data):
     data['workspace'].update(starts_on=MONTH_START, ends_on=MONTH_END)
-    data['quota_context'].update(start='2026-10-01T00:00:00+03:00', end='2026-11-01T00:00:00+03:00')
+    data['quota_context'].update(start='2026-10-01T00:00:00+02:00', end='2026-11-01T00:00:00+02:00')
     data['availability'] = []
     data['rotations'] = []
 
@@ -26,8 +26,8 @@ def _minimum_policy(pid):
 def _off_duty(pid, first):
     start = date.fromisoformat(first)
     return {'person_id': pid, 'kind': 'off_duty', 'counts_as_unavailable': True,
-            'start': f'{first}T00:00:00+03:00',
-            'end': f'{(start + timedelta(days=1)).isoformat()}T00:00:00+03:00'}
+            'start': f'{first}T00:00:00+02:00',
+            'end': f'{(start + timedelta(days=1)).isoformat()}T00:00:00+02:00'}
 
 
 def test_monthly_minimum_prorates_five_leave_days_by_actual_presence(cause_data):
@@ -58,7 +58,7 @@ def test_monthly_minimum_prorates_approved_leave_days(cause_data):
     data, pid = cause_data
     _month(data)
     data['availability'] = [{'id': 'approved-monthly-leave', 'person_id': pid, 'kind': 'approved_leave',
-                             'start': '2026-10-01T00:00:00+03:00', 'end': '2026-10-20T00:00:00+03:00'}]
+                             'start': '2026-10-01T00:00:00+02:00', 'end': '2026-10-20T00:00:00+02:00'}]
 
     amount, proration = window_proration(data, _minimum_policy(pid), pid, 16, {}, None)
 

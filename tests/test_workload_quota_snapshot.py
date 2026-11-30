@@ -28,8 +28,8 @@ def test_workload_quota_snapshot_matches_full_read(h, monkeypatch):
                         'prorate_department_days': False}, {'person_id': subject})
     created = h.shift(h.workspace(), people=[])
     unassigned = h.detail(created['workspace'])['shifts'][0]['id']
-    workspace = h.shift(created['workspace'], people=[other], start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(created['workspace'], people=[other], start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00')['workspace']
     for rule in (catalogue, stale, legacy):
         workspace = h.command('coordinator', 'workspace.target_override', {
             'policy_id': rule['id'], 'person_id': subject, 'amount': 4.57, 'reason': 'Agreed workload',

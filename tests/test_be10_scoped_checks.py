@@ -102,7 +102,7 @@ def test_amendment_summary_and_lifecycle_keep_d11_scope_and_issue_no_score(pg):
 def test_published_window_counts_use_issued_summary_for_multiple_publications(h):
     first_workspace = h.shift(h.workspace('First issued week'))['workspace']
     second_workspace = h.shift(h.workspace('Second issued week', '2026-10-11', '2026-10-18'),
-        '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00')['workspace']
+        '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
     frozen = {}
     for sequence, workspace in enumerate((first_workspace, second_workspace), 1):
         detail = h.detail(workspace)

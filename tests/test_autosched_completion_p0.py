@@ -251,8 +251,8 @@ def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_defaul
 def test_summary_trials_skip_decoration_without_changing_public_reasons(h, monkeypatch):
     workspace = h.shift(h.workspace(), people=[])['workspace']
     pid = h.seed['people'][0]
-    workspace = h.shift(workspace, start='2026-10-04T09:00:00+03:00',
-                        end='2026-10-04T13:00:00+03:00', people=[pid])['workspace']
+    workspace = h.shift(workspace, start='2026-10-04T09:00:00+02:00',
+                        end='2026-10-04T13:00:00+02:00', people=[pid])['workspace']
     source = h.snapshot(workspace)
     source['people'] = {pid: source['people'][pid]}
     public_validation = evaluate(source)
@@ -307,8 +307,8 @@ def test_wish_trial_skips_decoration_without_changing_rule_reason(h, monkeypatch
     rule = h.policy({'kind': 'min_rest', 'hours': 24})
     wish(h, '2026-10-05', kind='prefer_on')
     workspace = h.shift(h.workspace(), people=[pid])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     public_validation = evaluate(source)
     original, calls = validation.evaluate, []

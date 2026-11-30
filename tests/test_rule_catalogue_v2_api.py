@@ -302,7 +302,7 @@ def test_converted_destination_activation_reports_impact_by_original_source_id(h
     change = proposed(h)
     h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent department review'}, change['id'], change['revision'])
     w = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
-    h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[h.seed['people'][0]])
+    h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[h.seed['people'][0]])
     current = h.get('coordinator', '/api/rules/catalogue/workload_limit/detail?version=2')['entry']['rule']
     lines = copy.deepcopy(current['definition']['rule']['lines'])
     lines[0]['numbers']['max']['value'] = 1

@@ -128,7 +128,7 @@ def test_leave_records_are_named_by_person_and_dates(browser, live_server, h, sc
     types = h.get('admin', '/api/catalogues')['leave_types']
     person = h.seed['people'][0]
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'leave_type_id': types[0]['id'],
-              'start': '2027-01-04T00:00:00+03:00', 'end': '2027-01-04T23:00:00+03:00', 'private_reason': 'Imported record'})
+              'start': '2027-01-04T00:00:00+02:00', 'end': '2027-01-04T23:00:00+02:00', 'private_reason': 'Imported record'})
     name = next(p['display_name'] for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == person)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:

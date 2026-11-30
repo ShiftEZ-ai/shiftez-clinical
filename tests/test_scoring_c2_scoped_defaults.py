@@ -99,7 +99,7 @@ def test_catalogue_start_does_not_clip_earlier_defaults(h, seeder):
         assert {ident: record(db.get(m.Policy, ident)) for ident in original} == original
 
     for day in (7, 8):
-        start, end = f'2026-09-{day:02}T08:00:00+03:00', f'2026-09-{day:02}T12:00:00+03:00'
+        start, end = f'2026-09-{day:02}T08:00:00+02:00', f'2026-09-{day:02}T12:00:00+02:00'
         workspace = h.shift(workspace, start=start, end=end, people=[{
             'person_id': h.seed['people'][0], 'start': start, 'end': end, 'team_lead': True}])['workspace']
     data = h.snapshot(h.refresh_draft_baseline(workspace))

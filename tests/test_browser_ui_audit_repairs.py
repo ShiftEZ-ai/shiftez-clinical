@@ -21,7 +21,7 @@ def week_rota(h, name, people=None):
     """A draft with three sessions on 4-6 Oct 2026 (people=[] leaves them open)."""
     w = h.shift(h.workspace(name), people=people)['workspace']
     for day in ('05', '06'):
-        w = h.shift(w, start=f'2026-10-{day}T08:00:00+03:00', end=f'2026-10-{day}T12:00:00+03:00', people=people)['workspace']
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=people)['workspace']
     return w
 
 
@@ -76,7 +76,7 @@ def test_f7_show_on_schedule_follows_a_moved_session_and_says_a_removed_one(brow
         revision = h.detail(w)['workspace']['revision']
         if change == 'moved':
             h.command('coordinator', 'shift.update', {**{k: target[k] for k in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
-                'workspace_id': w['id'], 'shift_id': target['id'], 'start': '2026-10-10T08:00:00+03:00', 'end': '2026-10-10T12:00:00+03:00',
+                'workspace_id': w['id'], 'shift_id': target['id'], 'start': '2026-10-10T08:00:00+02:00', 'end': '2026-10-10T12:00:00+02:00',
                 'participants': []}, revision=revision)
         else:
             h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [target['id']], 'action': 'remove',

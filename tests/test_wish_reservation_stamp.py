@@ -41,12 +41,12 @@ def scene(h, budget=10):
     wish(h, '2026-10-07', points=4)
     saved = standing(h, points=3)['wish']
     base = h.shift(h.workspace('Published second half', '2026-10-15', '2026-11-01'), people=[other],
-                   start='2026-10-19T08:00:00+03:00', end='2026-10-19T12:00:00+03:00')['workspace']
+                   start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00')['workspace']
     override(h, saved, workspace_id=base['id'], skip=True)
     publication_id = h.publish(base)['publication_id']
     draft = h.workspace('Amend second half', '2026-10-15', '2026-11-01', base=publication_id)
     settled = h.shift(h.workspace('Settled first half', '2026-10-01', '2026-10-15'), people=[other],
-                      start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+                      start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     settled = h.lifecycle(settled, 'submit')['workspace']
     return settled, draft
 
@@ -103,7 +103,7 @@ def test_draft_check_save_keeps_the_input_revision(database, path, request):
     h = request.getfixturevalue(database)
     settled, draft = scene(h)
     neighbour = h.shift(h.workspace('Open first half', '2026-10-01', '2026-10-15'), people=[h.seed['people'][1]],
-                        start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')['workspace']
+                        start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
     before, revision = h.snapshot(draft), input_revision(h)
     checked = stored(h, neighbour)
 
@@ -124,7 +124,7 @@ def test_budgets_off_recheck_keeps_the_input_revision(database, request):
     standing(h, points=3)
     configure(h, wish_period='month', wish_budget_points=0)
     settled = h.shift(h.workspace('Settled first half', '2026-10-01', '2026-10-15'), people=[h.seed['people'][1]],
-                      start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+                      start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     settled = h.lifecycle(settled, 'submit')['workspace']
     draft = h.workspace('Open second half', '2026-10-15', '2026-11-01')
     assert stored(h, settled)['wishes'] == []

@@ -22,7 +22,7 @@ def db_actor():
     event.listen(engine, 'connect', lambda connection, _: search.register_sqlite(connection))
     m.Base.metadata.create_all(engine)
     with Session(engine) as db:
-        org = m.Organisation(name='Search test')
+        org = m.Organisation(timezone='Etc/GMT-2', name='Search test')
         db.add(org)
         db.flush()
         department = m.Department(organisation_id=org.id, name='Search department')

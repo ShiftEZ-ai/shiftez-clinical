@@ -215,7 +215,7 @@ def test_grid_expands_only_the_short_labels_that_clash_and_keeps_the_full_name_a
     typ = clinic(h)
     w = h.workspace('Fictional clashing labels')
     w = h.shift(w, people=[first, other], typ=typ)['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[second], typ=typ)['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[second], typ=typ)['workspace']
     h.lifecycle(w, 'validate')
     h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Fictional short labels',
         'definition': {'planner': {'mode': 'timeline', 'range': 'week', 'label': {'parts': ['short'], 'separator': 'dot', 'honorific': 'dr'}}}})

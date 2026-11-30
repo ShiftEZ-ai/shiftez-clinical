@@ -19,10 +19,10 @@ def test_reserved_hours_balance_and_configurable_stability_weight(h):
     first, second = h.seed['people'][:2]
     w = h.workspace()
     for day, end in ((4, 16), (5, 12), (6, 12)):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T{end:02}:00:00+03:00', people=[first])['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T{end:02}:00:00+02:00', people=[first])['workspace']
     for person in (first, second):
-        w = h.shift(w, start='2026-10-07T08:00:00+03:00', end='2026-10-07T12:00:00+03:00', people=[person])['workspace']
+        w = h.shift(w, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
     for shift in data['shifts']:
@@ -57,8 +57,8 @@ def test_fairness_weight_only_balances_duties_with_a_goal(h):
                             'definition': {'requirements': [{'minimum': 1, 'target': 1, 'maximum': 1}]}})['record']
     w = h.workspace()
     for day in (4, 5):
-        w = h.shift(w, typ=duty_type['id'], start=f'2026-10-0{day}T08:00:00+03:00',
-                    end=f'2026-10-0{day}T12:00:00+03:00', people=[first])['workspace']
+        w = h.shift(w, typ=duty_type['id'], start=f'2026-10-0{day}T08:00:00+02:00',
+                    end=f'2026-10-0{day}T12:00:00+02:00', people=[first])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
     data['generation_options'] = {'mode': 'rebalance', 'scoring': {'weights': {'fairness': 20}}}
@@ -84,7 +84,7 @@ def test_a_small_quota_miss_no_longer_outweighs_an_unfilled_seat(h):
               'comparison': 'maximum', 'amount': 0.1}, {'person_id': person}, severity='advisory')
     typ = h.configure('assignment_types', {'name': 'Desired cover only', 'starts_on': '2020-01-01',
                       'definition': {'requirements': [{'minimum': 0, 'target': 1}]}})['record']
-    w = h.shift(h.workspace(), typ=typ['id'], end='2026-10-04T08:30:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace(), typ=typ['id'], end='2026-10-04T08:30:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
     result = generate(data, 5)
@@ -105,14 +105,14 @@ def test_legacy_tolerance_does_not_change_the_weighted_tradeoff(h):
     w = h.workspace()
     for day in (4, 5, 6):
         for start, end in (('08', '12'), ('13', '17')):
-            w = h.shift(w, start=f'2026-10-{day:02}T{start}:00:00+03:00', end=f'2026-10-{day:02}T{end}:00:00+03:00', people=[first])['workspace']
+            w = h.shift(w, start=f'2026-10-{day:02}T{start}:00:00+02:00', end=f'2026-10-{day:02}T{end}:00:00+02:00', people=[first])['workspace']
     for day in (7, 8):
         for start, end in (('08', '12'), ('13', '17')):
-            w = h.shift(w, start=f'2026-10-{day:02}T{start}:00:00+03:00', end=f'2026-10-{day:02}T{end}:00:00+03:00', people=[])['workspace']
+            w = h.shift(w, start=f'2026-10-{day:02}T{start}:00:00+02:00', end=f'2026-10-{day:02}T{end}:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
     data['availability'].append({'id': 'leave', 'person_id': first, 'kind': 'recorded_leave',
-                                 'start': '2026-10-07T00:00:00+03:00', 'end': '2026-10-09T00:00:00+03:00'})
+                                 'start': '2026-10-07T00:00:00+02:00', 'end': '2026-10-09T00:00:00+02:00'})
     for shift in data['shifts']:
         shift['type_snapshot']['definition']['requirements'][0]['maximum'] = 1
     data['generation_options'] = {'mode': 'rebalance'}
@@ -131,7 +131,7 @@ def test_filling_an_empty_rota_prefers_no_changes_without_changing_the_public_sc
     first, second = h.seed['people'][:2]
     w = h.workspace()
     for day in (4, 5):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00', end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
     filled = generate(data, 5)
@@ -140,8 +140,8 @@ def test_filling_an_empty_rota_prefers_no_changes_without_changing_the_public_sc
     assert filled['summary']['score']['components']['stability']['value'] is None
     # The second person already on the first day stays (removing them is a change; filling the second day is not),
     # although workload fairness alone would not mind who works which day.
-    w = h.shift(h.workspace('Kept'), start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00', people=[second])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('Kept'), start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', people=[second])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
     kept = generate(data, 5)
@@ -204,7 +204,7 @@ def test_workload_spread_alone_does_not_overfill_needed_sessions(h):
     # The existing overfill gives everyone one duty, so it ties the best workload score.
     # Rebalance can remove the extra assignment while keeping that score.
     w = h.shift(h.workspace(), people=[first])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 people=[second, third])['workspace']
     data = h.snapshot(w)
     data['policies'] = [goal]
@@ -251,7 +251,7 @@ def test_fair_share_pairs_the_trainee_within_staffing_need(h):
             'capability_id': capability, 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']['id']
     goal = h.policy({'kind': 'balance_goal', 'metric': 'hours', 'period': 'rota', 'share_by': 'equal',
                      'tolerance_units': 0, 'tolerance_percent': 0}, severity='advisory')
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     w = h.shift(h.workspace(), typ=typ, people=[
         {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'},
         {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee',
@@ -310,7 +310,7 @@ def test_fair_share_allows_extra_staffing_only_for_the_mandatory_quota(h):
                      'tolerance_units': 0, 'tolerance_percent': 0}, severity='advisory')
     # Fill gaps keeps both existing assignments. Only the quota duty needs one more person.
     w = h.shift(h.workspace(), typ=typ, people=[first])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 people=[first])['workspace']
     data = h.snapshot(w)
     data['policies'] = [quota, goal]
@@ -383,8 +383,8 @@ def test_legacy_priority_order_cannot_change_weights_or_move_coverage(h, order):
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
     w = h.workspace()
     for day in (4, 5, 6):
-        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=[first])['workspace']
+        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[first])['workspace']
     wish(h, '2026-10-04', last='2026-10-06', person=first, points=3, role='coordinator')
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
@@ -417,13 +417,13 @@ def test_retired_preference_tolerance_keeps_the_same_weighted_result(h, toleranc
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
     w = h.workspace()
     for day in (4, 5, 6, 7, 8, 9):
-        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     wish(h, '2026-10-04', last='2026-10-09', person=first, points=6, role='coordinator')
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
     data['availability'].append({'id': 'leave', 'person_id': second, 'kind': 'recorded_leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-06T00:00:00+03:00'})
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-06T00:00:00+02:00'})
     data['generation_options'] = {'objective_order': ['preferences', 'balance', 'targets', 'changes'],
         'shortlist_width': 0, 'scoring': {'tolerance': {'preferences': tolerance, 'balance': 0}}}
     result = generate(data, 10, deterministic=True)
@@ -444,10 +444,10 @@ def test_wish_vs_three_extra_nights_uses_score_weights_and_reports_score_compone
     w = h.workspace()
     # One equal kept duty each makes both people subjects of every candidate's score, including the all-wishes rota.
     for person in (first, second):
-        w = h.shift(w, typ=typ, start='2026-10-10T08:00:00+03:00', end='2026-10-10T12:00:00+03:00', people=[person])['workspace']
+        w = h.shift(w, typ=typ, start='2026-10-10T08:00:00+02:00', end='2026-10-10T12:00:00+02:00', people=[person])['workspace']
     for day in range(4, 10):
-        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T20:00:00+03:00',
-                    end=f'2026-10-{day + 1:02}T00:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T20:00:00+02:00',
+                    end=f'2026-10-{day + 1:02}T00:00:00+02:00', people=[])['workspace']
     wish(h, '2026-10-04', last='2026-10-09', person=first, points=3, role='coordinator')
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
@@ -487,8 +487,8 @@ def test_active_preference_weight_normalizes_the_objective_before_stability(h, c
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
     workspace = h.workspace()
     for day in (4, 5):
-        workspace = h.shift(workspace, typ=typ, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[first])['workspace']
+        workspace = h.shift(workspace, typ=typ, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[first])['workspace']
     snapshot = h.snapshot(workspace)
     snapshot['people'] = {pid: snapshot['people'][pid] for pid in (first, second)}
     options = {'mode': 'rebalance', 'shortlist_width': 0, 'scoring': {'weights': {
@@ -533,8 +533,8 @@ def test_corrupt_goal_weights_fail_validation_and_defensive_arithmetic(h, monkey
              severity='advisory')
     workspace = h.workspace()
     for day in (4, 5, 6):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     next(policy for policy in data['policies'] if policy['id'] == goal['id'])['definition']['rule']['weight'] = 1e-15
     assert generate(data, 5)['status'] == 'unsupported_rules'
@@ -565,7 +565,7 @@ def test_allocation_preference_balancing_alone_does_not_overfill_needed_sessions
     # Each existing assignment is in a different service mode. Adding both people to both
     # duties would give each a perfect split while exceeding both one-person staffing needs.
     w = h.shift(h.workspace(), people=[first])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 service=1, people=[second])['workspace']
     data = h.snapshot(w)
     data['policies'] = policies
@@ -601,9 +601,9 @@ def test_mode_balance_caps_duties_outside_staffing_demand(h, demand):
     preference = h.policy({'kind': 'allocation_preference', 'priority': 0, 'balance_by': 'service_mode',
                            'balance_window': 'rota', 'balance_target_share': 0.5}, severity='advisory')
     w = h.shift(h.workspace(), people=[first])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 service=1, people=[second])['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00',
                 typ=demand_type, people=[first])['workspace']
     data = h.snapshot(w)
     data['policies'] = [preference, requirement]

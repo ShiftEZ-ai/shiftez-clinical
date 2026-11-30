@@ -16,8 +16,8 @@ from packages.domain.validation import evaluate
 def test_proven_unfilled_places_outrank_broad_people_exclusions(h):
     workspace = h.workspace()
     for day in range(4, 9):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[], service=int(day == 8))['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[], service=int(day == 8))['workspace']
     source = h.snapshot(workspace)
     inactive, nonmember, unavailable = h.seed['people'][:3]
     flexible = str(uuid.uuid5(uuid.NAMESPACE_URL, 'qa2-synthetic-flexible-person'))
@@ -29,7 +29,7 @@ def test_proven_unfilled_places_outrank_broad_people_exclusions(h):
     source['memberships'] = [row for row in source['memberships'] if row['person_id'] != nonmember]
     source['eligibilities'] = [row for row in source['eligibilities'] if row['service_id'] != h.seed['services'][1]]
     source['availability'] = [{'id': 'synthetic-absence', 'person_id': unavailable,
-                               'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-09T00:00:00+03:00'}]
+                               'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-09T00:00:00+02:00'}]
     special = source['shifts'][-1]
     special['type_snapshot'] = copy.deepcopy(special['type_snapshot'])
     special['type_snapshot']['definition']['requirements'][0]['minimum'] = 8
@@ -86,8 +86,8 @@ def check_history_outcomes(h):
 
 def test_membership_missing_for_only_one_session_is_not_a_global_exclusion(h):
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     person = h.seed['people'][0]
     source['people'] = {person: source['people'][person]}
@@ -114,8 +114,8 @@ def test_job_history_outcomes_match_detail_postgres(pg):
 def test_score_delta_uses_uncapped_before_and_after(h, partial):
     workspace = h.workspace()
     for day in range(4, 9):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00',
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00',
                             people=[] if day == 8 else [h.seed['people'][0]])['workspace']
     source = h.snapshot(workspace)
     if partial:

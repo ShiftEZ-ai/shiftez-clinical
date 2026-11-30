@@ -188,7 +188,7 @@ def test_phase_three_through_governance_checks_the_same_and_undoes(h, mode):
     clinic, other = h.seed['services'][:2]
     w = h.workspace(start='2026-10-04', end='2026-10-11')
     for day in ('04', '05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=[a, b])['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=[a, b])['workspace']
     low = activate(h, propose(h, quota('2026-10-04', '2026-10-18', 2, 'minimum', 'duties', window_alignment='calendar_week'), {'service_ids': [clinic]},
                               name='Weekly clinic minimum', starts_on='2026-10-04', ends_on='2026-10-18'))
     high = activate(h, propose(h, quota('2026-10-04', '2026-10-18', 2, 'maximum', 'duties', window_alignment='calendar_week'), {'service_ids': [clinic]},

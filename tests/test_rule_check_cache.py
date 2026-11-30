@@ -67,9 +67,9 @@ def test_change_points_ignore_unheld_definitions_but_keep_every_held_dimension()
     data['programmes']['P']['ends_on'] = '2026-10-16'
     data['rotation_types']['RT']['ends_on'] = '2026-10-17'
     data['cohorts']['C']['ends_on'] = '2026-10-18'
-    a, b = map(aware, ('2026-10-11T00:00:00+03:00', '2026-10-19T00:00:00+03:00'))
+    a, b = map(aware, ('2026-10-11T00:00:00+02:00', '2026-10-19T00:00:00+02:00'))
     points = change_points(data, 'p', a, b)
-    assert [p.astimezone(ZoneInfo('Asia/Riyadh')).day for p in points] == [11, 12, 15, 16, 17, 18]
+    assert [p.astimezone(ZoneInfo('Etc/GMT-2')).day for p in points] == [11, 12, 15, 16, 17, 18]
     assert change_points(data, 'q', a, b) == [a]
 
 

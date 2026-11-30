@@ -22,7 +22,7 @@ def test_bulk_planned_leave_routes_to_approval_and_undo_withdraws_request(h):
     h.configure('rotations', {'person_id': pid, 'cohort_id': cohort['id'], 'rotation_type_id': typ['id'],
         'starts_on': '2026-10-01', 'ends_on': '2026-11-01'})
     payload = {'item_kind': 'availability.record', 'items': [{'payload': {'person_id': pid,
-        'kind': 'recorded_leave', 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'kind': 'recorded_leave', 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'private_reason': 'Synthetic pending bulk leave'}}], 'reason': 'Synthetic bulk preview and Undo'}
     preview = h.client('coordinator').post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': payload})
     assert preview.status_code == 200, preview.text
@@ -99,7 +99,7 @@ def test_legacy_rotation_writes_show_the_shared_approval_warning(h):
         h.configure('programme_memberships', {'person_id': pid, 'programme_id': programme['id'],
             'starts_on': '2026-01-01', 'ends_on': '2028-01-01'})
         h.command('coordinator', 'availability.record', {'person_id': pid, 'kind': 'off_duty',
-            'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00',
+            'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00',
             'private_reason': 'Synthetic time away before rotation'})
     value = {'person_id': first, 'cohort_id': cohort['id'], 'rotation_type_id': typ['id'],
         'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}
@@ -151,7 +151,7 @@ def test_actual_facts_remain_recordable_and_undoable_with_timeline_conflict_zone
             assert db.get(m.Publication, publication).fingerprint == issued_fingerprint
 
     timeline_fact(START)
-    shifted_start, shifted_end = '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00'
+    shifted_start, shifted_end = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'
     changed = h.command('coordinator', 'availability.update', {'start': shifted_start,
         'end': shifted_end, 'reason': REASON}, absence['id'], absence['revision'])
     timeline_fact(shifted_start, duty_blocked=False)

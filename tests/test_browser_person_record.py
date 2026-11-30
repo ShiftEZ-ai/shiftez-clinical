@@ -143,7 +143,7 @@ def test_a_calendar_period_reads_only_its_own_numbers(browser, live_server, h):
 @pytest.mark.parametrize('loading', [False, True], ids=['fast', 'loading'])
 def test_an_open_place_opens_its_session_in_its_draft(browser, live_server, h, loading):
     """The opportunity link keeps the draft and does not filter the empty session away."""
-    w = h.shift(h.workspace('Open place draft', day(), day(7)), f'{day()}T08:00:00+03:00', f'{day()}T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('Open place draft', day(), day(7)), f'{day()}T08:00:00+02:00', f'{day()}T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     held = []
     holding = True
@@ -451,7 +451,7 @@ def test_workload_opens_on_the_published_rota_covering_today_never_an_empty_futu
     """Default period: the published rota that covers today; a future draft (even an empty one) is only a choice."""
     today = clock_now().date()
     w = h.workspace('Current rota', (today - timedelta(days=2)).isoformat(), (today + timedelta(days=5)).isoformat())
-    w = h.shift(w, f'{today}T08:00:00+03:00', f'{today}T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+    w = h.shift(w, f'{today}T08:00:00+02:00', f'{today}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     h.publish(w)
     h.workspace('Next month', (today + timedelta(days=30)).isoformat(), (today + timedelta(days=60)).isoformat())
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})

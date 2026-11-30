@@ -86,7 +86,7 @@ def eligibility(h, role="staff", person=None, status=200):
 def settings_for(h, workspace, day="2026-10-05", service=0, start_time="08:00", end_time="12:00", end_day=None):
     data = h.snapshot(workspace)
     data["policies"] = list(active_rules(data["policies"], context=data))
-    shift = {"id": "synthetic-offer-probe", "start": f"{day}T{start_time}:00+03:00", "end": f"{end_day or day}T{end_time}:00+03:00",
+    shift = {"id": "synthetic-offer-probe", "start": f"{day}T{start_time}:00+02:00", "end": f"{end_day or day}T{end_time}:00+02:00",
              "assignment_type_id": h.seed["type"], "service_ids": [h.seed["services"][service]],
              "location_id": h.seed["locations"][0], "participants": []}
     return allocation_settings(data, shift, h.seed["people"][0])[1]
@@ -286,7 +286,7 @@ def test_real_duty_service_sets_allow_eligibility_creation_and_approval(database
     workspace = h.workspace()
     h.command("coordinator", "shift.create", {"workspace_id": workspace["id"],
         "assignment_type_id": h.seed["type"], "location_id": h.seed["locations"][0], "service_ids": services,
-        "start": "2026-10-05T08:00:00+03:00", "end": "2026-10-05T12:00:00+03:00", "participants": []},
+        "start": "2026-10-05T08:00:00+02:00", "end": "2026-10-05T12:00:00+02:00", "participants": []},
         revision=workspace["revision"])
     if foreign_service:
         with transaction(h.app.state.engine, write=True) as db:
@@ -325,10 +325,10 @@ def test_real_duty_service_sets_allow_eligibility_creation_and_approval(database
 
 
 @pytest.mark.parametrize("start,eligible", [
-    ("2025-10-03T23:59:59+03:00", False),
-    ("2025-10-04T00:00:00+03:00", True),
-    ("2026-10-10T23:59:59+03:00", True),
-    ("2026-10-11T00:00:00+03:00", False),
+    ("2025-10-03T23:59:59+02:00", False),
+    ("2025-10-04T00:00:00+02:00", True),
+    ("2026-10-10T23:59:59+02:00", True),
+    ("2026-10-11T00:00:00+02:00", False),
 ], ids=["old-duty", "lookback-boundary", "last-day", "after-window"])
 def test_duty_service_contexts_are_bounded_to_the_requested_window(database, start, eligible):
     h = database
@@ -533,7 +533,7 @@ def test_compact_one_off_dates_preserve_gaps_in_allocation_and_fairness(database
         assert settings_for(h, workspace, day=day) is expected
     data = h.snapshot(workspace)
     intervals = offered_intervals(data, first, last, [person])[person]
-    assert intervals == [(aware(day + "T08:00:00+03:00"), aware(day + "T12:00:00+03:00")) for day in dates]
+    assert intervals == [(aware(day + "T08:00:00+02:00"), aware(day + "T12:00:00+02:00")) for day in dates]
 
 
 def test_full_day_availability_is_clipped_to_the_lines_local_hours(h):
@@ -821,7 +821,7 @@ def test_submission_checks_actual_offer_dates_and_prevents_undo_reinstatement(h)
     h.lifecycle(early, "submit")
     row = decide(h, row, "withdraw", "staff")["record"]
     covering = h.shift(h.workspace(start="2026-10-08", end="2026-10-11"),
-                       start="2026-10-09T08:00:00+03:00", end="2026-10-09T12:00:00+03:00",
+                       start="2026-10-09T08:00:00+02:00", end="2026-10-09T12:00:00+02:00",
                        people=[h.seed["people"][1]])["workspace"]
     h.lifecycle(covering, "submit")
     refused = undo(h, row, "staff", status=409)
@@ -1009,7 +1009,7 @@ def test_both_engines_use_overtime_only_on_approved_offered_dates(h, generate, i
     original, _ = offer_rule(h)
     h.policy({"kind": "max_hours", "hours": 1, "window": "week", "include_overtime": False})
     workspace = h.shift(h.workspace(), people=[])["workspace"]
-    workspace = h.shift(workspace, start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00", people=[])["workspace"]
+    workspace = h.shift(workspace, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00", people=[])["workspace"]
 
     def candidate():
         data = h.snapshot(workspace)

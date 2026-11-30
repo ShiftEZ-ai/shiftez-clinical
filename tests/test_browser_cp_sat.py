@@ -336,7 +336,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
     expect(page.get_by_role('cell', name=outcome, exact=True)).to_be_visible(timeout=15000)
     if not blocks:
         assert result['no_new_problems']
-        workspace = h.shift(workspace, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
         page.get_by_role('button', name='Refresh checks', exact=True).click()
         expect(page.get_by_role('cell', name='Inputs changed — check again', exact=True)).to_be_visible()
         page.get_by_role('button', name='Check rota', exact=True).click()
@@ -479,7 +479,7 @@ def test_whole_run_candidates_say_each_session_and_readable_dates(browser, cp_se
     day and time, the count says checks (not people), and leave and rotations read as dates, never ids or ISO stamps."""
     alex, jordan, _ = h.seed['people']
     h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Family event'})
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Family event'})
     programme = h.configure('programmes', {'name': 'FM residency', 'starts_on': '2026-01-01'})['record']
     cohort = h.configure('cohorts', {'name': 'Residents', 'programme_id': programme['id'], 'starts_on': '2026-01-01', 'ends_on': '2027-01-01'})['record']
     away = h.configure('rotation_types', {'name': 'External ICU', 'starts_on': '2026-01-01'}, role='coordinator')['record']
@@ -488,7 +488,7 @@ def test_whole_run_candidates_say_each_session_and_readable_dates(browser, cp_se
     h.configure('rotations', {'person_id': jordan, 'cohort_id': cohort['id'], 'rotation_type_id': away['id'], 'starts_on': '2026-10-04',
                               'ends_on': '2026-10-11', 'department_available': False}, role='coordinator')
     w = h.shift(h.workspace('FM candidates evidence'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator')
     open_rota(page, w['id'])
     open_scheduling(page)
@@ -514,7 +514,7 @@ def test_auto_schedule_shows_staged_progress_then_what_the_proposal_achieves(bro
     from apps.worker.main import claim_job, heartbeat_job, finish_job, prepare_deferred_generation
     from packages.domain.cp_sat import generate
     workspace = h.shift(h.workspace('FM progress journey'), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator')
     navigate(page, 'planner')
     open_scheduling(page)
@@ -559,14 +559,14 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
     # Advisory cover is separate only when mandatory cover is met; headcount gaps group their derived target.
     advisory_type = h.configure('assignment_types', {'name': 'Desired cover review', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'target': 4}]}})['record']['id']
-    w = h.shift(w, typ=advisory_type, start='2026-10-05T08:00:00+03:00',
-                end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=advisory_type, start='2026-10-05T08:00:00+02:00',
+                end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator', viewport=viewport)
     if viewport['width'] == 390:
         state = context.storage_state()
         context.close()
         context = browser.new_context(storage_state=state, has_touch=True, viewport=viewport,
-                                      locale='en-GB', timezone_id='Asia/Riyadh')
+                                      locale='en-GB', timezone_id='Etc/GMT-2')
         page = context.new_page()
         page.goto(cp_server)
         expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
@@ -929,8 +929,8 @@ def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_s
     pair = h.configure('assignment_types', {'name': 'FM pair clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2}]}})['record']['id']
     w = h.shift(h.workspace('FM one-click fixes'), typ=typ, people=[])['workspace']
-    w = h.shift(w, typ=pair, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, typ=pair, start='2026-10-05T13:00:00+03:00', end='2026-10-05T17:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=pair, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, typ=pair, start='2026-10-05T13:00:00+02:00', end='2026-10-05T17:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator')
     try:
         navigate(page, 'planner')
@@ -998,7 +998,7 @@ def test_auto_schedule_review_in_dark_mode(browser, cp_server, h):
 def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, cp_server, h, width, scheme):
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     w = h.shift(h.workspace('Unchanged advisory comparison'))['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator', {'width': width, 'height': 900})
     try:
         page.emulate_media(color_scheme=scheme)
@@ -1052,8 +1052,8 @@ def test_capped_proposal_shows_footer_score_and_legacy_delta_through_apply_and_u
         'definition': {'requirements': [{'minimum': 4, 'maximum': 4}]}})['record']['id']
     w = h.workspace('Capped proposal score')
     for day in range(4, 8):
-        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+03:00',
-            end=f'2026-10-{day:02}T12:00:00+03:00', people=h.seed['people'] if day < 7 else [])['workspace']
+        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+02:00',
+            end=f'2026-10-{day:02}T12:00:00+02:00', people=h.seed['people'] if day < 7 else [])['workspace']
     before_score = h.get('coordinator', '/api/workspaces/' + w['id'] + '/summary')['score']
     before = before_score['uncapped_score']
     assert before_score['score'] == 59 < before

@@ -28,16 +28,16 @@ def day(n=0):
 
 def leave(h, role='staff', person=None, on=None, kind='leave'):
     on = on or day()
-    return h.command(role, 'request.create', {'person_id': person or h.seed['people'][0], 'start': f'{on}T00:00:00+03:00',
-                                              'end': f'{on}T23:59:00+03:00', 'private_reason': 'Family matter', 'kind': kind})['record']
+    return h.command(role, 'request.create', {'person_id': person or h.seed['people'][0], 'start': f'{on}T00:00:00+02:00',
+                                              'end': f'{on}T23:59:00+02:00', 'private_reason': 'Family matter', 'kind': kind})['record']
 
 
 def published(h, people=None, days=1):
     """A published rota from SOON with the staff member's duty on its first day (and a colleague's on the next)."""
     w = h.workspace('Requests rota', day(), day(7))
-    w = h.shift(w, f'{day()}T08:00:00+03:00', f'{day()}T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+    w = h.shift(w, f'{day()}T08:00:00+02:00', f'{day()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     if days > 1:
-        w = h.shift(w, f'{day(1)}T08:00:00+03:00', f'{day(1)}T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+        w = h.shift(w, f'{day(1)}T08:00:00+02:00', f'{day(1)}T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     return h.publish(w)['publication_id']
 
 
@@ -63,9 +63,9 @@ def no_horizontal_scroll(page):
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, PHONE])
 def test_change_a_waiting_request_and_undo(browser, live_server, h, viewport):
     person = h.seed['people'][0]
-    start = f'{day()}T09:00:00+03:00'
+    start = f'{day()}T09:00:00+02:00'
     request = h.command('staff', 'request.create', {'person_id': person, 'start': start,
-        'end': f'{day()}T11:00:09.654321+03:00', 'kind': 'administrative', 'private_reason': 'Initial request note'})['record']
+        'end': f'{day()}T11:00:09.654321+02:00', 'kind': 'administrative', 'private_reason': 'Initial request note'})['record']
     url = '/api/requests/all?id=' + request['id']
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     try:
@@ -228,7 +228,7 @@ def test_wish_controls_keep_actual_staff_points_and_catch_up(browser, live_serve
                   'last_day': today.isoformat(), 'kind': 'prefer_off', 'points': used})
     if catch_up:
         w = h.workspace('Wish points catch-up', today.isoformat(), (today + timedelta(days=7)).isoformat())
-        w = h.shift(w, f'{today}T08:00:00+03:00', f'{today}T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+        w = h.shift(w, f'{today}T08:00:00+02:00', f'{today}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
         h.publish(w)  # A real declined wish gives this staff coordinator a multiplier.
     points = h.get(role, '/api/requests/all')['wishes']
     assert points['used'] == used and points['budget_points'] == 10 and points['period'] == period
@@ -811,7 +811,7 @@ def test_bulk_refusal_reports_no_committed_decisions(browser, live_server, h):
                                                              pytest.param(50, 180, True, id='50-180-refresh-first')])
 def test_bulk_decision_preserves_unloaded_rows_and_undo_when_paging(browser, live_server, h, waiting, approved, refresh_first):
     with transaction(h.app.state.engine, write=True) as db:
-        start = datetime.fromisoformat(f'{day()}T08:00:00+03:00')
+        start = datetime.fromisoformat(f'{day()}T08:00:00+02:00')
         made = [m.RequestRecord(department_id=h.seed['department_id'], person_id=h.seed['people'][1], kind='leave',
                                start=start + timedelta(days=n), end=start + timedelta(days=n, hours=4),
                                private_reason='Bulk paging fixture', status='submitted', created_by=h.seed['identities']['coordinator'])
@@ -1050,7 +1050,7 @@ def test_saved_view_search_reaches_the_server_after_a_second_render(browser, liv
 def test_recorded_leave_says_its_type_once_on_the_phone_card(browser, live_server, h):
     """The card's title is the leave type ("Annual"); Details never repeats it ("Annual / Details: Annual")."""
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-              'start': f'{day(2)}T09:00:00+03:00', 'end': f'{day(2)}T12:00:00+03:00', 'private_reason': 'Family event'})
+              'start': f'{day(2)}T09:00:00+02:00', 'end': f'{day(2)}T12:00:00+02:00', 'private_reason': 'Family event'})
     context, page = sign_in(browser, live_server, 'staff', PHONE)
     try:
         navigate(page, 'requests')
@@ -1239,7 +1239,7 @@ def test_details_that_first_arrive_with_show_more_are_shown(browser, live_server
     scheduling. Its Details must show (a column hidden when the table was built stayed hidden)."""
     from .test_browser import route_fetch
     approved = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': f'{day(3)}T09:00:00+03:00', 'end': f'{day(3)}T10:00:00+03:00', 'private_reason': 'Fictional meeting'})['record']
+        'start': f'{day(3)}T09:00:00+02:00', 'end': f'{day(3)}T10:00:00+02:00', 'private_reason': 'Fictional meeting'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Fictional approval'}, approved['id'], approved['revision'])
     template = h.get('coordinator', '/api/requests/all?id=' + approved['id'])['item']
     waiting = {**template, 'stage': 'waiting', 'status': 'waiting'}
@@ -1290,7 +1290,7 @@ def test_toast_undo_pointer_click_reverts_wish(browser, live_server, h):
 
 def record_annual(h, person=None, on=None):
     return h.command('coordinator', 'availability.record', {'person_id': person or h.seed['people'][0], 'kind': 'recorded_leave',
-                     'leave_type': 'Annual leave', 'start': f'{on or day(2)}T00:00:00+03:00', 'end': f'{on or day(3)}T00:00:00+03:00',
+                     'leave_type': 'Annual leave', 'start': f'{on or day(2)}T00:00:00+02:00', 'end': f'{on or day(3)}T00:00:00+02:00',
                      'private_reason': 'Family event'})['record']
 
 

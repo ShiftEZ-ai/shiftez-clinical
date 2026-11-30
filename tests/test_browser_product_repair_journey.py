@@ -39,7 +39,7 @@ READY = 'Auto-schedule proposal ready · review it'
 def waiting_proposal(h):
     """A retained roster and an empty later duty, completed by the ordinary basic worker."""
     w = h.shift(h.workspace('Fictional repair proposal'), people=h.seed['people'][:1])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
         'generation_options': {'mode': 'fill_gaps'}}, revision=w['revision'])['job']
     assert job['generation_engine'] == 'legacy', 'This UI fixture must not start CP-SAT'
@@ -281,7 +281,7 @@ def test_other_input_changes_stale_proposal_without_a_draft_revision_change(brow
     revision = h.detail(w)['workspace']['revision']
     if change == 'person':
         h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][1], 'kind': 'recorded_leave',
-            'start': '2026-10-05T00:00:00+03:00', 'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Fictional stale-input test'})
+            'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Fictional stale-input test'})
     else:
         h.policy({'kind': 'minimum_cover', 'minimum': 2})
     after = h.detail(w)
@@ -568,7 +568,7 @@ def test_approver_sees_rule_on_off_and_department_day_at_utc_boundary(browser, l
         body = reply.json()
         entry = next(e for e in body['entries'] if e['id'] == 'duties_per_week')
         assert entry['proposed']
-        entry['proposed']['created_at'] = '2026-10-03T22:30:00+00:00'  # 4 Oct in the seeded department's department-local zone
+        entry['proposed']['created_at'] = '2026-10-03T22:30:00+00:00'  # 4 Oct in the fixed test zone
         route.fulfill(response=reply, json=body)
 
     context, page = sign_in(browser, live_server, 'approver', viewport=DESKTOP)

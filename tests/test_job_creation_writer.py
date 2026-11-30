@@ -46,7 +46,7 @@ def test_feasibility_captures_no_snapshots_in_the_command_writer(scale_harness, 
             assert captures == [False], 'Feasibility started a full capture under the command writer'
             save_log_start = len(caplog.records)
             began = monotonic()
-            saved = h.shift(other, start='2026-12-06T08:00:00+03:00', end='2026-12-06T12:00:00+03:00', people=[])
+            saved = h.shift(other, start='2026-12-06T08:00:00+02:00', end='2026-12-06T12:00:00+02:00', people=[])
             elapsed = round((monotonic() - began) * 1000, 2)
         finally:
             resume.set()

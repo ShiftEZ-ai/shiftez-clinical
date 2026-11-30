@@ -47,14 +47,13 @@ def test_an_open_ended_current_grant_covers_every_later_period(client_modules):
 
 
 def test_format_defaults_to_department_zone(client_modules):
-    """maintenance: an instant formatted without a zone reads in the department's zone, never a hard-coded one (London here: the
-    evening of 4 Oct, already 5 Oct in Riyadh)."""
+    """The instant is 4 Oct in UTC and 5 Oct in the configured zone."""
     got = run(client_modules, 'dom.js', "(m.setWeekStart(1,'Europe/London'),[m.formatDate(input),m.formatDay(input)])",
-              '2026-10-04T21:30:00Z')
-    assert got == ['4 Oct 2026', 'Sun 4 Oct']
+              '2026-10-04T23:30:00Z')
+    assert got == ['5 Oct 2026', 'Mon 5 Oct']
 
 
-@pytest.mark.parametrize('zone', ['Pacific/Kiritimati', 'Pacific/Tongatapu', 'Pacific/Pago_Pago', 'Asia/Riyadh'])
+@pytest.mark.parametrize('zone', ['Pacific/Kiritimati', 'Pacific/Tongatapu', 'Pacific/Pago_Pago', 'Etc/GMT-2'])
 def test_plain_days_keep_their_calendar_day_in_every_zone(client_modules, zone):
     """A date-only value (rule/grant/effective date) is a calendar day, never shifted by the
     department zone (UTC+14 would read the next day, UTC-11 the previous one); instants still use the zone."""

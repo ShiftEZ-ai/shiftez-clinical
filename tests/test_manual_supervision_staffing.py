@@ -15,7 +15,7 @@ from .test_fill_options import options
 from .test_planner_why import why
 from .governance_support import identity
 
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 @pytest.fixture(autouse=True)
@@ -90,13 +90,13 @@ def test_no_qualified_whole_attendance_spare_place_remains_blocked(h, case):
     if case == 'none':
         shift['participants'] = []
     if case == 'partial':
-        shift['participants'][0]['end'] = '2026-10-04T10:00:00+03:00'
+        shift['participants'][0]['end'] = '2026-10-04T10:00:00+02:00'
     if case == 'break':
-        shift['participants'][0]['segments'] = [{'start': START, 'end': '2026-10-04T09:00:00+03:00'},
-            {'start': '2026-10-04T10:00:00+03:00', 'end': END}]
+        shift['participants'][0]['segments'] = [{'start': START, 'end': '2026-10-04T09:00:00+02:00'},
+            {'start': '2026-10-04T10:00:00+02:00', 'end': END}]
     if case == 'absent':
-        data['availability'].append({'id': 'supervisor-absence', 'person_id': supervisor, 'start': '2026-10-04T09:00:00+03:00',
-            'end': '2026-10-04T10:00:00+03:00', 'kind': 'actual_absence'})
+        data['availability'].append({'id': 'supervisor-absence', 'person_id': supervisor, 'start': '2026-10-04T09:00:00+02:00',
+            'end': '2026-10-04T10:00:00+02:00', 'kind': 'actual_absence'})
     grants = [g for g in data['grants'] if g['person_id'] == supervisor and g['capability_id'] == h.seed['supervisor_capability']]
     if case in {'wrong-capability', 'lead-only'}:
         for grant in grants:
@@ -178,8 +178,8 @@ def test_required_attachment_limits_choices_and_retain_why_preserves_actual_pair
     [row], _ = staffing.check_people(data, shift, original, {trainee}, retain_assignment=True)
     assert row['supervision']['proposal']['supervisor_person_id'] == supervisor
     assert row['supervision']['choices'] == []
-    actual = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[{
-        'person_id': trainee, 'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00',
+    actual = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[{
+        'person_id': trainee, 'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00',
         'supervisor_person_id': supervisor}, supervisor], typ=shift['assignment_type_id'])
     result = why(h, actual['workspace'], [actual['shift_id']], person_id=trainee)
     assert result['sessions'][0]['rows'][0]['supervisor_person_id'] == supervisor
@@ -293,7 +293,7 @@ def test_legacy_suggestions_trial_the_exact_explicit_trainee_slot(h):
 
 def test_dated_qualification_must_last_through_midnight_and_attendance_breaks(h):
     _, data, shift, trainee, supervisor, _ = world(h)
-    shift['start'], shift['end'] = '2026-10-04T22:00:00+03:00', '2026-10-05T02:00:00+03:00'
+    shift['start'], shift['end'] = '2026-10-04T22:00:00+02:00', '2026-10-05T02:00:00+02:00'
     shift['participants'][0].update(start=shift['start'], end=shift['end'])
     for grant in data['grants']:
         if grant['person_id'] == supervisor and grant['capability_id'] == h.seed['supervisor_capability']:

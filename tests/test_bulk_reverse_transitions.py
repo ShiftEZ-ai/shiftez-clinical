@@ -47,7 +47,7 @@ def test_wish_restore_reuses_current_wish_admission_checks(h, obstacle, code):
         wish(h, "2026-10-06", points=8)
     elif obstacle == "leave":
         h.command("coordinator", "availability.record", {"person_id": ended["person_id"], "kind": "recorded_leave",
-            "start": "2026-10-05T00:00:00+03:00", "end": "2026-10-06T00:00:00+03:00", "private_reason": "Synthetic leave"})
+            "start": "2026-10-05T00:00:00+02:00", "end": "2026-10-06T00:00:00+02:00", "private_reason": "Synthetic leave"})
     else:
         h.lifecycle(h.shift(h.workspace())["workspace"], "submit")
     assert transition(h, "staff", "wish.restore", ended, status=409)["error"]["code"] == code
@@ -175,8 +175,8 @@ def checked_rule_review(h, severity):
     from tests.outbox_support import process_one_after_undo as process_one
     from .test_contextual_feasibility import use_checked_activation
     use_checked_activation(h)
-    workspace = h.shift(h.workspace(), start="2026-10-04T16:00:00+03:00", end="2026-10-05T00:00:00+03:00")["workspace"]
-    workspace = h.shift(workspace, start="2026-10-05T16:00:00+03:00", end="2026-10-05T20:00:00+03:00")["workspace"]
+    workspace = h.shift(h.workspace(), start="2026-10-04T16:00:00+02:00", end="2026-10-05T00:00:00+02:00")["workspace"]
+    workspace = h.shift(workspace, start="2026-10-05T16:00:00+02:00", end="2026-10-05T20:00:00+02:00")["workspace"]
     scope = {"person_id": h.seed["people"][0]}
     rule = {"kind": "min_rest", "hours": 24}
     if severity == "advisory":

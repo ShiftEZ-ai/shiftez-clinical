@@ -215,7 +215,7 @@ def test_batch_clinic_location_ids_include_descendants_and_hint_counts_clinics(h
         db.add(grandchild)
         db.add(m.RecurringSeries(department_id=h.seed["department_id"], name="Batch clinic template",
             assignment_type_id=h.seed["type"], location_id=root.id, starts_on=date(2020, 1, 1),
-            definition={"anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
+            definition={"timezone": "Etc/GMT-2", "anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
                         "service_ids": [viewer_facts["services"][0]]}))
         db.flush()
         expected = {root.id, child.id, grandchild.id}

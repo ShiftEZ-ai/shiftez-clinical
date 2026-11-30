@@ -227,8 +227,8 @@ def fairness_defaults(h):
         db.get(m.Department, h.seed["department_id"]).generation_defaults = captured
     workspace = h.workspace()
     for day, person in ((4, first), (5, first), (6, second)):
-        workspace = h.shift(workspace, f"2026-10-{day:02}T08:00:00+03:00",
-                            f"2026-10-{day:02}T12:00:00+03:00", people=[person])["workspace"]
+        workspace = h.shift(workspace, f"2026-10-{day:02}T08:00:00+02:00",
+                            f"2026-10-{day:02}T12:00:00+02:00", people=[person])["workspace"]
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])
         department.generation_defaults = current

@@ -21,7 +21,7 @@ def pool(h, **changes):
 
 def calendar(h, week=None, overrides=None, **changes):
     return h.configure('operating_calendars', {'name': 'Synthetic opening only', 'starts_on': '2020-01-01',
-        'definition': {'timezone': 'Asia/Riyadh', 'week': week if week is not None else [
+        'definition': {'timezone': 'Etc/GMT-2', 'week': week if week is not None else [
             {'weekday': 6, 'windows': [{'start_time': '08:00', 'end_time': '12:00'}]}],
             'overrides': overrides or []}, **changes})['record']
 
@@ -61,7 +61,7 @@ def test_invalid_opening_windows_do_not_save(windows):
     {'overrides':[{'on':'2026-10-04','label':'one'},{'on':'2026-10-04','label':'two'}]},
     {'javascript':'return true'}, {'schema_version':2}])
 def test_unsupported_calendar_definitions_fail_closed(changes):
-    with pytest.raises(ValidationError):s.OperatingCalendarDefinition.model_validate({'timezone':'Asia/Riyadh',**changes})
+    with pytest.raises(ValidationError):s.OperatingCalendarDefinition.model_validate({'timezone':'Etc/GMT-2',**changes})
 
 
 @pytest.mark.parametrize('capacity',[0,-1,1001,True,1.5,'2'])
@@ -76,7 +76,7 @@ def test_date_replacement_exact_gaps_and_adjacent_windows(h):
     attach(h,cal)
     result=h.shift(h.workspace())
     gaps=[f for f in result['validation']['findings'] if f['code']=='CALENDAR_CLOSED']
-    assert [(f['start'],f['end']) for f in gaps]==[('2026-10-04T06:00:00+00:00','2026-10-04T07:00:00+00:00')]
+    assert [(f['start'],f['end']) for f in gaps]==[('2026-10-04T07:00:00+00:00','2026-10-04T08:00:00+00:00')]
     assert not result['validation']['valid']
 
 
@@ -108,10 +108,10 @@ def test_location_conflict_identifies_published_work(h):
 @pytest.mark.parametrize('adjacent', [False, True])
 def test_location_capacity_boundary_keeps_other_setup_checks(h, capacity, adjacent):
     workspace = h.shift(h.workspace())['workspace']
-    workspace = (h.shift(workspace, '2026-10-04T10:00:00+03:00', '2026-10-04T14:00:00+03:00', people=[])
+    workspace = (h.shift(workspace, '2026-10-04T10:00:00+02:00', '2026-10-04T14:00:00+02:00', people=[])
                  if adjacent else h.shift(workspace, people=[]))['workspace']
     if adjacent:
-        workspace = h.shift(workspace, '2026-10-04T12:00:00+03:00', '2026-10-04T16:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     location_id = h.seed['locations'][0]
     data['place_capacity']['limits'][location_id] = capacity
@@ -128,7 +128,7 @@ def test_clinic_calendar_blocks_duties_and_is_preserved_in_publication(h):
     result = h.shift(h.workspace())
     assert 'CALENDAR_CLOSED' in codes(result)
     h.lifecycle(result['workspace'], 'submit', status=422)
-    update(h, 'operating_calendars', cal, definition={'timezone': 'Asia/Riyadh',
+    update(h, 'operating_calendars', cal, definition={'timezone': 'Etc/GMT-2',
         'week': [{'weekday': 6, 'windows': [{'start_time': '08:00', 'end_time': '12:00'}]}]})
     published = h.publish(result['workspace'])
     with transaction(h.app.state.engine) as db:
@@ -173,7 +173,7 @@ def test_calendar_effective_lifecycle_is_consumed(h,change):
 
 def test_calendar_effective_override_outside_range_rejected(h):
     h.configure('operating_calendars',{'name':'Out of range','starts_on':'2026-10-05',
-        'definition':{'timezone':'Asia/Riyadh','overrides':[{'on':'2026-10-04','label':'Not effective'}]}},status=422)
+        'definition':{'timezone':'Etc/GMT-2','overrides':[{'on':'2026-10-04','label':'Not effective'}]}},status=422)
 
 
 def test_calendar_parent_intersection_and_overnight_midnight_exclusive(h):
@@ -182,14 +182,14 @@ def test_calendar_parent_intersection_and_overnight_midnight_exclusive(h):
     parent=attach(h,cal)
     row=next(r for r in h.get('admin','/api/catalogues')['locations'] if r['id']==h.seed['locations'][1])
     update(h,'locations',row,parent_id=parent['id'])
-    result=h.shift(h.workspace(),start='2026-10-04T22:00:00+03:00',end='2026-10-05T02:00:00+03:00',location=1)
+    result=h.shift(h.workspace(),start='2026-10-04T22:00:00+02:00',end='2026-10-05T02:00:00+02:00',location=1)
     assert result['validation']['valid']
     definition=copy.deepcopy(cal['definition']);definition['week'][1]['windows']=[]
     update(h,'operating_calendars',cal,definition=definition)
     changed=h.lifecycle(result['workspace'],'validate')
     assert 'CALENDAR_CLOSED' in codes(changed)
     gaps=[f for f in changed['validation']['findings'] if f['code']=='CALENDAR_CLOSED']
-    assert gaps[0]['start']=='2026-10-04T21:00:00+00:00'
+    assert gaps[0]['start']=='2026-10-04T22:00:00+00:00'
 
 
 @pytest.mark.parametrize('on,begin,end',[('2026-03-08','02:30','04:00'),('2026-11-01','01:30','04:00')])
@@ -206,8 +206,8 @@ def test_demand_is_once_per_common_duty_not_per_service_or_person(h):
     t=typ(h,resource,**definition);w=h.workspace()
     result=h.command('coordinator','shift.create',{'workspace_id':w['id'],'assignment_type_id':t['id'],
         'location_id':h.seed['locations'][0],'service_ids':h.seed['services'],
-        'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
-        'participants':[{'person_id':pid,'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00'} for pid in h.seed['people'][:2]]},revision=w['revision'])
+        'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
+        'participants':[{'person_id':pid,'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00'} for pid in h.seed['people'][:2]]},revision=w['revision'])
     assert result['validation']['valid']
     pub=h.publish(result['workspace'])
     report=h.get('coordinator','/api/reports/'+pub['publication_id'])
@@ -222,7 +222,7 @@ def test_resource_capacity_counts_other_current_publications_not_alternative_dra
     from packages.domain import resources
     resource=pool(h);t=typ(h,resource)
     first=h.shift(h.workspace('First'),typ=t['id'])
-    unrelated = ('2026-10-04T13:00:00+03:00', '2026-10-04T14:00:00+03:00')
+    unrelated = ('2026-10-04T13:00:00+02:00', '2026-10-04T14:00:00+02:00')
     first = h.shift(first['workspace'], start=unrelated[0], end=unrelated[1])
     second=h.shift(h.workspace('Alternative'),people=[h.seed['people'][1]],typ=t['id'],location=1)
     assert second['validation']['valid']
@@ -261,13 +261,13 @@ def test_segmented_units_overlap_and_exact_end_boundaries(h):
     t=typ(h,resource,resources=[{'resource_pool_id':resource['id'],'units':2,'from_minute':0,'to_minute':120},
                                {'resource_pool_id':resource['id'],'units':1,'from_minute':120}])
     result=h.shift(h.workspace(),typ=t['id'])
-    result=h.shift(result['workspace'],start='2026-10-04T10:00:00+03:00',end='2026-10-04T12:00:00+03:00',
+    result=h.shift(result['workspace'],start='2026-10-04T10:00:00+02:00',end='2026-10-04T12:00:00+02:00',
         people=[h.seed['people'][1]],typ=typ(h,resource)['id'],location=1)
     assert result['validation']['valid']
     update(h,'resource_pools',resource,capacity=1)
     result=h.lifecycle(result['workspace'],'validate')
     gaps=[f for f in result['validation']['findings'] if f['code']=='POOLED_RESOURCE_CAPACITY']
-    assert {f['start'] for f in gaps}=={'2026-10-04T05:00:00+00:00','2026-10-04T07:00:00+00:00'}
+    assert {f['start'] for f in gaps}=={'2026-10-04T06:00:00+00:00','2026-10-04T09:00:00+00:00'}
 
 
 def test_resource_location_and_calendar_and_missing_definition(h):

@@ -52,7 +52,7 @@ def test_adding_unstaffed_session_reports_the_fix_list_total_in_the_undo_message
     w = h.workspace('Session save counts')
     # Two checks with the same missing headcount form one cause. The new duty needs different cover.
     for day in ('2026-10-04', '2026-10-05'):
-        w = h.shift(w, start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00',
+        w = h.shift(w, start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00',
                     typ=duty_types[0], people=[])['workspace']
     fix_path = f"/api/workspaces/{w['id']}/fix-list"
     assert h.get('coordinator', fix_path)['summary']['must'] == 1

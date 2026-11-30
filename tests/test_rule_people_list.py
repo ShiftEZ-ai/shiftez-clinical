@@ -26,7 +26,7 @@ def test_rule_with_a_people_list_applies_to_each_named_person_only(h):
     rest = h.policy({'kind': 'min_rest', 'hours': 12}, scope={'person_ids': [a, b]})
     w = h.workspace('People list rota', '2026-10-04', '2026-10-11')
     for i, person in enumerate((a, b, c)):
-        w = h.shift(w, f'2026-10-0{4 + i}T08:00:00+03:00', f'2026-10-0{4 + i}T20:00:00+03:00', people=[person])['workspace']
-        w = h.shift(w, f'2026-10-0{5 + i}T04:00:00+03:00', f'2026-10-0{5 + i}T10:00:00+03:00', people=[person], location=1)['workspace']
+        w = h.shift(w, f'2026-10-0{4 + i}T08:00:00+02:00', f'2026-10-0{4 + i}T20:00:00+02:00', people=[person])['workspace']
+        w = h.shift(w, f'2026-10-0{5 + i}T04:00:00+02:00', f'2026-10-0{5 + i}T10:00:00+02:00', people=[person], location=1)['workspace']
     hit = {f.get('person_id') for f in h.lifecycle(w, 'validate')['workspace']['validation']['findings'] if f.get('rule_id') == rest['id']}
     assert hit == {a, b}

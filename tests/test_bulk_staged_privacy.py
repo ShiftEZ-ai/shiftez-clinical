@@ -52,7 +52,7 @@ def staged_h(request):
 def absence(h, person=None):
     return {"item_kind": "availability.record", "reason": "Independent staged absence review",
         "items": [{"payload": {"person_id": person or h.seed["people"][0], "kind": "actual_absence",
-            "start": "2026-10-04T10:00:00+03:00", "end": "2026-10-04T11:00:00+03:00",
+            "start": "2026-10-04T10:00:00+02:00", "end": "2026-10-04T11:00:00+02:00",
             "private_reason": PRIVATE_REASON}}]}
 
 
@@ -198,8 +198,8 @@ def test_partial_review_keeps_original_owner_without_disclosing_hidden_private_r
     requester = identity(h, "requesting_coordinator", ["coordinator"], person=h.seed["people"][0])
     payload = absence(h)
     refused = deepcopy(payload["items"][0])
-    refused["payload"].update(kind="invalid_fixture_kind", start="2026-10-04T12:00:00+03:00",
-                              end="2026-10-04T13:00:00+03:00")
+    refused["payload"].update(kind="invalid_fixture_kind", start="2026-10-04T12:00:00+02:00",
+                              end="2026-10-04T13:00:00+02:00")
     payload["items"].append(refused)
     staged = keep(h, payload, owner="requesting_coordinator")
     client = h.client("coordinator")

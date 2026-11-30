@@ -89,7 +89,7 @@ def existing_department(h, strength, *, explicit=False, cap=None, independent=Fa
     first, second = h.seed['people'][:2]
     workspace = h.workspace()
     for day in (5, 6, 7, 8):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         workspace = h.shift(workspace, start=start, end=end, people=[
             {'person_id': person, 'start': start, 'end': end, 'team_lead': person == first}
             for person in (first, second)])['workspace']

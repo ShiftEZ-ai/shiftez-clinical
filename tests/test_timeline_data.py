@@ -184,7 +184,7 @@ def test_timeline_never_discloses_private_notes_even_when_planning_findings_allo
 
 
 def test_timeline_endpoint_family_uses_published_local_start_day_without_live_checks(h):
-    workspace = h.shift(h.workspace(), start="2026-10-04T22:00:00+03:00", end="2026-10-05T02:00:00+03:00")["workspace"]
+    workspace = h.shift(h.workspace(), start="2026-10-04T22:00:00+02:00", end="2026-10-05T02:00:00+02:00")["workspace"]
     h.publish(workspace)
     ids = timeline_records(h)
     with transaction(h.app.state.engine, write=True) as db:
@@ -294,21 +294,21 @@ def _check_publication_timeline_findings(h, monkeypatch, publication_kind):
                      "tolerance_percent": 0, "tolerance_units": 0}, severity="advisory")
     workspace = h.workspace()
     for day, person in ((4, a), (5, a), (6, a), (7, a), (8, b)):
-        workspace = h.shift(workspace, start=f"2026-10-{day:02d}T08:00:00+03:00",
-                            end=f"2026-10-{day:02d}T12:00:00+03:00", people=[person])["workspace"]
+        workspace = h.shift(workspace, start=f"2026-10-{day:02d}T08:00:00+02:00",
+                            end=f"2026-10-{day:02d}T12:00:00+02:00", people=[person])["workspace"]
     published = h.publish(workspace)
     if publication_kind == "amendment":
         amendment = h.workspace(base=published["publication_id"])
-        amendment = h.shift(amendment, start="2026-10-09T08:00:00+03:00",
-                            end="2026-10-09T12:00:00+03:00", people=[a])["workspace"]
+        amendment = h.shift(amendment, start="2026-10-09T08:00:00+02:00",
+                            end="2026-10-09T12:00:00+02:00", people=[a])["workspace"]
         published = h.publish(amendment)
     elif publication_kind == "replacement":
         replacement = h.command("coordinator", "workspace.create", {
             "name": "Replace part of the issued rota", "starts_on": "2026-10-06", "ends_on": "2026-10-11",
             "replaces_publication_id": published["publication_id"]})["workspace"]
         for day, person in ((6, a), (7, a), (8, a), (9, a), (10, b)):
-            replacement = h.shift(replacement, start=f"2026-10-{day:02d}T08:00:00+03:00",
-                                  end=f"2026-10-{day:02d}T12:00:00+03:00", people=[person])["workspace"]
+            replacement = h.shift(replacement, start=f"2026-10-{day:02d}T08:00:00+02:00",
+                                  end=f"2026-10-{day:02d}T12:00:00+02:00", people=[person])["workspace"]
         published = h.publish(replacement)
     elif publication_kind == "absence":
         publication_id = published["publication_id"]

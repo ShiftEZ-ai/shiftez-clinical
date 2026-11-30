@@ -31,8 +31,8 @@ def test_saved_rota_import_cannot_be_applied_twice(h):
     from apps.api.serialization import record
 
     workspace = h.workspace()
-    source = csv_source([['type', 'location', 'service', 'person', '2026-10-05T08:00:00+03:00',
-                          '2026-10-05T12:00:00+03:00', 'false']])
+    source = csv_source([['type', 'location', 'service', 'person', '2026-10-05T08:00:00+02:00',
+                          '2026-10-05T12:00:00+02:00', 'false']])
     imported = batch(h, workspace, source)
     payload = {'batch_id': imported['id'], 'workspace_id': workspace['id'],
                'mappings': mappings(h, [h.seed['people'][0]]), 'reason': REASON}
@@ -51,7 +51,7 @@ def test_saved_rota_import_cannot_be_applied_twice(h):
 
 def test_september_overtime_individual_assignments_not_marked_shift_count(h):
     w=h.workspace('Synthetic September distinction',start='2026-09-20',end='2026-09-27')
-    source=csv_source([['Unknown source labels','Review location','Department service','Person A','2026-09-20T08:00:00+03:00','2026-09-20T12:00:00+03:00','true'],['same','same','same','Person B','2026-09-20T08:00:00+03:00','2026-09-20T12:00:00+03:00','true'],['same','same','same','Person A','2026-09-21T08:00:00+03:00','2026-09-21T12:00:00+03:00','true']])
+    source=csv_source([['Unknown source labels','Review location','Department service','Person A','2026-09-20T08:00:00+02:00','2026-09-20T12:00:00+02:00','true'],['same','same','same','Person B','2026-09-20T08:00:00+02:00','2026-09-20T12:00:00+02:00','true'],['same','same','same','Person A','2026-09-21T08:00:00+02:00','2026-09-21T12:00:00+02:00','true']])
     b=batch(h,w,source)
     assert not h.detail(w)['shifts']
     result=h.command('coordinator','import.apply',{'batch_id':b['id'],'workspace_id':w['id'],'mappings':mappings(h,[h.seed['people'][0],h.seed['people'][1],h.seed['people'][0]]),'reason':REASON},revision=w['revision'])
@@ -69,7 +69,7 @@ def test_september_overtime_individual_assignments_not_marked_shift_count(h):
 @pytest.mark.parametrize('lead', ['TRUE', 'false', None, 'maybe', ''])
 def test_import_team_lead_is_explicit_and_independent_of_overtime(h, lead):
     w=h.workspace()
-    row=['type','location','service','Person A','2026-10-05T08:00:00+03:00','2026-10-05T12:00:00+03:00','false']
+    row=['type','location','service','Person A','2026-10-05T08:00:00+02:00','2026-10-05T12:00:00+02:00','false']
     other=[*row[:3],'Person B',*row[4:6],'true']
     source=csv_source([row+[lead],other+['false']], ['team_lead']) if lead is not None else csv_source([row,other])
     b=batch(h,w,source)
@@ -91,7 +91,7 @@ def test_import_team_lead_is_explicit_and_independent_of_overtime(h, lead):
 
 def test_import_shared_clinics_requires_complete_mapping_and_counts_one_duty(h):
     w=h.workspace()
-    source=csv_source([['type','location','Physical | Virtual','Person A','2026-10-05T08:00:00+03:00','2026-10-05T12:00:00+03:00','false']])
+    source=csv_source([['type','location','Physical | Virtual','Person A','2026-10-05T08:00:00+02:00','2026-10-05T12:00:00+02:00','false']])
     b=batch(h,w,source)
     assert not b['rows'][0]['errors']
     mapped=mappings(h,[h.seed['people'][0]])
@@ -115,7 +115,7 @@ def test_import_shared_clinics_requires_complete_mapping_and_counts_one_duty(h):
 
 
 def test_stale_import_explicit_refresh_preserves_source_and_revalidates(h, monkeypatch):
-    w=h.workspace();source=csv_source([['new','new','new','ambiguous','2026-10-05T08:00:00+03:00','2026-10-05T12:00:00+03:00','false']]);b=batch(h,w,source)
+    w=h.workspace();source=csv_source([['new','new','new','ambiguous','2026-10-05T08:00:00+02:00','2026-10-05T12:00:00+02:00','false']]);b=batch(h,w,source)
     w=h.shift(w)['workspace']
     before=h.detail(w)['shifts']
     payload={'batch_id':b['id'],'workspace_id':w['id'],'mappings':mappings(h,[h.seed['people'][0]]),'reason':REASON}
@@ -136,7 +136,7 @@ def test_stale_import_explicit_refresh_preserves_source_and_revalidates(h, monke
     assert h.detail(undone)['shifts']==before
 
 
-@pytest.mark.parametrize('start,end,ot',[('not a date','2026-10-05T12:00:00+03:00','false'),('2026-10-05T08:00:00','2026-10-05T12:00:00','false'),('2026-10-05T13:00:00+03:00','2026-10-05T12:00:00+03:00','false'),('2026-10-05T08:00:00+03:00','2026-10-05T12:00:00+03:00','maybe')])
+@pytest.mark.parametrize('start,end,ot',[('not a date','2026-10-05T12:00:00+02:00','false'),('2026-10-05T08:00:00','2026-10-05T12:00:00','false'),('2026-10-05T13:00:00+02:00','2026-10-05T12:00:00+02:00','false'),('2026-10-05T08:00:00+02:00','2026-10-05T12:00:00+02:00','maybe')])
 def test_import_row_errors_never_become_assignments(h,start,end,ot):
     w=h.workspace();b=batch(h,w,csv_source([['a','b','c','unknown',start,end,ot]]))
     assert b['rows'][0]['errors']
@@ -145,21 +145,21 @@ def test_import_row_errors_never_become_assignments(h,start,end,ot):
 
 
 def test_unknown_import_identity_is_not_inferred(h):
-    w=h.workspace();b=batch(h,w,csv_source([['a','b','c','Staff 01(test)','2026-10-05T08:00:00+03:00','2026-10-05T12:00:00+03:00','false']]))
+    w=h.workspace();b=batch(h,w,csv_source([['a','b','c','Staff 01(test)','2026-10-05T08:00:00+02:00','2026-10-05T12:00:00+02:00','false']]))
     h.command('coordinator','import.apply',{'workspace_id':w['id'],'batch_id':b['id'],'mappings':mappings(h,[str(uuid.uuid4())]),'reason':REASON},revision=w['revision'],status=404)
     assert not h.detail(w)['shifts']
 
 
 def test_alternate_week_wall_times_overnight_exceptions_and_horizon():
-    d=SeriesDefinition(anchor='2026-10-05',interval_weeks=2,days=[{'weekday':0,'start_time':'22:00','end_time':'02:00'},{'weekday':2,'start_time':'08:00','end_time':'24:00'}],excluded_dates=['2026-10-07'])
+    d=SeriesDefinition(timezone='Etc/GMT-2', anchor='2026-10-05',interval_weeks=2,days=[{'weekday':0,'start_time':'22:00','end_time':'02:00'},{'weekday':2,'start_time':'08:00','end_time':'24:00'}],excluded_dates=['2026-10-07'])
     result=expand(d,date(2026,10,5),date(2026,10,26))
-    assert [r['start'].isoformat() for r in result]==['2026-10-05T19:00:00+00:00','2026-10-19T19:00:00+00:00','2026-10-21T05:00:00+00:00']
+    assert [r['start'].isoformat() for r in result]==['2026-10-05T20:00:00+00:00','2026-10-19T20:00:00+00:00','2026-10-21T06:00:00+00:00']
     assert [(r['end']-r['start']).total_seconds()/3600 for r in result]==[4,4,16]
     with pytest.raises(ValueError):expand(d,date(2026,1,1),date(2028,1,1))
 
 
 def test_series_expansion_does_not_duplicate_existing_instances(h):
-    series=h.configure('recurring_series',{'name':'Random recurring '+uuid.uuid4().hex[:8],'starts_on':'2026-10-01','ends_on':'2026-11-01','assignment_type_id':h.seed['type'],'location_id':h.seed['locations'][0],'definition':{'anchor':'2026-10-04','days':[{'weekday':6,'start_time':'22:00','end_time':'02:00'}],'service_ids':[h.seed['services'][0]]}})['record']
+    series=h.configure('recurring_series',{'name':'Random recurring '+uuid.uuid4().hex[:8],'starts_on':'2026-10-01','ends_on':'2026-11-01','assignment_type_id':h.seed['type'],'location_id':h.seed['locations'][0],'definition':{'timezone': 'Etc/GMT-2', 'anchor':'2026-10-04','days':[{'weekday':6,'start_time':'22:00','end_time':'02:00'}],'service_ids':[h.seed['services'][0]]}})['record']
     w=h.workspace();made=h.command('coordinator','series.expand',{'workspace_id':w['id'],'series_id':series['id']},revision=w['revision'])
     assert made['created_count']==1
     h.command('coordinator','series.expand',{'workspace_id':w['id'],'series_id':series['id']},revision=made['workspace']['revision'],status=409)
@@ -180,8 +180,8 @@ def test_bulk_cancel_lock_and_undo_keep_one_draft_history(h):
 
 def test_failed_swap_rolls_back_both_sides_and_revision(h):
     w=h.shift(h.workspace())['workspace']
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00',people=[h.seed['people'][1]])['workspace']
-    h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],'start':'2026-10-05T08:00:00+03:00','end':'2026-10-05T12:00:00+03:00','kind':'actual_absence','private_reason':'Synthetic absence'})
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00',people=[h.seed['people'][1]])['workspace']
+    h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],'start':'2026-10-05T08:00:00+02:00','end':'2026-10-05T12:00:00+02:00','kind':'actual_absence','private_reason':'Synthetic absence'})
     before=h.detail(w)
     first,second=[s['participants'][0]['id'] for s in before['shifts']]
     h.command('coordinator','draft.swap',{'workspace_id':w['id'],'first_assignment_id':first,'second_assignment_id':second,'reason':REASON},revision=w['revision'],status=422)
@@ -246,7 +246,7 @@ def test_undoing_an_applied_proposal_marks_it_no_longer_applied(h):
     while process_one(h.app.state.engine):  # also the complete check the last Apply queued (maintenance)
         pass
     w=h.command('coordinator','generation.apply',{'workspace_id':w['id'],'job_id':job['id'],'reason':REASON},revision=w['revision'])['workspace']
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00')['workspace']
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')['workspace']
     h.command('coordinator','workspace.undo',{'reason':REASON},w['id'],w['revision'])
     assert h.get('coordinator','/api/jobs/'+job['id'])['job']['status']=='applied'
 
@@ -271,7 +271,7 @@ def test_stale_generated_candidate_and_cancelled_job_are_not_applied(h):
     w=h.shift(h.workspace(),people=[])['workspace']
     job=h.command('coordinator','job.create',{'workspace_id':w['id'],'kind':'generation'},revision=w['revision'])['job']
     process_one(h.app.state.engine)
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00')['workspace']
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')['workspace']
     # The rota changed under it (a session added): an unrelated edit never throws the proposal away. It is checked
     # against the current rota (maintenance, A4) and only its own placements are applied; the new session is left alone.
     added=next(s for s in h.detail(w)['shifts'] if s['start'].startswith('2026-10-05'))
@@ -336,7 +336,7 @@ def test_database_rejects_moving_published_rows_into_editable_draft(h):
 
 def test_generation_applies_only_the_chosen_suggestions(h):
     w=h.shift(h.workspace(),people=[])['workspace']
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00',people=[])['workspace']
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00',people=[])['workspace']
     job=h.command('coordinator','job.create',{'workspace_id':w['id'],'kind':'generation'},revision=w['revision'])['job']
     process_one(h.app.state.engine)
     additions=h.get('coordinator','/api/jobs/'+job['id'])['job']['result']['additions']
@@ -350,8 +350,8 @@ def test_generation_applies_only_the_chosen_suggestions(h):
 
 def test_long_rota_is_scheduled_a_month_at_a_time(h):
     w=h.workspace('Two months','2026-10-04','2026-12-04')
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00',people=[])['workspace']
-    w=h.shift(w,start='2026-11-20T08:00:00+03:00',end='2026-11-20T12:00:00+03:00',people=[])['workspace']
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00',people=[])['workspace']
+    w=h.shift(w,start='2026-11-20T08:00:00+02:00',end='2026-11-20T12:00:00+02:00',people=[])['workspace']
     shifts=sorted(h.detail(w)['shifts'],key=lambda s:s['start'])
     whole=h.command('coordinator','job.create',{'workspace_id':w['id'],'kind':'generation'},revision=w['revision'])['job']
     process_one(h.app.state.engine)

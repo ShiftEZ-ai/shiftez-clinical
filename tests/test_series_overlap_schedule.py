@@ -22,7 +22,7 @@ from tests.test_source_parity_series import series
 from tests.test_series_reconciliation import materialise
 
 
-DAY = ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+DAY = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
 REASON = 'Cancel one synthetic overlapping occurrence'
 
 
@@ -77,7 +77,7 @@ def test_overlap_witness_matches_actual_flags_and_discards_incompatible_inputs(h
             witness['conflicts'] = ['A previous evaluation must not survive the next check']
     edited = copy.deepcopy(source)
     shifted = edited['shifts'][-1]
-    shifted.update(start='2026-10-05T13:00:00+03:00', end='2026-10-05T17:00:00+03:00')
+    shifted.update(start='2026-10-05T13:00:00+02:00', end='2026-10-05T17:00:00+02:00')
     for participant in shifted['participants']:
         participant.update(start=shifted['start'], end=shifted['end'])
     assert evaluate({**edited, '_overlap_witness': witness}) == evaluate(edited)
@@ -257,7 +257,7 @@ def test_published_schedule_flags_both_sessions_and_obeys_staff_identity_scope(h
 def department_schedule_overlaps(h, monkeypatch):
     own = h.seed['people'][0]
     preceding = h.shift(h.workspace('Synthetic preceding night', '2026-09-29', '2026-10-02'),
-        '2026-09-29T22:00:00+03:00', '2026-09-30T06:00:00+03:00', people=[own], service=1)
+        '2026-09-29T22:00:00+02:00', '2026-09-30T06:00:00+02:00', people=[own], service=1)
     with transaction(h.app.state.engine, write=True) as db:
         duty = db.get(m.Shift, preceding['shift_id'])
         duty.end = aware(duty.start) + timedelta(minutes=MAX_DUTY_DURATION_MINUTES)
@@ -268,7 +268,7 @@ def department_schedule_overlaps(h, monkeypatch):
         publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == preceding['workspace']['id']))
         publication.effective_until = date(2026, 9, 30)
     workspace = h.workspace('Synthetic overlap month', '2026-10-01', '2026-11-01')
-    boundary = h.shift(workspace, '2026-10-01T02:00:00+03:00', '2026-10-01T05:00:00+03:00', people=[own])
+    boundary = h.shift(workspace, '2026-10-01T01:00:00+02:00', '2026-10-01T04:00:00+02:00', people=[own])
     workspace = boundary['workspace']
     contracts = h.lifecycle(workspace, 'validate')['validation']['contracts']
     with transaction(h.app.state.engine, write=True) as db:
@@ -371,12 +371,12 @@ def test_filtered_published_schedule_keeps_hidden_peer_overlap_flags(h, role):
 def test_day_limited_schedule_flags_overnight_peers_without_returning_them(h, role, separate_publications, read_day):
     own, other = h.seed['people'][:2]
     created = h.shift(h.workspace('Synthetic overnight', '2026-10-05', '2026-10-07'),
-        '2026-10-05T22:00:00+03:00', '2026-10-06T06:00:00+03:00', people=[own, other])
+        '2026-10-05T22:00:00+02:00', '2026-10-06T06:00:00+02:00', people=[own, other])
     workspace, visible_id = created['workspace'], created['shift_id']
     first_workspace = workspace
     if separate_publications:
         workspace = h.workspace('Synthetic next day', '2026-10-06', '2026-10-07')
-    created = h.shift(workspace, '2026-10-06T02:00:00+03:00', '2026-10-06T05:00:00+03:00',
+    created = h.shift(workspace, '2026-10-06T01:00:00+02:00', '2026-10-06T04:00:00+02:00',
                       people=[own, other], service=1)
     peer_id = created['shift_id']
     if separate_publications:

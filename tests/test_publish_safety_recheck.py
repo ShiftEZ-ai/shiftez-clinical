@@ -31,8 +31,8 @@ def test_publish_rechecks_every_approved_input_change_before_review_gate(h, monk
         monkeypatch.setattr(validation, "ENGINE_VERSION", validation.ENGINE_VERSION + "-next")
     elif mutation == "leave":
         h.command("coordinator", "availability.record", {
-            "person_id": h.seed["people"][0], "start": "2026-10-04T08:00:00+03:00",
-            "end": "2026-10-04T12:00:00+03:00", "kind": "actual_absence",
+            "person_id": h.seed["people"][0], "start": "2026-10-04T08:00:00+02:00",
+            "end": "2026-10-04T12:00:00+02:00", "kind": "actual_absence",
             "private_reason": "Synthetic leave currency change"})
     elif mutation == "exception":
         created = h.command("coordinator", "exception.create", {

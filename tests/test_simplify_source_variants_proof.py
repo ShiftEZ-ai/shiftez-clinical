@@ -173,8 +173,8 @@ def test_identical_safety_person_fact_has_one_rule_map_line_and_finding(h):
     base = fixture(h, people=22, sessions=2)
     person = next(iter(base['people']))
     base['policies'] = []
-    base['shifts'][1]['start'] = '2026-10-01T13:00:00+03:00'
-    base['shifts'][1]['end'] = '2026-10-01T17:00:00+03:00'
+    base['shifts'][1]['start'] = '2026-10-01T13:00:00+02:00'
+    base['shifts'][1]['end'] = '2026-10-01T17:00:00+02:00'
     base['shifts'][1]['participants'][0].update(start=base['shifts'][1]['start'], end=base['shifts'][1]['end'], person_id=person)
     base['shifts'][0]['participants'][0]['person_id'] = person
     carrier = legacy_policy(611, {'kind': 'min_rest', 'hours': 12}, department_id=base['workspace']['department_id'])

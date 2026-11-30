@@ -261,7 +261,7 @@ def test_status_sort_keeps_computed_catalogue_columns_in_groups_and_cached_pages
 def test_status_column_and_filter_share_revocation_and_local_day_semantics(h):
     grant, _, _ = relationship(h, 'grant', starts_on='2026-10-01', ends_on='2027-01-01')
     availability = h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0],
-        'kind': 'actual_absence', 'start': '2026-10-03T21:30:00+00:00', 'end': '2026-10-03T22:30:00+00:00',
+        'kind': 'actual_absence', 'start': '2026-10-03T22:30:00+00:00', 'end': '2026-10-03T23:30:00+00:00',
         'private_reason': 'Synthetic private reason'})['record']
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.CapabilityGrant, grant['id']).revoked = True
@@ -300,7 +300,7 @@ def test_page_related_locations_read_only_the_selected_clinics(h):
     for index in (0, 1):
         h.configure('recurring_series', {'name': f'Clinic location {index}', 'starts_on': '2020-01-01',
             'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][index],
-            'definition': {'anchor': '2026-10-04', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
+            'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
                            'service_ids': [h.seed['services'][index]]}})
     payload = {'selection': {'collection': 'eligibilities', 'where': {'filters': {'service_id': [h.seed['services'][0]]}}},
                'columns': ['service.location_ids'], 'limit': 2}

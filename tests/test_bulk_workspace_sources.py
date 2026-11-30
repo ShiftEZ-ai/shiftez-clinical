@@ -15,7 +15,7 @@ def sessions(h, *, issues=False):
         # A cover target gives each session its own warning and stable issue key.
         h.cover_target(2)
     first = h.shift(h.workspace())
-    second = h.shift(first["workspace"], start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")
+    second = h.shift(first["workspace"], start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")
     return second["workspace"], [first["shifts"][0], second["shifts"][0]]
 
 
@@ -200,8 +200,8 @@ def test_session_date_change_does_not_echo_old_as_of_status_in_native_preview(h)
     with transaction(h.app.state.engine, write=True) as db:
         participant = db.scalar(select(m.Assignment).where(m.Assignment.shift_id == row["id"]))
         participant.fixed = True
-        participant.segments = [{"start": "2026-10-04T08:00:00+03:00", "end": "2026-10-04T09:00:00+03:00"},
-                                {"start": "2026-10-04T10:00:00+03:00", "end": "2026-10-04T12:00:00+03:00"}]
+        participant.segments = [{"start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T09:00:00+02:00"},
+                                {"start": "2026-10-04T10:00:00+02:00", "end": "2026-10-04T12:00:00+02:00"}]
         db.add(m.Assignment(shift_id=row["id"], person_id=h.seed["people"][1],
                             start=participant.start, end=participant.end))
     selection = {"collection": "sessions", "where": {"as_of": "2026-10-05", "filters": {"id": [row["id"]]}}}

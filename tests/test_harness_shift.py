@@ -22,7 +22,7 @@ def test_restricted_seed_uses_bulk_and_retains_full_validation(h, monkeypatch):
     policy = h.policy({'kind': 'restriction'})
     workspace = h.workspace('Restricted harness seed')
     people = h.seed['people'][:2]
-    start, end = '2026-10-05T09:00:00+03:00', '2026-10-05T13:00:00+03:00'
+    start, end = '2026-10-05T09:00:00+02:00', '2026-10-05T13:00:00+02:00'
     calls = []
     command = h.command
 
@@ -72,7 +72,7 @@ def test_restricted_seed_keeps_non_admissible_unavailability(h):
     person = h.seed['people'][0]
     h.command('coordinator', 'availability.record', {
         'person_id': person, 'kind': 'off_duty',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': 'Synthetic off-duty source',
     })
     result = h.shift(h.workspace('Unavailable harness seed'), people=[person], seed_restricted=True)
@@ -85,7 +85,7 @@ def test_malformed_seed_still_fails_without_writing(h, seed_restricted):
     workspace = h.workspace('Malformed harness seed')
     before = h.detail(workspace)
     with pytest.raises(AssertionError, match='SCHEMA_INVALID'):
-        h.shift(workspace, end='2026-10-04T08:00:00+03:00', seed_restricted=seed_restricted)
+        h.shift(workspace, end='2026-10-04T08:00:00+02:00', seed_restricted=seed_restricted)
     assert h.detail(workspace) == before
 
 

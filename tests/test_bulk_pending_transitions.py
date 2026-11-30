@@ -25,8 +25,8 @@ def wish(h, day="2026-10-05", points=1):
 
 
 def leave(h):
-    return {"person_id": h.seed["people"][0], "kind": "recorded_leave", "start": "2026-10-05T08:00:00+03:00",
-            "end": "2026-10-05T12:00:00+03:00", "private_reason": "Synthetic leave fixture"}
+    return {"person_id": h.seed["people"][0], "kind": "recorded_leave", "start": "2026-10-05T08:00:00+02:00",
+            "end": "2026-10-05T12:00:00+02:00", "private_reason": "Synthetic leave fixture"}
 
 
 def request(h):

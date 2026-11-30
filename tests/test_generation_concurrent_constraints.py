@@ -33,9 +33,9 @@ def test_concurrent_leadership_retains_workload_and_quota_constraints(h, kept_le
         'definition': {'requirements': []}})['record']['id']
     w = h.workspace(start='2026-10-01', end='2026-10-15')
     for day in days:
-        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, typ=lead_type, start='2026-10-14T08:00:00+03:00', end='2026-10-14T12:00:00+03:00',
+        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, typ=lead_type, start='2026-10-14T08:00:00+02:00', end='2026-10-14T12:00:00+02:00',
                 people=[leader] if kept_leader else [])['workspace']
     data = h.snapshot(w)
     last = next(s for s in data['shifts'] if s['assignment_type_id'] == lead_type)
@@ -49,8 +49,8 @@ def test_concurrent_leadership_retains_workload_and_quota_constraints(h, kept_le
     limit = policy(data, rule, {'assignment_type_id': typ})
     data['policies'] = [shared, limit]
     # This synthetic quota is introduced after snapshot loading; all its source duties are above.
-    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+03:00',
-                             'end': '2026-10-15T00:00:00+03:00'}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+02:00',
+                             'end': '2026-10-15T00:00:00+02:00'}
     data['generation_scope'] = scope('person_ids', person)
     blocked = generate(data, 10, workers=1)
     assert blocked['status'] == 'requirements_conflict', (blocked['status'], blocked.get('message'))
@@ -79,8 +79,8 @@ def test_protected_approved_leave_keeps_identity_through_final_check_and_apply(h
     typ = h.configure('assignment_types', {'name': 'Synthetic covered duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]}})['record']['id']
     w = h.shift(h.workspace(), typ=typ, people=[person, cover])['workspace']
-    w = h.shift(w, typ=typ, start='2026-10-05T08:00:00+03:00',
-                end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=typ, start='2026-10-05T08:00:00+02:00',
+                end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['policies'] = []
     kept = next(s for s in data['shifts'] if s['participants'])
@@ -92,7 +92,7 @@ def test_protected_approved_leave_keeps_identity_through_final_check_and_apply(h
     decorated = next(f for f in evaluate(data)['findings'] if f['code'] == 'UNAVAILABLE')
     assert decorated['detail']['leave_shift_ids'] == [kept['id']]
     assert citation_finding_key(plain) == citation_finding_key(decorated)
-    assert citation_finding_key(plain) != citation_finding_key({**decorated, 'end': '2026-10-05T12:00:00+03:00'})
+    assert citation_finding_key(plain) != citation_finding_key({**decorated, 'end': '2026-10-05T12:00:00+02:00'})
     result = generate(data, 10, workers=1)
     assert result['status'] == 'candidate_with_gaps', result.get('message')
     assert result['additions'] and not result['removals']

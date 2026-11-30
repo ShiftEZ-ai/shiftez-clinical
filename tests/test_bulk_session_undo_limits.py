@@ -18,7 +18,7 @@ def state(h, workspace):
 @pytest.mark.parametrize("stored", [False, True])
 def test_bulk_session_undo_counts_every_changed_session_in_the_workspace_snapshot(h, stored):
     first = h.shift(h.workspace())
-    second = h.shift(first["workspace"], start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")
+    second = h.shift(first["workspace"], start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")
     workspace = second["workspace"]
     payload = {"workspace_id": workspace["id"], "shift_ids": [first["shifts"][0]["id"], second["shifts"][0]["id"]],
                "offset_days": 2, "reason": REASON}

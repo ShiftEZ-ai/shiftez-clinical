@@ -12,7 +12,7 @@ from tests.test_timeline_data import actor_for
 from tests.test_timeline_layers import stored_publication
 
 
-DAY = ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+DAY = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
 PRIVATE_NAME = 'Synthetic confidential recurring template'
 
 

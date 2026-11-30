@@ -124,8 +124,8 @@ def test_greedy_workload_opt_in_fills_a_gap_without_adding_to_existing_overload(
                     {'person_ids': [first, second]}, severity='advisory')
     workspace = h.workspace(start='2026-10-04', end='2026-10-11')
     for day in range(4, 10):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[first] if day < 8 else [])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[first] if day < 8 else [])['workspace']
     data = h.snapshot(workspace)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
     data['generation_options'] = {'mode': 'fill_gaps', 'balance_measure': measure,
@@ -313,8 +313,8 @@ def greedy_fairness_department_month(scale_harness):
             for group, sid in enumerate(services):
                 shift = copy.deepcopy(template)
                 typ = info['types']['pm'] if hour == 13 else info['types']['am']
-                shift.update(id=uid(10000 + len(shifts)), start=f'{on}T{hour:02}:00:00+03:00',
-                             end=f'{on}T{hour + 4:02}:00:00+03:00', service_ids=[sid], assignment_type_id=typ,
+                shift.update(id=uid(10000 + len(shifts)), start=f'{on}T{hour:02}:00:00+02:00',
+                             end=f'{on}T{hour + 4:02}:00:00+02:00', service_ids=[sid], assignment_type_id=typ,
                              participants=[], series_id=None, locked=False)
                 shift['type_snapshot']['id'] = typ
                 shifts.append(shift)

@@ -52,8 +52,8 @@ def _inject(page, extra):
 
 
 def _workspace(h, name):
-    w = h.shift(h.workspace(name), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    return h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace(name), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
 
 
 def test_receipt_labels_the_incomplete_proposal_separately_from_the_solved_model(browser, live_server, h):

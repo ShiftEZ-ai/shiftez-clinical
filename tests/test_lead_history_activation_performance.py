@@ -63,7 +63,7 @@ def lead_history_case(h, months=11, sessions=600, historical_shift=None):
             shifts = []
             for i in range(sessions):
                 day = first + timedelta(days=i % 28)
-                start, end = f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00'
+                start, end = f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00'
                 shifts.append({**template, 'id': m.uid(), 'start': start, 'end': end,
                     'participants': [{**template['participants'][0], 'person_id': people[i % len(people)],
                                       'start': start, 'end': end, 'team_lead': True}]})

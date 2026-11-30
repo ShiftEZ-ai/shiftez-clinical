@@ -49,7 +49,7 @@ def editable_displacement(h, _monkeypatch):
     optional = duty_type(h, 'Optional duty', minimum=0)
     required = duty_type(h, 'Required duty')
     w = h.shift(h.workspace(), typ=optional, people=[person])['workspace']
-    w = h.shift(w, '2026-10-04T09:00:00+03:00', '2026-10-04T13:00:00+03:00',
+    w = h.shift(w, '2026-10-04T09:00:00+02:00', '2026-10-04T13:00:00+02:00',
                 typ=required, people=[], service=1, location=1)['workspace']
     data = h.snapshot(w)
     data['generation_options']['mode'] = 'rebalance'
@@ -69,7 +69,7 @@ def team_lead(h, _monkeypatch):
 def repeating_sessions(h, _monkeypatch):
     typ = duty_type(h, 'Repeating staffed duty', minimum=2)
     series = template(h, assignment_type_id=typ, definition={
-        'anchor': '2026-10-04',
+        'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': day, 'start_time': '08:00', 'end_time': '12:00'} for day in (6, 0)],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': [h.seed['people'][0]],
         'usual_assignees_fixed': False, 'close_when_all_usual_unavailable': True,
@@ -86,10 +86,10 @@ def pooled_cover(h, _monkeypatch):
     typ = duty_type(h, 'Pooled duty', minimum=0)
     w = h.workspace()
     for start, end, service in ((8, 10, 0), (9, 12, 1), (11, 13, 0)):
-        w = h.shift(w, f'2026-10-04T{start:02}:00:00+03:00', f'2026-10-04T{end:02}:00:00+03:00',
+        w = h.shift(w, f'2026-10-04T{start:02}:00:00+02:00', f'2026-10-04T{end:02}:00:00+02:00',
                     typ=typ, people=[], service=service, location=service)['workspace']
     # An overlapping duty in the same clinic makes the service-wide cap relevant to a trial.
-    w = h.shift(w, '2026-10-04T09:00:00+03:00', '2026-10-04T12:00:00+03:00',
+    w = h.shift(w, '2026-10-04T09:00:00+02:00', '2026-10-04T12:00:00+02:00',
                 typ=typ, people=[], location=1)['workspace']
     return h.snapshot(w)
 

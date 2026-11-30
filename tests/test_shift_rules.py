@@ -5,8 +5,8 @@ def test_shift_rules_lists_applicable_rules_with_check_status(h):
     rule = h.policy({"kind": "min_rest", "hours": 12})
     person = h.seed["people"][0]
     w = h.workspace("Rules applied", "2026-10-04", "2026-10-11")
-    w = h.shift(w, "2026-10-04T08:00:00+03:00", "2026-10-04T20:00:00+03:00", people=[person])["workspace"]
-    w = h.shift(w, "2026-10-04T22:00:00+03:00", "2026-10-05T06:00:00+03:00", people=[person], location=1)["workspace"]
+    w = h.shift(w, "2026-10-04T08:00:00+02:00", "2026-10-04T20:00:00+02:00", people=[person])["workspace"]
+    w = h.shift(w, "2026-10-04T22:00:00+02:00", "2026-10-05T06:00:00+02:00", people=[person], location=1)["workspace"]
 
     w = h.lifecycle(h.detail(w)["workspace"], "validate")["workspace"]
     statuses = []

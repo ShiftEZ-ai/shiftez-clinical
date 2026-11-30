@@ -374,7 +374,7 @@ class Traced:
 
 def new_context(browser,viewport=None,**options):
     """A fresh browser context in the department's locale and time zone."""
-    return browser.new_context(viewport=viewport or {"width":1440,"height":1000}, locale="en-GB", timezone_id="Asia/Riyadh",**options)
+    return browser.new_context(viewport=viewport or {"width":1440,"height":1000}, locale="en-GB", timezone_id="Etc/GMT-2",**options)
 
 
 class Held:

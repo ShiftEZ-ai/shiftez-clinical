@@ -203,9 +203,9 @@ def test_overtime_switched_off_by_retired_limits_points_at_the_limits_in_force()
     looser = {**rebuilt, 'id': next(ids), 'definition': {**rebuilt['definition'], 'per_person': [{'person_id': person, 'amount': 3}]}}
     [still] = overtime_switch_on(retired + [looser, offer], WEEK_START)
     assert still['missing'] == [r['id'] for r in retired]
-    shift = {'id': 's', 'start': '2026-10-02T08:00:00+03:00', 'end': '2026-10-02T12:00:00+03:00', 'service_ids': [], 'location_id': None,
+    shift = {'id': 's', 'start': '2026-10-02T08:00:00+02:00', 'end': '2026-10-02T12:00:00+02:00', 'service_ids': [], 'location_id': None,
              'assignment_type_id': TYPE['Day shift'], 'participants': []}
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'people': {person: {}}, 'memberships': [], 'grants': [], 'policies': [],
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'people': {person: {}}, 'memberships': [], 'grants': [], 'policies': [],
             'types': {TYPE['Day shift']: {'department_id': 'd'}}}
     before = {**data, 'policies': active_rules(retired + [rebuilt, offer])}
     after = {**data, 'policies': active_rules(retired + [rebuilt, {**payload, 'id': next(ids), 'status': 'active', 'active': True, 'department_id': 'd'}])}
@@ -215,7 +215,7 @@ def test_overtime_switched_off_by_retired_limits_points_at_the_limits_in_force()
 def test_can_work_at_is_a_dated_person_condition():
     from datetime import datetime
     clinic = SERVICE['Physical ZZ']
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'people': {PERSON['Kopofiku']: {}},
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'people': {PERSON['Kopofiku']: {}},
             'eligibilities': [{'id': 'e', 'person_id': PERSON['Kopofiku'], 'service_id': clinic, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}]}
     tree = {'match': 'all', 'conditions': [{'field': 'eligible_service_ids', 'op': 'any', 'values': [clinic]}]}
     at = lambda day: (datetime.fromisoformat(f'{day}T06:00:00+00:00'), datetime.fromisoformat(f'{day}T10:00:00+00:00'))  # noqa: E731
@@ -244,7 +244,7 @@ def test_phase_two_through_governance_checks_the_same_and_undoes(h):
                                   {'service_ids': [clinic]}, severity='advisory', name='Clinic allocation balance'))
     w = h.workspace(start='2026-10-04', end='2026-10-11')
     for day in ('04', '05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=[a, b, c])['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=[a, b, c])['workspace']
     before = h.snapshot(w)
     checked = evaluate(before)
 

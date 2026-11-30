@@ -117,7 +117,7 @@ def test_finish_stores_the_same_check_as_the_full_rebuild(h, clock, during_finis
     job = check(h, workspace)
     during_finish({
         'unchanged': lambda: None,
-        'draft edit': lambda: h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00'),
+        'draft edit': lambda: h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00'),
         'input change': lambda: h.policy({'kind': 'min_rest', 'hours': 24}),
         'leave': lambda: absence(h),
     }[change])
@@ -264,14 +264,14 @@ def test_another_departments_counter_moving_during_the_check_keeps_the_same_dirt
 
 @pytest.mark.parametrize('later, rebuilds, outcome', [
     # The overnight occurrence (Sunday 22:00 to Monday 02:00 local) ends during the check.
-    ('2026-10-12T03:00:00+03:00', 1, 'failed'),
+    ('2026-10-12T03:00:00+02:00', 1, 'failed'),
     # Nothing ends: the projection is unchanged and the check is current as computed.
-    ('2026-10-12T01:30:00+03:00', 0, 'succeeded'),
+    ('2026-10-12T01:30:00+02:00', 0, 'succeeded'),
 ])
 def test_an_overnight_occurrence_ending_after_the_window_end_follows_the_clock_like_the_full_rebuild(
         h, clock, during_finish, both_paths, later, rebuilds, outcome):
     event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}),
-          start='2026-10-04T22:00:00+03:00', end='2026-10-05T02:00:00+03:00',
+          start='2026-10-04T22:00:00+02:00', end='2026-10-05T02:00:00+02:00',
           repeat=repeat(days=[{'weekday': 6, 'start_time': '22:00', 'end_time': '02:00'}]))
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(delete(m.EventOccurrence))
@@ -279,7 +279,7 @@ def test_an_overnight_occurrence_ending_after_the_window_end_follows_the_clock_l
     workspace = h.workspace('Window ended', start='2026-09-03', end='2026-09-10')
     job = check(h, workspace)
     # Move the clock only after every API call: the check reads at Monday 01:00, the first local day past the window.
-    clock['value'] = datetime.fromisoformat('2026-10-12T01:00:00+03:00')
+    clock['value'] = datetime.fromisoformat('2026-10-12T01:00:00+02:00')
     with transaction(h.app.state.engine) as db:
         # The compact hint has no local date here; only the projection sees the clock.
         assert 'event_local_date' not in snapshots.currency_hint(db, db.get(m.Workspace, workspace['id']))

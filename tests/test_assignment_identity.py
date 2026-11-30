@@ -16,7 +16,7 @@ from .test_series_reconciliation import template, materialise, amend_template, r
 
 
 pytestmark = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 @pytest.fixture(autouse=True)
@@ -79,8 +79,8 @@ def roster(h, *, visible=True):
     activate(h, proposal(h, [line(h.seed['type'], [supervisor])]))
     people = [participant(supervisor, participation='supervisor', team_lead=True, fixed=True),
               participant(trainee, participation='trainee', supervisor_person_id=supervisor, fixed=True,
-                  segments=[{'start': START, 'end': '2026-10-04T10:00:00+03:00'},
-                            {'start': '2026-10-04T10:30:00+03:00', 'end': END}])]
+                  segments=[{'start': START, 'end': '2026-10-04T10:00:00+02:00'},
+                            {'start': '2026-10-04T10:30:00+02:00', 'end': END}])]
     if visible:
         people.append(participant(colleague))
     workspace = h.shift(h.workspace(), people=people)['workspace']
@@ -188,7 +188,7 @@ def test_identity_repair_keeps_write_guards(h, guard):
         role, status = 'staff', 403
     elif guard == 'partial':
         status = 422
-        value['participants'][0]['end'] = '2026-10-04T11:00:00+03:00'
+        value['participants'][0]['end'] = '2026-10-04T11:00:00+02:00'
     else:
         workspace = h.command('coordinator', 'shift.action', {'workspace_id': workspace['id'], 'shift_ids': [shift['id']],
             'action': 'lock', 'reason': 'Protect the reviewed assignment'}, revision=revision)['workspace']
@@ -199,7 +199,7 @@ def test_identity_repair_keeps_write_guards(h, guard):
 
 
 def test_batch_recurring_reconcile_and_copy_keep_existing_contracts(h):
-    series = template(h, days=(6,), definition={'anchor': '2026-10-04',
+    series = template(h, days=(6,), definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': h.seed['people'][:2]})
     workspace = materialise(h, series)

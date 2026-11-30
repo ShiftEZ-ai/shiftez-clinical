@@ -151,7 +151,7 @@ def test_requests_keep_frozen_audience_but_recheck_response_after_availability_c
     row = offer(h, pid, first, kind)
     assert read(h)["total"] == 1
     absence = h.command("coordinator", "availability.record", {"person_id": h.seed["people"][2],
-        "start": "2026-10-04T08:00:00+03:00", "end": "2026-10-04T12:00:00+03:00",
+        "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00",
         "kind": "actual_absence", "private_reason": "Private eligibility drift"})["record"]
     result = read(h, type="swap")
     assert [item["id"] for item in result["items"]] == [row["id"]]

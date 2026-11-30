@@ -10,8 +10,8 @@ from .test_rule_templates import propose, activate
 from .rules_support import rule_action, rule_row
 
 pytestmark = pytest.mark.browser
-MON = ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
-TUE = ('2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')
+MON = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
+TUE = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
 _UNEXPLAINED = "Can\u2019t explain this rule right now. Its check still applies."
 
 
@@ -345,7 +345,7 @@ def test_schedule_rules_panel_orders_unexplained_rules(browser, live_server, h, 
     person = h.seed['people'][0]
     if variant == 'breach':
         # The seeded safety rule supplies a real finding for B, while the browser receives the four-rule map below.
-        w = h.shift(w, '2026-10-05T20:00:00+03:00', '2026-10-05T23:30:00+03:00', people=[person])['workspace']
+        w = h.shift(w, '2026-10-05T20:00:00+02:00', '2026-10-05T23:30:00+02:00', people=[person])['workspace']
         w = h.lifecycle(w, 'validate')['workspace']
 
     shift_ids = [s['id'] for s in h.detail(w)['shifts']]
@@ -517,7 +517,7 @@ def test_a_goal_warns_on_the_assignment_when_someone_is_outside_the_band(browser
     g = goal(h, period='rota', scope={'person_ids': [a, b]})
     w = h.workspace('Uneven week')
     for day in (5, 6, 7, 8):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[a])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[a])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -556,11 +556,11 @@ def test_clinic_skills_and_leave_buffers_are_exact_on_the_planner(browser, live_
                         name='Sign-off hours'))
     activate(h, propose(h, {'kind': 'restriction', 'weekdays': list(range(7)), 'start_time': '00:00', 'end_time': '24:00', 'leave_buffer_days': 1},
                         name='Rest next to leave'))
-    h.command('coordinator', 'availability.record', {'person_id': a, 'kind': 'recorded_leave', 'start': '2026-10-07T00:00:00+03:00',
-                                                     'end': '2026-10-08T00:00:00+03:00', 'private_reason': 'Synthetic'})
+    h.command('coordinator', 'availability.record', {'person_id': a, 'kind': 'recorded_leave', 'start': '2026-10-07T00:00:00+02:00',
+                                                     'end': '2026-10-08T00:00:00+02:00', 'private_reason': 'Synthetic'})
     w = h.workspace('Exact rules')
     w = h.shift(w, *MON, people=[a])['workspace']                                                                  # Continuity clinic
-    w = h.shift(w, '2026-10-05T13:00:00+03:00', '2026-10-05T17:00:00+03:00', people=[a], service=1)['workspace']   # Review clinic
+    w = h.shift(w, '2026-10-05T13:00:00+02:00', '2026-10-05T17:00:00+02:00', people=[a], service=1)['workspace']   # Review clinic
     w = h.shift(w, *TUE, people=[a, b], seed_restricted=True)['workspace']                                                               # the day before the leave
     shifts = {s['id']: s for s in h.detail(w)['shifts']}
     context, page = sign_in(browser, live_server, 'coordinator'); errors = []
@@ -725,7 +725,7 @@ def test_click_on_a_day_head_does_not_pin_the_rules_panel(browser, live_server, 
     (planner_rules.ts drawPanel): the first rule row shown, else the selected tab (rules that are met are folded)."""
     w, _ = rota(h)
     if unmet:  # Staff 01 works Monday evening too: under 11 h before Tuesday morning, so Rest between duties is not met
-        w = h.shift(w, '2026-10-05T20:00:00+03:00', '2026-10-05T23:30:00+03:00', people=[h.seed['people'][0]])['workspace']
+        w = h.shift(w, '2026-10-05T20:00:00+02:00', '2026-10-05T23:30:00+02:00', people=[h.seed['people'][0]])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page, w)

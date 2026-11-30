@@ -18,7 +18,7 @@ def locked_and_editable(h, *, seed_restricted=False):
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']
     w = h.shift(h.workspace(), typ=typ['id'], people=[h.seed['people'][0]], seed_restricted=seed_restricted)['workspace']
     locked = h.snapshot(w)['shifts'][0]['id']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 typ=typ['id'], people=[])['workspace']
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [locked],
         'action': 'lock', 'reason': 'Preserve the manual assignment'}, revision=w['revision'])['workspace']

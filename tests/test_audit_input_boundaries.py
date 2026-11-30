@@ -65,7 +65,7 @@ def test_unrepresentable_utc_instant_has_field_error(model, payload, field, inst
 @pytest.mark.parametrize("instant,expected", [
     ("0001-01-01T01:00:00+01:00", datetime.min.replace(tzinfo=timezone.utc)),
     ("9999-12-31T22:59:59-01:00", datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)),
-    ("2026-10-04T08:00:00+03:00", datetime(2026, 10, 4, 5, tzinfo=timezone.utc)),
+    ("2026-10-04T08:00:00+02:00", datetime(2026, 10, 4, 6, tzinfo=timezone.utc)),
 ])
 def test_representable_offset_boundary_is_normalized(instant, expected):
     value = s.SwapOfferInput(publication_id=ID, assignment_id=ID, expires_at=instant, reason="Synthetic offer")
@@ -93,7 +93,7 @@ def test_oversized_shift_number_returns_422_and_rolls_back(h, value):
     response = _post(h, {"kind": "shift.create", "expected_revision": workspace["revision"], "payload": {
         "workspace_id": workspace["id"], "assignment_type_id": typ["id"], "participants": [],
         "service_ids": [h.seed["services"][0]], "location_id": h.seed["locations"][0],
-        "start": "2026-10-04T08:00:00+03:00", "end": "2026-10-04T12:00:00+03:00",
+        "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00",
         "attributes": {"number": value},
     }}, key)
     assert response.status_code == 422, response.text

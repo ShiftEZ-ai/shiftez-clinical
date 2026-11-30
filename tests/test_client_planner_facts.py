@@ -18,10 +18,10 @@ def facts(client_modules, shifts, shift_id):
 
 
 def session(sid, start, end, attend=None, segments=None):
-    part = {'person_id': P, 'start': f'{attend[0] if attend else start}+03:00', 'end': f'{attend[1] if attend else end}+03:00'}
+    part = {'person_id': P, 'start': f'{attend[0] if attend else start}+02:00', 'end': f'{attend[1] if attend else end}+02:00'}
     if segments:
-        part['segments'] = [{'start': a+'+03:00', 'end': b+'+03:00'} for a, b in segments]
-    return {'id': sid, 'start': start+'+03:00', 'end': end+'+03:00', 'participants': [part]}
+        part['segments'] = [{'start': a+'+02:00', 'end': b+'+02:00'} for a, b in segments]
+    return {'id': sid, 'start': start+'+02:00', 'end': end+'+02:00', 'participants': [part]}
 
 
 A = session('a', '2026-10-05T08:00:00', '2026-10-05T16:00:00', attend=('2026-10-05T08:00:00', '2026-10-05T12:00:00'))

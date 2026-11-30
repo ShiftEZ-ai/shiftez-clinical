@@ -52,7 +52,7 @@ def test_imported_alias_invalidates_only_its_organisation_and_refreshes_people(h
                                  source_name=SOURCE, manifest=manifest))
         db.add(m.SourceMapping(department_id=h.seed['department_id'], source_name=SOURCE,
             source_key='person:synthetic-person', target_kind='people', target_id=h.seed['people'][0]))
-        other = m.Organisation(name='Other synthetic organisation')
+        other = m.Organisation(timezone='Etc/GMT-2', name='Other synthetic organisation')
         db.add(other)
         db.flush()
         other_id, other_revision = other.id, other.revision

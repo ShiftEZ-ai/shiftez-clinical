@@ -23,7 +23,7 @@ def events(h, prefix):
 
 def absence(h):
     return h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'Synthetic absence'})['record']
 
 
@@ -54,7 +54,7 @@ def test_record_then_immediate_retract_supersedes_notice_without_erasing_evidenc
 
 def test_availability_update_undo_and_retract_restore_cancel_their_exact_pending_versions(h):
     row = absence(h)
-    changed = h.command('coordinator', 'availability.update', {'end': '2026-10-04T11:00:00+03:00', 'reason': 'Extend'},
+    changed = h.command('coordinator', 'availability.update', {'end': '2026-10-04T11:00:00+02:00', 'reason': 'Extend'},
         row['id'], row['revision'])
     undo(h, changed['undo'])
     assert events(h, f"availability-updated:{row['id']}:{changed['record']['revision']}")[0][1] == 'superseded'
@@ -200,7 +200,7 @@ def test_pending_and_dirty_superseded_sources_are_resolved_without_flushing_bulk
 def test_record_update_update_retract_cancels_every_undispatched_version(h):
     row = absence(h)
     for hour in (11, 12):
-        row = h.command('coordinator', 'availability.update', {'end': f'2026-10-04T{hour}:00:00+03:00', 'reason': 'Adjust'},
+        row = h.command('coordinator', 'availability.update', {'end': f'2026-10-04T{hour}:00:00+02:00', 'reason': 'Adjust'},
             row['id'], row['revision'])['record']
     h.command('coordinator', 'availability.retract', {'reason': 'Remove'}, row['id'], row['revision'])
     with transaction(h.app.state.engine) as db:
@@ -217,10 +217,10 @@ def test_retract_notifies_when_an_active_version_was_delivered_even_with_pending
             original = db.scalar(select(m.Outbox).where(m.Outbox.event_key == 'availability:' + row['id']))
             original.state, original.attempts = 'retry', 1
             original.next_attempt_at = m.now() + timedelta(minutes=1)
-        row = h.command('coordinator', 'availability.update', {'end': '2026-10-04T11:00:00+03:00', 'reason': 'Adjust'},
+        row = h.command('coordinator', 'availability.update', {'end': '2026-10-04T11:00:00+02:00', 'reason': 'Adjust'},
             row['id'], row['revision'])['record']
     process_one_after_undo(h.app.state.engine)
-    row = h.command('coordinator', 'availability.update', {'end': '2026-10-04T12:00:00+03:00', 'reason': 'Adjust again'},
+    row = h.command('coordinator', 'availability.update', {'end': '2026-10-04T12:00:00+02:00', 'reason': 'Adjust again'},
         row['id'], row['revision'])['record']
     removed = h.command('coordinator', 'availability.retract', {'reason': 'Remove'}, row['id'], row['revision'])['record']
     key = f"availability-retracted:{row['id']}:{removed['revision']}"

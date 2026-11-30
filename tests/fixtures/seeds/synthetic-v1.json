@@ -4,7 +4,7 @@
     "department_name": "Synthetic planning unit",
     "department_revision": 1,
     "organisation_name": "Synthetic fictional initial template",
-    "timezone": "Asia/Riyadh",
+    "timezone": "Etc/GMT-2",
     "week_start": 6,
     "weekend_days": [
       4,
@@ -55,7 +55,7 @@
       "value": {
         "name": "Synthetic calendar A",
         "definition": {
-          "timezone": "Asia/Riyadh",
+          "timezone": "Etc/GMT-2",
           "week": [
             {
               "weekday": 0,
@@ -76,7 +76,7 @@
       "value": {
         "name": "Synthetic calendar B",
         "definition": {
-          "timezone": "Asia/Riyadh",
+          "timezone": "Etc/GMT-2",
           "week": [
             {
               "weekday": 1,

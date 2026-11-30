@@ -85,7 +85,7 @@ def test_runtime_unresolved_input_stamps_touched_or_all_organisations(backend, m
     h = backend
     with transaction(h.app.state.engine, write=True) as db:
         first = db.get(m.Organisation, h.seed['organisation_id'])
-        other = m.Organisation(name='Second synthetic organisation')
+        other = m.Organisation(timezone='Etc/GMT-2', name='Second synthetic organisation')
         db.add(other)
         db.flush()
         other_id = other.id
@@ -313,7 +313,7 @@ def test_ownership_moves_stamp_both_organisations(backend, monkeypatch, writer):
     h = backend
     other_id, department_id = m.uid(), m.uid()
     with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.Organisation(id=other_id, name='Other synthetic organisation'))
+        db.add(m.Organisation(timezone='Etc/GMT-2', id=other_id, name='Other synthetic organisation'))
         db.add(m.Department(id=department_id, organisation_id=h.seed['organisation_id'], name='Movable department'))
     with transaction(h.app.state.engine, write=True) as db:
         old, new = [db.get(m.Organisation, ident) for ident in (h.seed['organisation_id'], other_id)]
@@ -497,8 +497,8 @@ def test_currency_hint_scopes_recurring_blocking_events_to_the_organisation(h, m
     }, role="currency_scope_coordinator")["record"]
     h.configure("events", {
         "event_type_id": typ["id"], "heading": "Currency scope event",
-        "description": "Synthetic recurring blocker", "start": "2026-10-04T09:00:00+03:00",
-        "end": "2026-10-04T10:00:00+03:00", "format": "in_person", "place": "Room B",
+        "description": "Synthetic recurring blocker", "start": "2026-10-04T09:00:00+02:00",
+        "end": "2026-10-04T10:00:00+02:00", "format": "in_person", "place": "Room B",
         "audience": {"everyone": True}, "repeat": repeat(),
     }, role="currency_scope_coordinator")
     workspace = h.workspace("Organisation-wide event currency", start="2026-10-03", end="2026-10-11")

@@ -37,7 +37,7 @@ def duty_types(h):
 
 def series(h, name, typ, location, service, days, people=(), starts='2026-09-01', ends=None, active=True):
     return h.configure('recurring_series', {'name': name, 'description': NOTE, 'starts_on': starts, 'ends_on': ends, 'active': active,
-        'assignment_type_id': typ['id'], 'location_id': location, 'definition': {'anchor': starts,
+        'assignment_type_id': typ['id'], 'location_id': location, 'definition': {'timezone': 'Etc/GMT-2', 'anchor': starts,
             'days': [{'weekday': d, 'start_time': typ['definition']['default_timing']['start_time'],
                       'end_time': typ['definition']['default_timing']['end_time']} for d in days],
             'service_ids': [service], 'default_person_ids': list(people)}})['record']
@@ -61,7 +61,7 @@ def department(h, clinics=25):
 
             def add(label, typ, day, person):
                 t = typ['definition']['default_timing']
-                definition = SeriesDefinition(anchor=date(2026, 9, 1), service_ids=[service.id], default_person_ids=[person],
+                definition = SeriesDefinition(timezone='Etc/GMT-2', anchor=date(2026, 9, 1), service_ids=[service.id], default_person_ids=[person],
                                               days=[{'weekday': day, 'start_time': t['start_time'], 'end_time': t['end_time']}])
                 db.add(m.RecurringSeries(id=m.uid(), department_id=h.seed['department_id'], name=label, description=NOTE,
                                          assignment_type_id=typ['id'], location_id=room.id, starts_on=date(2026, 9, 1),
@@ -404,7 +404,7 @@ def test_clash_dialog_primary_is_back(browser, live_server):
     try:
         page.evaluate("""async () => {const {clashDialog}=await window.importBundle('double_booking.js');
           void clashDialog([{code:'TIME_OVERLAP',person_name:'Alex',session_name:'A',other_session_name:'B',date:'2026-10-05',
-            start:'2026-10-05T08:00:00+03:00',end:'2026-10-05T12:00:00+03:00',shift_id:'s1',other_shift_id:'s2',cancel_actions:[]}],()=>undefined);}""")
+            start:'2026-10-05T08:00:00+02:00',end:'2026-10-05T12:00:00+02:00',shift_id:'s1',other_shift_id:'s2',cancel_actions:[]}],()=>undefined);}""")
         dialog = page.get_by_role('dialog', name='Double bookings')
         expect(dialog.locator('.actions button.primary')).to_have_text('Back')
         expect(dialog.get_by_role('button', name='Save with these double bookings', exact=True)).not_to_have_class(re.compile(r'\bprimary\b'))

@@ -12,7 +12,7 @@ from apps.api.services import issues
 @pytest.mark.parametrize('field', ['cause', 'fix_hints', 'severity', 'detail'])
 def test_issue_freshness_distinguishes_candidate_explanations_from_changed_breaches(monkeypatch, field, nested):
     breach = {'code': 'COVERAGE_GAP', 'rule_id': None, 'shift_id': 'shift', 'person_id': None,
-              'start': '2026-10-04T08:00:00+03:00', 'severity': 'error', 'detail': {'required': 2, 'scheduled': 1},
+              'start': '2026-10-04T08:00:00+02:00', 'severity': 'error', 'detail': {'required': 2, 'scheduled': 1},
               'cause': {'code': 'unfilled', 'eligible_people': 2},
               'fix_hints': [{'action': 'run_auto_schedule', 'prefill': {'shift_ids': ['shift']}}]}
     finding = {**breach, 'code': 'UNAVAILABLE', 'person_id': 'person',

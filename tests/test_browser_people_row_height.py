@@ -26,8 +26,8 @@ def doubled(all_roles):
     first = day - timedelta(days=(day.weekday() - week_start) % 7)
     person = h.seed['people'][0]
     w = h.workspace('Fictional row height rota', first.isoformat(), (first + timedelta(days=7)).isoformat())
-    w = h.shift(w, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[person])['workspace']
-    w = h.shift(w, f'{day}T13:00:00+03:00', f'{day}T17:00:00+03:00', people=[person])['workspace']
+    w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[person])['workspace']
+    w = h.shift(w, f'{day}T13:00:00+02:00', f'{day}T17:00:00+02:00', people=[person])['workspace']
     w = checked(h, w)
     shifts = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
     assert len(shifts) == 2

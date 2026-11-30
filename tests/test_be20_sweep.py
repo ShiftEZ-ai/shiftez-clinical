@@ -149,9 +149,9 @@ def oracle(base_people, yours, theirs, maximum=1):
     ids = {key: str(uuid4()) for key in set(base_people + yours + theirs)}
     sid = str(uuid4())
     def content(people):
-        return {'workspace':{}, 'shifts':[{'id':sid,'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
+        return {'workspace':{}, 'shifts':[{'id':sid,'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
             'type_snapshot':{'definition':{'requirements':[{'minimum':maximum,'maximum':maximum}]}},
-            'participants':[{'person_id':ids[key],'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00'} for key in people]}]}
+            'participants':[{'person_id':ids[key],'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00'} for key in people]}]}
     base, source, target = map(content, (base_people, yours, theirs))
     bundles = plan(str(uuid4()),base,base,source,target,{sid:sid},assignment_allowed=lambda *args:True,adjustment_allowed=lambda *args:True)
     return target,bundles,ids
@@ -259,8 +259,8 @@ def test_temporally_separate_places_merge_independently():
         for key in people:
             first=key in ('a','c')
             value['shifts'][0]['participants'].append({'person_id':ids[key],
-                'start':'2026-10-04T08:00:00+03:00' if first else '2026-10-04T10:00:00+03:00',
-                'end':'2026-10-04T10:00:00+03:00' if first else '2026-10-04T12:00:00+03:00'})
+                'start':'2026-10-04T08:00:00+02:00' if first else '2026-10-04T10:00:00+02:00',
+                'end':'2026-10-04T10:00:00+02:00' if first else '2026-10-04T12:00:00+02:00'})
         return value
     base,source,target=map(content,(['a','b'],['c','b'],['a','d']))
     bundles=plan(str(uuid4()),base,base,source,target,{sid:sid},assignment_allowed=lambda *args:True,adjustment_allowed=lambda *args:True)
@@ -331,7 +331,7 @@ def test_explicit_designation_overrides_an_implicit_default_without_rewriting_ac
 
 def test_old_check_contract_cannot_hide_surplus_in_an_unchanged_session(h):
     w=h.shift(h.workspace(),people=h.seed['people'][:2])['workspace']
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00')['workspace']
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')['workspace']
     data=h.snapshot(w);previous=evaluate(data,session_parts=True)
     previous['contracts'].pop('cover_places')
     previous['findings']=[f for f in previous['findings'] if f['code']!='SURPLUS_COVER']

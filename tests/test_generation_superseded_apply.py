@@ -178,7 +178,7 @@ def test_supersession_housekeeping_rearms_after_an_empty_pass(request, backend, 
 def test_only_a_live_newer_run_over_the_same_sessions_supersedes(request, backend, newer_run):
     h = request.getfixturevalue(backend)
     w = h.shift(h.workspace('Synthetic independent runs'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     first, second = h.snapshot(w)['focus_ids'][:2]
     if newer_run == 'discarded':
         older = run(h, w)
@@ -245,8 +245,8 @@ def test_zero_limit_active_before_generation_prevents_a_conflicting_proposal(req
     h = request.getfixturevalue(backend)
     person = h.seed['people'][0]
     w = h.shift(h.workspace('Synthetic live zero guard'), people=[person])['workspace']
-    w = h.shift(w, people=[], start='2026-10-05T08:00:00+03:00',
-                end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, people=[], start='2026-10-05T08:00:00+02:00',
+                end='2026-10-05T12:00:00+02:00')['workspace']
     h.policy({'kind': 'max_duties', 'maximum': 0})
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
         'generation_scope': group(person)}, revision=w['revision'])['job']
@@ -307,8 +307,8 @@ def test_apply_checks_live_mandatory_rules_independently_of_rule_drift(request, 
     h = request.getfixturevalue(backend)
     person = h.seed['people'][0]
     w = h.shift(h.workspace('Synthetic live mandatory guard'), people=[person])['workspace']
-    w = h.shift(w, people=[], start='2026-10-05T08:00:00+03:00',
-                end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, people=[], start='2026-10-05T08:00:00+02:00',
+                end='2026-10-05T12:00:00+02:00')['workspace']
     # #797 ruling 19 Nov: every late mandatory rule, positive included, binds drafts
     # #797: generation reads live mandatory rules, so the rule must become active after the proposal exists
     job = run(h, w, population=group(person))
@@ -326,8 +326,8 @@ def test_apply_checks_live_mandatory_rules_independently_of_rule_drift(request, 
         stored.result = {**stored.result, 'input_fingerprint': stored.input_fingerprint}
     if non_rule_change:
         h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][-1],
-            'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+03:00',
-            'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Synthetic current person fact'})
+            'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
+            'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic current person fact'})
     before = h.snapshot(w)
     reply = apply(h, w, job)
     assert reply['proposal_retained'] and reply['reconciliation']['status'] == 'unresolved'
@@ -349,7 +349,7 @@ def test_stricter_safety_rule_reaches_check_solver_apply_and_approval(request, b
     policy = h.policy({'kind': 'min_rest', 'hours': 8})
     person = h.seed['people'][0]
     draft = h.shift(h.workspace('Synthetic strict safety source'), people=[person])['workspace']
-    draft = h.shift(draft, start='2026-10-04T22:00:00+03:00', end='2026-10-05T02:00:00+03:00', people=[])['workspace']
+    draft = h.shift(draft, start='2026-10-04T22:00:00+02:00', end='2026-10-05T02:00:00+02:00', people=[])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Policy, policy['id'])
         row.definition = {**row.definition, 'rule': {**row.definition['rule'], 'hours': 12}}

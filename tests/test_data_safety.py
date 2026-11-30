@@ -300,7 +300,7 @@ def test_fair_share_seed_migration_keeps_definitions_history_and_legacy_lead_res
         assert migration.additions(department.id, [record(typ)], policies, 'high', catalogue_version=1) == expected_additions
     w = h.workspace()
     for day in (4, 5):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         w = h.shift(w, start=start, end=end,
             people=[{'person_id': h.seed['people'][0], 'start': start, 'end': end, 'team_lead': True}])['workspace']
     before = h.snapshot(w)
@@ -564,7 +564,7 @@ def test_seeded_lead_types_preserve_separate_before_after_fairness_values(h):
     w = h.workspace()
     for typ, leader, days in ((types[0], a, (4, 5)), (types[1], b, (6, 7, 8))):
         for day in days:
-            start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+            start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
             w = h.shift(w, start=start, end=end, typ=typ, people=[
                 {'person_id': person, 'start': start, 'end': end, 'team_lead': person == leader}
                 for person in (a, b)])['workspace']
@@ -1533,7 +1533,7 @@ def test_session_limits_migration_preserves_data_and_other_guards(session_limits
                 db.execute(old.tables[table].insert().values(**data))
                 return data['id']
 
-            organisation_id = add('organisations', name='Synthetic existing institution', timezone='Asia/Riyadh',
+            organisation_id = add('organisations', name='Synthetic existing institution', timezone='Etc/GMT-2',
                                   week_start=6, input_revision=1, availability_revision=1)
             departments = []
             for name, idle, hours in (('Configured', 480, 24), ('Inherited', None, None)):
@@ -2014,7 +2014,7 @@ def test_integration_migration_preserves_existing_rows(tmp_path, previous):
         engine = make_engine('sqlite:///' + str(path))
         try:
             with current_seed_columns(engine), transaction(engine, write=True) as db:
-                organisation = m.Organisation(name='Monitor evidence organisation')
+                organisation = m.Organisation(timezone='Etc/GMT-2', name='Monitor evidence organisation')
                 db.add(organisation); db.flush()
                 department = m.Department(organisation_id=organisation.id, name='Monitor evidence department')
                 db.add(department); db.flush()

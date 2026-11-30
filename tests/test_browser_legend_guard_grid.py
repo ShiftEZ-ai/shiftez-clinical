@@ -45,7 +45,7 @@ def marked(h):
     h.command('staff', 'wish.create', {'person_id': a, 'first_day': '2026-10-15', 'last_day': '2026-10-15', 'kind': 'prefer_off', 'points': 2})
     h.command('staff', 'wish.create', {'person_id': a, 'first_day': '2026-10-17', 'last_day': '2026-10-17', 'kind': 'prefer_on', 'points': 2})
     h.command('coordinator', 'availability.record', {'person_id': a, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': '2026-10-15T00:00:00+03:00', 'end': '2026-10-16T00:00:00+03:00', 'private_reason': 'Fictional leave'})
+        'start': '2026-10-15T00:00:00+02:00', 'end': '2026-10-16T00:00:00+02:00', 'private_reason': 'Fictional leave'})
     # The grids as saved views: codes with Leave and wishes shown, and counts by duty and by person.
     for name, planner in (('Legend codes', {'rows': 'person', 'cells': 'codes', 'properties': [{'key': 'leave', 'on': True, 'form': 'text'}]}),
                           ('Legend counts by duty', {'rows': 'type', 'cells': 'counts'}),

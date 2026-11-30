@@ -94,7 +94,7 @@ def test_deferred_generation_reads_use_the_frozen_fingerprint_only_after_prepara
     detail, listed, status = reads(current, 'current')
     assert detail['result_stale'] is False and listed['result_stale'] is False and status['result_stale'] is False
 
-    changed = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+    changed = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     changed_current = h.detail(changed['workspace'])['current_fingerprint']
     detail, listed, status = reads(frozen, None)
     assert changed_current != frozen and detail['input_fingerprint'] == frozen
@@ -136,7 +136,7 @@ def test_reload_keeps_generation_current_after_a_later_rota_check(request, backe
         assert rows[0]['id'] == check['id'] and rows[0]['status'] == 'succeeded'
         retained = next(row for row in rows if row['id'] == generation['id'])
         assert retained['result_stale'] is False and retained['currency'] == 'current'
-    h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+    h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     rows = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
     retained = next(row for row in rows if row['id'] == generation['id'])
     assert retained['result_stale'] is True and retained['currency'] != 'current'
@@ -587,7 +587,7 @@ def test_canonical_mutations_preserve_frozen_preparation_until_authority_ends(bu
     with transaction(h.app.state.engine) as db:
         evidence = deepcopy(db.get(m.Job, job['id']).result)
     if mutation == 'content':
-        h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+        h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     elif mutation == 'settings':
         me = h.get('admin', '/api/me')
         h.command('admin', 'department.settings', {**department_settings(h), 'generation_defaults': {'shortlist_width': 5}},

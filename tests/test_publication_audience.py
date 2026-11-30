@@ -177,16 +177,16 @@ def test_amendment_preview_equals_delivered_for_added_removed_and_moved_people(h
         'person_id': unchanged, 'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
     unchanged_id = identity(h, 'unchanged_staff', ['staff'], unchanged)
     workspace = h.shift(h.workspace(), people=[removed])['workspace']
-    workspace = h.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
                         people=[moved])['workspace']
-    workspace = h.shift(workspace, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+    workspace = h.shift(workspace, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                         people=[unchanged])['workspace']
     issued = h.publish(workspace)
     amendment = h.workspace(base=issued['publication_id'])
     shifts = h.detail(amendment)['shifts']
     for old_person, new_person in ((removed, added), (moved, None)):
         shift = next(row for row in shifts if any(p['person_id'] == old_person for p in row['participants']))
-        start, end = (('2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00') if new_person is None
+        start, end = (('2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00') if new_person is None
                       else (shift['start'], shift['end']))
         amendment = h.command('coordinator', 'shift.update', {
             'workspace_id': amendment['id'], 'shift_id': shift['id'],

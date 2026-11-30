@@ -84,7 +84,7 @@ def test_staff_offer_form_follows_the_configured_window(browser, live_server, h,
         dialog = new_request(page, 'Swap a duty')
         expect(dialog.get_by_text('Up to 2 days, and before both duties.', exact=True)).to_be_visible()  # the field's hint
         expect(dialog).not_to_contain_text('seven days')
-        latest = (clock_now() + timedelta(days=2)).astimezone(ZoneInfo('Asia/Riyadh')).date().isoformat()
+        latest = (clock_now() + timedelta(days=2)).astimezone(ZoneInfo('Etc/GMT-2')).date().isoformat()
         assert dialog.locator('input[name="Offer open until"]').get_attribute('max').startswith(latest)
         no_horizontal_scroll(page)
     finally:

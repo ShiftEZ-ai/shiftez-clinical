@@ -127,16 +127,16 @@ def test_dashboard_workload_and_csv_use_dated_union_less_unavailability(h, metri
     offer(h, a, '2026-10-04', '2026-10-05', '10:00', '14:00')
     offer(h, b, '2026-10-04', '2026-10-05', '08:00', '16:00')
     offer(h, a, '2026-11-04', '2026-11-05', '00:00', '23:00')
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     workspace = h.shift(h.workspace(), start, end,
         people=[{'person_id': p, 'start': start, 'end': end, 'overtime': True} for p in (a, b, c)])['workspace']
     publication = h.publish(workspace)['publication_id']
     report_url = '/api/reports/' + publication
     issued = h.get('coordinator', report_url)
     assert issued['metric_version'] == 'scheduled-v3'
-    absence(h, a, '2026-10-04T10:00:00+03:00', '2026-10-04T12:00:00+03:00')
-    absence(h, b, '2026-10-04T08:00:00+03:00', '2026-10-04T16:00:00+03:00', counts_as_unavailable=False)
-    absence(h, b, '2026-10-04T08:00:00+03:00', '2026-10-04T16:00:00+03:00', retracted=True)
+    absence(h, a, '2026-10-04T10:00:00+02:00', '2026-10-04T12:00:00+02:00')
+    absence(h, b, '2026-10-04T08:00:00+02:00', '2026-10-04T16:00:00+02:00', counts_as_unavailable=False)
+    absence(h, b, '2026-10-04T08:00:00+02:00', '2026-10-04T16:00:00+02:00', retracted=True)
 
     url = '/api/fairness/distribution?metric=' + metric + '&starts_on=2026-10-01&ends_on=2026-11-01'
     distribution = h.get('coordinator', url)
@@ -236,12 +236,12 @@ def test_grouped_exports_clip_offers_at_each_month_boundary(h):
     person = h.seed['people'][0]
     offer(h, person, '2026-10-31', '2026-11-01', '20:00', '04:00')
     workspace = h.shift(h.workspace(start='2026-10-31', end='2026-11-02'),
-        '2026-10-31T22:00:00+03:00', '2026-11-01T02:00:00+03:00', people=[person])['workspace']
+        '2026-10-31T22:00:00+02:00', '2026-11-01T02:00:00+02:00', people=[person])['workspace']
     publication = h.publish(workspace)['publication_id']
     report = h.get('staff', '/api/reports/' + publication + '?grouping=month')
     # The shared overnight recurrence includes 00-04 and 20-24 on the one valid date.
     assert [r['overtime_offered_hours'] for r in report['rows']] == [8, 0]
-    absence(h, person, '2026-10-31T20:00:00+03:00', '2026-11-01T04:00:00+03:00')
+    absence(h, person, '2026-10-31T20:00:00+02:00', '2026-11-01T04:00:00+02:00')
     assert h.get('staff', '/api/reports/' + publication + '?grouping=month')['rows'] == report['rows']
 
 
@@ -258,7 +258,7 @@ def test_replaced_publication_reports_clip_offers_to_in_force_days(h):
     replacement = h.command('coordinator', 'workspace.create', {
         'name': 'Synthetic replacement', 'starts_on': '2026-10-15', 'ends_on': '2026-11-01',
         'replaces_publication_id': publication})['workspace']
-    replacement = h.shift(replacement, '2026-10-20T08:00:00+03:00', '2026-10-20T12:00:00+03:00',
+    replacement = h.shift(replacement, '2026-10-20T08:00:00+02:00', '2026-10-20T12:00:00+02:00',
                           people=[person])['workspace']
     h.publish(replacement)
     for query in ('', '?grouping=month'):
@@ -280,13 +280,13 @@ def test_quarter_history_reads_past_offers_and_past_leave_outside_neighbour_wind
     offer(h, b, '2026-10-04', '2026-10-05', '08:00', '12:00')
     offer(h, a, '2026-12-15', '2026-12-16', '08:00', '10:00')
     offer(h, b, '2026-12-15', '2026-12-16', '08:00', '18:00')
-    absence(h, a, '2026-10-04T10:00:00+03:00', '2026-10-04T12:00:00+03:00')
+    absence(h, a, '2026-10-04T10:00:00+02:00', '2026-10-04T12:00:00+02:00')
     policy = h.policy({'kind': 'balance_goal', 'metric': 'overtime_duties', 'aim': 'equal_share',
                        'period': 'quarter', 'share_by': 'offered'}, scope={'person_ids': [a, b]}, severity='advisory')
     workspace = h.workspace(start='2026-12-14', end='2026-12-21')
     # A matching duty establishes the goal's eligible audience without adding overtime work.
-    workspace = h.shift(workspace, '2026-12-15T08:00:00+03:00',
-                        '2026-12-15T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, '2026-12-15T08:00:00+02:00',
+                        '2026-12-15T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     goal = next(p for p in balance_goals(data) if p['id'] == policy['id'])
     historical = data['fairness_history'][goal_identity(goal)]['people']

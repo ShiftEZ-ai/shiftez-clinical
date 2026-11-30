@@ -54,7 +54,7 @@ def setup_bidi_fixture(h):
     h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': p1['id']}, {'kind': 'people', 'id': p2['id']}],
                                         'reason': 'Synthetic bidi test'}, tag['id'], tag['revision'])
     workspace = h.workspace('Synthetic bidi rota')
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     workspace = h.command('coordinator', 'shift.create', {
         'workspace_id': workspace['id'], 'assignment_type_id': h.seed['type'], 'location_id': place['id'],
         'service_ids': [clinic['id']], 'start': start, 'end': end,

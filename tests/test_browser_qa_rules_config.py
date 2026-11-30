@@ -142,7 +142,7 @@ def test_name_examples_come_from_the_department_and_save_sits_in_the_header(brow
 def test_overview_counts_waiting_requests_through_the_status_filter(browser, live_server, h):
     def ask(day):
         return h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'clinic_change',
-            'start': f'2026-10-{day}T09:00:00+03:00', 'end': f'2026-10-{day}T10:00:00+03:00', 'private_reason': 'Fictional'})['record']
+            'start': f'2026-10-{day}T09:00:00+02:00', 'end': f'2026-10-{day}T10:00:00+02:00', 'private_reason': 'Fictional'})['record']
     ask('04')
     done = ask('05')
     h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'No longer needed'}, done['id'], done['revision'])

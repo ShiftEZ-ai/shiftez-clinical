@@ -267,7 +267,7 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
     finally:
         authenticated.close()
     context = browser.new_context(storage_state=state, has_touch=True, viewport={'width': 390, 'height': 900},
-                                  locale='en-GB', timezone_id='Asia/Riyadh')
+                                  locale='en-GB', timezone_id='Etc/GMT-2')
     try:
         page = context.new_page()
         # Register capture listeners before the app so nested focus events follow their cause in the log.
@@ -332,11 +332,11 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
             navigate(page, 'insights/workload')
             page.evaluate("""async () => {
               const {quotaPanel}=await window.importBundle('quotas.js');
-              document.querySelector('#main').replaceChildren(quotaPanel({metric_version:'fixture',timezone:'Asia/Riyadh',
+              document.querySelector('#main').replaceChildren(quotaPanel({metric_version:'fixture',timezone:'Etc/GMT-2',
                 basis:'Synthetic quota calculation basis.',complete:false,rows:[]}));
             }""")
             trigger = page.get_by_role('button', name='How this is calculated', exact=True)
-            text = 'Synthetic quota calculation basis. Times in Asia/Riyadh.'
+            text = 'Synthetic quota calculation basis. Times in Etc/GMT-2.'
         tip = page.get_by_role('tooltip')
         page.evaluate('window.startTooltipRecording()')
         try:

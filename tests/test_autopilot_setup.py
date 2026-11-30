@@ -24,7 +24,7 @@ def test_repair_absence_is_reviewable_and_preserves_locks(h):
     w = h.shift(h.workspace())['workspace']
     pid = h.seed['people'][0]
     h.command('coordinator', 'availability.record', {'person_id': pid, 'kind': 'recorded_leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Leave'})
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Leave'})
     data = h.snapshot(w)
     data['generation_options'] = {'mode': 'rebalance'}
     result = generate(data)
@@ -52,7 +52,7 @@ def test_copy_any_equal_period_preserves_offset_and_no_publication(h):
     result = h.command('coordinator', 'workspace.create', payload)
     assert result['setup'] == {'created': 1, 'skipped': 0}
     copy = h.detail(result['workspace'])['shifts'][0]
-    assert copy['start'].startswith('2026-11-01T05:00')
+    assert copy['start'].startswith('2026-11-01T06:00')
     assert copy['participants'] == [] and not copy['locked']
     assert result['workspace']['status'] == 'draft' and result['workspace']['base_publication_id'] is None
     assert h.detail(w)['shifts'][0]['participants']
@@ -63,7 +63,7 @@ def test_copy_any_equal_period_preserves_offset_and_no_publication(h):
 def test_worker_applies_reviewed_repair_and_rechecks_rest(h):
     from apps.worker.main import process_one
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00')['workspace']
     h.policy({'kind': 'min_rest', 'hours': 12})
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
         'repair_unavailable': True, 'repair_conflicts': True,
@@ -81,7 +81,7 @@ def test_worker_applies_reviewed_repair_and_rechecks_rest(h):
 
 def test_copy_rejects_only_different_period_lengths(h):
     w = h.workspace(start='2026-10-01', end='2026-11-01')
-    w = h.shift(w, start='2026-10-31T08:00:00+03:00', end='2026-10-31T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-31T08:00:00+02:00', end='2026-10-31T12:00:00+02:00')['workspace']
     before = h.get('coordinator', '/api/workspaces')['total']
     result = h.command('coordinator', 'workspace.create', {'name': 'Short month', 'starts_on': '2026-11-01',
         'ends_on': '2026-12-01', 'source_workspace_id': w['id'], 'source_revision': w['revision'], 'copy_alignment': 'date'},
@@ -89,7 +89,7 @@ def test_copy_rejects_only_different_period_lengths(h):
     assert result['error']['code'] == 'PERIOD_LENGTH_MISMATCH'
     assert 'same number of days' in result['error']['message']
     assert h.get('coordinator', '/api/workspaces')['total'] == before
-    assert h.detail(w)['shifts'][0]['start'].startswith('2026-10-31T05:00')
+    assert h.detail(w)['shifts'][0]['start'].startswith('2026-10-31T06:00')
 
 
 @pytest.mark.parametrize('alignment', ['date', 'weekday'])
@@ -97,7 +97,7 @@ def test_copy_period_crosses_months_and_preserves_overnight_end_boundary(h, alig
     w = h.workspace(start='2026-10-29', end='2026-11-02')
     for day in ('2026-10-29', '2026-11-01'):
         tomorrow = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
-        w = h.shift(w, start=day+'T20:00:00+03:00', end=tomorrow+'T00:00:00+03:00')['workspace']
+        w = h.shift(w, start=day+'T20:00:00+02:00', end=tomorrow+'T00:00:00+02:00')['workspace']
     before = h.detail(w)['shifts']
     result = h.command('coordinator', 'workspace.create', {'name': 'Offset period', 'starts_on': '2026-11-03',
         'ends_on': '2026-11-07', 'source_workspace_id': w['id'], 'source_revision': w['revision'],
@@ -105,7 +105,7 @@ def test_copy_period_crosses_months_and_preserves_overnight_end_boundary(h, alig
     assert result['setup'] == {'created': 2, 'skipped': 0}
     copied = h.detail(result['workspace'])['shifts']
     assert [s['start'][:10] for s in copied] == ['2026-11-03', '2026-11-06']
-    assert copied[-1]['end'].startswith('2026-11-06T21:00')
+    assert copied[-1]['end'].startswith('2026-11-06T22:00')
     assert h.detail(w)['shifts'] == before
 
 

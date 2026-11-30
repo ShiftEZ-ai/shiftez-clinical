@@ -30,13 +30,13 @@ def test_filtered_partial_plan_and_cancelled_duties_use_the_existing_ledger(h):
     from packages.domain import fairness as f
     a = h.seed['people'][0]
     w = h.workspace()
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     created = h.shift(w, start, end, people=[{'person_id': a, 'start': start, 'end': end,
-        'segments': [{'start': start, 'end': '2026-10-04T09:00:00+03:00'},
-                     {'start': '2026-10-04T11:00:00+03:00', 'end': end}]}, h.seed['people'][1]])
+        'segments': [{'start': start, 'end': '2026-10-04T09:00:00+02:00'},
+                     {'start': '2026-10-04T11:00:00+02:00', 'end': end}]}, h.seed['people'][1]])
     w = created['workspace']
     w = session(h, w, 5, [a])
-    cancelled = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')
+    cancelled = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [cancelled['shift_id']],
         'action': 'cancel', 'reason': 'Cancelled synthetic duty'}, revision=cancelled['workspace']['revision'])['workspace']
     pub = h.publish(w)['publication_id']

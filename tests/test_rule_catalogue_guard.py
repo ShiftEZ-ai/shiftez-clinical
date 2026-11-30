@@ -50,7 +50,7 @@ def world(h):
     old = legacy_rules(h)
     w = h.workspace(start='2026-10-04', end='2026-10-11')
     for day, people in (('04', [a, b]), ('05', [a]), ('06', [a, b, c]), ('07', [c]), ('08', [])):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=people,
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=people,
                     seed_restricted=c in people and day == '06')['workspace']
     person = lambda p: {'conditions': [{'field': 'person_ids', 'values': [p]}]}  # noqa: E731
     made = {

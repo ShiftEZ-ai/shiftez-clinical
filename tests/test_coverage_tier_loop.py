@@ -209,7 +209,7 @@ def test_fillable_desired_cover_reaches_zero_before_quality_search():
     data['policies'] = [row for row in data['policies'] if row['kind'] == 'balance_goal']
     data['shifts'] = data['shifts'][:15]
     for shift in data['shifts']:
-        shift.update(start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00', participants=[], locked=False)
+        shift.update(start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', participants=[], locked=False)
         shift['type_snapshot']['definition']['requirements'][0].update(minimum=2, target=3, maximum=3)
     data['focus_ids'] = [shift['id'] for shift in data['shifts']]
     data['fingerprint'] = 'fillable-desired-cover'
@@ -229,8 +229,8 @@ def test_diagnostic_desired_cover_improves_on_required_only_hint(h, monkeypatch)
     data['generation_options']['allocation_order'] = 'weighted'
     required = data['shifts'][0]
     desired = copy.deepcopy(required)
-    desired.update(id=required['id'] + '-desired', start='2026-10-06T08:00:00+03:00',
-                   end='2026-10-06T12:00:00+03:00')
+    desired.update(id=required['id'] + '-desired', start='2026-10-06T08:00:00+02:00',
+                   end='2026-10-06T12:00:00+02:00')
     required['type_snapshot']['definition']['requirements'][0].update(minimum=3, target=None, maximum=3)
     data['shifts'].append(desired)
     data['focus_ids'].append(desired['id'])
@@ -392,7 +392,7 @@ def _scoped_gap_data(h, *, context=False):
     data = tier_loop_data(h)
     first = data['shifts'][0]
     second = copy.deepcopy(first)
-    second.update(id=first['id'] + '-outside', start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')
+    second.update(id=first['id'] + '-outside', start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')
     second['type_snapshot']['definition']['requirements'][0].update(minimum=3, target=None, maximum=3)
     if context:
         second['workspace_id'] = 'published-context'
@@ -445,11 +445,11 @@ def test_grouped_lead_gap_does_not_raise_coverage_mismatch(h):
     requirement['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
     data['policies'].append(synthetic_policy(data, {
         'kind': 'catalogue', 'id': 'team_leads', 'catalogue_version': 1, 'lines': [requirement]}))
-    first.update(start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')
+    first.update(start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')
     second = copy.deepcopy(first)
-    second.update(id=first['id'] + '-second', start='2026-10-06T10:00:00+03:00', end='2026-10-06T14:00:00+03:00')
+    second.update(id=first['id'] + '-second', start='2026-10-06T10:00:00+02:00', end='2026-10-06T14:00:00+02:00')
     third = copy.deepcopy(first)
-    third.update(id=first['id'] + '-third', start='2026-10-06T11:00:00+03:00', end='2026-10-06T15:00:00+03:00')
+    third.update(id=first['id'] + '-third', start='2026-10-06T11:00:00+02:00', end='2026-10-06T15:00:00+02:00')
     data['shifts'] = [first, second, third]
     data['focus_ids'] = [shift['id'] for shift in data['shifts']]
     for ident, location in data['locations'].items():
@@ -584,9 +584,9 @@ def test_short_mandatory_cover_cannot_be_traded_for_long_desired_cover(h, engine
     h.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
              {'assignment_type_id': desired}, 'advisory')
     workspace = h.shift(h.workspace(), people=[], typ=desired,
-        start='2026-10-05T08:00:00+03:00', end='2026-10-05T16:00:00+03:00')['workspace']
+        start='2026-10-05T08:00:00+02:00', end='2026-10-05T16:00:00+02:00')['workspace']
     workspace = h.shift(workspace, people=[], typ=required, service=1, location=1,
-        start='2026-10-05T10:00:00+03:00', end='2026-10-05T11:00:00+03:00')['workspace']
+        start='2026-10-05T10:00:00+02:00', end='2026-10-05T11:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     data['people'] = {h.seed['people'][0]: data['people'][h.seed['people'][0]]}
     data['generation_options'] = {'allocation_order': allocation_order, 'shortlist_width': 0}

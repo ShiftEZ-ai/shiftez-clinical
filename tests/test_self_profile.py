@@ -87,7 +87,7 @@ def test_unlinked_staff_and_anonymous_have_no_profile(h):
 
 def test_foreign_organisation_person_binding_is_not_read(h):
     with transaction(h.app.state.engine, write=True) as db:
-        org = m.Organisation(name='Other organisation')
+        org = m.Organisation(timezone='Etc/GMT-2', name='Other organisation')
         db.add(org); db.flush()
         person = m.Person(organisation_id=org.id, display_name='Foreign person')
         db.add(person); db.flush()

@@ -17,7 +17,7 @@ def words(client_modules, week_start, row):
     script = (SHIM + f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
               f"const m=await import({json.dumps((client_modules / 'requests.js').as_uri())});"
               f"d.setWeekStart({week_start},'UTC');const r={json.dumps({**base, **row})};"
-              "console.log(JSON.stringify([m.requestWhen(r,'Asia/Riyadh'),m.factWords(r).join(' · '),m.requestTitle(r)]));")
+              "console.log(JSON.stringify([m.requestWhen(r,'Etc/GMT-2'),m.factWords(r).join(' · '),m.requestTitle(r)]));")
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
     got = json.loads(out.stdout)
     assert not any('LEGACY' in text or 'Maximum 9' in text for text in got), got
@@ -94,7 +94,7 @@ def test_dates_filter_and_sort_never_act_on_the_proposed_day(client_modules):
             {**PROTECTION, 'ends_on': '2027-03-01'}, PROTECTION]
     script = (SHIM + f"const m=await import({json.dumps((client_modules / 'requests.js').as_uri())});"
               f"const rows={json.dumps(rows)}.map(r=>({{source:'scheduling_fact',proposed_at:'2026-11-05T08:00:00Z',...r}}));"
-              "console.log(JSON.stringify(rows.map(r=>[m.requestFirstDay(r,'Asia/Riyadh'),m.requestLastDay(r,'Asia/Riyadh'),m.requestSortKey(r)])));")
+              "console.log(JSON.stringify(rows.map(r=>[m.requestFirstDay(r,'Etc/GMT-2'),m.requestLastDay(r,'Etc/GMT-2'),m.requestSortKey(r)])));")
     got = json.loads(subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True,
                                     check=True, timeout=15).stdout)
     assert got == [['2026-12-20', '2026-12-21', '2026-12-20'], ['2026-12-20', '', '2026-12-20'],

@@ -32,8 +32,8 @@ def test_rule_activated_after_preliminary_read_refuses_publication(backend, monk
     typ = h.configure('assignment_types', {'name': 'Synthetic next-day duty',
         'starts_on': '2020-01-01', 'definition': {}})['record']
     workspace = h.shift(h.workspace())['workspace']
-    workspace = h.shift(workspace, '2026-10-05T08:00:00+03:00',
-                        '2026-10-05T12:00:00+03:00', typ=typ['id'])['workspace']
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+02:00',
+                        '2026-10-05T12:00:00+02:00', typ=typ['id'])['workspace']
     workspace = h.lifecycle(workspace, 'submit')['workspace']
     workspace = h.lifecycle(workspace, 'approve', 'approver')['workspace']
     rule = h.command('coordinator', 'policy.create', {
@@ -114,8 +114,8 @@ def test_pending_writer_input_is_flushed_before_publish_snapshot(backend, monkey
         row = m.Availability(person_id=h.seed['people'][0], department_id=h.seed['department_id'],
             kind='actual_absence', private_reason='Synthetic pending absence',
             recorded_by=h.seed['identities']['coordinator'],
-            start=datetime.fromisoformat('2026-10-04T08:00:00+03:00'),
-            end=datetime.fromisoformat('2026-10-04T12:00:00+03:00'))
+            start=datetime.fromisoformat('2026-10-04T08:00:00+02:00'),
+            end=datetime.fromisoformat('2026-10-04T12:00:00+02:00'))
         db.add(row)
         pending.append(row)
         return revalidate(db, *args, **kwargs)

@@ -6,8 +6,8 @@ import pytest
 from packages.domain.feasibility import compare_findings
 
 
-START = '2026-10-04T08:00:00+03:00'
-END = '2026-10-04T16:00:00+03:00'
+START = '2026-10-04T08:00:00+02:00'
+END = '2026-10-04T16:00:00+02:00'
 
 
 def finding(**changes):
@@ -150,7 +150,7 @@ def test_added_mandatory_finding_keeps_existing_problem_count():
 
 @pytest.mark.parametrize('changes', [
     {'person_id': 'second-person'}, {'shift_id': 'other-duty'},
-    {'start': '2026-10-04T07:00:00+03:00'}, {'end': '2026-10-04T17:00:00+03:00'},
+    {'start': '2026-10-04T07:00:00+02:00'}, {'end': '2026-10-04T17:00:00+02:00'},
     {'detail': {'required_hours': 28, 'actual_hours': 16, 'rule_severity': 'mandatory'}},
 ])
 def test_mandatory_finding_semantic_changes_are_new(changes):
@@ -221,12 +221,12 @@ def test_subset_of_existing_findings_adds_no_problem():
 def test_generation_reconciliation_aggregates_same_scoped_cover_deficit_across_sessions():
     baseline = phase(findings=[
         finding(code='SCOPED_COVERAGE_GAP', shift_id=f'old-{i}', rule_id='cover',
-                start=f'2026-10-{4 + i:02d}T08:00:00+03:00', end=f'2026-10-{4 + i:02d}T12:00:00+03:00',
+                start=f'2026-10-{4 + i:02d}T08:00:00+02:00', end=f'2026-10-{4 + i:02d}T12:00:00+02:00',
                 detail={'required': 2, 'available': 1, 'line': 7, 'slot': 'min', 'rule_severity': 'mandatory'})
         for i in range(5)])
     proposed = phase(findings=[
         finding(code='SCOPED_COVERAGE_GAP', shift_id=f'new-{i}', rule_id='cover',
-                start=f'2026-10-{14 + i:02d}T08:00:00+03:00', end=f'2026-10-{14 + i:02d}T12:00:00+03:00',
+                start=f'2026-10-{14 + i:02d}T08:00:00+02:00', end=f'2026-10-{14 + i:02d}T12:00:00+02:00',
                 detail={'required': 2, 'available': 1, 'line': 7, 'slot': 'min', 'rule_severity': 'mandatory'})
         for i in range(5)])
     result = compare_findings(baseline, proposed, aggregate_coverage=True)
@@ -235,7 +235,7 @@ def test_generation_reconciliation_aggregates_same_scoped_cover_deficit_across_s
 
     extra = copy.deepcopy(proposed)
     extra['findings'].append(finding(code='SCOPED_COVERAGE_GAP', shift_id='new-extra', rule_id='cover',
-        start='2026-10-20T08:00:00+03:00', end='2026-10-20T12:00:00+03:00',
+        start='2026-10-20T08:00:00+02:00', end='2026-10-20T12:00:00+02:00',
         detail={'required': 2, 'available': 1, 'line': 7, 'slot': 'min', 'rule_severity': 'mandatory'}))
     result = compare_findings(baseline, extra, aggregate_coverage=True)
     assert not result['no_new_problems'] and len(result['new_or_worse_findings']) == 1

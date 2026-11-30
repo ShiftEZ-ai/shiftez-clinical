@@ -437,11 +437,11 @@ RETIRED_CLOSE = 'No longer closes sessions: they stay open when every usual assi
 def closing_series(h):
     """A recurring session whose one usual person is on leave for the whole of its Monday, materialised in a draft."""
     from .test_series_reconciliation import template, materialise
-    source = template(h, days=(0,), definition={'anchor': '2026-10-04', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
+    source = template(h, days=(0,), definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': [h.seed['people'][0]],
         'usual_assignees_fixed': True, 'close_when_all_usual_unavailable': True})
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-        'start': '2026-10-05T00:00:00+03:00', 'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Synthetic leave'})
+        'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
     return source, materialise(h, source)
 
 

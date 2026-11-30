@@ -73,7 +73,7 @@ def test_new_session_uses_setup_added_after_draft_capture(request, database, sta
     duty = h.configure('assignment_types', {'name': 'New duty', 'starts_on': starts_on,
         'definition': {'allowed_location_type_ids': [place_type['id']]}})['record']
     service = h.configure('services', {'name': 'New service', 'starts_on': starts_on})['record']
-    start, end = f'{starts_on}T08:00:00+03:00', f'{starts_on}T12:00:00+03:00'
+    start, end = f'{starts_on}T08:00:00+02:00', f'{starts_on}T12:00:00+02:00'
     person_id = h.seed['people'][0]
     participants = [{'person_id': person_id, 'start': start, 'end': end}] if staffed else []
     if staffed:
@@ -113,7 +113,7 @@ def test_new_session_uses_setup_added_after_draft_capture(request, database, sta
 def test_changed_inputs_block_apply_and_keep_preview_from_becoming_authority(h):
     w=h.shift(h.workspace())['workspace'];result,cmd=preview(h,w)
     h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],
-        'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T09:00:00+03:00',
+        'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T09:00:00+02:00',
         'kind':'actual_absence','private_reason':'Unrelated protected explanation'})
     response=h.client('coordinator').post('/api/commands',headers={'idempotency-key':str(uuid.uuid4())},
         json={**cmd,'expected_fingerprint':result['source_fingerprint']})
@@ -196,8 +196,8 @@ def test_preview_skips_session_flags_but_keeps_full_validation_and_apply_parity(
     created = h.shift(h.workspace())
     workspace, shift_id = created['workspace'], created['shift_id']
     workspace = h.shift(workspace, people=[h.seed['people'][0]], service=1, location=1)['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     before = h.detail(workspace)
     shift = next(row for row in before['shifts'] if row['id'] == shift_id)
     payload = {key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}
@@ -278,7 +278,7 @@ def test_preview_skips_session_flags_but_keeps_full_validation_and_apply_parity(
 def test_preview_delta_matches_saved_impact_with_unchanged_sessions(h, action):
     from apps.api.services.planner_tools import difference
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     before = h.detail(w)['shifts']
     result, command = preview(h, w, action)
     assert h.detail(w)['shifts'] == before
@@ -453,7 +453,7 @@ def test_comparison_uses_contract_defaults_for_legacy_participants(h):
 def test_comparison_partial_pages_and_different_periods_are_explicit(h):
     one=h.shift(h.workspace())['workspace']
     two=h.shift(h.workspace('Other period',start='2026-10-11',end='2026-10-18'),
-        start='2026-10-11T08:00:00+03:00',end='2026-10-11T12:00:00+03:00')['workspace']
+        start='2026-10-11T08:00:00+02:00',end='2026-10-11T12:00:00+02:00')['workspace']
     url=f'/api/workspaces/{one["id"]}/compare?other_id={two["id"]}&limit=1'
     result=h.get('coordinator',url)
     assert not result['scope_matches'] and result['has_more'] and result['total']==2

@@ -38,8 +38,8 @@ def month(h, worked):
     data['shifts'] = []
     for day in range(4, 32):
         shift = copy.deepcopy(template)
-        shift.update(id=f'pattern-day-{day}', start=f'2026-10-{day:02}T08:00:00+03:00',
-                     end=f'2026-10-{day:02}T12:00:00+03:00')
+        shift.update(id=f'pattern-day-{day}', start=f'2026-10-{day:02}T08:00:00+02:00',
+                     end=f'2026-10-{day:02}T12:00:00+02:00')
         shift['participants'] = [{**p, 'id': f'pattern-person-{day}', 'shift_id': shift['id'],
                                   'start': shift['start'], 'end': shift['end']}
                                  for p in shift['participants']] if day in worked else []
@@ -231,7 +231,7 @@ def test_pattern_dates_use_local_duty_start_and_clip_to_wish_and_rota(h):
                                    first_day='2026-09-01', last_day='2026-10-03')]
     # A UTC start late on the 3rd is the local start of the 4th; duties outside the wish must not extend its run.
     first = data['shifts'][0]
-    first['participants'][0]['start'] = '2026-10-03T22:00:00+00:00'
+    first['participants'][0]['start'] = '2026-10-03T23:00:00+00:00'
     assert wish_outcomes(data) == {'pattern-wish': (1.0, 27)}
     assert wish_penalty(data, pid)[0] == 0
 

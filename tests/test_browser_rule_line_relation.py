@@ -145,8 +145,8 @@ def test_relax_for_a_person_applies_to_this_rota_with_a_justification(browser, l
     w = h.shift(h.workspace('Relax rota'))['workspace']
     w = h.command('coordinator', 'workspace.validate', {'reason': 'Check'}, w['id'], w['revision'])['workspace']
     finding = {'code': 'QUOTA_MAX', 'severity': 'error', 'rule_id': rule['id'], 'person_id': person, 'message': 'Over the weekly maximum',
-               'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-11T00:00:00+03:00',
-               'window': {'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-11T00:00:00+03:00'}, 'detail': {'line': 0}}
+               'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00',
+               'window': {'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00'}, 'detail': {'line': 0}}
 
     def with_finding(body):
         body = copy.deepcopy(body)

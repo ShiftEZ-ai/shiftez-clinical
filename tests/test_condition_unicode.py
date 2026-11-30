@@ -26,7 +26,7 @@ def unicode_postgres(postgres_worker_url):
 @pytest.mark.postgres
 @pytest.mark.parametrize('case', UNICODE_TEXT_CASES, ids=lambda case: case['id'])
 def test_unicode_text_matching_agrees_with_postgres(unicode_postgres, case):
-    context = EvaluationContext(timezone='Asia/Riyadh', week_start=0)
+    context = EvaluationContext(timezone='Etc/GMT-2', week_start=0)
     held, tree = case['held'], case['tree']
     expected = evaluate(tree, held.get, context, row=held)
     actual = unicode_postgres.scalar(select(predicate(tree, {'name': literal(held['name'], String())}, context)))

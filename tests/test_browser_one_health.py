@@ -33,7 +33,7 @@ def test_published_and_draft_footers_draw_the_same_could_improve(browser, live_s
     h.lifecycle(published, 'validate')
     h.publish(h.detail(published)['workspace'])
     draft = h.shift(h.workspace('One health draft', start='2026-10-11', end='2026-10-18'),
-                    start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00')['workspace']
+                    start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme)
     try:
         navigate(page, 'schedule/week/2026-10-04?edit=none')

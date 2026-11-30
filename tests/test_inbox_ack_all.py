@@ -13,7 +13,7 @@ def test_mark_all_as_read_in_one_step(h):
     for day in ('2026-10-04', '2026-10-11'):
         end = '2026-10-11' if day == '2026-10-04' else '2026-10-18'
         w = h.workspace('Inbox rota ' + day, day, end)
-        h.publish(h.shift(w, start=day + 'T08:00:00+03:00', end=day + 'T12:00:00+03:00', people=[me])['workspace'])
+        h.publish(h.shift(w, start=day + 'T08:00:00+02:00', end=day + 'T12:00:00+02:00', people=[me])['workspace'])
     for _ in range(10):
         process_one(h.app.state.engine)
     unread = [n for n in h.get('staff', '/api/notifications')['notifications'] if not n['read_at']]

@@ -14,7 +14,7 @@ from .test_series_reconciliation import materialise, template
 
 
 def definition(**changes):
-    return {'anchor': '2026-10-04',
+    return {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}], **changes}
 
 

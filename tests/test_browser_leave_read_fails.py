@@ -23,10 +23,10 @@ def leave_rota(h):
     first = day - timedelta(days=(day.weekday() - week_start) % 7)
     person = h.seed['people'][0]
     w = h.workspace('Fictional leave read rota', first.isoformat(), (first + timedelta(days=7)).isoformat())
-    w = h.shift(w, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[person])['workspace']
+    w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[person])['workspace']
     leave = h.command('coordinator', 'availability.record', {
         'person_id': person, 'kind': 'recorded_leave', 'leave_type_id': selected(h)['id'],
-        'start': f'{day}T00:00:00+03:00', 'end': f'{day + timedelta(days=1)}T00:00:00+03:00',
+        'start': f'{day}T00:00:00+02:00', 'end': f'{day + timedelta(days=1)}T00:00:00+02:00',
         'private_reason': 'Fictional leave for the read failure check',
     })['record']
     assert leave['counts_as_unavailable'] is True

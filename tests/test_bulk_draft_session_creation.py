@@ -24,7 +24,7 @@ def creation(h, workspace, *, day=None):
         'expected_revision': workspace['revision'], 'payload': {
             'workspace_id': workspace['id'], 'assignment_type_id': h.seed['type'],
             'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
-            'start': f'{day}T08:00:00+03:00', 'end': f'{day}T12:00:00+03:00',
+            'start': f'{day}T08:00:00+02:00', 'end': f'{day}T12:00:00+02:00',
             'participants': [], 'attributes': {}}}
 
 

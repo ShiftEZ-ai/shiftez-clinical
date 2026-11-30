@@ -796,22 +796,22 @@ def test_a_value_staged_after_preview_survives_the_apply_of_the_earlier_one(brow
 
 
 def test_a_datetime_reads_in_the_department_timezone_in_the_sheet_and_its_copy(browser, live_server, h):
-    """Review (5th) #6: leave from 08:00 Riyadh time shows (and copies) 08:00, not the UTC 05:00."""
+    """The sheet and clipboard show the clock in the configured scheduling timezone."""
     alex = h.seed['people'][0]
     kind = h.get('admin', '/api/catalogues')['leave_types'][0]['id']
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Morning'},
-              'items': [{'payload': {'start': '2027-03-03T08:00:00+03:00', 'end': '2027-03-03T12:30:00+03:00'}}]})
+              'items': [{'payload': {'start': '2027-03-03T08:00:00+02:00', 'end': '2027-03-03T12:30:00+02:00'}}]})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         main, grid = open_sheet(page, 'Leave & availability')
         start = cell(grid, 'From', '3 Mar 2027')
         expect(start).to_contain_text('08:00')
-        expect(start).not_to_contain_text('05:00')
+        expect(start).not_to_contain_text('06:00')
         start.click()
         copied = page.evaluate("""() => { const cell = document.querySelector('[role=grid] td[tabindex="0"]'), data = new DataTransfer();
             cell.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true})); return data.getData('text/plain'); }""")
-        assert '08:00' in copied and '05:00' not in copied, copied
+        assert '08:00' in copied and '06:00' not in copied, copied
     finally:
         context.close()
 
@@ -1409,7 +1409,7 @@ def test_every_cell_reads_as_words_never_json_or_ids(browser, live_server, h):
     catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, weekdays=[0, 1, 2, 3])])
     event_type(h)
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=h.seed['people'][:2])
+    h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=h.seed['people'][:2])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         main, grid = open_sheet(page, 'Rules')
@@ -1503,7 +1503,7 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
     kind = h.get('admin', '/api/catalogues')['leave_types'][0]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': third, 'kind': 'recorded_leave', 'leave_type_id': kind['id'], 'private_reason': 'Existing record'},
-              'items': [{'payload': {'start': '2027-03-03T08:00:00+03:00', 'end': '2027-03-03T17:00:00+03:00'}}]})
+              'items': [{'payload': {'start': '2027-03-03T08:00:00+02:00', 'end': '2027-03-03T17:00:00+02:00'}}]})
     audited = lambda: [e for e in h.get('auditor', '/api/audit?action=availability')['events'] if e['action'] == 'availability.record']
     before = {e['id'] for e in audited()}
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -1537,8 +1537,8 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
         expect(toast).to_be_visible()
         made = {r['person_id']: r for r in active_leave(h, (first, second))}
         assert set(made) == {first, second}
-        assert made[first]['start'].startswith('2027-03-31T21:00') and made[first]['end'].startswith('2027-04-02T21:00')
-        assert made[second]['start'].startswith('2027-04-04T21:00') and made[second]['end'].startswith('2027-04-05T21:00')
+        assert made[first]['start'].startswith('2027-03-31T22:00') and made[first]['end'].startswith('2027-04-02T22:00')
+        assert made[second]['start'].startswith('2027-04-04T22:00') and made[second]['end'].startswith('2027-04-05T22:00')
         assert all(r['kind'] == 'recorded_leave' for r in made.values())
         new = [e for e in audited() if e['id'] not in before]
         assert len(new) == 2 and len({e['detail']['batch_id'] for e in new}) == 1

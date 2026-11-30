@@ -34,8 +34,8 @@ def test_why_rejects_cached_session_findings_outside_partial_scope(h):
     typ = h.configure('assignment_types', {'name': 'Why partial scope', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
     w = h.workspace('Why partial scope')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', typ=typ, people=[present])['workspace']
-    w = h.shift(w, '2026-10-04T13:00:00+03:00', '2026-10-04T17:00:00+03:00', typ=typ, people=[present])['workspace']
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', typ=typ, people=[present])['workspace']
+    w = h.shift(w, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', typ=typ, people=[present])['workspace']
     source = h.snapshot(w)
     stale = source['shifts'][1]
     current_id = '00000000-0000-4000-8000-000000000001'
@@ -89,10 +89,10 @@ def test_why_groups_everyone_for_a_session_and_one_person_across_sessions(h):
     rest = h.policy({'kind': 'min_rest', 'hours': 12})
     on, tired, away = h.seed['people'][:3]
     w = h.workspace('Why', '2026-10-04', '2026-10-11')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[tired])['workspace']
-    w = h.shift(w, '2026-10-04T22:00:00+03:00', '2026-10-05T06:00:00+03:00', people=[on], location=1)['workspace']
-    h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+03:00',
-                                                     'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Private leave reason'})
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[tired])['workspace']
+    w = h.shift(w, '2026-10-04T22:00:00+02:00', '2026-10-05T06:00:00+02:00', people=[on], location=1)['workspace']
+    h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
+                                                     'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Private leave reason'})
     w = h.detail(w)['workspace']
     night = next(s for s in h.detail(w)['shifts'] if s['participants'] and s['participants'][0]['person_id'] == on)
     result = why(h, w, [night['id']])

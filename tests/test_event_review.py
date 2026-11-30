@@ -29,10 +29,10 @@ def test_shorter_horizon_cancels_only_actual_recurrence_removals(request, backen
     elif change == 'excluded_date':
         changes['repeat'] = repeat(excluded_dates=['2026-10-18'])
     elif change == 'weekday':
-        changes.update(start='2026-10-05T09:00:00+03:00', end='2026-10-05T10:00:00+03:00',
+        changes.update(start='2026-10-05T09:00:00+02:00', end='2026-10-05T10:00:00+02:00',
             repeat=repeat(anchor='2026-10-05', days=[{'weekday': 0, 'start_time': '09:00', 'end_time': '10:00'}]))
     elif change == 'time':
-        changes.update(start='2026-10-04T10:00:00+03:00', end='2026-10-04T11:00:00+03:00',
+        changes.update(start='2026-10-04T10:00:00+02:00', end='2026-10-04T11:00:00+02:00',
             repeat=repeat(days=[{'weekday': 6, 'start_time': '10:00', 'end_time': '11:00'}]))
     horizon(h, 7)
     current = definition(h, row)
@@ -48,7 +48,7 @@ def test_shorter_horizon_cancels_only_actual_recurrence_removals(request, backen
             assert saved['data']['heading'] == changes['heading']
             assert saved['original_start'] == original[day]['original_start']
     old_ids = {item['id'] for item in original.values()}
-    assert all(aware(item['start']) < local_midnight(date(2026, 10, 10), 'Asia/Riyadh')
+    assert all(aware(item['start']) < local_midnight(date(2026, 10, 10), 'Etc/GMT-2')
         for oid, item in after.items() if oid not in old_ids)
     assert len(after) == len(original) + int(change in {'weekday', 'time'})
 

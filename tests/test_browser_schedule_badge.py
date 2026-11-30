@@ -13,7 +13,7 @@ def test_schedule_nav_item_counts_open_places_and_rotas_waiting(browser, live_se
     w = h.workspace('Badge draft')
     w = h.shift(w, people=[], typ=typ)['workspace']  # one open place
     h.lifecycle(w, 'validate')
-    review = h.shift(h.workspace('Badge review', '2026-11-01', '2026-11-08'), '2026-11-01T08:00:00+03:00', '2026-11-01T12:00:00+03:00', typ=typ)['workspace']
+    review = h.shift(h.workspace('Badge review', '2026-11-01', '2026-11-08'), '2026-11-01T08:00:00+02:00', '2026-11-01T12:00:00+02:00', typ=typ)['workspace']
     h.lifecycle(h.lifecycle(review, 'validate')['workspace'], 'submit')
     for role, label in (('coordinator', '1 session with open places in drafts'), ('approver', '1 rota waiting for review')):
         context, page = sign_in(browser, live_server, role)

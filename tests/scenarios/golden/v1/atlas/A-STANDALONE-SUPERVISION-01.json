@@ -59,10 +59,10 @@
      "payload": {"reason": "Synthetic scenario review"}},
     {"key": "standalone", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$standalone_type", "location_id": "$room",
-       "service_ids": ["$standalone_service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}},
+       "service_ids": ["$standalone_service"], "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "participants": []}},
     {"key": "shared", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$shared_type", "location_id": "$room",
-       "service_ids": ["$shared_service"], "start": "2027-01-05T08:00:00+03:00", "end": "2027-01-05T12:00:00+03:00", "participants": []}}
+       "service_ids": ["$shared_service"], "start": "2027-01-05T08:00:00+02:00", "end": "2027-01-05T12:00:00+02:00", "participants": []}}
   ],
   "inputs": {
     "generation_options": {"shortlist_width": 0}

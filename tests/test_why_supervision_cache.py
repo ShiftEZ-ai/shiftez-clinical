@@ -9,7 +9,7 @@ from packages.domain.validation import evaluate
 from .test_planner_why import why
 
 
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 def competing_supervisor(h, assigned=True):

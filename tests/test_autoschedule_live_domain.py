@@ -111,8 +111,8 @@ def test_callback_caps_reads_and_emits_cumulative_diff_without_losing_checkpoint
 
 def test_cp_sat_progress_exposes_actual_assignments_and_retains_locked_work(h):
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     populated = next(shift for shift in data['shifts'] if shift['participants'])
     populated['locked'] = True

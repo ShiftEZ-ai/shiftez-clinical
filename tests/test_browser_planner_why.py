@@ -18,10 +18,10 @@ def rota(h, exception=False):
     rest = h.policy({'kind': 'max_hours', 'hours': 12, 'window': 'day'} if exception else {'kind': 'min_rest', 'hours': 12}, exception=exception)
     tired, away = h.seed['people'][:2]
     w = h.workspace('Why tab', '2026-10-04', '2026-10-11')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[tired])['workspace']
-    w = h.shift(w, '2026-10-04T22:00:00+03:00', '2026-10-05T06:00:00+03:00', people=[], location=1)['workspace']
-    h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+03:00',
-                                                     'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Private leave reason'})
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[tired])['workspace']
+    w = h.shift(w, '2026-10-04T22:00:00+02:00', '2026-10-05T06:00:00+02:00', people=[], location=1)['workspace']
+    h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
+                                                     'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Private leave reason'})
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     night = next(s for s in h.detail(w)['shifts'] if not s['participants'])
     return w, night, rest
@@ -140,11 +140,11 @@ def test_a_highlighted_person_is_ringed_on_their_published_chips_too(browser, li
     draft's (planner_week highlightFocus), and names them current for screen readers."""
     tired = h.seed['people'][0]
     pub = h.shift(h.workspace('Fictional published day', '2026-10-04', '2026-10-05'),
-                  '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[tired])['workspace']
+                  '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[tired])['workspace']
     h.publish(pub)
     w = h.shift(h.workspace('Fictional draft after it', '2026-10-05', '2026-10-07'),
-                '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[tired])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])['workspace']
+                '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[tired])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -309,7 +309,7 @@ def test_hover_then_a_person_still_names_the_next_best_person(browser, live_serv
     tired = h.seed['people'][0]
     h.command('staff', 'wish.create', {'person_id': tired, 'first_day': '2026-10-04', 'last_day': '2026-10-04', 'kind': 'prefer_on', 'points': 3})
     w = h.workspace('Why hover', '2026-10-04', '2026-10-05')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[tired])['workspace']
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[tired])['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     day = h.detail(w)['shifts'][0]
     best = why(h, w, [day['id']], person_id=tired, runner_up=True)['sessions'][0]['runner_up']
@@ -350,8 +350,8 @@ def test_next_best_says_when_only_they_clear_the_publication_cap(browser, live_s
     h.command('staff', 'wish.create', {'person_id': tired, 'first_day': '2026-10-04', 'last_day': '2026-10-04',
               'kind': 'prefer_shift_type', 'assignment_type_id': night_type, 'points': 10})
     w = h.workspace('Why cap', '2026-10-04', '2026-10-06')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[tired])['workspace']
-    w = h.shift(w, '2026-10-04T22:00:00+03:00', '2026-10-05T06:00:00+03:00', people=[tired], location=1, typ=night_type)['workspace']
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[tired])['workspace']
+    w = h.shift(w, '2026-10-04T22:00:00+02:00', '2026-10-05T06:00:00+02:00', people=[tired], location=1, typ=night_type)['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     night = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])[1]
     best = why(h, w, [night['id']], person_id=tired, runner_up=True)['sessions'][0]['runner_up']

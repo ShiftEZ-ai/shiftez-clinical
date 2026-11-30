@@ -567,7 +567,7 @@ def test_housekeeping_throttle_follows_live_engines_not_recycled_ids(h, monkeypa
 
 
 @pytest.mark.parametrize('instant', [
-    '2026-10-03T20:59:59.999999+00:00', '2026-10-03T21:00:00+00:00',
+    '2026-10-03T21:59:59.999999+00:00', '2026-10-03T22:00:00+00:00',
     '2026-10-03T23:59:59.999999+00:00', '2026-10-04T00:00:00+00:00',
 ])
 def test_resume_sweep_uses_configured_ttl_without_deleting_results(h, monkeypatch, instant):

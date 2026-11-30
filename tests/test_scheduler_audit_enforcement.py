@@ -18,13 +18,13 @@ def test_weighted_tradeoff_reports_final_components_despite_legacy_tolerance(h):
     w = h.workspace()
     for day in (4, 5, 6, 7, 8):
         for start, end in (('08', '12'), ('13', '17')):
-            w = h.shift(w, start=f'2026-10-{day:02}T{start}:00:00+03:00',
-                        end=f'2026-10-{day:02}T{end}:00:00+03:00',
+            w = h.shift(w, start=f'2026-10-{day:02}T{start}:00:00+02:00',
+                        end=f'2026-10-{day:02}T{end}:00:00+02:00',
                         people=[first] if day < 7 else [])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
     data['availability'].append({'id': 'leave', 'person_id': first, 'kind': 'recorded_leave',
-                                'start': '2026-10-07T00:00:00+03:00', 'end': '2026-10-09T00:00:00+03:00'})
+                                'start': '2026-10-07T00:00:00+02:00', 'end': '2026-10-09T00:00:00+02:00'})
     for shift in data['shifts']:
         shift['type_snapshot']['definition']['requirements'][0]['maximum'] = 1
     data['generation_options'] = {'mode': 'rebalance', 'shortlist_width': 0, 'scoring': {'tolerance': {'changes': 50}}}
@@ -67,7 +67,7 @@ def test_allocation_preference_strength_changes_the_assignment(h):
 
 def test_unrelated_closed_session_does_not_block_selected_healthy_session(h):
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-10T08:00:00+03:00', end='2026-10-10T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-10T08:00:00+02:00', end='2026-10-10T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     closed, selected = sorted(data['shifts'], key=lambda s: s['start'])
     data['closures'].append({'location_id': closed['location_id'], 'start': closed['start'], 'end': closed['end']})
@@ -92,8 +92,8 @@ def test_quota_minimum_keeps_its_scope_when_only_maximum_is_overridden(h):
                                            settings={'block_quota': block}, acknowledged=[everyone['id']])['record'])
     w = h.workspace()
     for day in (4, 5):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=h.seed['people'])['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=h.seed['people'])['workspace']
     data = h.snapshot(w)
     witness = evaluate(data)
     assert witness['valid'], witness['findings']
@@ -156,7 +156,7 @@ def test_pair_objective_counts_every_present_and_supervised_opportunity(h, pairi
                   partners=person(second), pairing=pairing)
     w = h.workspace()
     for day in range(4, 11):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         people = [{'person_id': first, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': second},
                   {'person_id': second, 'start': start, 'end': end, 'participation': 'supervisor'}] if supervision else [first, second]
         w = h.shift(w, typ=pair_type, start=start, end=end, people=people)['workspace']

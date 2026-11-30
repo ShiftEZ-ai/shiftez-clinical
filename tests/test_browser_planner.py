@@ -13,7 +13,7 @@ pytestmark=pytest.mark.browser
 def test_absent_participant_is_not_labelled_covered_and_closure_reason_is_visible(browser,live_server,h):
     w=h.shift(h.workspace('FM clinic absence review'),people=h.seed['people'][:2])['workspace']
     h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],
-        'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
+        'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
         'kind':'actual_absence','private_reason':'Private detail never shown'})
     h.lifecycle(w,'validate')
     context,page=sign_in(browser,live_server,'coordinator')
@@ -88,7 +88,7 @@ def test_idle_planner_poll_preserves_input_and_detects_real_changes(browser,live
 
 def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(browser,live_server,h):
     w=h.shift(h.workspace('Planner tools browser source'))['workspace']
-    w=h.shift(w,'2026-10-05T08:00:00+03:00','2026-10-05T12:00:00+03:00',people=[h.seed['people'][1]])['workspace']
+    w=h.shift(w,'2026-10-05T08:00:00+02:00','2026-10-05T12:00:00+02:00',people=[h.seed['people'][1]])['workspace']
     context,page=sign_in(browser,live_server,'coordinator')
     errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
     try:
@@ -268,8 +268,8 @@ def test_assign_anyway_labels_distinguish_strength(browser, live_server, h, sche
 
 def three_session_week(h, name):
     w = h.shift(h.workspace(name))['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
-    return h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
 
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
@@ -377,7 +377,7 @@ def two_people_week(h, name, end='2026-10-11'):
     """Two sessions on two days, one person each: what an exchange, a drag or a chip menu needs."""
     a, b = h.seed['people'][:2]
     w = h.shift(h.workspace(name, end=end), people=[a])['workspace']
-    return h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[b])['workspace']
+    return h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[b])['workspace']
 
 
 def needing_type(h, name):
@@ -409,7 +409,7 @@ def test_exchange_from_chip_menu_prefills_first_side(browser, live_server, h):
     """SR-14 / SI-26 / LIVE-38: Shift+F10 on a name › Exchange with… opens the dialog with that assignment first and only
     the same week's other assignments to pick from (the shared picker), no helper sentence: three steps, not six."""
     w = two_people_week(h, 'Exchange from chip rota', end='2026-10-18')  # 12 Oct lies inside the rota
-    w = h.shift(w, start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00', people=[h.seed['people'][2]])['workspace']
+    w = h.shift(w, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[h.seed['people'][2]])['workspace']
     first = next(s for s in h.detail(w)['shifts'] if s['start'].startswith('2026-10-04'))['participants'][0]
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -505,10 +505,10 @@ LIVE_GRID = """async () => {
   const m = await window.importBundle('planner_week.js');
   const days = Array.from({length: 7}, (_, i) => `2026-10-${String(4 + i).padStart(2, '0')}`);
   const shift = participants => ({id: 's1', workspace_id: 'w', assignment_type_id: 't', location_id: 'l', service_ids: ['v'],
-    start: '2026-10-04T08:00:00+03:00', end: '2026-10-04T12:00:00+03:00', attributes: {}, participants,
+    start: '2026-10-04T08:00:00+02:00', end: '2026-10-04T12:00:00+02:00', attributes: {}, participants,
     type_snapshot: {name: 'Clinic duty', definition: {fields: [], requirements: [{minimum: 1}]}}});
   const a = {id: 'a1', person_id: 'p1'}, b = {id: 'b1', person_id: 'p2'};
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people: [{id: 'p1', display_name: 'Drawn One'}, {id: 'p2', display_name: 'Live Two'}], services: [{id: 'v', name: 'Clinic'}],
       locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const drawn = {workspace: {id: 'w', revision: 1, status: 'draft', starts_on: '2026-10-04', ends_on: '2026-10-11',
@@ -570,7 +570,7 @@ def test_selection_bar_offers_resolve_these(browser, live_server, h):
     """SI-16: sessions with open places selected: the bar offers Resolve these, which steps through only them."""
     typ = needing_type(h, 'Needs one fixture')
     w = h.shift(h.workspace('Resolve these rota'), people=[], typ=typ)['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[], typ=typ)['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[], typ=typ)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
@@ -735,7 +735,7 @@ def test_hover_card_returns_after_a_redraw_under_a_resting_pointer(browser, live
         page.locator('.wk-grid button.pchip').first.hover()
         expect(page.locator('.hovercard')).to_have_count(1)
         grid = page.locator('.wk-grid').element_handle()
-        h.shift(h.detail(w)['workspace'], start='2026-10-07T08:00:00+03:00', end='2026-10-07T12:00:00+03:00')
+        h.shift(h.detail(w)['workspace'], start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00')
         page.wait_for_function('g => !g.isConnected', arg=grid, timeout=30000)
         expect(page.locator('.hovercard')).to_have_count(1, timeout=2000)
     finally:
@@ -851,7 +851,7 @@ def test_exchange_refusal_is_said_at_once_and_save_does_not_ask_again(browser, l
     a, b = h.seed['people'][:2]
     w = two_people_week(h, 'Exchange refusal rota')
     # A also works Monday's morning elsewhere: taking B's Monday morning would double-book A.
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[a])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[a])['workspace']
     shifts = h.detail(w)['shifts']
     sunday = next(s for s in shifts if s['start'].startswith('2026-10-04'))['participants'][0]
     monday_b = next(p for s in shifts if s['start'].startswith('2026-10-05') for p in s['participants'] if p['person_id'] == b)

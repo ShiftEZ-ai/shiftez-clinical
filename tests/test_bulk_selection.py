@@ -107,7 +107,7 @@ def test_availability_is_self_scoped_and_never_discloses_private_reason(h):
     first, second = h.seed["people"][:2]
     for person in (first, second):
         h.command("coordinator", "availability.record", {"person_id": person, "kind": "recorded_leave",
-                  "start": "2026-11-01T00:00:00+03:00", "end": "2026-11-02T00:00:00+03:00",
+                  "start": "2026-11-01T00:00:00+02:00", "end": "2026-11-02T00:00:00+02:00",
                   "private_reason": "Synthetic confidential note"})
     with transaction(h.app.state.engine) as db:
         own = actor(db, h, "staff").person_id
@@ -155,7 +155,7 @@ def test_parent_tags_and_recurring_series_and_location_descendants(h):
     assert child["id"] in {r["id"] for r in descendants["sample"]}
     series = h.configure("recurring_series", {"name": "Parent recurring", "starts_on": "2026-10-01", "ends_on": "2027-01-01",
                "location_id": child["id"], "assignment_type_id": h.seed["type"],
-               "definition": {"anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
+               "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
                               "default_person_ids": [person], "service_ids": [h.seed["services"][0]]}})["record"]
     selected_person = {"collection": "people", "selection": {"collection": "people", "names": ["Staff 01(test)"]}}
     found = resolve(h, {"collection": "recurring_series", "parent": selected_person})
@@ -195,10 +195,10 @@ def test_date_ranges_and_date_sets_use_shared_calendar_evaluation(h):
     assert resolve(h, selection)["count"] == 0
     for day in ("2026-11-01", "2026-12-01"):
         h.command("coordinator", "availability.record", {"person_id": h.seed["people"][0], "kind": "recorded_leave",
-            "start": day + "T00:00:00+03:00", "end": day + "T12:00:00+03:00", "private_reason": "Synthetic range"})
-    selection = {"collection": "availability", "where": {"filters": {"start": {"gte": "2026-11-01T00:00:00+03:00", "lt": "2026-12-01T00:00:00+03:00"}}}}
+            "start": day + "T00:00:00+02:00", "end": day + "T12:00:00+02:00", "private_reason": "Synthetic range"})
+    selection = {"collection": "availability", "where": {"filters": {"start": {"gte": "2026-11-01T00:00:00+02:00", "lt": "2026-12-01T00:00:00+02:00"}}}}
     found = resolve(h, selection)
-    assert found["count"] == 1 and found["sample"][0]["start"].startswith("2026-10-31T21:")
+    assert found["count"] == 1 and found["sample"][0]["start"].startswith("2026-10-31T22:")
 
 
 def test_rule_lines_from_people_match_tag_groups_through_the_shared_evaluator(h):

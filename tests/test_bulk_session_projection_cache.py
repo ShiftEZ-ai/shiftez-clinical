@@ -10,8 +10,8 @@ from .test_bulk_linked_people import post
 @pytest.mark.parametrize('path', ['condition', 'filter', 'sort_group'])
 def test_cached_session_person_projection_follows_assignment_only_draft_swap(h, path):
     first = h.shift(h.workspace())
-    workspace = h.shift(first['workspace'], start='2026-10-05T08:00:00+03:00',
-        end='2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    workspace = h.shift(first['workspace'], start='2026-10-05T08:00:00+02:00',
+        end='2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     original = sorted(h.detail(workspace)['shifts'], key=lambda row: row['start'])
     selection = {'collection': 'sessions', 'where': {'as_of': '2026-10-04',
         'filters': {'workspace_id': [workspace['id']]}}}

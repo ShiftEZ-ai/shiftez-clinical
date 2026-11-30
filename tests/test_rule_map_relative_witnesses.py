@@ -23,7 +23,7 @@ def snapshot(grant='clinic'):
     source['shifts'] = []
     for day in (4, 6):
         for clinic in clinics:
-            start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+            start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
             shift = {'id': U(f'{day}-{clinic}'), 'assignment_type_id': 'T', 'location_id': 'room',
                      'service_ids': [clinic], 'start': start, 'end': end,
                      'participants': [{'person_id': 'p', 'start': start, 'end': end}]}

@@ -139,7 +139,7 @@ def test_scheduling_timezone_is_a_searchable_list(browser, live_server, h):
     try:
         navigate(page, 'configuration/department')
         zone = page.get_by_label('Scheduling timezone', exact=True)
-        expect(zone).to_have_value('Asia/Riyadh')
+        expect(zone).to_have_value('Etc/GMT-2')
         zone.click()
         picker = page.locator('.picker')
         picker.get_by_role('combobox').fill('tokyo')

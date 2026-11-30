@@ -64,7 +64,7 @@ def test_checked_catalogue_proposal_is_active_once_another_person_approves(reque
 def test_fair_share_proposal_keeps_impact_comparison_complete(h):
     catalogue_department(h)
     historical = h.workspace('Earlier rota', start='2026-09-27', end='2026-10-04')
-    historical = h.shift(historical, start='2026-09-30T08:00:00+03:00', end='2026-09-30T12:00:00+03:00')['workspace']
+    historical = h.shift(historical, start='2026-09-30T08:00:00+02:00', end='2026-09-30T12:00:00+02:00')['workspace']
     h.publish(historical)
     workspace = h.shift(h.workspace())['workspace']
     current = entry(h, 'fair_share')['rule']
@@ -93,7 +93,7 @@ def test_fair_share_proposal_keeps_impact_comparison_complete(h):
 def rest_line_proposal(h):
     catalogue_department(h)
     workspace = h.shift(h.workspace('Filled rota for rest review'))['workspace']
-    workspace = h.shift(workspace, start='2026-10-04T15:00:00+03:00', end='2026-10-04T19:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-04T15:00:00+02:00', end='2026-10-04T19:00:00+02:00')['workspace']
     pending = propose(h, 'rest_between_duties', [line(numbers={'min': {'value': 12}})])['record']
     return workspace, pending
 

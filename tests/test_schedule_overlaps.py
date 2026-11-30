@@ -13,7 +13,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain import time as domain_time
 
-DAY4, DAY9 = ("2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"), ("2026-10-09T08:00:00+03:00", "2026-10-09T12:00:00+03:00")
+DAY4, DAY9 = ("2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"), ("2026-10-09T08:00:00+02:00", "2026-10-09T12:00:00+02:00")
 
 
 def published_rota(h):
@@ -28,7 +28,7 @@ def replacement(h, pid, start="2026-10-08", end="2026-10-15", people=None):
     """Q replaces P from `start`, with its own session on 9 Oct."""
     w = h.command("coordinator", "workspace.create", {"name": "Replacement", "starts_on": start, "ends_on": end,
                                                       "replaces_publication_id": pid})["workspace"]
-    return h.shift(w, "2026-10-09T13:00:00+03:00", "2026-10-09T17:00:00+03:00", people=people or [h.seed["people"][1]])["workspace"]
+    return h.shift(w, "2026-10-09T13:00:00+02:00", "2026-10-09T17:00:00+02:00", people=people or [h.seed["people"][1]])["workspace"]
 
 
 def pub(h, pid):
@@ -65,7 +65,7 @@ def test_creating_over_published_days_answers_with_the_overlap_and_publishing_re
     pid = published_rota(h)
     created = h.command("coordinator", "workspace.create", {"name": "Overlapping", "starts_on": "2026-10-08", "ends_on": "2026-10-15"})
     assert created["overlaps"]["conflict"] and created["overlaps"]["publications"][0]["id"] == pid
-    w = h.shift(created["workspace"], "2026-10-12T08:00:00+03:00", "2026-10-12T12:00:00+03:00")["workspace"]
+    w = h.shift(created["workspace"], "2026-10-12T08:00:00+02:00", "2026-10-12T12:00:00+02:00")["workspace"]
     w = h.lifecycle(w, "submit")["workspace"]
     w = h.lifecycle(w, "approve", "approver")["workspace"]
     refused = h.lifecycle(w, "publish", status=409)["error"]
@@ -112,7 +112,7 @@ def test_replace_from_a_date_end_to_end(h, publication_clock):
     mine = h.get("staff", "/api/calendar?start=2026-10-04&end=2026-10-15")["events"]
     assert [(e["start"][:10], e["source_id"]) for e in mine if e["kind"] == "duty"] == [("2026-10-04", pid)]
     team = h.get("coordinator", "/api/calendar?start=2026-10-04&end=2026-10-15")["sessions"]
-    assert sorted((s["start"][:16], s["source_id"]) for s in team) == [("2026-10-04T05:00", pid), ("2026-10-09T10:00", qid)]
+    assert sorted((s["start"][:16], s["source_id"]) for s in team) == [("2026-10-04T06:00", pid), ("2026-10-09T11:00", qid)]
     # Calendar subscription.
     path = h.command("staff", "calendar_feed.create", {})["path"]
     from fastapi.testclient import TestClient
@@ -148,13 +148,13 @@ def test_amending_a_partly_replaced_rota_keeps_to_its_days_in_force(h):
     amendment = h.workspace("Change P", base=pid)
     assert [s["start"][:10] for s in h.detail(amendment)["shifts"]] == ["2026-10-04"]
     # A session on a replaced day cannot be published through the old rota.
-    stray = h.shift(amendment, "2026-10-10T08:00:00+03:00", "2026-10-10T12:00:00+03:00", people=[h.seed["people"][2]])["workspace"]
+    stray = h.shift(amendment, "2026-10-10T08:00:00+02:00", "2026-10-10T12:00:00+02:00", people=[h.seed["people"][2]])["workspace"]
     stray = h.lifecycle(stray, "submit")["workspace"]
     stray = h.lifecycle(stray, "approve", "approver")["workspace"]
     assert h.lifecycle(stray, "publish", status=409)["error"]["code"] == "REPLACED_DAYS"
     # Without it, the amendment supersedes P and stays in force only until 8 Oct, beside Q.
     clean = h.workspace("Change P again", base=pid)
-    two = h.publish(h.shift(clean, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[h.seed["people"][2]])["workspace"])
+    two = h.publish(h.shift(clean, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][2]])["workspace"])
     assert pub(h, pid)["current"] is False
     assert pub(h, two["publication_id"])["effective_until"] == "2026-10-08" and pub(h, qid)["current"] is True
     changes = h.get("coordinator", f"/api/publications/{two['publication_id']}/changes")["days"]
@@ -164,7 +164,7 @@ def test_amending_a_partly_replaced_rota_keeps_to_its_days_in_force(h):
 def test_choosing_on_an_existing_draft_start_after_replace_from_and_undo(h):
     pid = published_rota(h)
     w = h.command("coordinator", "workspace.create", {"name": "Draft", "starts_on": "2026-10-08", "ends_on": "2026-10-15"})["workspace"]
-    w = h.shift(w, "2026-10-12T08:00:00+03:00", "2026-10-12T12:00:00+03:00")["workspace"]
+    w = h.shift(w, "2026-10-12T08:00:00+02:00", "2026-10-12T12:00:00+02:00")["workspace"]
     row = lambda: next(x for x in h.get("coordinator", "/api/workspaces")["workspaces"] if x["id"] == w["id"])
     assert row()["overlap"]["publications"] == [pid]
     choose = lambda w, **p: h.command("coordinator", "workspace.resolve_overlap", {"reason": "Place beside October", **p}, w["id"], w["revision"])
@@ -179,7 +179,7 @@ def test_choosing_on_an_existing_draft_start_after_replace_from_and_undo(h):
     assert refused == "REPLACEMENT_SCOPE"
     # Sessions before the new first day must be moved first.
     early = h.shift(h.command("coordinator", "workspace.create", {"name": "Early", "starts_on": "2026-10-08", "ends_on": "2026-10-15"})["workspace"],
-                    "2026-10-08T08:00:00+03:00", "2026-10-08T12:00:00+03:00")["workspace"]
+                    "2026-10-08T08:00:00+02:00", "2026-10-08T12:00:00+02:00")["workspace"]
     assert h.command("coordinator", "workspace.resolve_overlap", {"reason": "Start after", "choice": "start_after"}, early["id"], early["revision"],
                      status=409)["error"]["code"] == "OUTSIDE_WORKSPACE"
     clear = h.workspace("Clear", "2026-10-20", "2026-10-27")

@@ -26,7 +26,7 @@ def unnamed_controls(page):
 
 def test_every_control_on_key_pages_has_an_accessible_name(browser, live_server, h):
     w = h.shift(h.workspace('Named controls'), people=h.seed['people'][:2])['workspace']
-    h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])
+    h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])
     pages = {'admin': ['overview', 'people', 'configuration', 'access'], 'coordinator': ['planner', 'calendar', 'availability', 'rules'], 'staff': ['published', 'swaps']}
     for role, views in pages.items():
         for viewport in ({'width': 1440, 'height': 900}, {'width': 390, 'height': 844}):
@@ -509,7 +509,7 @@ def test_phone_schedule_legend_overflow_has_a_44px_target_on_one_line(browser, l
     for day in range(4, 8):
         duty = h.configure('assignment_types', {'name': f'Fictional duty {day} with a long title',
                                                 'starts_on': '2020-01-01', 'definition': {}})['record']['id']
-        w = h.shift(w, f'2026-10-0{day}T08:00:00+03:00', f'2026-10-0{day}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00',
                     people=[], typ=duty)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', PHONE, has_touch=True)
     try:

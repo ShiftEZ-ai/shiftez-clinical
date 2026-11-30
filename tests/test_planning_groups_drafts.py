@@ -225,10 +225,10 @@ def test_membership_is_dated_deterministic_and_attribution_is_disjoint(h):
     assert GroupResolver(data, [first, tied]).primary(h.seed['people'][0], shift) is None
     future = {**first, 'id': str(uuid4()), 'revision': 2,
         'definition': {**first['definition'], 'starts_on': '2026-10-05', 'active': False}}
-    future_shift = {**shift, 'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00'}
+    future_shift = {**shift, 'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'}
     assert GroupResolver(data, [first, future]).primary(h.seed['people'][0], shift)
     assert GroupResolver(data, [first, future]).primary(h.seed['people'][0], future_shift) is None
-    overnight = {**shift, 'start': '2026-10-04T23:00:00+03:00', 'end': '2026-10-05T03:00:00+03:00'}
+    overnight = {**shift, 'start': '2026-10-04T23:00:00+02:00', 'end': '2026-10-05T03:00:00+02:00'}
     assert GroupResolver(data, [first, future]).primary(h.seed['people'][0], overnight) is None
 
 
@@ -344,7 +344,7 @@ def test_group_projection_at_department_scale_does_no_per_person_or_session_sql(
 def test_linked_supervisor_cannot_be_removed_from_another_groups_unchanged_assignment(h):
     own, outsider = h.seed['people'][:2]
     workspace, shift, _ = integrated(h, people=[own, {'person_id': outsider,
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'supervisor_person_id': own}])
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'supervisor_person_id': own}])
     outsider_row = next(p for p in shift['participants'] if p['person_id'] == outsider)
     denied = edit(h, workspace, shift, [outsider_row], status=409)
     assert denied['error']['code'] == 'GROUP_DEPENDENCY_PROTECTED'
@@ -490,8 +490,8 @@ def test_sole_admin_queues_and_applies_whole_department_generation(h, with_group
         'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
     workspace = command('shift.create', {'workspace_id': workspace['id'],
         'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
-        'service_ids': [h.seed['services'][0]], 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'participants': []}, workspace['revision'])['workspace']
+        'service_ids': [h.seed['services'][0]], 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'participants': []}, workspace['revision'])['workspace']
     if with_groups:
         group(h, owner='admin')
         assert h.get('admin', '/api/planning-settings')['definition']['coordinator_identity_ids'] == [admin]

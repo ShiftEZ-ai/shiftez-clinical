@@ -31,7 +31,7 @@ def mirror(world, dates, focal, rule, start, end=None, *, ranked=False):
     data['shifts'], data['focus_ids'] = [], []
     for day in dates:
         shift = copy.deepcopy(prototype)
-        shift.update(id='synthetic-' + day, start=day + 'T08:00:00+03:00', end=day + 'T12:00:00+03:00')
+        shift.update(id='synthetic-' + day, start=day + 'T08:00:00+02:00', end=day + 'T12:00:00+02:00')
         shift['type_snapshot']['definition']['requirements'][0].update(minimum=1, target=1, maximum=1)
         shift['participants'] = [_assignment(shift, pid)]
         data['shifts'].append(shift)
@@ -110,7 +110,7 @@ def test_consecutive_weekends_require_an_applicable_weekend_duty(counting_world,
     rows = [row for row in evaluate(data)['findings'] if row['code'] == 'CONSECUTIVE_WEEKENDS']
     assert [(row['severity'], row['detail']['weekends']) for row in rows] == ([('error', weekends)] if weekends else [])
 
-    a, b = aware(dates[0] + 'T00:00:00+03:00'), aware('2027-01-01T00:00:00+03:00')
+    a, b = aware(dates[0] + 'T00:00:00+02:00'), aware('2027-01-01T00:00:00+02:00')
     result = reach(data, [policy], a, b, details=True)
     [line] = result['details'][policy['id']]['lines']
     [person] = line['people']
@@ -227,7 +227,7 @@ def test_two_neighbour_duties_in_one_day_or_weekend_count_once(counting_world, k
     data = mirror(counting_world, dates, [dates[-1]], rule, '2026-12-01')
     if not weekends:
         extra = copy.deepcopy(data['shifts'][1])
-        extra.update(id='second-neighbour-duty', start=dates[1] + 'T14:00:00+03:00', end=dates[1] + 'T18:00:00+03:00')
+        extra.update(id='second-neighbour-duty', start=dates[1] + 'T14:00:00+02:00', end=dates[1] + 'T18:00:00+02:00')
         extra['participants'] = [_assignment(extra, next(iter(data['people'])))]
         data['shifts'].append(extra)
     [row] = findings(data)
@@ -239,10 +239,10 @@ def test_published_neighbour_is_loaded_once_at_the_line_boundary(h):
     h.policy({'kind': 'max_consecutive_days', 'maximum': 2})
     old = h.workspace(start='2026-11-29', end='2026-12-01')
     for day in ['2026-11-29', '2026-11-30']:
-        old = h.shift(old, start=day + 'T08:00:00+03:00', end=day + 'T12:00:00+03:00', people=[pid])['workspace']
+        old = h.shift(old, start=day + 'T08:00:00+02:00', end=day + 'T12:00:00+02:00', people=[pid])['workspace']
     h.publish(old)
     new = h.shift(h.workspace(start='2026-12-01', end='2027-01-01'),
-                  start='2026-12-01T08:00:00+03:00', end='2026-12-01T12:00:00+03:00', people=[])['workspace']
+                  start='2026-12-01T08:00:00+02:00', end='2026-12-01T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(new)
     assert len(data['shifts']) == len({s['id'] for s in data['shifts']}) == 3
     focal = next(s for s in data['shifts'] if s['id'] in data['focus_ids'])
@@ -259,11 +259,11 @@ def test_published_neighbours_after_line_end_count_once_in_full(h):
     h.policy({'kind': 'max_consecutive_days', 'maximum': 2})
     published = h.workspace('December published continuation', start='2026-12-01', end='2026-12-03')
     for day in ('01', '02'):
-        published = h.shift(published, start=f'2026-12-{day}T08:00:00+03:00',
-                            end=f'2026-12-{day}T12:00:00+03:00', people=[pid])['workspace']
+        published = h.shift(published, start=f'2026-12-{day}T08:00:00+02:00',
+                            end=f'2026-12-{day}T12:00:00+02:00', people=[pid])['workspace']
     issued = h.publish(published)
     draft = h.workspace('November focal duty', start='2026-11-30', end='2026-12-03')
-    draft = h.shift(draft, start='2026-11-30T08:00:00+03:00', end='2026-11-30T12:00:00+03:00',
+    draft = h.shift(draft, start='2026-11-30T08:00:00+02:00', end='2026-11-30T12:00:00+02:00',
                     people=[pid])['workspace']
     data = h.snapshot(draft)
     assert issued['publication_id']
@@ -312,8 +312,8 @@ def published_pair_world(h, rule, *, previous, current, locations=()):
 
 def test_min_rest_counts_published_neighbour_before_line_start(h):
     data = published_pair_world(h, {'kind': 'min_rest', 'hours': 8},
-                                previous=('2026-11-30T20:00:00+03:00', '2026-11-30T22:00:00+03:00'),
-                                current=('2026-12-01T00:00:00+03:00', '2026-12-01T01:00:00+03:00'))
+                                previous=('2026-11-30T20:00:00+02:00', '2026-11-30T22:00:00+02:00'),
+                                current=('2026-12-01T00:00:00+02:00', '2026-12-01T01:00:00+02:00'))
     assert [row['code'] for row in findings(data)] == ['MIN_REST']
 
 
@@ -321,8 +321,8 @@ def test_travel_buffer_counts_published_neighbour_before_line_start(h):
     locations = h.seed['locations'][:2]
     data = published_pair_world(h, {'kind': 'travel_buffer', 'minutes': 300,
         'from_location_id': locations[0], 'to_location_id': locations[1]},
-        previous=('2026-11-30T20:00:00+03:00', '2026-11-30T22:00:00+03:00'),
-        current=('2026-12-01T00:00:00+03:00', '2026-12-01T01:00:00+03:00'), locations=(0, 1))
+        previous=('2026-11-30T20:00:00+02:00', '2026-11-30T22:00:00+02:00'),
+        current=('2026-12-01T00:00:00+02:00', '2026-12-01T01:00:00+02:00'), locations=(0, 1))
     assert [row['code'] for row in findings(data)] == ['TRAVEL_BUFFER']
 
 
@@ -330,8 +330,8 @@ def test_forbidden_transition_counts_published_neighbour_before_line_start(h):
     assignment_type = h.seed['type']
     data = published_pair_world(h, {'kind': 'forbidden_transition',
         'from_type_ids': [assignment_type], 'to_type_ids': [assignment_type]},
-        previous=('2026-11-30T20:00:00+03:00', '2026-11-30T22:00:00+03:00'),
-        current=('2026-12-01T00:00:00+03:00', '2026-12-01T01:00:00+03:00'))
+        previous=('2026-11-30T20:00:00+02:00', '2026-11-30T22:00:00+02:00'),
+        current=('2026-12-01T00:00:00+02:00', '2026-12-01T01:00:00+02:00'))
     assert [row['code'] for row in findings(data)] == ['FORBIDDEN_TRANSITION']
 
 

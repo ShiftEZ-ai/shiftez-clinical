@@ -89,7 +89,7 @@ def test_schedule_leave_flags_refresh_after_availability_and_disclosure_changes(
 
 
 def test_schedule_foreign_leave_flag_never_borrows_an_overlapping_local_reason(h):
-    workspace = h.shift(h.workspace(), '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00')['workspace']
+    workspace = h.shift(h.workspace(), '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00')['workspace']
     publish_synthetic_rows(h, workspace)
     foreign_id, _ = foreign_absence(h, 'details', 'details', local=True)
     path = '/api/schedule/sessions?start=2026-10-04&end=2026-10-05'

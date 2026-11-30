@@ -19,7 +19,7 @@ def test_a_filter_change_on_the_loaded_schedule_reads_nothing(browser, live_serv
     other = h.configure('assignment_types', {'name': 'G4 other clinic', 'starts_on': '2020-01-01',
                         'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
     w = h.shift(h.workspace('G4 filter rota'))['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', typ=other)['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', typ=other)['workspace']
     planner = sign_in(browser, live_server, 'coordinator')[1]  # another tab: its save is pushed to this one
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     reads = []
@@ -80,7 +80,7 @@ def test_a_filter_change_on_an_open_draft_past_the_rota_list_reads_nothing(brows
                         'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
     far = now().date() - timedelta(days=3 * 365)
     far = far - timedelta(days=far.weekday())  # a Monday
-    day = lambda n, hour: f"{far + timedelta(days=n)}T{hour:02d}:00:00+03:00"
+    day = lambda n, hour: f"{far + timedelta(days=n)}T{hour:02d}:00:00+02:00"
     w = h.shift(h.workspace('G4 far draft', start=str(far), end=str(far + timedelta(days=7))), start=day(0, 8), end=day(0, 12))['workspace']
     w = h.shift(w, start=day(1, 8), end=day(1, 12), typ=other)['workspace']
     # The first page (50 rotas) is filled with rotas covering today, which sort ahead of an old one.

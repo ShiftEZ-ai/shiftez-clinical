@@ -22,7 +22,7 @@ def test_schedule_all_existing_facets_share_contracts_and_participant_evaluation
     fields = {'category_ids', 'programme_ids', 'tags', 'weekday', 'consultation_mode'}
     for table in ('schedule', 'planner'):
         assert fields <= {field['key'] for field in s.table_condition_definitions(table)}
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'locations': {},
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'locations': {},
             'people': {'p': {'tags': ['Team']}, 'q': {'tags': []}},
             'services': {'clinic': {'mode': 'physical'}}, 'categories': {'old': {}, 'new': {}},
             'programmes': {'training': {}}, 'memberships': [
@@ -34,15 +34,15 @@ def test_schedule_all_existing_facets_share_contracts_and_participant_evaluation
     data['_person_rows'] = index_person_rows(data)
     rows = [{'id': 'sunday', 'workspace_id': 'w', 'location_id': None, 'service_ids': ['clinic'],
              'assignment_type_id': 'duty', 'participants': [{'person_id': 'p'}, {'person_id': 'q'}],
-             'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'},
+             'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
             {'id': 'monday', 'workspace_id': 'w', 'location_id': None, 'service_ids': ['clinic'],
              'assignment_type_id': 'duty', 'participants': [{'person_id': 'p'}],
-             'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00'}]
-    context = conditions.EvaluationContext(timezone='Asia/Riyadh', week_start=6, today=date(2026, 10, 3), table_key='schedule')
+             'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'}]
+    context = conditions.EvaluationContext(timezone='Etc/GMT-2', week_start=6, today=date(2026, 10, 3), table_key='schedule')
     tree = {'conditions': [line('category_ids', 'new'), {'match': 'any', 'conditions': [
         line('programme_ids', 'training'), line('tags', 'team')]}, {'conditions': [
         line('weekday', '0'), line('consultation_mode', 'physical')]}]}
-    filtering = {'tree': tree, 'data': data, 'context': context, 'zone': 'Asia/Riyadh'}
+    filtering = {'tree': tree, 'data': data, 'context': context, 'zone': 'Etc/GMT-2'}
     assert [row['id'] for row in schedule_view._filter_shifts(rows, filtering, s.CollectionFilter())] == ['monday']
     # P's tag and Q's rank/programme must not combine into a fictitious person.
     filtering['tree'] = {'conditions': [line('category_ids', 'old'), line('programme_ids', 'training'), line('tags', 'team')]}
@@ -56,8 +56,8 @@ def test_schedule_all_existing_facets_share_contracts_and_participant_evaluation
 def test_schedule_person_identity_holds_do_not_require_private_person_records():
     row = {'id': 'minimal', 'workspace_id': 'w', 'participants': [{'person_id': 'visible-peer'}],
            'service_ids': [], 'assignment_type_id': 'duty', 'location_id': None,
-           'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00'}
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'locations': {}}
+           'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'}
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'locations': {}}
     assert schedule_view._schedule_holds(row, data)('person_ids') == {'visible-peer'}
     assert schedule_view._schedule_holds(row, data, 'visible-peer')('person_ids') == {'visible-peer'}
 
@@ -67,11 +67,11 @@ def fixture(h):
     typ = h.configure('assignment_types', {'name': 'Synthetic supervised facet clinic', 'starts_on': '2020-01-01',
         'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     participants = [{'person_id': p, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': q},
                     {'person_id': q, 'start': start, 'end': end, 'participation': 'supervisor'}]
     w = h.shift(h.workspace('Synthetic facet month'), typ=typ['id'], people=participants)['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[p])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[p])['workspace']
     publication = h.publish(w)['publication_id']
     with transaction(h.app.state.engine, write=True) as db:
         rank = m.Category(department_id=h.seed['department_id'], name='Synthetic dated facet rank', starts_on=date(2020, 1, 1))

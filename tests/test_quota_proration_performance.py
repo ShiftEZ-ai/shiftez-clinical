@@ -18,10 +18,10 @@ def department_proration(department_quota_preparation, request):
     _, _, source, *_ = department_quota_preparation
     data = copy.deepcopy(source)
     data['rotations'], data['availability'] = [], []
-    data['quota_context']['start'] = '2026-10-01T00:00:00+03:00'
+    data['quota_context']['start'] = '2026-10-01T00:00:00+02:00'
     calendar_id = uid('scale-proration-calendar')
     calendar = OperatingCalendarInput.model_validate({'name': 'Department scale working days',
-        'starts_on': '2020-01-01', 'definition': {'timezone': 'Asia/Riyadh', 'week': [
+        'starts_on': '2020-01-01', 'definition': {'timezone': 'Etc/GMT-2', 'week': [
             {'weekday': day, 'windows': [{'start_time': '00:00', 'end_time': '24:00'}]}
             for day in (6, 0, 1, 2, 3)]}}).model_dump(mode='json')
     data['operating_calendars'][calendar_id] = {'id': calendar_id,

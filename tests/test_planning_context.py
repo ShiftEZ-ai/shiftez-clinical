@@ -56,8 +56,8 @@ def test_readiness_reports_ended_recurring_sessions_and_person_minima(h, monkeyp
     recurring = minimum(h.seed['type'], first)
     personal = minimum(other, second)
     w = materialise(h, series, h.workspace(end='2026-10-18'))
-    w = h.shift(w, typ=other, start='2026-10-05T08:00:00+03:00',
-                end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=other, start='2026-10-05T08:00:00+02:00',
+                end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     before = h.detail(w)
     forbid_checks(monkeypatch)
     results = post(h, w, 'readiness')
@@ -87,7 +87,7 @@ def test_quota_shortfalls_count_distinct_weekends(h, minimum, eligible, possible
                      'weekend_start': 4, 'weekend_days': 2}, {'person_id': person})
     w = h.workspace()
     for day in ('2026-10-09', '2026-10-10'):
-        w = h.shift(w, start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     if not eligible:
         data['eligibilities'] = [row for row in data['eligibilities'] if row['person_id'] != person]

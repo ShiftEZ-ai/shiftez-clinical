@@ -47,8 +47,8 @@ def department_quota_preparation(scale_harness):
         for n, shift in enumerate(data['shifts']):
             shift['service_ids'] = [services[n % 9], services[(n + 1) % 9]] if n % 4 == 0 else [services[n % 9]]
             shift['type_snapshot'] = copy.deepcopy(data['types'][shift['assignment_type_id']])
-        data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
-                                 'end': '2026-11-01T00:00:00+03:00', 'publications': []}
+        data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
+                                 'end': '2026-11-01T00:00:00+02:00', 'publications': []}
         data['policies'] = []
         for n in range(6):
             policy = copy.deepcopy(template)

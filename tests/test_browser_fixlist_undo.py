@@ -221,9 +221,9 @@ def test_provisional_candidates_show_before_the_final_page(browser, live_server,
                         'reason_short': '12 hours this week', 'week_hours': 12, 'rota_hours': 12, 'rest_before_hours': 40,
                         'can_lead': False, 'fills': True}
     first = {'provisional_page': True, 'workspace_id': w['id'], 'workspace_revision': w['revision'], 'shift_id': shifts[0],
-             'slot': {'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'participation': 'staff',
+             'slot': {'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'participation': 'staff',
                       'overtime': False, 'segments': []},
-             'source_fingerprint': 'f', 'evaluated_at': '2026-10-04T08:00:00+03:00', 'basis': '', 'candidates': [person(1)]}
+             'source_fingerprint': 'f', 'evaluated_at': '2026-10-04T08:00:00+02:00', 'basis': '', 'candidates': [person(1)]}
     final = {**first, 'provisional_page': False, 'candidates': [person(1), person(2)]}
     reads = []
 

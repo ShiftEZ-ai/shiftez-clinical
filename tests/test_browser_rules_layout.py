@@ -68,7 +68,7 @@ def test_draft_section_follows_the_schedule_then_a_draft_with_sessions_and_switc
     a = h.seed['people'][0]
     activate(h, propose(h, {'kind': 'max_hours', 'hours': 6, 'window': 'day'}, name='Daily hours'))
     draft = h.workspace('November draft', '2026-11-01', '2026-12-01')
-    draft = h.shift(draft, '2026-11-08T08:00:00+03:00', '2026-11-08T16:00:00+03:00', people=[a])['workspace']
+    draft = h.shift(draft, '2026-11-08T08:00:00+02:00', '2026-11-08T16:00:00+02:00', people=[a])['workspace']
     empty = h.workspace('October draft', '2026-10-01', '2026-11-01')
     h.lifecycle(draft, 'validate')
     context, page = sign_in(browser, live_server, 'coordinator')

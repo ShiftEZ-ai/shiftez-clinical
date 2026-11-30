@@ -21,8 +21,8 @@ pytestmark = pytest.mark.browser
 
 # ---- helpers shared with test_browser_schedule_flows.py ----
 def at(day, start='08', end='12', month=10):
-    """One session's start and end on a day of October 2026 (Riyadh time)."""
-    return f'2026-{month:02}-{day:02}T{start}:00:00+03:00', f'2026-{month:02}-{day:02}T{end}:00:00+03:00'
+    """One session's start and end on a day of October 2026 in the fixed test zone."""
+    return f'2026-{month:02}-{day:02}T{start}:00:00+02:00', f'2026-{month:02}-{day:02}T{end}:00:00+02:00'
 
 
 def checked(h, w):
@@ -91,7 +91,7 @@ def hash_of(page):
 
 
 def today():
-    return clock_now().astimezone(ZoneInfo('Asia/Riyadh')).date().isoformat()
+    return clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date().isoformat()
 
 
 # ---- 1. Views ----

@@ -32,15 +32,15 @@ def value(row, **changes):
 
 def absence(h, typ=None, **changes):
     return h.command('coordinator', 'availability.record', {
-        'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'kind': 'recorded_leave',
+        'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'kind': 'recorded_leave',
         'private_reason': 'Synthetic private leave note', 'leave_type_id': (typ or selected(h))['id'], **changes})['record']
 
 
 def request_leave(h, typ=None, role='staff', status=200, **changes):
     return h.command(role, 'request.create', {
-        'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'private_reason': 'Synthetic private request note',
+        'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'private_reason': 'Synthetic private request note',
         'leave_type_id': (typ or selected(h))['id'], **changes}, status=status)
 
 
@@ -115,14 +115,14 @@ def test_department_isolation_and_active_selection(h):
     h.configure('leave_types', {'name': 'Edited', 'short_code': 'FORGN'}, foreign_id, 1, status=404)
     request_leave(h, typ={'id': foreign_id}, status=404)
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'actual_absence',
-        'leave_type_id': foreign_id, 'private_reason': 'Synthetic note', 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00'}, status=404)
+        'leave_type_id': foreign_id, 'private_reason': 'Synthetic note', 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00'}, status=404)
     row = selected(h)
     archived = h.configure('leave_types', value(row, active=False), row['id'], row['revision'])['record']
     request_leave(h, typ=archived, status=422)
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'actual_absence',
-        'leave_type': 'Annual leave', 'private_reason': 'Synthetic note', 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00'}, status=422)
+        'leave_type': 'Annual leave', 'private_reason': 'Synthetic note', 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00'}, status=422)
 
 
 def test_archived_request_approval_undo_and_all_read_projections(h):
@@ -234,7 +234,7 @@ def test_captured_defaults_reach_both_schedulers_and_fairness(h):
         assert result['status'] == 'candidate_feasible', result
         assert any(a['participant']['person_id'] == person for a in result['additions'])
     assert member_days(data, person, date(2026, 10, 4), date(2026, 10, 5)) == [date(2026, 10, 4)]
-    absence(h, end='2026-10-04T13:00:00+03:00')
+    absence(h, end='2026-10-04T13:00:00+02:00')
     assert member_days(h.snapshot(w), person, date(2026, 10, 4), date(2026, 10, 5)) == []
 
 
@@ -242,8 +242,8 @@ def test_nonleave_records_keep_their_unavailability_and_staff_calendar_notes_sta
     typ = h.configure('leave_types', {'name': 'Assignable leave', 'short_code': 'ASGN', 'counts_as_unavailable': False})['record']
     for kind in ('external_commitment', 'protected_time', 'off_duty'):
         h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': kind,
-            'leave_type_id': typ['id'], 'private_reason': 'Private absence note', 'start': '2026-10-04T08:00:00+03:00',
-            'end': '2026-10-04T12:00:00+03:00'}, status=422)
+            'leave_type_id': typ['id'], 'private_reason': 'Private absence note', 'start': '2026-10-04T08:00:00+02:00',
+            'end': '2026-10-04T12:00:00+02:00'}, status=422)
     record = absence(h)
     setting(h, 'details')
     event = next(e for e in h.get('staff', '/api/calendar?start=2026-10-04&end=2026-10-05')['events'] if e['id'] == record['id'])
@@ -268,7 +268,7 @@ def legacy_mapping(url, monkeypatch):
     with engine.begin() as db:
         metadata = sa.MetaData()
         tables = {name: sa.Table(name, metadata, autoload_with=db) for name in ('organisations', 'departments', 'people', 'identities', 'availability', 'requests')}
-        db.execute(tables['organisations'].insert(), dict(base, id=org_id, name='Legacy Org', timezone='Asia/Riyadh', week_start=6, input_revision=9, availability_revision=5))
+        db.execute(tables['organisations'].insert(), dict(base, id=org_id, name='Legacy Org', timezone='Etc/GMT-2', week_start=6, input_revision=9, availability_revision=5))
         for dept in (department, second):
             db.execute(tables['departments'].insert(), dict(base, id=dept, organisation_id=org_id, name=dept, generation_defaults={}))
         db.execute(tables['people'].insert(), dict(base, id=person, organisation_id=org_id, display_name='Legacy synthetic person', active=True, title='', work_phone='', work_extension='', staff_number='', directory_section='', directory_order=1000))

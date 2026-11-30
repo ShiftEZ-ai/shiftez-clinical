@@ -629,7 +629,7 @@ def test_department_settings_expose_defaults_validate_and_control_future_send_ti
     row = notice(h, {"roles": ["staff"]}, notify=True, starts_on="2099-01-01")
     with transaction(h.app.state.engine) as db:
         queued = db.scalar(select(m.Outbox).where(m.Outbox.kind == "announcement"))
-        assert queued.next_attempt_at.isoformat().startswith("2099-01-01T06:45")  # department timezone is UTC+03
+        assert queued.next_attempt_at.isoformat().startswith("2099-01-01T07:45")
         assert db.scalar(select(func.count()).select_from(m.AnnouncementReceipt).where(m.AnnouncementReceipt.content_id == row["id"])) == 0
 
 

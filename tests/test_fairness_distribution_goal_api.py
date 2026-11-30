@@ -55,7 +55,7 @@ def test_distribution_selected_goal_equals_goals_for_draft_and_publication(h, me
     goal = h.policy({'kind': 'balance_goal', 'metric': metric, 'period': 'rota', 'share_by': share_by,
                      'tolerance_units': 0, 'tolerance_percent': 0},
                     scope={'person_ids': [supervisor, colleague]}, severity='advisory')
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     participants = [{'person_id': pid, 'start': start, 'end': end, 'overtime': share_by == 'offered',
         'participation': 'trainee' if pid == trainee else 'supervisor',
         **({'supervisor_person_id': supervisor} if pid == trainee else {})}

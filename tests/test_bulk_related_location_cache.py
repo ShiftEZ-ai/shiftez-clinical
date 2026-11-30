@@ -27,9 +27,9 @@ def test_cached_related_clinic_locations_follow_session_location_changes(h, path
     h.command('coordinator', 'shift.update', {
         'workspace_id': first['workspace']['id'], 'shift_id': first['shift_id'],
         'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][1],
-        'service_ids': [h.seed['services'][0]], 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'participants': [{'person_id': h.seed['people'][0],
-            'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'}],
+        'service_ids': [h.seed['services'][0]], 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'participants': [{'person_id': h.seed['people'][0],
+            'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}],
         'attributes': {}}, revision=second['workspace']['revision'])
     live = post(h, 'resolve', selection)
     first_page = post(h, 'rows', payload)

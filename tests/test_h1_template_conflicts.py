@@ -19,14 +19,14 @@ from .test_template_scheduler_audit import use_cp_sat
 
 def approved_leave(h, pid):
     request = h.command('coordinator', 'request.create', {'person_id': pid, 'kind': 'leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': 'Private synthetic leave note'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve synthetic leave'},
               request['id'], request['revision'])
 
 
 def assigned_template(h, **changes):
-    return template(h, days=(6,), acknowledge_overlaps=True, definition={'anchor': '2026-10-04',
+    return template(h, days=(6,), acknowledge_overlaps=True, definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': [h.seed['people'][0]],
         'usual_assignees_fixed': False}, **changes)
@@ -51,7 +51,7 @@ def test_templates_leave_absent_or_busy_assignees_open_and_store_generic_reason(
         approved_leave(h, pid)
     elif conflict == 'absence':
         h.command('coordinator', 'availability.record', {'person_id': pid, 'kind': 'recorded_leave',
-            'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+            'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
             'private_reason': 'Private synthetic leave note'})
     elif conflict == 'rotation':
         programme = h.configure('programmes', {'name': 'Synthetic training programme',
@@ -140,7 +140,7 @@ def test_kept_conflicts_do_not_block_scheduling_other_sessions(h, engine, protec
         typ = h.configure('assignment_types', {'name': 'Synthetic strictly one-person duty', 'starts_on': '2020-01-01',
             'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
     w = h.shift(h.workspace(), typ=typ)['workspace']
-    w = h.shift(w, typ=typ, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=typ, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     approved_leave(h, h.seed['people'][0])
     data = h.snapshot(w)
     first, other = data['shifts']
@@ -192,8 +192,8 @@ def test_overfilled_assignments_are_replaced_or_reported_without_extra_breaches(
     typ = h.configure('assignment_types', {'name': 'Synthetic one-person clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
     w = h.shift(h.workspace(), typ=typ['id'], people=h.seed['people'][:2])['workspace']
-    w = h.shift(w, typ=typ['id'], start='2026-10-05T08:00:00+03:00',
-        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=typ['id'], start='2026-10-05T08:00:00+02:00',
+        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['generation_options'] = {'mode': 'fill_gaps' if keep_manual else 'rebalance'}
     result = engine(data, time_budget_seconds=5)
@@ -210,8 +210,8 @@ def test_overfilled_assignments_are_replaced_or_reported_without_extra_breaches(
 def test_preserved_rest_conflict_does_not_allow_any_new_rest_breach(h, engine):
     h.policy({'kind': 'min_rest', 'hours': 12})
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00')['workspace']
-    w = h.shift(w, start='2026-10-04T18:00:00+03:00', end='2026-10-04T22:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00')['workspace']
+    w = h.shift(w, start='2026-10-04T18:00:00+02:00', end='2026-10-04T22:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['generation_options'] = {'mode': 'fill_gaps'}
     result = engine(data, time_budget_seconds=5)
@@ -252,7 +252,7 @@ def test_supervisor_capacity_findings_include_actual_count_for_no_worse_checks(h
     typ = h.configure('assignment_types', {'name': 'Synthetic capped supervision', 'starts_on': '2020-01-01',
         'definition': {'requirements': [], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
-    a, b = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    a, b = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     # #915 refuses this new supervision gap, so seed it as retained draft staffing.
     w = retained_staffing(h, h.workspace(), typ=typ['id'], people=[
         {'person_id': supervisor, 'start': a, 'end': b, 'participation': 'supervisor'},
@@ -272,7 +272,7 @@ def test_partial_improvement_of_kept_gaps_does_not_discard_other_scheduling(h, e
     typ = h.configure('assignment_types', {'name': 'Synthetic partially fillable duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [requirement]}})['record']
     w = h.shift(h.workspace(), typ=typ['id'], people=h.seed['people'])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     approved_leave(h, h.seed['people'][0])
     data = h.snapshot(w)
     fourth = capable_fourth(data, h.seed['people'][0], capability)
@@ -310,7 +310,7 @@ def test_preserved_manual_series_assignments_stay_protected_after_reconciliation
     assert retained['series_modified']
     assert retained['participants'][0]['fixed'] == manual_fixed
     approved_leave(h, pid)
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['generation_options'] = {'mode': mode}
     result = engine(data, time_budget_seconds=5)
@@ -349,7 +349,7 @@ def test_template_attachment_repair_never_trades_a_pairing_error_for_a_safety_er
 
 def test_legacy_keep_manual_checkbox_still_preserves_edits_without_blocking_other_duties(h):
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     approved_leave(h, h.seed['people'][0])
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
         'repair_unavailable': False, 'repair_conflicts': False}, revision=w['revision'])['job']
@@ -373,10 +373,10 @@ def test_conflict_anchored_on_locked_later_duty_replaces_only_its_editable_neigh
         'kind': 'travel_buffer', 'minutes': 120, 'from_location_id': h.seed['locations'][0],
         'to_location_id': h.seed['locations'][1]}
     h.policy(rule)
-    w = h.shift(h.workspace(start='2026-10-03'), start='2026-10-03T08:00:00+03:00', end='2026-10-03T12:00:00+03:00')['workspace']
+    w = h.shift(h.workspace(start='2026-10-03'), start='2026-10-03T08:00:00+02:00', end='2026-10-03T12:00:00+02:00')['workspace']
     w = h.shift(w)['workspace']
-    w = h.shift(w, start=f'2026-10-04T{next_hour:02}:00:00+03:00',
-                end=f'2026-10-04T{next_hour+4:02}:00:00+03:00', location=1)['workspace']
+    w = h.shift(w, start=f'2026-10-04T{next_hour:02}:00:00+02:00',
+                end=f'2026-10-04T{next_hour+4:02}:00:00+02:00', location=1)['workspace']
     data = h.snapshot(w)
     data['generation_options'] = {'mode': 'rebalance', 'scoring': {'weights': {'fairness': 0, 'stability': 100}}}
     older, editable, locked = sorted(data['shifts'], key=lambda s: s['start'])
@@ -414,7 +414,7 @@ def test_editable_partial_assignment_is_replaced_with_full_capped_duty(h, engine
     data = h.snapshot(w)
     data['generation_options'] = {'mode': 'rebalance'}
     # Legacy/imported partial timing; current writes reject this input before it reaches scheduling.
-    data['shifts'][0]['participants'][0]['start'] = '2026-10-04T09:00:00+03:00'
+    data['shifts'][0]['participants'][0]['start'] = '2026-10-04T09:00:00+02:00'
     result = engine(data, time_budget_seconds=5)
     assert result['status'] == 'candidate_feasible', result
     assert result['summary']['replaced_count'] == 1
@@ -428,7 +428,7 @@ def test_editable_partial_assignment_is_replaced_with_full_capped_duty(h, engine
 @pytest.mark.parametrize('options', [None, {'search_seconds': 300}])
 def test_inherited_assignment_mode_keeps_manual_conflicts_visible(h, options, engine):
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     approved_leave(h, h.seed['people'][0])
     data = h.snapshot(w)
     if options is not None:
@@ -450,8 +450,8 @@ def test_inherited_assignment_mode_keeps_manual_conflicts_visible(h, options, en
 @pytest.mark.parametrize('conflict', ['qualification', 'timing'])
 def test_locked_assignment_error_keeps_the_persons_other_healthy_duty(h, engine, conflict):
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', service=1)['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', service=1)['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     kept, healthy, open_session = sorted(data['shifts'], key=lambda s: s['start'])
     # This clinic requests exactly one person; extra staffing is not part of this repair.
@@ -463,7 +463,7 @@ def test_locked_assignment_error_keeps_the_persons_other_healthy_duty(h, engine,
         data['eligibilities'] = [r for r in data['eligibilities']
             if not (r['person_id'] == h.seed['people'][0] and r['service_id'] == h.seed['services'][0])]
     else:
-        kept['participants'][0]['start'] = '2026-10-04T09:00:00+03:00'
+        kept['participants'][0]['start'] = '2026-10-04T09:00:00+02:00'
     result = engine(data, time_budget_seconds=5)
     assert result['status'] == 'candidate_with_gaps', result
     assert not result['removals']

@@ -22,7 +22,7 @@ PERIOD = '&starts_on=2026-10-01&ends_on=2026-11-01'
 
 
 def at(day, hour=8, length=4):
-    return f'2026-10-{day:02}T{hour:02}:00:00+03:00', f'2026-10-{day:02}T{hour + length:02}:00:00+03:00'
+    return f'2026-10-{day:02}T{hour:02}:00:00+02:00', f'2026-10-{day:02}T{hour + length:02}:00:00+02:00'
 
 
 def session(h, w, day, people, overtime=(), typ=None):
@@ -147,10 +147,10 @@ def test_default_fairness_goals_use_the_current_rota_and_name_the_audience(h):
     person = h.seed['people'][0]
     h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}, {}, severity='advisory')
     current = h.shift(h.workspace('Current fairness rota', '2026-10-01', '2026-10-11'),
-                       start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00', people=[person])['workspace']
+                       start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', people=[person])['workspace']
     h.publish(current)
     future = h.shift(h.workspace('Far future fairness rota', '2031-06-01', '2031-06-11'),
-                     start='2031-06-02T08:00:00+03:00', end='2031-06-02T12:00:00+03:00', people=[person])['workspace']
+                     start='2031-06-02T08:00:00+02:00', end='2031-06-02T12:00:00+02:00', people=[person])['workspace']
     h.publish(future)
     result = h.get('coordinator', '/api/fairness/goals')
     assert result['workspace']['id'] == current['id']
@@ -162,10 +162,10 @@ def test_score_card_uses_latest_publication_inside_requested_period(h, monkeypat
     person = h.seed['people'][0]
     h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}, {}, severity='advisory')
     current = h.shift(h.workspace('Current fairness rota', '2026-10-01', '2026-10-11'),
-                      start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00', people=[person])['workspace']
+                      start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', people=[person])['workspace']
     h.publish(current)
     requested = h.shift(h.workspace('May fairness rota', '2027-05-01', '2027-05-11'),
-                        start='2027-05-02T08:00:00+03:00', end='2027-05-02T12:00:00+03:00', people=[person])['workspace']
+                        start='2027-05-02T08:00:00+02:00', end='2027-05-02T12:00:00+02:00', people=[person])['workspace']
     h.publish(requested)
 
     route = '/api/fairness/goals'
@@ -544,7 +544,7 @@ def big_department(h):
                 day += timedelta(days=1)
             db.add(m.Publication(id=pub_id, department_id=seed['department_id'], workspace_id=w.id, sequence=k + 1, starts_on=first, ends_on=last,
                                  current=True, published_by=coordinator, fingerprint='0' * 64, validation={'score': score, 'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}},
-                                 snapshot={'timezone': 'Asia/Riyadh', 'shifts': shifts, 'services': {seed['services'][0]: {'name': 'Continuity clinic'}},
+                                 snapshot={'timezone': 'Etc/GMT-2', 'shifts': shifts, 'services': {seed['services'][0]: {'name': 'Continuity clinic'}},
                                            'locations': {seed['locations'][0]: {'name': 'North consulting room'}, seed['locations'][1]: {'name': 'South consulting room'}}}))
             if k == 11:
                 # Current goal audiences need the latest published rota's actual sessions and qualification facts.

@@ -34,7 +34,7 @@
     {"key": "duty_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "assignment_types", "value": {"name": "Order witness duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
     {"key": "duty", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}},
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "participants": []}},
     {"key": "first", "role": "coordinator", "kind": "policy.create",
      "payload": {"name": "First allocation place", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01",
       "definition": {"rule": {"kind": "allocation_preference", "priority": 0, "session_priority": 90}, "scope": {"person_id": "$p0", "assignment_type_id": "$duty_type"}, "severity": "advisory", "strength": "low", "workspace_id": "$workspace"}}},

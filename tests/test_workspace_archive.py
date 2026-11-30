@@ -11,7 +11,7 @@ def test_discard_and_restore_a_draft(h):
     ids = lambda q='': [x['id'] for x in h.get('coordinator', '/api/workspaces?limit=50&offset=0' + q)['workspaces']]
     w = h.command('coordinator', 'workspace.archive', {'reason': 'Not needed'}, w['id'], w['revision'])['workspace']
     assert w['id'] not in ids() and w['id'] in ids('&archived=true')
-    h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', status=409)  # no edits while discarded
+    h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', status=409)  # no edits while discarded
     w = h.command('coordinator', 'workspace.restore', {'reason': 'Needed after all'}, w['id'], w['revision'])['workspace']
     assert w['id'] in ids()
 
@@ -43,7 +43,7 @@ def test_delete_draft_alias_archives_each_december_draft_and_keeps_history(h):
     assert {event.target_id for event in events} == {draft['id'] for draft in drafts}
 
     submitted = h.lifecycle(h.shift(h.workspace('December submitted', '2026-12-01', '2027-01-01'),
-                                    start='2026-12-01T08:00:00+03:00', end='2026-12-01T12:00:00+03:00')['workspace'], 'submit')['workspace']
+                                    start='2026-12-01T08:00:00+02:00', end='2026-12-01T12:00:00+02:00')['workspace'], 'submit')['workspace']
     rejected = h.command('coordinator', 'workspace.delete_draft', {'reason': 'Delete submitted December proposal'},
                          submitted['id'], submitted['revision'], status=409)
     assert rejected['error']['code'] == 'WORKFLOW_STATE'

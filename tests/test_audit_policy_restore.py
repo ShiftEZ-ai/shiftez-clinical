@@ -58,7 +58,7 @@ def test_restore_preserves_approved_switch_history_and_effective_rules(h, vehicl
         assert versions[-1].reason == "Restored: " + (undo["payload"]["reason"] if undo else REASON["reason"])
     assert transition(h, "approver", "policy.restore", retired, status=409)["error"]["code"] == "STALE_REVISION"
     workspace = h.shift(h.workspace())["workspace"]
-    workspace = h.shift(workspace, start="2026-10-04T13:00:00+03:00", end="2026-10-04T17:00:00+03:00")["workspace"]
+    workspace = h.shift(workspace, start="2026-10-04T13:00:00+02:00", end="2026-10-04T17:00:00+02:00")["workspace"]
     findings = evaluate(h.snapshot(workspace))["findings"]
     assert any(row["code"] == "MIN_REST" and row.get("rule_id") == approved["id"] for row in findings) is enabled
 

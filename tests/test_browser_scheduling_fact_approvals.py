@@ -217,8 +217,8 @@ def test_staff_and_lead_staff_person_filter_preserves_person_and_programme_scope
     identity(h, 'lead-staff', ['programme_lead', 'staff'], person=member)
     records = {}
     for pid in (member, colleague, outsider):
-        records[pid] = h.command('coordinator', 'request.create', {'person_id': pid, 'start': '2026-10-05T08:00:00+03:00',
-            'end': '2026-10-05T12:00:00+03:00', 'private_reason': 'Fictional person filtering regression'})['record']['id']
+        records[pid] = h.command('coordinator', 'request.create', {'person_id': pid, 'start': '2026-10-05T08:00:00+02:00',
+            'end': '2026-10-05T12:00:00+02:00', 'private_reason': 'Fictional person filtering regression'})['record']['id']
     context, page = themed(browser, live_server, 'lead-staff' if role == 'programme_lead' else 'staff', 1440)
     try:
         for pid in (colleague, outsider, member):

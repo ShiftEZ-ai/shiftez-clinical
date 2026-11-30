@@ -19,12 +19,12 @@ def test_unsaved_workload_effect_matches_full_check(h, monkeypatch, current_chec
     from packages.domain.rule_effects import observed_effect
     from packages.domain.validation import evaluate
 
-    monkeypatch.setattr(m, 'clock_now', lambda: datetime(2026, 10, 4, 5, tzinfo=timezone.utc))
+    monkeypatch.setattr(m, 'clock_now', lambda: datetime(2026, 10, 4, 6, tzinfo=timezone.utc))
     target, outside = h.seed['people'][:2]
     draft = h.workspace('Line effect draft')
     for day, person in ((4, target), (5, target), (6, outside), (7, outside)):
-        draft = h.shift(draft, f'2026-10-0{day}T08:00:00+03:00',
-                        f'2026-10-0{day}T12:00:00+03:00', people=[person])['workspace']
+        draft = h.shift(draft, f'2026-10-0{day}T08:00:00+02:00',
+                        f'2026-10-0{day}T12:00:00+02:00', people=[person])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, draft['id'])
         revalidate(db, row, mandatory_rules=False)
@@ -172,10 +172,10 @@ def test_review_live_currency_revision_marks_receipt_not_checked(h):
 def test_review_skips_drafts_outside_rule_reach(h):
     policy = h.policy({'kind': 'minimum_cover', 'minimum': 1},
                       scope={'service_ids': [h.seed['services'][0]]})
-    reached = h.shift(h.workspace('Reached draft'), '2026-10-04T08:00:00+03:00',
-                      '2026-10-04T12:00:00+03:00', people=[], service=0)['workspace']
-    outside = h.shift(h.workspace('Outside draft'), '2026-10-04T08:00:00+03:00',
-                      '2026-10-04T12:00:00+03:00', people=[], service=1)['workspace']
+    reached = h.shift(h.workspace('Reached draft'), '2026-10-04T08:00:00+02:00',
+                      '2026-10-04T12:00:00+02:00', people=[], service=0)['workspace']
+    outside = h.shift(h.workspace('Outside draft'), '2026-10-04T08:00:00+02:00',
+                      '2026-10-04T12:00:00+02:00', people=[], service=1)['workspace']
     review = h.get('approver', f"/api/policies/{policy['id']}/review")
     assert [row['workspace_id'] for row in review['effect']] == [reached['id']]
     assert outside['id'] not in {row['workspace_id'] for row in review['effect']}

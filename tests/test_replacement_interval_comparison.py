@@ -11,8 +11,8 @@ from tests.test_resolve_issues import issues, preview, resolve, resolution_histo
 
 def gap(start=8, end=12, *, code='COVERAGE_GAP', detail=None, **changes):
     return {'code': code, 'severity': 'error', 'shift_id': 'duty', 'person_id': None, 'rule_id': None,
-            'start': f'2026-10-04T{start:02d}:00:00+03:00',
-            'end': f'2026-10-04T{end:02d}:00:00+03:00',
+            'start': f'2026-10-04T{start:02d}:00:00+02:00',
+            'end': f'2026-10-04T{end:02d}:00:00+02:00',
             'detail': {'required': 2, 'available': 1} if detail is None else detail, **changes}
 
 
@@ -123,7 +123,7 @@ def test_partial_day_replacement_still_blocks_a_new_mandatory_finding_on_an_unto
     workspace, keys = partial_day_absence(h)
     replacement = h.seed['people'][1]
     rest = h.policy({'kind': 'min_rest', 'hours': 24}, {'person_id': replacement})
-    later = h.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+    later = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
                     people=[replacement])
     workspace = later['workspace']
     later_id = later['shifts'][0]['id']

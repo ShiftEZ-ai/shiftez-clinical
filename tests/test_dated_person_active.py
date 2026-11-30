@@ -101,8 +101,8 @@ def test_inactive_from_is_an_input_manifest_field():
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_snapshot_overlay_applies_dated_state_per_duty_date(h):
     draft = h.workspace('Dated person overlay', '2026-10-04', '2026-10-08')
-    draft = h.shift(draft, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[])['workspace']
-    draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     person_id = h.seed['people'][0]
     with transaction(h.app.state.engine) as db:
         workspace = db.get(m.Workspace, draft['id'])
@@ -126,8 +126,8 @@ def test_greedy_and_cp_sat_candidate_paths_use_the_dated_domain_decision(h):
     person_id = h.seed['people'][0]
     h.policy({'kind': 'minimum_cover', 'minimum': 1}, {'person_id': person_id})
     draft = h.workspace('Dated solver paths', '2026-10-04', '2026-10-08')
-    draft = h.shift(draft, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[])['workspace']
-    draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(draft)
     data['people'] = {person_id: {**data['people'][person_id], 'active': False, 'inactive_from': '2026-10-06'}}
     greedy = generation.generate(data, 5)
@@ -185,7 +185,7 @@ def test_reactivation_undo_restores_past_inactive_date_and_future_duty_block(h):
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_published_recheck_uses_dated_person_state(h):
     draft = h.shift(h.workspace('Published dated person', '2026-10-04', '2026-10-08'),
-                    '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00')['workspace']
+                    '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00')['workspace']
     published = h.publish(draft)
     person_id = h.seed['people'][0]
     with transaction(h.app.state.engine, write=True) as db:
@@ -449,9 +449,9 @@ def test_undated_inactive_person_is_never_seated_and_published_finding_remains(h
     from packages.domain.cp_sat import generate
 
     published = h.publish(h.shift(h.workspace('Retained inactive finding', '2026-10-01', '2026-10-05'),
-                          '2026-10-02T08:00:00+03:00', '2026-10-02T12:00:00+03:00')['workspace'])
+                          '2026-10-02T08:00:00+02:00', '2026-10-02T12:00:00+02:00')['workspace'])
     draft = h.shift(h.workspace('Undated inactive candidate', '2026-10-01', '2026-10-05'),
-                    '2026-10-02T08:00:00+03:00', '2026-10-02T12:00:00+03:00', people=[])['workspace']
+                    '2026-10-02T08:00:00+02:00', '2026-10-02T12:00:00+02:00', people=[])['workspace']
     person_id = h.seed['people'][0]
     with transaction(h.app.state.engine, write=True) as db:
         person = db.get(m.Person, person_id)
@@ -476,8 +476,8 @@ def test_inactive_date_edit_reaches_an_open_draft_without_refresh_or_baseline_dr
 
     draft = h.workspace('Live dated person change', '2026-10-04', '2026-10-08')
     for day in ('04', '06'):
-        draft = h.shift(draft, f'2026-10-{day}T08:00:00+03:00',
-                        f'2026-10-{day}T12:00:00+03:00', people=[])['workspace']
+        draft = h.shift(draft, f'2026-10-{day}T08:00:00+02:00',
+                        f'2026-10-{day}T12:00:00+02:00', people=[])['workspace']
     before = h.snapshot(draft)
     person_id = h.seed['people'][0]
     person = before['people'][person_id]
@@ -617,7 +617,7 @@ def test_person_score_uses_the_rota_window_for_freshness_and_opportunities(h, da
     before = h.workspace(start='2026-10-04', end='2026-10-06')
     after = h.workspace(start='2026-10-06', end='2026-10-08')
     h.shift(before, people=[])
-    h.shift(after, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])
+    h.shift(after, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
 
     def score(person, workspace):
         path = f'/api/people/{person}/score?workspace_id={workspace["id"]}&open_limit=20'

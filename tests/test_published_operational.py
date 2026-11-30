@@ -16,14 +16,14 @@ def issue(h, days=(4, 5, 6)):
     w = h.workspace('Issued duties')
     ids = []
     for day in days:
-        result = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00')
+        result = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00')
         w = result['workspace']
         ids.append(result['shift_id'])
     pub = h.publish(w)['publication_id']
     return w, pub, ids
 
 
-def absence(h, kind, start='2026-10-06T09:00:00+03:00', end='2026-10-06T10:00:00+03:00'):
+def absence(h, kind, start='2026-10-06T09:00:00+02:00', end='2026-10-06T10:00:00+02:00'):
     pid = h.seed['people'][0]
     if kind == 'pattern':
         row = h.command('staff', 'availability_pattern.propose', {'person_id': pid, 'weekdays': [1],
@@ -94,7 +94,7 @@ def test_publish_then_approved_absence_has_one_current_task_and_frozen_evidence(
     assert item['count'] == 1 and len(item['sample']) == 1
     fact = item['sample'][0]
     assert fact['publication_id'] == pub and fact['shift_id'] == ids[2]
-    assert aware(fact['start']) == aware('2026-10-06T06:00:00Z') and aware(fact['end']) == aware('2026-10-06T07:00:00Z')
+    assert aware(fact['start']) == aware('2026-10-06T07:00:00Z') and aware(fact['end']) == aware('2026-10-06T08:00:00Z')
     assert fact['action'] == item['action']
     assert fact['action'] == {'key': 'amend_publication', 'publication_id': pub, 'workspace_id': w['id'],
         'amendment_workspace_id': None, 'amendment_shift_id': None, 'amendment_shift_state': 'not_created',
@@ -193,21 +193,21 @@ def test_only_effective_future_heads_count(h):
 
 def test_partial_presence_and_endpoint_touching_are_exact(h):
     w = h.workspace()
-    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     # Two people meet cover while the first has a planned off-cover interval.
     parts = [{'person_id': h.seed['people'][0], 'start': start, 'end': end,
-              'segments': [{'start': start, 'end': '2026-10-06T09:00:00+03:00'},
-                           {'start': '2026-10-06T11:00:00+03:00', 'end': end}]},
+              'segments': [{'start': start, 'end': '2026-10-06T09:00:00+02:00'},
+                           {'start': '2026-10-06T11:00:00+02:00', 'end': end}]},
              {'person_id': h.seed['people'][1], 'start': start, 'end': end}]
     w = h.shift(w, start, end, people=parts)['workspace']
     pub = h.publish(w)['publication_id']
-    absence(h, 'recorded', '2026-10-06T09:00:00+03:00', '2026-10-06T11:00:00+03:00')
+    absence(h, 'recorded', '2026-10-06T09:00:00+02:00', '2026-10-06T11:00:00+02:00')
     assert attention(h) == []
-    absence(h, 'recorded', '2026-10-06T10:30:00+03:00', '2026-10-06T11:30:00+03:00')
+    absence(h, 'recorded', '2026-10-06T10:30:00+02:00', '2026-10-06T11:30:00+02:00')
     item, = attention(h)
     assert item['count'] == 1
-    assert aware(item['sample'][0]['start']) == aware('2026-10-06T08:00:00Z')
-    assert aware(item['sample'][0]['end']) == aware('2026-10-06T08:30:00Z')
+    assert aware(item['sample'][0]['start']) == aware('2026-10-06T09:00:00Z')
+    assert aware(item['sample'][0]['end']) == aware('2026-10-06T09:30:00Z')
 
 
 def test_replacement_window_and_cancelled_duties_do_not_alert(h):
@@ -215,15 +215,15 @@ def test_replacement_window_and_cancelled_duties_do_not_alert(h):
     old = published_rota(h)
     new = h.publish(replacement(h, old))['publication_id']
     before = frozen(h, old)
-    absence(h, 'recorded', '2026-10-09T08:00:00+03:00', '2026-10-09T12:00:00+03:00')
+    absence(h, 'recorded', '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00')
     assert attention(h) == []  # Old Oct 9 duty belongs to the replaced partition.
     assert frozen(h, old) == before
     w = h.workspace('Cancelled issued duty', '2026-10-18', '2026-10-25')
-    created = h.shift(w, '2026-10-19T08:00:00+03:00', '2026-10-19T12:00:00+03:00')
+    created = h.shift(w, '2026-10-19T08:00:00+02:00', '2026-10-19T12:00:00+02:00')
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [created['shift_id']],
         'action': 'cancel', 'reason': 'Cancelled synthetic clinic'}, revision=created['workspace']['revision'])['workspace']
     h.publish(w)
-    absence(h, 'recorded', '2026-10-19T09:00:00+03:00', '2026-10-19T10:00:00+03:00')
+    absence(h, 'recorded', '2026-10-19T09:00:00+02:00', '2026-10-19T10:00:00+02:00')
     assert attention(h) == []
 
 
@@ -234,7 +234,7 @@ def test_home_pages_samples_and_source_tags_track_current_absence(h):
     client = h.client('coordinator')
     days = '/api/schedule/days?start=2026-10-04&end=2026-10-11'
     first = client.get(days)
-    absence(h, 'recorded', '2026-10-04T09:00:00+03:00', '2026-10-06T10:00:00+03:00')
+    absence(h, 'recorded', '2026-10-04T09:00:00+02:00', '2026-10-06T10:00:00+02:00')
     second = client.get(days, headers={'if-none-match': first.headers['etag']})
     assert second.status_code == 200
     assert second.json()['sources'][0]['operational']['conflicting_assignments'] == 3
@@ -289,11 +289,11 @@ def test_amendment_target_ignores_changed_roster_and_keeps_issued_approval(h):
 @pytest.mark.parametrize('side', ['source', 'destination', 'both'])
 def test_duplicate_demands_are_ambiguous_beyond_home_page_and_person_filter(h, side):
     w = h.workspace('Duplicated issued demand')
-    created = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')
+    created = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
     w, original = created['workspace'], created['shift_id']
     if side in ('source', 'both'):
         # The duplicate has no absent person, so Home never includes it in its warning sample.
-        w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+        w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                     people=[h.seed['people'][1]])['workspace']
     pub = h.publish(w)['publication_id']
     before = frozen(h, pub)
@@ -307,7 +307,7 @@ def test_duplicate_demands_are_ambiguous_beyond_home_page_and_person_filter(h, s
             'shift_ids': [clone['id']], 'action': 'remove', 'reason': 'Synthetic duplicate removal'},
             revision=amendment['revision'])['workspace']
     elif side == 'destination':
-        amendment = h.shift(amendment, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+        amendment = h.shift(amendment, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                             people=[])['workspace']
     action = warning_action(h, pub, original)
     assert action['amendment_shift_state'] == 'ambiguous' and action['amendment_shift_id'] is None
@@ -396,7 +396,7 @@ def test_matching_is_scoped_per_publication_and_noncoordinators_do_not_read_amen
     from apps.api.services import published_operational
     _, pub, ids = issue(h, (6,))
     other = h.workspace('Next issued period', '2026-10-11', '2026-10-18')
-    other = h.shift(other, '2026-10-13T08:00:00+03:00', '2026-10-13T12:00:00+03:00')['workspace']
+    other = h.shift(other, '2026-10-13T08:00:00+02:00', '2026-10-13T12:00:00+02:00')['workspace']
     other_pub = h.publish(other)['publication_id']
     amendment = h.workspace('Matching current base', base=pub)
     h.workspace('Other publication amendment', '2026-10-11', '2026-10-18', base=other_pub)
@@ -470,7 +470,7 @@ def test_shared_mapping_keeps_score_baseline_duplicate_and_inactive_semantics():
     from apps.api.snapshots import mapped_score_baseline
     old = {'id': 'issued', 'assignment_type_id': 'type', 'type_revision': 1, 'type_snapshot': {},
         'location_id': 'place', 'attributes': {}, 'cancelled': False, 'service_ids': [],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'participants': [{'person_id': 'person', 'team_lead': True, 'overtime': False}]}
     clone = {**old, 'id': 'clone', 'participants': []}
     duplicate = {**old, 'id': 'duplicate'}

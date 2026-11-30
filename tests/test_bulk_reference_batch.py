@@ -219,7 +219,7 @@ def test_people_creation_undo_uses_the_shared_organisation_scope(h, bulk):
 @pytest.mark.parametrize('bulk', [False, True])
 def test_people_creation_undo_refuses_another_organisation(h, bulk):
     with transaction(h.app.state.engine, write=True) as db:
-        organisation = m.Organisation(name='Synthetic separate organisation')
+        organisation = m.Organisation(timezone='Etc/GMT-2', name='Synthetic separate organisation')
         db.add(organisation)
         db.flush()
         person = m.Person(organisation_id=organisation.id, display_name='Synthetic separate colleague')

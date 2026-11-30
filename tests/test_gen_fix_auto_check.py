@@ -38,7 +38,7 @@ def test_missing_check_and_changed_fingerprint_are_stale(pg):
     assert job['status'] == 'queued'
     assert process_one(pg.app.state.engine)
     pg.command('coordinator', 'availability.record', {'person_id': pg.seed['people'][0],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T09:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T09:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'Synthetic availability change'})
     assert not pg.detail(w)['workspace']['validation_current']
     assert automatic(pg, w)['job']['id'] != job['id']
@@ -79,7 +79,7 @@ def test_input_changes_do_not_join_an_obsolete_running_check(pg):
     with transaction(pg.app.state.engine, write=True) as db:
         assert claim_job(db)['id'] == first['id']
     pg.command('coordinator', 'availability.record', {'person_id': pg.seed['people'][0],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T09:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T09:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'Changed while checking'})
     second = automatic(pg, w)['job']
     assert second['id'] != first['id']
@@ -126,6 +126,6 @@ def test_amendment_check_expires_when_issued_window_changes(pg):
     w = pg.workspace(base=published['publication_id'])
     assert pg.detail(w)['workspace']['validation_current']
     with transaction(pg.app.state.engine, write=True) as db:
-        db.get(m.Publication, published['publication_id']).effective_until = aware('2026-10-06T00:00:00+03:00')
+        db.get(m.Publication, published['publication_id']).effective_until = aware('2026-10-06T00:00:00+02:00')
     assert not pg.detail(w)['workspace']['validation_current']
     assert automatic(pg, w)['job']['status'] == 'queued'

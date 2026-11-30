@@ -26,7 +26,7 @@ def test_typed_negative_person_columns_exclude_every_matching_participant(reques
     else:
         record_id = h.configure("recurring_series", {"name": "Synthetic typed exclusion witnesses",
             "starts_on": "2026-10-01", "location_id": h.seed["locations"][0],
-            "assignment_type_id": h.seed["type"], "definition": {"anchor": "2026-10-04",
+            "assignment_type_id": h.seed["type"], "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-10-04",
                 "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
                 "default_person_ids": [first, second], "service_ids": [h.seed["services"][0]]}})["record"]["id"]
     selection = {"collection": collection, "where": {"as_of": "2026-10-04", "filters": {"id": [record_id]}}}

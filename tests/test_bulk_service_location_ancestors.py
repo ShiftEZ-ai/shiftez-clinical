@@ -22,12 +22,12 @@ def test_related_clinic_location_ancestors_match_projection_flat_and_tree_filter
         workspace = h.workspace()
         h.command("coordinator", "shift.create", {"workspace_id": workspace["id"],
             "assignment_type_id": h.seed["type"], "location_id": room["id"], "service_ids": [service],
-            "start": "2026-10-04T08:00:00+03:00", "end": "2026-10-04T12:00:00+03:00",
+            "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00",
             "participants": [], "attributes": {}}, revision=workspace["revision"])
     else:
         h.configure("recurring_series", {"name": "Synthetic clinic in a nested room", "starts_on": "2020-01-01",
             "assignment_type_id": h.seed["type"], "location_id": room["id"],
-            "definition": {"anchor": "2026-10-04", "days": [
+            "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-10-04", "days": [
                 {"weekday": 0, "start_time": "08:00", "end_time": "12:00"}], "service_ids": [service]}})
     selection = {"collection": "eligibilities", "where": {"as_of": "2026-10-04",
         "filters": {"service_id": [service]}}}

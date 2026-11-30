@@ -87,8 +87,8 @@ def test_rotation_creation_undo_keeps_owned_attachment_when_independent_referenc
     with transaction(h.app.state.engine, write=True) as db:
         attachment_id = db.get(m.RotationAttachment, row["id"]).mentorship_id
         reference = m.RequestRecord(department_id=h.seed["department_id"], person_id=row["person_id"],
-            kind="rotation_change", rotation_id=row["id"], start=datetime.fromisoformat("2026-10-01T00:00:00+03:00"),
-            end=datetime.fromisoformat("2026-11-01T00:00:00+03:00"), private_reason="Synthetic change request",
+            kind="rotation_change", rotation_id=row["id"], start=datetime.fromisoformat("2026-10-01T00:00:00+02:00"),
+            end=datetime.fromisoformat("2026-11-01T00:00:00+02:00"), private_reason="Synthetic change request",
             created_by=h.seed["identities"]["staff"])
         db.add(reference)
         db.flush()

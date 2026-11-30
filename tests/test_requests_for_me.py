@@ -26,8 +26,8 @@ def read(h, role, **params):
 def submit(h, role, person, day, kind="leave"):
     return h.command(role, "request.create", {
         "person_id": person,
-        "start": f"2026-10-{day:02d}T00:00:00+03:00",
-        "end": f"2026-10-{day:02d}T23:59:00+03:00",
+        "start": f"2026-10-{day:02d}T00:00:00+02:00",
+        "end": f"2026-10-{day:02d}T23:59:00+02:00",
         "private_reason": "Synthetic request for QA-039",
         "kind": kind,
     })["record"]

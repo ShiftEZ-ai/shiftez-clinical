@@ -9,7 +9,7 @@ import uuid
 from datetime import date, timedelta
 from random import Random
 
-ZONE = '+03:00'
+ZONE = '+02:00'
 START = date(2026, 10, 4)  # a Sunday; the demo organisation week starts on Sunday
 
 

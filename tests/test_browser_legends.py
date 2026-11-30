@@ -21,7 +21,7 @@ def two_duties(h, name='Legend rota'):
     activate(h, proposal(h, [line(night, [b])]))
     h.configure('assignment_types', {'name': 'Unused duty', 'starts_on': '2020-01-01', 'definition': {'colour': 'amber'}})
     w = h.shift(h.workspace(name), people=[a])['workspace']
-    start, end = '2026-10-05T20:00:00+03:00', '2026-10-06T06:00:00+03:00'
+    start, end = '2026-10-05T20:00:00+02:00', '2026-10-06T06:00:00+02:00'
     return h.shift(w, start, end, typ=night, people=[{'person_id': b, 'start': start, 'end': end, 'team_lead': True}])['workspace']
 
 

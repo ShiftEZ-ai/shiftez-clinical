@@ -54,8 +54,8 @@ def test_shared_literal_reader_keeps_false_and_zero_and_never_resolves_relative(
 def test_repeated_selector_evaluation_keeps_the_winner_index_bounded():
     source = {'definition': {'scope': {'person_ids': ['P']}}, 'starts_on': '2020-01-01'}
     data = {'policies': [{'id': 'rule', '_catalogue_sources': {'source': source}}],
-            '_line_index_cache': {}, 'organisation': {'timezone': 'Asia/Riyadh'}}
-    holds = c.rule_holds(data, 'P', None, aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00'))
+            '_line_index_cache': {}, 'organisation': {'timezone': 'Etc/GMT-2'}}
+    holds = c.rule_holds(data, 'P', None, aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00'))
     tree = {'conditions': [choice(c.OUTRANKED, ['source'], 'legacy')]}
     for _ in range(10):
         assert c.evaluate(tree, holds)

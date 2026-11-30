@@ -448,8 +448,8 @@ def test_manual_save_leaves_missing_supervisor_when_attachment_cannot_apply(h, b
         participants = [p for p in participants if p['person_id'] != c]
     elif boundary == 'presence_gap':
         next(p for p in participants if p['person_id'] == c)['segments'] = [
-            {'start': START, 'end': '2026-10-04T09:00:00+03:00'},
-            {'start': '2026-10-04T10:00:00+03:00', 'end': END}]
+            {'start': START, 'end': '2026-10-04T09:00:00+02:00'},
+            {'start': '2026-10-04T10:00:00+02:00', 'end': END}]
     elif boundary == 'unqualified':
         with transaction(h.app.state.engine, write=True) as db:
             for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == c)):
@@ -473,7 +473,7 @@ def test_manual_save_names_supervision_when_a_person_fact_changes_during_an_over
                 'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1}}})['record']
     h.configure('mentorships', {'person_id': trainee, 'mentor_id': mentor,
         'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'strength': 'required'}, role='coordinator')
-    start, end = '2026-10-04T22:00:00+03:00', '2026-10-05T02:00:00+03:00'
+    start, end = '2026-10-04T22:00:00+02:00', '2026-10-05T02:00:00+02:00'
     participants = [{'person_id': person, 'start': start, 'end': end, 'participation': 'staff'}
                     for person in (trainee, mentor)]
     reply = h.shift(h.workspace(), start=start, end=end, typ=typ['id'], people=participants)

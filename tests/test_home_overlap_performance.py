@@ -11,10 +11,10 @@ from apps.api.db import transaction
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_home_overlap_ignores_persisted_history(request, backend):
     h = request.getfixturevalue(backend)
-    workspace = h.shift(h.workspace('Live draft'), start='2026-10-06T08:00:00+03:00',
-                        end='2026-10-06T12:00:00+03:00')['workspace']
+    workspace = h.shift(h.workspace('Live draft'), start='2026-10-06T08:00:00+02:00',
+                        end='2026-10-06T12:00:00+02:00')['workspace']
     person = h.seed['people'][0]
-    start = datetime(2026, 10, 6, 5, tzinfo=timezone.utc)
+    start = datetime(2026, 10, 6, 6, tzinfo=timezone.utc)
     with transaction(h.app.state.engine, write=True) as db:
         history = m.Workspace(department_id=h.seed['department_id'], name='Retained history',
             starts_on=date(2025, 10, 1), ends_on=date(2025, 11, 1), status='draft',

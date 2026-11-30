@@ -10,7 +10,7 @@ def test_fixed_people_survive_copy_and_allow_trainee_additions(h):
         'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
     w = h.shift(h.workspace(), typ=typ['id'], people=[{'person_id': supervisor,
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'participation': 'supervisor', 'fixed': True}])['workspace']
     data = h.snapshot(w)
     sid = data['shifts'][0]['id']

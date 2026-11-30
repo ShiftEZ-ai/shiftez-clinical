@@ -181,7 +181,7 @@ def test_problem_group_ignores_row_specific_dates():
 def test_bulk_planner_changes_share_initial_snapshot_and_one_undo(h):
     workspace = h.workspace()
     one = h.shift(workspace)
-    two = h.shift(one["workspace"], start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")
+    two = h.shift(one["workspace"], start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")
     workspace = two["workspace"]
     before = h.detail(workspace)["shifts"]
     with transaction(h.app.state.engine) as db:
@@ -339,7 +339,7 @@ def test_bulk_mandatory_impact_is_attributed_to_indirect_configuration(h, collec
         row = calendar(h)
         attach(h, row)
         h.shift(h.workspace())
-        change = {"field": "definition", "value": {"timezone": "Asia/Riyadh", "week": []}}
+        change = {"field": "definition", "value": {"timezone": "Etc/GMT-2", "week": []}}
         code = "CALENDAR_CLOSED"
     value = {"item_kind": "catalogue.update", "common": {"catalogue": collection},
         "items": [{"target_id": row["id"], "expected_revision": row["revision"], "changes": [change]}], "reason": REASON}

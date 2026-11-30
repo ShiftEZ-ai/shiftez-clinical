@@ -102,7 +102,7 @@ def test_night_named_duty_does_not_invent_a_department_night_definition(h):
     duty = h.configure('assignment_types', {
         'name': 'Night duty (test)', 'starts_on': '2020-01-01',
         'definition': {'schema_version': 1}})['record']
-    w = h.shift(h.workspace(), start='2026-10-04T22:00:00+03:00', end='2026-10-05T02:00:00+03:00',
+    w = h.shift(h.workspace(), start='2026-10-04T22:00:00+02:00', end='2026-10-05T02:00:00+02:00',
                 typ=duty['id'])['workspace']
     h.publish(w)
     result = h.get('staff', f"/api/people/{h.seed['people'][0]}/workload?on={date(2026, 10, 5)}")

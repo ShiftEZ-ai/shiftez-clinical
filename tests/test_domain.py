@@ -26,8 +26,8 @@ def test_ambiguous_or_nonexistent_dst_rejected(day,clock,zone):
     with pytest.raises(ValueError):local_stamp(day,clock,zone)
 
 
-def test_midnight_2400_normalizes_and_riyadh_overnight_has_correct_date():
-    assert local_stamp(date(2026,10,4),"24:00","Asia/Riyadh")==datetime(2026,10,4,21,tzinfo=timezone.utc)
+def test_midnight_2400_normalizes_in_a_configured_timezone():
+    assert local_stamp(date(2026,10,4),"24:00","Etc/GMT-2")==datetime(2026,10,4,22,tzinfo=timezone.utc)
 
 @pytest.mark.parametrize("value",["=SUM(A1:A2)"," +cmd","-2+3","@import","\tformula","\rmalicious","\ninjection"])
 def test_spreadsheet_formula_injection_escaped(value):
@@ -80,13 +80,13 @@ def test_time_varying_requirement_uses_each_boundary_not_day_headcount(h):
     data,result=prepared(h,{"requirements":[{"from_minute":0,"to_minute":120,"minimum":1},{"from_minute":120,"minimum":2}]})
     gaps=[f for f in result["validation"]["findings"] if f["code"]=="COVERAGE_GAP"]
     assert len(gaps)==1
-    assert gaps[0]["start"]=="2026-10-04T07:00:00+00:00" and gaps[0]["end"]=="2026-10-04T09:00:00+00:00"
+    assert gaps[0]["start"]=="2026-10-04T08:00:00+00:00" and gaps[0]["end"]=="2026-10-04T10:00:00+00:00"
     assert gaps[0]["detail"]=={"required":2,"available":1}
 
 
 def test_partial_protected_time_creates_a_mandatory_gap_only_during_the_overlap(h):
     data, result = prepared(h, {'requirements': [{'minimum': 1}]})
-    departure, return_time = '2026-10-04T06:00:00+00:00', '2026-10-04T07:00:00+00:00'
+    departure, return_time = '2026-10-04T07:00:00+00:00', '2026-10-04T08:00:00+00:00'
     data['availability'] = [{'id': 'meeting', 'person_id': h.seed['people'][0], 'kind': 'protected_time',
         'start': departure, 'end': return_time}]
     checked = evaluate(data)
@@ -95,8 +95,8 @@ def test_partial_protected_time_creates_a_mandatory_gap_only_during_the_overlap(
         result['shift_id'], h.seed['people'][0], 'error')
     assert not checked['valid']
     assert [(row['start'], row['end'], row['available_eligible']) for row in checked['coverage']] == [
-        ('2026-10-04T05:00:00+00:00', departure, 1), (departure, return_time, 0),
-        (return_time, '2026-10-04T09:00:00+00:00', 1)]
+        ('2026-10-04T06:00:00+00:00', departure, 1), (departure, return_time, 0),
+        (return_time, '2026-10-04T10:00:00+00:00', 1)]
     gap, = conflict['detail']['derived_findings']
     assert (gap['code'], gap['severity']) == ('COVERAGE_GAP', 'error')
 
@@ -122,10 +122,10 @@ def test_supervision_cannot_be_bypassed_by_labelling_trainee_as_staff(h):
 def test_absent_supervisor_does_not_count_for_trainees(h):
     a,b=h.seed["people"][:2]
     h.command("coordinator","membership.create",{"person_id":a,"category_id":h.seed["trainee_category"],"starts_on":"2020-01-01"})
-    people=[{"person_id":a,"start":"2026-10-04T08:00:00+03:00","end":"2026-10-04T12:00:00+03:00","participation":"trainee"},{"person_id":b,"start":"2026-10-04T08:00:00+03:00","end":"2026-10-04T12:00:00+03:00","participation":"supervisor"}]
+    people=[{"person_id":a,"start":"2026-10-04T08:00:00+02:00","end":"2026-10-04T12:00:00+02:00","participation":"trainee"},{"person_id":b,"start":"2026-10-04T08:00:00+02:00","end":"2026-10-04T12:00:00+02:00","participation":"supervisor"}]
     data,result=prepared(h,{"supervision":{"trainee_category_ids":[h.seed["trainee_category"]],"capability_id":h.seed["supervisor_capability"],"trainees_per_supervisor":2}},people)
     assert result["validation"]["valid"]
-    data["availability"].append({"id":str(uuid.uuid4()),"person_id":b,"start":"2026-10-04T07:00:00Z","end":"2026-10-04T08:00:00Z","kind":"actual_absence"})
+    data["availability"].append({"id":str(uuid.uuid4()),"person_id":b,"start":"2026-10-04T08:00:00Z","end":"2026-10-04T09:00:00Z","kind":"actual_absence"})
     gaps=[f for f in evaluate(data)["findings"] if f["code"]=="SUPERVISION_GAP"]
     assert len(gaps)==1 and gaps[0]["detail"]["qualified_supervisors"]==0
 

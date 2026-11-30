@@ -154,8 +154,8 @@ def test_completed_proposal_result_write_budget(h, legacy_projection):
     for day in range(4, 7):
         for hour in range(8, 16, 2):
             workspace = h.shift(workspace, people=[],
-                start=f'2026-10-{day:02}T{hour:02}:00:00+03:00',
-                end=f'2026-10-{day:02}T{hour + 1:02}:00:00+03:00')['workspace']
+                start=f'2026-10-{day:02}T{hour:02}:00:00+02:00',
+                end=f'2026-10-{day:02}T{hour + 1:02}:00:00+02:00')['workspace']
     before = h.snapshot(workspace)['shifts']
     people = h.seed['people']
     additions = [{'shift_id': row['id'], 'participant': {
@@ -389,8 +389,8 @@ def test_batch_apply_revises_each_changed_session_once_and_preserves_undo(h, rec
         with transaction(h.app.state.engine, write=True) as db:
             db.add_all(m.Assignment(shift_id=shift['id'], person_id=pid,
                 start=aware(shift['start']), end=aware(shift['end'])) for pid in h.seed['people'][:2])
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     before = h.snapshot(workspace)
     shift = next(row for row in before['shifts'] if row['id'] == shift['id'])
     additions = [] if change == 'removals' else [{'shift_id': shift['id'], 'participant': {
@@ -433,7 +433,7 @@ def test_apply_unchanged_draft(h, visibility, purpose):
             "visibility": visibility,
             "purpose": purpose,
         })["workspace"]
-    workspace = h.shift(workspace, start=f"{start}T08:00:00+03:00", end=f"{start}T12:00:00+03:00",
+    workspace = h.shift(workspace, start=f"{start}T08:00:00+02:00", end=f"{start}T12:00:00+02:00",
                         people=[])["workspace"]
     shift = h.snapshot(workspace)["shifts"][0]
     job = completed_proposal(h, workspace, [{
@@ -471,8 +471,8 @@ def test_apply_retains_real_session_change(h):
         "location_id": shift["location_id"],
         "service_ids": shift["service_ids"],
         "attributes": shift["attributes"],
-        "start": "2026-10-04T09:00:00+03:00",
-        "end": "2026-10-04T13:00:00+03:00",
+        "start": "2026-10-04T09:00:00+02:00",
+        "end": "2026-10-04T13:00:00+02:00",
         "participants": [],
     }, revision=workspace["revision"])["workspace"]
     before = h.snapshot(changed)

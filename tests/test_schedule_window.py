@@ -17,7 +17,7 @@ from packages.contracts import schemas as s
 from .governance_support import identity
 from .test_event_calendar import event_row
 
-DAY4, DAY9 = ("2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"), ("2026-10-09T08:00:00+03:00", "2026-10-09T12:00:00+03:00")
+DAY4, DAY9 = ("2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"), ("2026-10-09T08:00:00+02:00", "2026-10-09T12:00:00+02:00")
 
 
 def without_operational_timestamp(body):
@@ -148,13 +148,13 @@ def test_schedule_event_etag_tracks_edits_cancellation_and_current_audience(h, e
 
 
 def test_schedule_events_observe_local_overlap_and_the_full_year_window(h):
-    row = event_row(h, start='2026-10-03T23:30:00+03:00', end='2026-10-04T00:30:00+03:00')
-    event_row(h, start='2026-10-03T22:00:00+03:00', end='2026-10-04T00:00:00+03:00')
-    event_row(h, start='2026-10-05T00:00:00+03:00', end='2026-10-05T01:00:00+03:00')
+    row = event_row(h, start='2026-10-03T23:30:00+02:00', end='2026-10-04T00:30:00+02:00')
+    event_row(h, start='2026-10-03T22:00:00+02:00', end='2026-10-04T00:00:00+02:00')
+    event_row(h, start='2026-10-05T00:00:00+02:00', end='2026-10-05T01:00:00+02:00')
     for reader in (days, sessions):
         found = reader(h, 'staff', start='2026-10-04', end='2026-10-05')
         assert [r['id'] for r in found['events']] == [row['id']]
-    far = event_row(h, start='2027-10-30T09:00:00+03:00', end='2027-10-30T10:00:00+03:00')
+    far = event_row(h, start='2027-10-30T09:00:00+02:00', end='2027-10-30T10:00:00+02:00')
     assert far['id'] in {r['id'] for r in days(h, 'staff', start='2026-10-01', end='2027-11-05')['events']}
 
 
@@ -182,7 +182,7 @@ def test_schedule_viewer_queries_are_batched_and_still_resolve_each_event_date(h
     finally:
         sql_event.remove(engine, 'before_cursor_execute', statement)
     for day in range(5, 11):
-        event_row(h, audience=audience, start=f'2026-10-{day:02}T09:00:00+03:00', end=f'2026-10-{day:02}T10:00:00+03:00')
+        event_row(h, audience=audience, start=f'2026-10-{day:02}T09:00:00+02:00', end=f'2026-10-{day:02}T10:00:00+02:00')
     queries.clear()
     sql_event.listen(engine, 'before_cursor_execute', statement)
     try:
@@ -209,8 +209,8 @@ def test_days_show_one_dot_per_source_with_open_places_and_errors_from_the_store
     pid = published_rota(h)
     h.policy({"kind": "maximum_participants", "maximum": 1, "aggregation": "assignment"})
     d = h.workspace("Next week", "2026-10-11", "2026-10-18")
-    d = h.shift(d, "2026-10-12T08:00:00+03:00", "2026-10-12T12:00:00+03:00", people=[])["workspace"]
-    d = h.shift(d, "2026-10-13T08:00:00+03:00", "2026-10-13T12:00:00+03:00", people=h.seed["people"][:2])["workspace"]
+    d = h.shift(d, "2026-10-12T08:00:00+02:00", "2026-10-12T12:00:00+02:00", people=[])["workspace"]
+    d = h.shift(d, "2026-10-13T08:00:00+02:00", "2026-10-13T12:00:00+02:00", people=h.seed["people"][:2])["workspace"]
     h.lifecycle(h.detail(d)["workspace"], "validate")
     found = days(h)
     sources = {s["id"]: s for s in found["sources"]}
@@ -237,7 +237,7 @@ def test_a_replacement_takes_the_days_from_its_first_day(h):
     pid = published_rota(h)
     q = h.command("coordinator", "workspace.create", {"name": "Replacement", "starts_on": "2026-10-08", "ends_on": "2026-10-15",
                                                       "replaces_publication_id": pid})["workspace"]
-    q = h.shift(q, "2026-10-09T13:00:00+03:00", "2026-10-09T17:00:00+03:00", people=[h.seed["people"][1]])["workspace"]
+    q = h.shift(q, "2026-10-09T13:00:00+02:00", "2026-10-09T17:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     # Still a draft: both are shown on 9 Oct (the draft as its own layer).
     assert {e["source"] for e in days(h)["days"]["2026-10-09"]} == {pid, q["id"]}
     qid = h.publish(q)["publication_id"]
@@ -257,9 +257,9 @@ def test_a_replacement_takes_the_days_from_its_first_day(h):
 def test_staff_see_only_their_own_published_duties(h):
     a, b, _ = h.seed["people"]
     pid = published_rota(h)
-    h.shift(h.workspace("Draft with me", "2026-10-11", "2026-10-18"), "2026-10-12T08:00:00+03:00", "2026-10-12T12:00:00+03:00", people=[a])
+    h.shift(h.workspace("Draft with me", "2026-10-11", "2026-10-18"), "2026-10-12T08:00:00+02:00", "2026-10-12T12:00:00+02:00", people=[a])
     # A published rota the staff member is not on.
-    other = h.shift(h.workspace("Colleagues", "2026-10-18", "2026-10-25"), "2026-10-19T08:00:00+03:00", "2026-10-19T12:00:00+03:00", people=[b])
+    other = h.shift(h.workspace("Colleagues", "2026-10-18", "2026-10-25"), "2026-10-19T08:00:00+02:00", "2026-10-19T12:00:00+02:00", people=[b])
     h.publish(other["workspace"])
     mine = days(h, "staff")
     assert [s["id"] for s in mine["sources"]] == [pid]  # no drafts, no rotas they are not on
@@ -268,7 +268,7 @@ def test_staff_see_only_their_own_published_duties(h):
     assert (entry["sessions"], entry["open"], entry["errors"], entry["warnings"], entry["issue"]) == (1, 0, 0, 0, None)
     [duty] = entry["duties"]
     assert set(duty) == {"shift_id", "name", "short_code", "colour", "assignment_type_id", "start", "end"}
-    assert (duty["name"], duty["assignment_type_id"]) == ("Clinical review session", h.seed["type"]) and duty["start"].startswith("2026-10-09T05:00")
+    assert (duty["name"], duty["assignment_type_id"]) == ("Clinical review session", h.seed["type"]) and duty["start"].startswith("2026-10-09T06:00")
     window = sessions(h, "staff")
     assert [s["start"][:10] for s in window["shifts"]] == ["2026-10-04", "2026-10-09"]
     assert all([p["person_id"] for p in s["participants"]] == [a] for s in window["shifts"])
@@ -309,7 +309,7 @@ def test_unchanged_windows_answer_304_and_a_new_publication_changes_the_tag(h):
         assert (again.status_code, again.headers["etag"], again.content) == (304, tag, b"")
     tags = {p: client.get(p).headers["etag"] for p in ("/api/schedule/days?start=2026-10-01&end=2026-11-01",
                                                           "/api/schedule/sessions?start=2026-10-01&end=2026-11-01")}
-    later = h.shift(h.workspace("Later", "2026-10-11", "2026-10-18"), "2026-10-12T08:00:00+03:00", "2026-10-12T12:00:00+03:00")
+    later = h.shift(h.workspace("Later", "2026-10-11", "2026-10-18"), "2026-10-12T08:00:00+02:00", "2026-10-12T12:00:00+02:00")
     h.publish(later["workspace"])
     for path, tag in tags.items():
         fresh = client.get(path, headers={"if-none-match": tag})
@@ -375,7 +375,7 @@ def _big_month(db, workspace_id, people, typ, places, services, first, rng, chec
     shifts, assignments, links, coverage, findings = [], [], [], [], []
     for day in range(31):
         for k in range(16):
-            hours = [(5, 9), (10, 14), (17, 20)][k % 3]  # UTC, Riyadh +3
+            hours = [(6, 10), (11, 15), (18, 21)][k % 3]  # UTC hours for the fixed test zone
             on = first + timedelta(days=day)
             start = datetime(on.year, on.month, on.day, hours[0], tzinfo=timezone.utc)
             end = datetime(on.year, on.month, on.day, hours[1], tzinfo=timezone.utc)
@@ -472,7 +472,7 @@ def test_team_calendar_reads_only_its_window_from_session_rows_and_ignores_snaps
     a, b, _ = h.seed["people"]
     pid = published_rota(h)
     # A publication whose snapshot is empty (as rows written directly are): the window never reads it (it 500'd before).
-    other = h.shift(h.workspace("Snapshot-less", "2026-10-20", "2026-10-27"), "2026-10-21T08:00:00+03:00", "2026-10-21T12:00:00+03:00", people=[b])["workspace"]
+    other = h.shift(h.workspace("Snapshot-less", "2026-10-20", "2026-10-27"), "2026-10-21T08:00:00+02:00", "2026-10-21T12:00:00+02:00", people=[b])["workspace"]
     from packages.domain.validation import evaluate
     contracts = evaluate(h.snapshot(other))["contracts"]
     with transaction(h.app.state.engine, write=True) as db:

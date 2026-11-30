@@ -42,18 +42,18 @@ def published_context(h):
 def test_stored_quota_plan_uses_effective_department_publication_dates(h):
     foreign = published_context(h)
     person = h.seed['people'][0]
-    original = h.shift(h.workspace(), '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    original = h.shift(h.workspace(), '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     first = h.publish(original)['publication_id']
     neighbour = h.command('coordinator', 'workspace.create', {'name': 'Published quota neighbour',
         'starts_on': '2026-10-07', 'ends_on': '2026-10-11', 'replaces_publication_id': first})['workspace']
-    neighbour = h.shift(neighbour, '2026-10-08T08:00:00+03:00', '2026-10-08T12:00:00+03:00')['workspace']
+    neighbour = h.shift(neighbour, '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00')['workspace']
     published = h.publish(neighbour)['publication_id']
     quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 4,
         'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'proration_basis': 'countable_session_days'},
         {'person_id': person})
     draft = h.command('coordinator', 'workspace.create', {'name': 'Replacement quota draft',
         'starts_on': '2026-10-09', 'ends_on': '2026-10-11', 'replaces_publication_id': published})['workspace']
-    draft = h.shift(draft, '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-10-10T08:00:00+02:00', '2026-10-10T12:00:00+02:00', people=[])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': draft['id'], 'kind': 'generation'},
                     revision=draft['revision'])['job']
     prepare_job(h, job)
@@ -73,8 +73,8 @@ def test_stored_quota_plan_uses_effective_department_publication_dates(h):
 def test_foreign_published_context_never_enters_live_or_final_job_payloads(h, feasibility_only):
     foreign = published_context(h)
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00')['workspace']
     own = h.detail(workspace)['shifts']
     selected, unselected = own
     job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
@@ -127,8 +127,8 @@ def test_stored_live_progress_is_projected_to_the_entire_draft_without_mutation(
 
     foreign = published_context(h)
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00')['workspace']
     own = h.detail(workspace)['shifts']
     job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
         'session_ids': [own[0]['id']]}, revision=workspace['revision'])['job']

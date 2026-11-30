@@ -94,7 +94,7 @@ def test_context_check_proves_new_conflict_and_what_if_is_nonmutating(h):
     assert h.snapshot(w) == before
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Policy, policy['id']).status == 'proposed'
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     assert h.get('coordinator', '/api/jobs/' + changed['id'])['job']['check_stale']
 
 
@@ -138,8 +138,8 @@ def test_published_rule_check_reports_exact_protected_rest_gap(h, monkeypatch):
         return evaluate(data)
     monkeypatch.setattr(feasibility, 'evaluate', observed)
     w = h.workspace('Published rest evidence')
-    w = h.shift(w, start='2026-10-04T16:00:00+03:00', end='2026-10-05T00:00:00+03:00')['workspace']
-    w = h.shift(w, start='2026-10-05T16:00:00+03:00', end='2026-10-05T20:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-04T16:00:00+02:00', end='2026-10-05T00:00:00+02:00')['workspace']
+    w = h.shift(w, start='2026-10-05T16:00:00+02:00', end='2026-10-05T20:00:00+02:00')['workspace']
     published = h.publish(w)['workspace']
     proposed = {'name': '24-hour rest review', 'owner': 'FM coordinator',
                 'source': 'Constructed rest review', 'starts_on': '2026-10-04',
@@ -169,7 +169,7 @@ def test_activation_requires_a_fresh_matching_receipt(h):
                'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]}
     job = h.command('coordinator', 'job.create', payload, revision=w['revision'])['job']
     process_one(h.app.state.engine)
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     with pytest.raises(Problem) as error:
         activate(h, policy, job['id'], acknowledge=True)
     assert error.value.code == 'RULE_CHECK_REQUIRED'
@@ -287,7 +287,7 @@ def test_fixed_assignment_check_activates_only_with_all_choosable_pairs(h, monke
 
     person = h.seed['people'][0]
     w = h.shift(h.workspace(), people=[{'person_id': person,
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'fixed': True}])['workspace']
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'fixed': True}])['workspace']
     policy = h.command('coordinator', 'policy.create', {
         'name': 'Rest with protected work', 'owner': 'FM coordinator', 'source': 'Fixed evidence regression',
         'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'min_rest', 'hours': 1}}})['record']
@@ -473,7 +473,7 @@ def test_quota_metadata_and_changed_external_inputs_are_distinguished(h, monkeyp
     proposed['quota_context'] = context
     if external_data_changed:
         proposed['availability'].append({'id': 'external-context', 'person_id': h.seed['people'][0],
-            'kind': 'recorded_leave', 'start': '2025-01-01T08:00:00+03:00', 'end': '2025-01-01T16:00:00+03:00'})
+            'kind': 'recorded_leave', 'start': '2025-01-01T08:00:00+02:00', 'end': '2025-01-01T16:00:00+02:00'})
     def solved(data, *args, **kwargs):
         return {'status': 'candidate_feasible', 'candidate_evidence': [candidate_evidence(data, pid, shift)
             for shift in data['shifts'] if shift['id'] in data['focus_ids'] for pid in data['people']]}

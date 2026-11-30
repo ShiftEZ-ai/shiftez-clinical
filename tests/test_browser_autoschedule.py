@@ -101,7 +101,7 @@ def test_one_run_fills_everything_else_without_a_second_run(browser, cp_server, 
     that choice fills everything else (no further run goes on by itself) and the result says why the place stays open."""
     h.policy({'kind': 'restriction', 'weekdays': [6]})  # nobody may work Sundays
     w = h.shift(h.workspace('FM Sunday reasons'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, scheme)
     try:
         _run(page, h, panel)

@@ -122,7 +122,7 @@ def test_inherited_quota_strength_keeps_one_budget_across_dated_changes(h, chang
     pid = h.seed['people'][0]
     w = h.workspace('Dated quota strength', '2026-10-01', '2026-11-01')
     for day in (5, 10, 20):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[pid])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[pid])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid]}
     data['memberships'] = [m for m in data['memberships'] if m['person_id'] == pid]
@@ -146,7 +146,7 @@ def test_inherited_quota_strength_keeps_one_budget_across_dated_changes(h, chang
     own = line(who=person(pid), numbers={'min': n(2, None), 'max': n(2, None)}, **dates)
     row = rule('duties_per_month', *broader, own, department_id=data['workspace']['department_id'])
     data['policies'] = [row]
-    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+03:00', 'end': '2026-11-01T00:00:00+03:00'}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+02:00', 'end': '2026-11-01T00:00:00+02:00'}
     for shift in data['shifts']:
         for participant in shift['participants']:
             participant['fixed'] = True

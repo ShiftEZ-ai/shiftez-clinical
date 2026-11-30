@@ -38,15 +38,15 @@ def _apply(data, result):
 def _nested_external_work(h, include_long=True):
     person = h.seed["people"][0]
     h.policy({"kind": "min_rest", "hours": 8})
-    intervals = [("2026-10-04T21:00:00+03:00", "2026-10-04T22:00:00+03:00")]
+    intervals = [("2026-10-04T21:00:00+02:00", "2026-10-04T22:00:00+02:00")]
     if include_long:
-        intervals.append(("2026-10-04T20:00:00+03:00", "2026-10-05T04:00:00+03:00"))
+        intervals.append(("2026-10-04T20:00:00+02:00", "2026-10-05T04:00:00+02:00"))
     for start, end in intervals:
         h.command("coordinator", "availability.record", {"person_id": person,
                   "kind": "external_commitment", "start": start, "end": end,
                   "private_reason": "Synthetic overlapping external work evidence"})
-    workspace = h.shift(h.workspace(), people=[], start="2026-10-05T08:00:00+03:00",
-                        end="2026-10-05T12:00:00+03:00")["workspace"]
+    workspace = h.shift(h.workspace(), people=[], start="2026-10-05T08:00:00+02:00",
+                        end="2026-10-05T12:00:00+02:00")["workspace"]
     data = h.snapshot(workspace)
     data["people"] = {person: data["people"][person]}
     return data, person
@@ -81,7 +81,7 @@ def test_validator_detects_latest_work_end_with_nested_external_commitments(h):
     assert not _external_rest_breaches(data)
     assert evaluate(data)["valid"]
     data["availability"].append({"id": "longer-external", "person_id": person,
-        "kind": "external_commitment", "start": "2026-10-04T20:00:00+03:00", "end": "2026-10-05T04:00:00+03:00"})
+        "kind": "external_commitment", "start": "2026-10-04T20:00:00+02:00", "end": "2026-10-05T04:00:00+02:00"})
     assert _external_rest_breaches(data) == [(person, timedelta(hours=4))]
     assert "MIN_REST" in {f["code"] for f in finding_observations(evaluate(data)) if f["severity"] == "error"}
 
@@ -93,7 +93,7 @@ def test_validator_detects_latest_work_end_with_nested_external_commitments(h):
     ([(20, 22), (26, 27)], 1, 5),  # Ordinary intervening work replaces the source.
 ])
 def test_spacing_keeps_the_latest_occupied_end_and_source(intervals, source, gap):
-    start = _stamp('2026-10-04T00:00:00+03:00')
+    start = _stamp('2026-10-04T00:00:00+02:00')
     rows = [({'id': 'external:' + str(i), 'location_id': None}, {},
              start + timedelta(hours=a), start + timedelta(hours=b)) for i, (a, b) in enumerate(intervals)]
     rows.append(({'id': 'duty', 'location_id': 'clinic'}, {}, start + timedelta(hours=32), start + timedelta(hours=36)))
@@ -178,8 +178,8 @@ def test_nested_rest_finding_and_rule_reach_keep_the_long_work_source(h):
     assert finding['detail']['previous_shift_id'] == 'external:' + source['id']
     assert finding['detail']['next_shift_id'] == shift['id']
     assert finding['detail']['actual_hours'] == 4
-    details = reach(data, data['policies'], _stamp('2026-10-05T00:00:00+03:00'),
-                    _stamp('2026-10-06T00:00:00+03:00'), details=True)['details']
+    details = reach(data, data['policies'], _stamp('2026-10-05T00:00:00+02:00'),
+                    _stamp('2026-10-06T00:00:00+02:00'), details=True)['details']
     [line] = details[next(p['id'] for p in data['policies'] if p['kind'] == 'min_rest')]['lines']
     [observation] = line['people'][0]['counts']
     assert observation['previous_shift_id'] == 'external:' + source['id']
@@ -194,8 +194,8 @@ def test_directed_travel_uses_the_location_of_latest_ending_fixed_work(h, engine
     data['availability'] = []
     duty = data['shifts'][0]
     for name, start, end, location in [
-        ('long', '2026-10-04T20:00:00+03:00', '2026-10-05T04:00:00+03:00', long_location),
-        ('nested', '2026-10-04T21:00:00+03:00', '2026-10-05T03:30:00+03:00', 1 - long_location),
+        ('long', '2026-10-04T20:00:00+02:00', '2026-10-05T04:00:00+02:00', long_location),
+        ('nested', '2026-10-04T21:00:00+02:00', '2026-10-05T03:30:00+02:00', 1 - long_location),
     ]:
         fixed = {**copy.deepcopy(duty), 'id': name, 'workspace_id': 'history',
                  'start': start, 'end': end, 'location_id': h.seed['locations'][location]}

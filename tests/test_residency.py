@@ -95,8 +95,8 @@ def test_department_scale_plan_is_undone_in_one_command(database, request):
     assert h.get("programme_lead", "/api/catalogues")["rotations"] == []
 
 
-@pytest.mark.parametrize("moment,cutoff", [("2026-10-16T20:59:00+00:00", date(2025, 10, 16)),
-                                          ("2028-02-29T20:59:00+00:00", date(2027, 2, 28))])
+@pytest.mark.parametrize("moment,cutoff", [("2026-10-16T21:59:00+00:00", date(2025, 10, 16)),
+                                          ("2028-02-29T21:59:00+00:00", date(2027, 2, 28))])
 def test_rotation_catalogues_keep_recent_window_and_board_keeps_history(h, monkeypatch, moment, cutoff):
     from datetime import datetime, timedelta
     from apps.api import models as m
@@ -105,7 +105,7 @@ def test_rotation_catalogues_keep_recent_window_and_board_keeps_history(h, monke
     freeze_clock(monkeypatch, lambda: clock)
     monkeypatch.setattr(s, "MAX_CATALOGUE_ROTATIONS", 3)
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Organisation, h.seed["organisation_id"]).timezone = "Asia/Riyadh"
+        db.get(m.Organisation, h.seed["organisation_id"]).timezone = "Etc/GMT-2"
     p = h.configure("programmes", {"name": "Synthetic historical programme", "starts_on": "2020-01-01"})["record"]
     cohort = h.configure("cohorts", {"name": "Synthetic historical cohort", "programme_id": p["id"],
                                     "starts_on": "2020-01-01", "ends_on": "2030-01-01"})["record"]
@@ -219,7 +219,7 @@ def test_person_rotations_forbid_inaccessible_people(h, foreign):
     pid = m.uid()
     if foreign:
         with transaction(h.app.state.engine, write=True) as db:
-            org = m.Organisation(name="Synthetic other organisation")
+            org = m.Organisation(timezone='Etc/GMT-2', name="Synthetic other organisation")
             db.add(org)
             db.flush()
             db.add(m.Person(id=pid, organisation_id=org.id, display_name="Synthetic inaccessible person"))
@@ -281,8 +281,8 @@ def test_board_scopes_people_and_shows_leave_and_external(r):
     h.configure("programme_memberships", {"person_id": external, "programme_id": p["id"], "starts_on": "2026-10-01",
                                           "ends_on": "2026-12-01", "external": True, "home_programme": "Fictional visiting programme"},
                 role="programme_lead")
-    h.command("staff", "request.create", {"person_id": people[0], "start": "2026-10-20T00:00:00+03:00",
-                                          "end": "2026-10-22T00:00:00+03:00", "private_reason": "Fictional private reason",
+    h.command("staff", "request.create", {"person_id": people[0], "start": "2026-10-20T00:00:00+02:00",
+                                          "end": "2026-10-22T00:00:00+02:00", "private_reason": "Fictional private reason",
                                           "leave_type_id": h.get("staff", "/api/leave-types")["leave_types"][0]["id"]})
     team = h.get("programme_lead", "/api/rotation-board?start=2026-10-01&end=2027-01-01")
     assert {x["id"] for x in team["people"]} == {*people, external}
@@ -354,8 +354,8 @@ def test_rotation_change_request_is_decided_by_programme_lead_and_undone(r):
 def test_programme_lead_decides_trainee_leave_only(r):
     h, p, cohort, types, people, blocks = r
     leave_type = h.get("staff", "/api/leave-types")["leave_types"][0]["id"]
-    ask = lambda pid, role: h.command(role, "request.create", {"person_id": pid, "start": "2026-10-20T00:00:00+03:00",
-        "end": "2026-10-22T00:00:00+03:00", "private_reason": "Fictional leave", "leave_type_id": leave_type})["record"]
+    ask = lambda pid, role: h.command(role, "request.create", {"person_id": pid, "start": "2026-10-20T00:00:00+02:00",
+        "end": "2026-10-22T00:00:00+02:00", "private_reason": "Fictional leave", "leave_type_id": leave_type})["record"]
     trainee = ask(people[0], "staff")
     outsider = ask(h.seed["people"][2], "coordinator")
     h.command("programme_lead", "request.decide", {"decision": "approve", "reason": REASON}, outsider["id"], outsider["revision"], status=403)
@@ -507,7 +507,7 @@ def test_board_note_person_ids_match_current_note_access(r):
 
 def test_programme_lead_records_trainee_protected_time_only(r):
     h, p, cohort, types, people, blocks = r
-    entry = {"start": "2026-10-20T08:00:00+03:00", "end": "2026-10-20T12:00:00+03:00", "private_reason": "Fictional teaching"}
+    entry = {"start": "2026-10-20T08:00:00+02:00", "end": "2026-10-20T12:00:00+02:00", "private_reason": "Fictional teaching"}
     h.command("programme_lead", "availability.record", {**entry, "person_id": people[0], "kind": "protected_time"})
     h.command("programme_lead", "availability.record", {**entry, "person_id": people[0], "kind": "recorded_leave"}, status=403)
     h.command("programme_lead", "availability.record", {**entry, "person_id": h.seed["people"][2], "kind": "protected_time"}, status=403)
@@ -654,10 +654,10 @@ def test_director_rota_reads_resolve_directory_people_without_trainee_access(r, 
     rotation = h.configure("rotations", rotation_value(outsider, oc, types[0]))["record"]
     h.command("other_lead", "trainee_note.create", {"person_id": outsider, "body": "Other programme's private note"})
     request = h.command("coordinator", "request.create", {"person_id": outsider,
-        "start": "2026-10-20T08:00:00+03:00", "end": "2026-10-20T12:00:00+03:00",
+        "start": "2026-10-20T08:00:00+02:00", "end": "2026-10-20T12:00:00+02:00",
         "private_reason": REASON, "leave_type_id": h.get("staff", "/api/leave-types")["leave_types"][0]["id"]})["record"]
     rule = h.policy({"kind": "max_hours", "hours": 2, "window": "day"}, {"person_id": outsider})
-    start, end = "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"
+    start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
     w = h.shift(h.workspace(), people=[
         {"person_id": people[0], "start": start, "end": end, "participation": "trainee", "supervisor_person_id": outsider},
         {"person_id": outsider, "start": start, "end": end, "participation": "supervisor"}])["workspace"]
@@ -796,7 +796,7 @@ def test_rotation_membership_adjacent_spans_are_allowed_but_gaps_are_not(r):
 def test_director_cannot_decide_non_residency_requests(r, kind):
     h, p, c, types, people, blocks = r
     asked = h.command("staff", "request.create", {"person_id": people[0], "kind": kind,
-        "start": "2026-10-10T08:00:00+03:00", "end": "2026-10-10T10:00:00+03:00", "private_reason": REASON})["record"]
+        "start": "2026-10-10T08:00:00+02:00", "end": "2026-10-10T10:00:00+02:00", "private_reason": REASON})["record"]
     h.command("programme_lead", "request.decide", {"decision": "approve", "reason": REASON}, asked["id"], asked["revision"], status=403)
     assert h.get("programme_lead", "/api/requests/all")["items"] == []
 
@@ -842,13 +842,13 @@ def test_protected_time_uses_local_dates_and_exclusive_end(r):
     pid = h.seed["people"][2]
     h.configure("programme_memberships", {"person_id": pid, "programme_id": p["id"],
         "starts_on": "2026-10-20", "ends_on": "2026-10-21"})
-    entry = {"person_id": pid, "kind": "protected_time", "start": "2026-10-19T21:00:00Z",
-        "end": "2026-10-20T21:00:00Z", "private_reason": REASON}
+    entry = {"person_id": pid, "kind": "protected_time", "start": "2026-10-19T22:00:00Z",
+        "end": "2026-10-20T22:00:00Z", "private_reason": REASON}
     h.command("programme_lead", "availability.record", entry)
-    h.command("programme_lead", "availability.record", {**entry, "start": "2026-10-19T20:59:59Z"}, status=403)
-    h.command("programme_lead", "availability.record", {**entry, "end": "2026-10-20T21:00:01Z"}, status=403)
-    asked = h.command("coordinator", "request.create", {"person_id": pid, "start": "2026-10-19T21:00:00Z",
-        "end": "2026-10-20T21:00:00Z", "private_reason": REASON,
+    h.command("programme_lead", "availability.record", {**entry, "start": "2026-10-19T21:59:59Z"}, status=403)
+    h.command("programme_lead", "availability.record", {**entry, "end": "2026-10-20T22:00:01Z"}, status=403)
+    asked = h.command("coordinator", "request.create", {"person_id": pid, "start": "2026-10-19T22:00:00Z",
+        "end": "2026-10-20T22:00:00Z", "private_reason": REASON,
         "leave_type_id": h.get("staff", "/api/leave-types")["leave_types"][0]["id"]})["record"]
     h.command("programme_lead", "request.decide", {"decision": "approve", "reason": REASON}, asked["id"], asked["revision"])
 
@@ -946,7 +946,7 @@ def test_external_rotators_use_canonical_rank_eligibility_protection_and_fairnes
     assert member_days(data, pid, date(2026, 10, 4), date(2026, 10, 5)) == [date(2026, 10, 4)]
     assert "NOT_ELIGIBLE" not in {f["code"] for f in evaluate(data)["findings"]}
     h.command("programme_lead", "availability.record", {"person_id": pid, "kind": "protected_time",
-        "start": "2026-10-04T08:00:00+03:00", "end": "2026-10-04T12:00:00+03:00", "private_reason": REASON})
+        "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00", "private_reason": REASON})
     assert "UNAVAILABLE" in {f["code"] for f in evaluate(h.snapshot(w))["findings"]}
     h.configure("rotations", {**rotation_value(pid, c, types[0]), "department_available": False})
     data = h.snapshot(w)
@@ -1027,9 +1027,9 @@ def test_board_and_calendar_keep_leave_inside_director_membership_dates(r):
     h.configure("programme_memberships", {"person_id": pid, "programme_id": p["id"],
         "starts_on": "2026-10-01", "ends_on": "2026-10-15"})
     h.command("coordinator", "availability.record", {"person_id": pid, "kind": "protected_time",
-        "start": "2026-10-20T08:00:00+03:00", "end": "2026-10-20T10:00:00+03:00", "private_reason": REASON})
-    h.command("coordinator", "request.create", {"person_id": pid, "start": "2026-10-20T00:00:00+03:00",
-        "end": "2026-10-21T00:00:00+03:00", "private_reason": REASON})
+        "start": "2026-10-20T08:00:00+02:00", "end": "2026-10-20T10:00:00+02:00", "private_reason": REASON})
+    h.command("coordinator", "request.create", {"person_id": pid, "start": "2026-10-20T00:00:00+02:00",
+        "end": "2026-10-21T00:00:00+02:00", "private_reason": REASON})
     board = h.get("programme_lead", "/api/rotation-board?start=2026-10-01&end=2026-11-01")
     assert pid in {p["id"] for p in board["people"]} and board["leave"] == []
     cal = h.get("programme_lead", "/api/calendar?start=2026-10-01&end=2026-11-01")
@@ -1067,12 +1067,12 @@ def test_saved_receipts_require_current_director_scope(r, kind):
         target = revision = None
     elif kind == "availability":
         command = "availability.record"
-        payload = {"person_id": people[0], "kind": "protected_time", "start": "2026-10-20T08:00:00+03:00",
-            "end": "2026-10-20T10:00:00+03:00", "private_reason": REASON}
+        payload = {"person_id": people[0], "kind": "protected_time", "start": "2026-10-20T08:00:00+02:00",
+            "end": "2026-10-20T10:00:00+02:00", "private_reason": REASON}
         target = revision = None
     else:
-        request = h.command("staff", "request.create", {"person_id": people[0], "start": "2026-10-20T00:00:00+03:00",
-            "end": "2026-10-21T00:00:00+03:00", "private_reason": REASON})["record"]
+        request = h.command("staff", "request.create", {"person_id": people[0], "start": "2026-10-20T00:00:00+02:00",
+            "end": "2026-10-21T00:00:00+02:00", "private_reason": REASON})["record"]
         decided = h.command("programme_lead", "request.decide", {"decision": "approve", "reason": REASON}, request["id"], request["revision"])["record"]
         command, payload, target, revision = "request.undo", {"reason": REASON}, request["id"], decided["revision"]
     result = h.command("programme_lead", command, payload, target, revision, key=key)
@@ -1105,7 +1105,7 @@ def test_cache_identity_relink_and_cohort_reassignment_do_not_leak(r):
 def test_extreme_protected_time_is_a_validation_error(r):
     h, p, c, types, people, blocks = r
     h.command("programme_lead", "availability.record", {"person_id": people[0], "kind": "protected_time",
-        "start": "9999-12-31T08:00:00+03:00", "end": "9999-12-31T12:00:00+03:00", "private_reason": REASON}, status=422)
+        "start": "9999-12-31T08:00:00+02:00", "end": "9999-12-31T12:00:00+02:00", "private_reason": REASON}, status=422)
 
 
 @pytest.mark.parametrize("role", s.ROLE_NAMES)
@@ -1391,7 +1391,7 @@ def test_programme_ownership_migration_preserves_existing_records(tmp_path):
     base = {"revision": 1, "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc)}
     with engine.begin() as db:
         db.execute(metadata.tables["organisations"].insert().values(**base, id=org, name="Legacy organisation",
-                   timezone="Asia/Riyadh", week_start=6, input_revision=1, availability_revision=1))
+                   timezone="Etc/GMT-2", week_start=6, input_revision=1, availability_revision=1))
         db.execute(metadata.tables["departments"].insert().values(**base, id=dept, organisation_id=org, name="Legacy department"))
         db.execute(metadata.tables["programmes"].insert().values(**base, id=programme, department_id=dept, name="Legacy programme",
                    description="", starts_on=date(2026, 1, 1), active=True))
@@ -1411,13 +1411,13 @@ def test_unrepresentable_calendar_and_utc_dates_return_validation_errors(r):
     h, p, c, types, people, blocks = r
     for endpoint in ("rotation-board", "calendar"):
         h.get("programme_lead", f"/api/{endpoint}?start=0001-01-01&end=0001-01-02", status=422)
-    entry = {"person_id": people[0], "start": "0001-01-01T00:00:00+03:00", "end": "0001-01-01T01:00:00+03:00", "private_reason": REASON}
+    entry = {"person_id": people[0], "start": "0001-01-01T00:00:00+02:00", "end": "0001-01-01T01:00:00+02:00", "private_reason": REASON}
     h.command("coordinator", "availability.record", {**entry, "kind": "protected_time"}, status=422)
     h.command("staff", "request.create", entry, status=422)
     h.configure("programme_memberships", {"person_id": people[0], "programme_id": p["id"],
         "starts_on": "9999-12-30", "ends_on": "9999-12-31"})
     h.command("coordinator", "availability.record", {"person_id": people[0], "kind": "protected_time",
-        "start": "9999-12-30T08:00:00+03:00", "end": "9999-12-31T12:00:00+03:00", "private_reason": REASON})
+        "start": "9999-12-30T08:00:00+02:00", "end": "9999-12-31T12:00:00+02:00", "private_reason": REASON})
     h.get("coordinator", "/api/rotation-board?start=9999-12-30&end=9999-12-31", status=422)
 
 
@@ -1442,14 +1442,14 @@ def test_calendar_rejects_unrepresentable_stored_rotation_dates(r):
     with transaction(h.app.state.engine, write=True) as db:
         db.scalar(select(m.Membership).where(m.Membership.person_id == people[0])).starts_on = date.min
     h.command('coordinator', 'availability.record', {'person_id': people[0], 'kind': 'recorded_leave',
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'private_reason': REASON})
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'private_reason': REASON})
     h.command('coordinator', 'availability_pattern.propose', {'person_id': people[0], 'weekdays': [6],
         'start_time': '08:00', 'end_time': '12:00', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'})
     early_type = h.configure("rotation_types", {"name": "Synthetic earliest type", "starts_on": "0001-01-01"})["record"]
     h.configure("rotations", {"person_id": people[0], "cohort_id": cohort["id"], "rotation_type_id": early_type["id"],
         "starts_on": "0001-01-01", "ends_on": "0001-01-04"})
     blocked = h.command('coordinator', 'availability.record', {'person_id': people[0], 'kind': 'recorded_leave',
-        'start': '0001-01-02T08:00:00+03:00', 'end': '0001-01-02T12:00:00+03:00',
+        'start': '0001-01-02T08:00:00+02:00', 'end': '0001-01-02T12:00:00+02:00',
         'private_reason': REASON}, status=422)
     assert blocked['error']['code'] == 'INTERVAL_DATES'
     h.get("coordinator", "/api/calendar?start=0001-01-02&end=0001-01-03", status=422)

@@ -20,7 +20,7 @@ def test_private_request_names_never_become_filter_or_count_oracles(both, role):
         db.get(m.Person, person).display_name = 'Hidden request owner'
         db.add(request_row(h, person, 'Hidden request note'))
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'start': '2026-11-01T00:00:00+03:00', 'end': '2026-11-02T00:00:00+03:00',
+        'start': '2026-11-01T00:00:00+02:00', 'end': '2026-11-02T00:00:00+02:00',
         'private_reason': 'Hidden leave note'})
     h.command('coordinator', 'availability_pattern.propose', {'person_id': person, 'weekdays': [1],
         'start_time': '13:00', 'end_time': '17:00', 'starts_on': '2026-10-01', 'note': 'Hidden pattern note'})

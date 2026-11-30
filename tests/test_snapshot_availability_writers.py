@@ -80,8 +80,8 @@ def operation(h, writer, monkeypatch):
         if writer == 'availability.record':
             return lambda: availability(h, kind='actual_absence')
         saved = h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0],
-            'kind': 'actual_absence', 'start': '2026-10-04T08:00:00+03:00',
-            'end': '2026-10-04T12:00:00+03:00', 'private_reason': REASON})
+            'kind': 'actual_absence', 'start': '2026-10-04T08:00:00+02:00',
+            'end': '2026-10-04T12:00:00+02:00', 'private_reason': REASON})
         row = saved['record']
         if writer == 'availability.undo_create':
             undo = saved['undo']
@@ -89,10 +89,10 @@ def operation(h, writer, monkeypatch):
         if writer == 'availability.restore':
             row = command(h, 'availability.retract', {'reason': REASON}, row)['record']
         if writer == 'availability.undo_update':
-            changed = command(h, 'availability.update', {'end': '2026-10-04T13:00:00+03:00', 'reason': REASON}, row)
+            changed = command(h, 'availability.update', {'end': '2026-10-04T13:00:00+02:00', 'reason': REASON}, row)
             undo = changed['undo']
             return lambda: h.command('coordinator', undo['kind'], undo['payload'], undo['target_id'], undo['expected_revision'])
-        payload = {'reason': REASON, **({'end': '2026-10-04T13:00:00+03:00'} if writer == 'availability.update' else {})}
+        payload = {'reason': REASON, **({'end': '2026-10-04T13:00:00+02:00'} if writer == 'availability.update' else {})}
         return lambda: command(h, writer, payload, row)
     if writer.startswith('request.'):
         if 'absence_report' in writer:
@@ -101,7 +101,7 @@ def operation(h, writer, monkeypatch):
                 'assignment_id': shifts[0]['participants'][0]['id'], 'reason': REASON}
         else:
             payload = {'kind': 'leave', 'person_id': h.seed['people'][0],
-                'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'private_reason': REASON}
+                'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'private_reason': REASON}
         if writer.endswith('.create'):
             return lambda: h.command('staff', 'request.create', payload)
         row = h.command('staff', 'request.create', payload)['record']
@@ -228,7 +228,7 @@ def test_pattern_expansion_is_read_only_and_matches_the_active_pattern(pg):
     before = revisions(h)
     with transaction(h.app.state.engine) as db:
         expanded = availability_patterns.expand(db, [h.seed['department_id']], h.seed['people'],
-            datetime.fromisoformat('2026-10-04T00:00:00+03:00'), datetime.fromisoformat('2026-10-05T00:00:00+03:00'),
-            'Asia/Riyadh')
+            datetime.fromisoformat('2026-10-04T00:00:00+02:00'), datetime.fromisoformat('2026-10-05T00:00:00+02:00'),
+            'Etc/GMT-2')
     assert [entry['pattern_id'] for entry in expanded] == [row['id']]
     assert revisions(h) == before

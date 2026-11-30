@@ -57,8 +57,8 @@ def test_generation_apply_receipt_survives_reload(request, harness_name, selecti
     h = request.getfixturevalue(harness_name)
     w = h.workspace()
     for day in ('04', '05', '06'):
-        w = h.shift(w, start=f'2026-10-{day}T08:00:00+03:00',
-                    end=f'2026-10-{day}T12:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00',
+                    end=f'2026-10-{day}T12:00:00+02:00', people=[])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                     revision=w['revision'])['job']
     process_one(h.app.state.engine)

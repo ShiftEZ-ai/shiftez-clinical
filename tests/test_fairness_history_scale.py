@@ -22,7 +22,7 @@ from tests.test_engine_fairness_review import policy
 @pytest.mark.parametrize('window', ['all_history', 'default'])
 def test_three_years_of_department_history_streams_once_and_prorates_new_joiner(h, request, window):
     workspace = h.workspace(start='2026-11-01', end='2026-12-01')
-    workspace = h.shift(workspace, start='2026-11-05T08:00:00+03:00', end='2026-11-05T12:00:00+03:00',
+    workspace = h.shift(workspace, start='2026-11-05T08:00:00+02:00', end='2026-11-05T12:00:00+02:00',
                         people=[h.seed['people'][1]])['workspace']
     data = h.snapshot(workspace)
     template = deepcopy(next(s for s in data['shifts'] if s['id'] in data['focus_ids']))
@@ -63,7 +63,7 @@ def test_three_years_of_department_history_streams_once_and_prorates_new_joiner(
                 day = first + timedelta(days=i // 150 + 16)
                 if pid == people[-1] and day < date(2026, 10, 15):
                     continue
-                start, end = f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00'
+                start, end = f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00'
                 shifts.append({**template, 'id': str(uuid4()), 'start': start, 'end': end,
                     'participants': [{**template['participants'][0], 'person_id': pid, 'start': start, 'end': end}]})
             ledger.extend({'department_id': h.seed['department_id'], 'publication_id': pub_id,
@@ -72,7 +72,7 @@ def test_three_years_of_department_history_streams_once_and_prorates_new_joiner(
             db.add(m.Publication(id=pub_id, department_id=h.seed['department_id'], workspace_id=w.id,
                 sequence=month + 1, starts_on=first, ends_on=last, current=True, published_by=coordinator,
                 fingerprint='0' * 64, validation={'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}},
-                snapshot={'timezone': 'Asia/Riyadh', 'shifts': shifts}))
+                snapshot={'timezone': 'Etc/GMT-2', 'shifts': shifts}))
             w.status = 'published'
             db.flush()
             day = first

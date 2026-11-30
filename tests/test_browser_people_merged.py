@@ -605,7 +605,7 @@ def test_a_directory_read_held_across_a_sign_in_never_shows_the_last_accounts_pe
     shows A's people, whatever A's read did."""
     person = contact(h)
     with transaction(h.app.state.engine, write=True) as db:
-        org = m.Organisation(name='Other hospital', timezone='Asia/Riyadh', week_start=6)
+        org = m.Organisation(name='Other hospital', timezone='Etc/GMT-2', week_start=6)
         db.add(org); db.flush()
         dept = m.Department(organisation_id=org.id, name='Elsewhere')
         db.add(dept); db.flush()

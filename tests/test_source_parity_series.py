@@ -11,12 +11,12 @@ from .test_series_reconciliation import template, materialise, reconcile, amend_
 
 
 def series(h, **options):
-    return template(h, days=(0,), definition={'anchor': '2026-10-04',
+    return template(h, days=(0,), definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': [h.seed['people'][0]], **options})
 
 
-def leave(h, start='2026-10-05T00:00:00+03:00', end='2026-10-06T00:00:00+03:00', person=None):
+def leave(h, start='2026-10-05T00:00:00+02:00', end='2026-10-06T00:00:00+02:00', person=None):
     return h.command('coordinator', 'availability.record', {'person_id': person or h.seed['people'][0],
         'kind': 'recorded_leave', 'start': start, 'end': end, 'private_reason': 'Confidential synthetic leave'})['record']
 
@@ -83,7 +83,7 @@ def test_full_absence_leaves_an_open_place_and_reopens_with_the_person(h, fixed)
 def test_partial_absence_remains_a_visible_conflict_and_does_not_close(h):
     source = series(h, usual_assignees_fixed=True, close_when_all_usual_unavailable=True)
     workspace = materialise(h, source)
-    leave(h, start='2026-10-05T08:00:00+03:00', end='2026-10-05T10:00:00+03:00')
+    leave(h, start='2026-10-05T08:00:00+02:00', end='2026-10-05T10:00:00+02:00')
     row = h.detail(workspace)['shifts'][0]
     assert not row['closed'] and row['participants']
     assert not row['usual_assignee_unavailability'][0]['fully_unavailable']
@@ -117,7 +117,7 @@ def test_fixed_usual_clinic_allows_dynamic_trainees_but_no_substitute_clinician(
             'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
                 'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
     h.policy({'kind': 'allocation_preference', 'priority': 100}, {'person_id': alternative}, 'advisory')
-    source = template(h, days=(0,), assignment_type_id=duty['id'], definition={'anchor': '2026-10-04',
+    source = template(h, days=(0,), assignment_type_id=duty['id'], definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': [usual], 'usual_assignees_fixed': True})
     workspace = materialise(h, source)

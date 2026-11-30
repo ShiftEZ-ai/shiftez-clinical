@@ -398,8 +398,8 @@ def test_rota_detail_says_when_the_viewer_contributed_to_it(h):
     identity(h, 'middle', ['coordinator', 'approver'])
     w = h.workspace('Three editors')
     w = h.command('middle', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
-                  'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]], 'start': '2026-10-05T08:00:00+03:00',
-                  'end': '2026-10-05T12:00:00+03:00', 'participants': [], 'attributes': {}}, revision=w['revision'])['workspace']
+                  'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]], 'start': '2026-10-05T08:00:00+02:00',
+                  'end': '2026-10-05T12:00:00+02:00', 'participants': [], 'attributes': {}}, revision=w['revision'])['workspace']
     w = h.shift(w)['workspace']
     assert w['last_edited_by'] != h.seed['identities']['middle'] and w['created_by'] != h.seed['identities']['middle']
     assert h.get('middle', '/api/workspaces/' + w['id'])['reviewer_involved'] is True

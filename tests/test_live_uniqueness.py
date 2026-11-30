@@ -15,7 +15,7 @@ from apps.api.errors import integrity_problem, unique_violation
 from apps.api.services import jobs
 from apps.worker import main as worker
 from scripts import manage
-from .conftest import ROLES, TEST_PASSWORD
+from .conftest import ROLES, TEST_PASSWORD, seed_demo
 from .test_data_safety import session_limits_database  # noqa: F401
 
 
@@ -33,7 +33,7 @@ def test_seeded_upgrade_preflights_retained_rows(session_limits_database, duplic
     engine = make_engine(url)
     try:
         with transaction(engine, write=True) as db:
-            seed = manage.demo_data(db, {role: TEST_PASSWORD for role in ROLES})
+            seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
             owner = seed['identities']['coordinator']
             workspace_id = m.uid()
             workspaces = Table('workspaces', MetaData(), autoload_with=db.connection())

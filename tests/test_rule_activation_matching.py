@@ -71,7 +71,7 @@ def test_rule_activation_reuses_immutable_matching(activation_matching_measureme
 def test_impact_matching_answers_do_not_cross_workspace_or_command(h, monkeypatch):
     first = h.shift(h.workspace())['workspace']
     second = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-                     start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00')['workspace']
+                     start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00')['workspace']
     proposal = propose_policy(h, {'kind': 'max_hours', 'hours': 1, 'window': 'week'})
     observations = []
     compare_evaluation(monkeypatch, observations)

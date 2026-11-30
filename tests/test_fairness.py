@@ -23,7 +23,7 @@ from tests.scheduler_departments import apply
 
 
 def at(day, hour=8, length=4):
-    return f'2026-10-{day:02}T{hour:02}:00:00+03:00', f'2026-10-{day:02}T{hour + length:02}:00:00+03:00'
+    return f'2026-10-{day:02}T{hour:02}:00:00+02:00', f'2026-10-{day:02}T{hour + length:02}:00:00+02:00'
 
 
 def session(h, w, day, people, overtime=(), hour=8):
@@ -86,7 +86,7 @@ def test_ledger_is_written_on_publish_rebuilt_idempotently_and_replaced_by_an_am
 
 def leave(h, person, first, last):
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'private_reason': 'Leave',
-              'start': f'2026-10-{first:02}T00:00:00+03:00', 'end': f'2026-10-{last:02}T00:00:00+03:00'})
+              'start': f'2026-10-{first:02}T00:00:00+02:00', 'end': f'2026-10-{last:02}T00:00:00+02:00'})
 
 
 def policy_of(data, record):
@@ -487,7 +487,7 @@ def test_rule_map_reads_a_check_as_fresh_when_a_balance_goal_has_history(h):
     a = h.seed['people'][0]
     limit = activate(h, propose(h, {'kind': 'max_hours', 'hours': 6, 'window': 'day'}, name='Daily hours'))
     w = h.workspace('September draft', '2026-09-01', '2026-10-01')
-    h.shift(w, '2026-09-06T08:00:00+03:00', '2026-09-06T16:00:00+03:00', people=[a])
+    h.shift(w, '2026-09-06T08:00:00+02:00', '2026-09-06T16:00:00+02:00', people=[a])
     mapped = h.get('coordinator', f"/api/workspaces/{w['id']}/rule-map")
     assert mapped['checked'] and mapped['fresh']
     row = next(r for r in mapped['rules'] if r['id'] == limit['id'])

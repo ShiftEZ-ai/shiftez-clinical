@@ -94,7 +94,7 @@ def test_randomized_relational_fixture_matches_full_and_edit_stores_current_comp
     for n in range(6):
         day = date(2026, 10, 4) + timedelta(days=n // 2)
         w = h.shift(w, people=[h.seed['people'][n % 2]], service=n % 2,
-                    start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00')['workspace']
+                    start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00')['workspace']
     oracle(h.snapshot(w), edits=9)
     rows = h.detail(w)['shifts']
     target = rows[0]
@@ -216,8 +216,8 @@ def test_merge_scopes_candidate_after_one_authoritative_baseline_and_matches_ful
     from tests.test_p2_groups import fork, preview, apply
     from tests.test_planning_groups_drafts import integrated, edit as group_edit
     w, shift, _ = integrated(h, people=[h.seed['people'][0]])
-    w = h.shift(w, people=[h.seed['people'][0]], start='2026-10-05T08:00:00+03:00',
-                end='2026-10-05T12:00:00+03:00', role='admin')['workspace']
+    w = h.shift(w, people=[h.seed['people'][0]], start='2026-10-05T08:00:00+02:00',
+                end='2026-10-05T12:00:00+02:00', role='admin')['workspace']
     source = fork(h, w)
     local = next(row for row in h.detail(source)['shifts'] if row['start'] == shift['start'])
     source = group_edit(h, source, local, [{**local['participants'][0], 'overtime': True}])['workspace']

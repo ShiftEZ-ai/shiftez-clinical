@@ -9,7 +9,7 @@ from .test_leave_disclosure import setting
 from .test_planner_why import why
 
 
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 @pytest.mark.parametrize('assigned', [True, False])
@@ -28,18 +28,18 @@ def test_incremental_why_trials_match_full_validation_and_score(h, monkeypatch, 
                 if aggregation == 'service' else {'kind': 'minimum_cover', 'minimum': 2, 'aggregation': aggregation})
         h.policy(rule, {'service_ids': h.seed['services']})
     w = h.shift(h.workspace(), people=[a] if assigned else [])['workspace']
-    w = h.shift(w, start='2026-10-04T10:00:00+03:00', end='2026-10-04T14:00:00+03:00',
+    w = h.shift(w, start='2026-10-04T10:00:00+02:00', end='2026-10-04T14:00:00+02:00',
                 people=[b], location=1)['workspace']
     for day, people in ((5, [a, b]), (6, [c]), (7, [])):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=people)['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=people)['workspace']
     source = h.snapshot(w)
     target = min(source['shifts'], key=lambda s: s['start'])
     context = next(s for s in source['shifts'] if s['participants'] and s['participants'][0]['person_id'] == c)
     source['focus_ids'].remove(context['id'])  # Wishes also read duties outside the scored rota.
     next(s for s in source['shifts'] if not s['participants'] and s is not target)['cancelled'] = True
-    source['availability'].append({'id': 'synthetic-leave', 'person_id': c, 'start': '2026-10-04T10:00:00+03:00',
-                                   'end': '2026-10-04T11:00:00+03:00', 'kind': 'recorded_leave'})
+    source['availability'].append({'id': 'synthetic-leave', 'person_id': c, 'start': '2026-10-04T10:00:00+02:00',
+                                   'end': '2026-10-04T11:00:00+02:00', 'kind': 'recorded_leave'})
     source['wishes'] = [{'id': 'off', 'person_id': c, 'kind': 'prefer_off', 'first_day': '2026-10-04',
                          'last_day': '2026-10-06', 'weight': 2}]
     checked, original, cache = [], validation.validate_session_setup, {}
@@ -67,7 +67,7 @@ def test_incremental_why_trials_match_full_validation_and_score(h, monkeypatch, 
 def test_session_cache_replays_duplicates_and_checks_changed_sessions(h, monkeypatch):
     from packages.domain import validation
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     source = h.snapshot(w)
     unchanged, changed = source['shifts']
     unchanged['participants'].append({**unchanged['participants'][0], 'id': 'duplicate-unchanged'})
@@ -172,7 +172,7 @@ def test_runner_up_can_improve_cover_when_partial_leave_boundaries_disappear(h):
         'definition': {'requirements': [{'minimum': 2}]}})['record']['id']
     w = h.shift(h.workspace(), typ=typ, people=[selected])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': selected, 'kind': 'recorded_leave',
-        'start': '2026-10-04T10:00:00+03:00', 'end': '2026-10-04T11:00:00+03:00',
+        'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T11:00:00+02:00',
         'private_reason': 'Synthetic partial absence'})
     w = h.detail(w)['workspace']
     source = h.snapshot(w)
@@ -195,8 +195,8 @@ def test_why_unassigned_leave_uses_the_typed_disclosure_contract(h, mode):
     note = 'Private synthetic leave note'
     w = h.shift(h.workspace('Why leave projection'), people=[])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': '2026-10-03T00:00:00+03:00',
-        'end': '2026-10-06T00:00:00+03:00', 'private_reason': note})
+        'leave_type': 'Annual leave', 'start': '2026-10-03T00:00:00+02:00',
+        'end': '2026-10-06T00:00:00+02:00', 'private_reason': note})
     assert h.get('admin', '/api/me')['department']['leave_reason_display'] == 'type'
     if mode != 'type':
         setting(h, mode)

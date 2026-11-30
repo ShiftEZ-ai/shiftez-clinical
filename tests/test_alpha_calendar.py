@@ -53,7 +53,7 @@ def test_programme_capacity_is_shared_by_drafts_allocation_and_publication(h):
     data = h.snapshot(result['workspace'])
     data['availability'].append({'id': '00000000-0000-4000-8000-000000000054',
         'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'})
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'})
     assert 'SCOPED_PARTICIPANT_LIMIT' in {f['code'] for f in evaluate(data)['findings']}
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
     w = h.shift(h.workspace(), people=[])['workspace']
@@ -136,7 +136,7 @@ def test_rotation_boundaries_and_shared_staffing(h):
         "service_id": h.seed["services"][0], "starts_on": "2026-10-05", "ends_on": "2026-10-06",
         "department_available": False})["record"]
     w = h.workspace()
-    w = h.shift(w, start="2026-10-04T23:00:00+03:00", end="2026-10-05T01:00:00+03:00")["workspace"]
+    w = h.shift(w, start="2026-10-04T23:00:00+02:00", end="2026-10-05T01:00:00+02:00")["workspace"]
     result = evaluate(h.snapshot(w))
     assert "EXTERNAL_ROTATION" in {f["code"] for f in result["findings"]}
     assert any(c["available_eligible"] == 0 for c in result["coverage"])
@@ -156,7 +156,7 @@ def test_combined_scope_does_not_match_sibling_person_or_day(h):
     assert any(c["available_eligible"] == 0 for c in result["coverage"])
     other = h.workspace(); other = h.shift(other, people=[h.seed["people"][1]])["workspace"]
     assert evaluate(h.snapshot(other))["valid"]
-    monday = h.workspace(); monday = h.shift(monday, start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")["workspace"]
+    monday = h.workspace(); monday = h.shift(monday, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")["workspace"]
     assert evaluate(h.snapshot(monday))["valid"]
 
 
@@ -171,14 +171,14 @@ def test_rank_cover_off_duty_and_programme_quota(h):
     assert len(result["quota_report"]["rows"]) == 1
     assert "SCOPED_COVERAGE_GAP" not in {f["code"] for f in result["findings"]}
     h.command("coordinator", "availability.record", {"person_id": h.seed["people"][1], "kind": "off_duty",
-        "start": "2026-10-04T00:00:00+03:00", "end": "2026-10-05T00:00:00+03:00", "private_reason": "Private off-duty reason"})
+        "start": "2026-10-04T00:00:00+02:00", "end": "2026-10-05T00:00:00+02:00", "private_reason": "Private off-duty reason"})
     assert "SCOPED_COVERAGE_GAP" in {f["code"] for f in evaluate(h.snapshot(w))["findings"]}
 
 
 def test_overnight_scope_preserves_separate_restriction_windows(h):
     h.policy({"kind": "restriction", "weekdays": list(range(7))}, {
         "start_time": "20:00", "end_time": "06:00"})
-    w = h.shift(h.workspace(), start="2026-10-04T05:00:00+03:00", end="2026-10-04T21:00:00+03:00", seed_restricted=True)["workspace"]
+    w = h.shift(h.workspace(), start="2026-10-04T05:00:00+02:00", end="2026-10-04T21:00:00+02:00", seed_restricted=True)["workspace"]
     findings = [f for f in evaluate(h.snapshot(w))["findings"] if f["code"] == "RESTRICTION"]
     assert len(findings) == 2
     assert sum((aware(f["end"]) - aware(f["start"])).total_seconds() for f in findings) == 2 * 3600

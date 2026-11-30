@@ -9,7 +9,7 @@ from packages.contracts import schemas as s
 
 EVENT_TYPE_ID = "10000000-0000-0000-0000-000000000001"
 EVENT = {"event_type_id": EVENT_TYPE_ID, "heading": "Synthetic meeting",
-         "start": "2026-10-16T09:00:00+03:00", "end": "2026-10-16T10:00:00+03:00",
+         "start": "2026-10-16T09:00:00+02:00", "end": "2026-10-16T10:00:00+02:00",
          "format": "online"}
 
 

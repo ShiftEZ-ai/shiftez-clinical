@@ -144,8 +144,8 @@ def test_feasibility_payload_write_leaves_the_save_writer_available(pg, monkeypa
                     available = db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'),
                                           {'key': WRITE_LOCK_KEY})
                 assert available, 'The feasibility payload write holds the instance writer'
-                assert pg.shift(other, start='2026-12-06T08:00:00+03:00',
-                                end='2026-12-06T12:00:00+03:00', people=[])['workspace']
+                assert pg.shift(other, start='2026-12-06T08:00:00+02:00',
+                                end='2026-12-06T12:00:00+02:00', people=[])['workspace']
                 acquired = next(record for record in caplog.records
                                 if record.message == 'write_lock_acquired'
                                 and getattr(record, 'command_kind', None) == 'shift.create')

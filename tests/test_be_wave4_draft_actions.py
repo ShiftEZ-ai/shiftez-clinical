@@ -13,8 +13,8 @@ from packages.contracts import schemas as s
 
 
 REASON = 'Move one person into the selected open place'
-DAY = ('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00')
-NEXT = ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+DAY = ('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00')
+NEXT = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
 
 
 def pair(h, typ=None):
@@ -152,7 +152,7 @@ def test_move_conflicts_are_not_partially_saved(h, case):
         h.policy({'kind': 'maximum_participants', 'maximum': 0}, {'weekdays': [0]})
     else:
         hours = ('08:00', '12:00') if case == 'overlap' else ('18:00', '22:00')
-        w = h.shift(w, f'2026-10-05T{hours[0]}:00+03:00', f'2026-10-05T{hours[1]}:00+03:00',
+        w = h.shift(w, f'2026-10-05T{hours[0]}:00+02:00', f'2026-10-05T{hours[1]}:00+02:00',
                     service=1, location=1)['workspace']
         if case == 'rest':
             h.policy({'kind': 'min_rest', 'hours': 11})
@@ -163,7 +163,7 @@ def test_move_conflicts_are_not_partially_saved(h, case):
 
 def test_move_preserves_unrelated_existing_mandatory_problems(h):
     w, source, target = pair(h)
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     result = post(h, command(w, source, target))
     assert h.detail(result['workspace'])['workspace']['validation']['valid'] is False
 
@@ -171,7 +171,7 @@ def test_move_preserves_unrelated_existing_mandatory_problems(h):
 @pytest.mark.parametrize('mode', ['preview', 'apply'])
 def test_move_preserves_unrelated_existing_overlap_and_its_resolution_actions(h, mode):
     w, source, target = pair(h)
-    interval = ('2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')
+    interval = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
     w = h.shift(w, *interval, people=[h.seed['people'][1]])['workspace']
     w = h.shift(w, *interval, people=[h.seed['people'][1]], service=1, location=1)['workspace']
     before = state(h, w)
@@ -321,9 +321,9 @@ def test_existing_supervision_gap_does_not_block_unrelated_move(h):
     typ, trainee, _ = supervised_type(h)
     gap = retained_staffing(h, h.workspace(), *DAY, typ=typ, people=[{'person_id': trainee,
         'start': DAY[0], 'end': DAY[1], 'participation': 'trainee'}])
-    source = h.shift(gap['workspace'], '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+    source = h.shift(gap['workspace'], '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
         people=[h.seed['people'][2]])
-    target = h.shift(source['workspace'], '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[])
+    target = h.shift(source['workspace'], '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])
     w = target['workspace']
     rows = {row['id']: row for row in h.detail(w)['shifts']}
     result = post(h, command(w, rows[source['shift_id']], rows[target['shift_id']]))
@@ -364,7 +364,7 @@ def test_move_preserves_usual_fixed_recurring_people(h, side):
     recurring = series(h, usual_assignees_fixed=True)
     w = materialise(h, recurring)
     fixed = h.detail(w)['shifts'][0]
-    created = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+    created = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
         people=[] if side == 'source' else [h.seed['people'][1]])
     rows = {row['id']: row for row in h.detail(created['workspace'])['shifts']}
     source, target = ((rows[fixed['id']], rows[created['shift_id']]) if side == 'source'
@@ -384,7 +384,7 @@ def test_closed_recurring_assignment_evidence_survives_move_and_unassign(h):
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [session['id']],
         'action': 'cancel', 'reason': 'Explicitly close the recurring session'}, revision=w['revision'])['workspace']
     closed = h.detail(w)['shifts'][0]
-    created = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])
+    created = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])
     target = next(row for row in h.detail(created['workspace'])['shifts'] if row['id'] == created['shift_id'])
     before = state(h, created['workspace'])
     assert post(h, command(created['workspace'], closed, target), status=409)['error']['code'] == 'SESSION_CLOSED'
@@ -423,7 +423,7 @@ def test_move_and_unassign_cannot_edit_through_read_only_roles(h, role):
 
 def test_unassign_keeps_sessions_and_metadata_and_has_one_undo(h):
     w, source, target = pair(h)
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                 people=[h.seed['people'][1]])['workspace']
     before = state(h, w)
     selected = [row['id'] for row in before[0]['shifts']]
@@ -460,7 +460,7 @@ def test_unassign_refuses_fixed_selection_before_clearing_any_people(h, fixed_ki
             'person_id': h.seed['people'][0], 'start': DAY[0], 'end': DAY[1], 'fixed': True}])
         w = created['workspace']
         fixed = h.detail(w)['shifts'][0]
-    editable = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+    editable = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                        people=[h.seed['people'][1]])
     w = editable['workspace']
     before = state(h, w)

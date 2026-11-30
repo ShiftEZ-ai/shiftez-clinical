@@ -15,7 +15,7 @@ from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
 from tests.scheduler_departments import START, apply, department
 
-ZONE = ZoneInfo('Asia/Riyadh')
+ZONE = ZoneInfo('Etc/GMT-2')
 GAPS = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM'}
 
 
@@ -160,8 +160,8 @@ def test_everyone_on_leave_is_reported_as_a_verified_shortage(h):
     day = START + timedelta(days=2)
     for pid in data['people']:
         data['availability'].append({'id': 'all-away-' + pid, 'person_id': pid, 'kind': 'recorded_leave',
-            'start': f'{day}T00:00:00+03:00', 'end': f'{day + timedelta(days=1)}T00:00:00+03:00'})
-    lo, hi = _local(f'{day}T00:00:00+03:00'), _local(f'{day + timedelta(days=1)}T00:00:00+03:00')
+            'start': f'{day}T00:00:00+02:00', 'end': f'{day + timedelta(days=1)}T00:00:00+02:00'})
+    lo, hi = _local(f'{day}T00:00:00+02:00'), _local(f'{day + timedelta(days=1)}T00:00:00+02:00')
     touches_day = {s['id'] for s in data['shifts'] if _local(s['start']) < hi and lo < _local(s['end'])}
     result = generate(data, 10)
     assert result['status'] == 'requirements_conflict'
@@ -189,7 +189,7 @@ def test_rule_conflict_names_the_rule_and_partial_fill_says_why(h):
     typ = h.configure('assignment_types', {'name': 'Pair clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2}]}})['record']['id']
     w = h.shift(h.workspace(), typ=typ, people=[])['workspace']
-    w = h.shift(w, typ=typ, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=typ, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     assert len(data['people']) == 3  # four places, three people, one duty each per day
     result = generate(data, 10)
@@ -258,12 +258,12 @@ def test_scoring_progress_respects_search_budget(staged_progress_run):
 def test_problems_in_kept_work_are_reported_without_stopping_other_sessions(h):
     people = h.seed['people']
     w = h.shift(h.workspace(), people=people[:2])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     # A locked duty keeps someone who is on leave (the other person still covers it).
     data['shifts'][0]['locked'] = True
     data['availability'].append({'id': 'kept-leave', 'person_id': people[0], 'kind': 'recorded_leave',
-                                 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00'})
+                                 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'})
     updates = []
     result = generate(data, 5, progress=updates.append)
     assert result['status'] == 'candidate_with_gaps'

@@ -122,10 +122,10 @@ def test_worker_retains_prechecks_between_stages_and_wakes_same_stage_readers(h,
 
 def test_protected_findings_arrive_while_checking_before_candidate_preparation(h, monkeypatch):
     workspace = h.shift(h.workspace())['workspace']
-    workspace = h.shift(workspace, start='2026-10-04T09:00:00+03:00',
-                        end='2026-10-04T13:00:00+03:00')['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-04T09:00:00+02:00',
+                        end='2026-10-04T13:00:00+02:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     snapshot = h.snapshot(workspace)
     for shift in snapshot['shifts']:
         shift['locked'] = bool(shift['participants'])

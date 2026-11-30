@@ -28,8 +28,8 @@ def test_concurrent_leaders_with_supervision_fair_share_preserve_duty_limits(h, 
         for participant in shift['participants']:
             participant['fixed'] = False
     data['generation_options']['mode'] = 'rebalance'
-    data['quota_context'] = {'complete': True, 'start': '2026-12-01T00:00:00+03:00',
-                             'end': '2027-01-01T00:00:00+03:00', 'publications': []}
+    data['quota_context'] = {'complete': True, 'start': '2026-12-01T00:00:00+02:00',
+                             'end': '2027-01-01T00:00:00+02:00', 'publications': []}
     settings = goal['definition']['rule']['lines'][0]['settings']['balance_goal']
     settings.update(metric='supervision', share_by='supervisable_sessions', comparison='within_group',
                     period='rolling', period_months=12)

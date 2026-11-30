@@ -25,7 +25,7 @@ def apply(h, role, body, checked):
 def series(h, starts_on='2026-10-01', ends_on='2026-11-01', **definition):
     return h.configure('recurring_series', {'name': 'Synthetic usual assignees', 'starts_on': starts_on, 'ends_on': ends_on,
         'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
-        'definition': {'anchor': '2026-10-01', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
+        'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-01', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
             'default_person_ids': [h.seed['people'][0]], 'service_ids': [h.seed['services'][0]], **definition}})['record']
 
 

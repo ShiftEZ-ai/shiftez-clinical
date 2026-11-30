@@ -77,7 +77,7 @@ def answer(people, q, types):
     rows = [{"id": p, "display_name": "", "short_code": "", "group": None, "items": [], "duty_density": [], "conflicts": [],
              "areas": AREAS.get(i, []) if q.get("bucket") else None, "segments": [g for g in line.get(i, []) if keep(g)] if q.get("bucket") else None}
             for i, p in enumerate(people)]
-    return {"start": q["start"], "end": q["end"], "timezone": "Asia/Riyadh", "total": len(rows), "offset": 0, "limit": 200, "has_more": False, "group_by": "none",
+    return {"start": q["start"], "end": q["end"], "timezone": "Etc/GMT-2", "total": len(rows), "offset": 0, "limit": 200, "has_more": False, "group_by": "none",
             "sort_by": "name", "sort_direction": "asc", "layers": LAYERS, "people": rows, "names": {}, "can_plan": False}
 
 

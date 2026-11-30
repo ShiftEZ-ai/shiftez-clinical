@@ -12,13 +12,13 @@ from .test_bulk_policy_line_versions import versions
 
 def test_policy_line_revision_is_row_metadata_in_the_domain_adapter():
     day = date(2026, 10, 4)
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'people': {}, '_bulk_day': day}
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'people': {}, '_bulk_day': day}
     row = {'id': 'line', 'revision': 7, 'numbers': {'max': {'value': 3}}}
     held = bulk_selection._held(data, day, day, row, 'policy_lines', {}, fields={'revision', 'max'})
     assert held('revision') == {7}
     assert held('max') == {3}
     assert conditions.evaluate({'conditions': [{'field': 'revision', 'op': 'gte', 'value': 7}]}, held,
-        conditions.EvaluationContext(timezone='Asia/Riyadh', week_start=6, today=day, table_key='policy_lines'))
+        conditions.EvaluationContext(timezone='Etc/GMT-2', week_start=6, today=day, table_key='policy_lines'))
 
 
 @pytest.mark.parametrize('binding', ['status', 'policy_id', 'unbound'])

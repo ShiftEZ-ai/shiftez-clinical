@@ -127,7 +127,7 @@ def test_solver_and_score_honour_wishes(h):
     a, b = h.seed['people'][:2]
     w = h.workspace()
     for day in (4, 5):
-        w = h.shift(w, start=f'2026-10-0{day}T08:00:00+03:00', end=f'2026-10-0{day}T12:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, start=f'2026-10-0{day}T08:00:00+02:00', end=f'2026-10-0{day}T12:00:00+02:00', people=[])['workspace']
     wish(h, '2026-10-04', person=a, role='coordinator', points=3)
     wish(h, '2026-10-05', person=b, role='coordinator', kind='prefer_on')
     data = h.snapshot(w)
@@ -143,8 +143,8 @@ def test_solver_and_score_honour_wishes(h):
     assert result['summary']['wishes'] == {'met': 2, 'total': 2}  # the review's "Wishes: 2 of 2 met"
     # The planner sees the same wishes; a manual rota that ignores them loses preference points, with the reason.
     assert len(h.detail(w)['wishes']) == 2
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[a])['workspace']
-    bad = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', people=[a])
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[a])['workspace']
+    bad = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00', people=[a])
     score = bad['validation']['score']
     assert score['components']['preferences']['lost'] > 0
     assert any("preference 'off Sun 4 Oct' not granted" in line['text'] for line in score['why'])
@@ -199,8 +199,8 @@ def test_competing_positive_wishes_keep_their_relative_costs(request, database, 
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
     workspace = h.workspace()
     for day, value in zip(('2026-10-04', '2026-10-05'), points):
-        workspace = h.shift(workspace, typ=typ['id'], people=[], start=day + 'T08:00:00+03:00',
-                            end=day + 'T12:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, typ=typ['id'], people=[], start=day + 'T08:00:00+02:00',
+                            end=day + 'T12:00:00+02:00')['workspace']
         wish(h, day, person=a, role='coordinator', points=value)
     data = h.snapshot(workspace)
     data['people'] = {pid: data['people'][pid] for pid in (a, b)}
@@ -235,14 +235,14 @@ def test_max_point_reserved_wish_survives_budget_cut_and_precise_allocation_pref
         if budget > 1:
             saved = wish(h, '2026-11-01', last='2026-11-14', points=budget)['wish']
             reserved = h.shift(h.workspace(start='2026-11-01', end='2026-11-08'), people=[other],
-                start='2026-11-01T08:00:00+03:00', end='2026-11-01T12:00:00+03:00')['workspace']
+                start='2026-11-01T08:00:00+02:00', end='2026-11-01T12:00:00+02:00')['workspace']
             h.lifecycle(reserved, 'submit')  # Reserve points without settling a new catch-up ledger period.
     h.policy({'kind': 'allocation_preference', 'priority': 0, 'balance_by': 'service_mode',
               'balance_weight': 0.0001, 'balance_target_share': 0.0001}, severity='advisory')
     typ = h.configure('assignment_types', {'name': 'Equal candidate clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
     workspace = h.shift(h.workspace(start='2026-11-08', end='2026-11-15'), typ=typ['id'], people=[],
-                        start='2026-11-08T08:00:00+03:00', end='2026-11-08T12:00:00+03:00')['workspace']
+                        start='2026-11-08T08:00:00+02:00', end='2026-11-08T12:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     [current] = data['wishes']
     assert (current['id'], current['points'], current['multiplier'], current['weight']) == (
@@ -293,7 +293,7 @@ def test_publication_records_outcomes_and_debt_raises_later_wishes(h):
     assert later['multipliers'][me] == 1.35
     nxt = h.workspace(start='2026-10-11', end='2026-10-18')
     wish(h, '2026-10-12', points=2)
-    snapshot = h.snapshot(h.shift(nxt, start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00', people=[])['workspace'])
+    snapshot = h.snapshot(h.shift(nxt, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[])['workspace'])
     assert snapshot['wishes'][0]['weight'] == 0.2 * 1.35
     # An amendment replaces the superseded publication's ledger rows instead of adding to them.
     publication = h.get('coordinator', '/api/publications')['publications'][0]
@@ -341,8 +341,8 @@ def test_list_carries_period_usage_lock_and_point_limit(h):
 
 def test_no_wish_on_leave_and_a_change_returns_what_it_replaced(h):
     me = h.seed['people'][0]
-    h.command('coordinator', 'availability.record', {'person_id': me, 'kind': 'recorded_leave', 'start': '2026-10-06T00:00:00+03:00',
-                                                     'end': '2026-10-08T00:00:00+03:00', 'private_reason': 'Annual leave'})
+    h.command('coordinator', 'availability.record', {'person_id': me, 'kind': 'recorded_leave', 'start': '2026-10-06T00:00:00+02:00',
+                                                     'end': '2026-10-08T00:00:00+02:00', 'private_reason': 'Annual leave'})
     for day, last in (('2026-10-06', None), ('2026-10-05', '2026-10-07')):
         refused = wish(h, day, kind='prefer_on', last=last, status=409)['error']
         assert refused['code'] == 'WISH_ON_LEAVE'
@@ -391,7 +391,7 @@ def test_run_catch_up_is_snapshotted_without_changing_staff_budgets_or_history(h
     h.publish(h.shift(h.workspace(), people=[person])['workspace'])
     nxt = h.workspace(start='2026-10-11', end='2026-10-18')
     wish(h, '2026-10-12', points=2)
-    nxt = h.shift(nxt, start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00', people=[])['workspace']
+    nxt = h.shift(nxt, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[])['workspace']
     endpoint = '/api/wishes?start=2026-10-12&end=2026-11-01'
     staff = h.get('staff', endpoint)
     publications = h.get('coordinator', '/api/publications')
@@ -444,7 +444,7 @@ def test_run_catch_up_is_snapshotted_without_changing_staff_budgets_or_history(h
         h.get('admin', '/api/me')['organisation']['revision'])
     nxt = h.refresh_draft_baseline(nxt)
     disabled = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-        start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00', people=[])['workspace']
+        start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[])['workspace']
     for draft in (nxt, disabled):
         off = h.command('coordinator', 'job.create', {'workspace_id': draft['id'], 'kind': 'generation',
             'generation_options': {'scoring': {'wish_debt_cap': 3}}}, revision=draft['revision'])['job']
@@ -476,8 +476,8 @@ def test_published_reasons_are_private_on_every_staff_wish_projection(h, monkeyp
          'session_label': secret, 'competing_wishes': [{'wish_id': peer['id'], 'person_id': other,
              'person_name': secret, 'kind': 'prefer_off', 'weight': 0.9, 'daily_weight': 0.9}]},
         {'day': '2026-10-04', 'kind': 'cover', 'message': 'This duty needed you', 'shift_id': own_session,
-         'session_label': 'Your published duty', 'start': '2026-10-04T08:00:00+03:00',
-         'end': '2026-10-04T12:00:00+03:00'},
+         'session_label': 'Your published duty', 'start': '2026-10-04T08:00:00+02:00',
+         'end': '2026-10-04T12:00:00+02:00'},
     ]
     monkeypatch.setattr('packages.domain.wish_reasons.declined_wishes', lambda data, validation: [
         {'wish_id': own['id'], 'reasons': reasons},
@@ -515,7 +515,7 @@ def test_publication_reuses_full_applied_receipt_and_rejects_partial_application
     person = h.seed['people'][0]
     own = wish(h, '2026-10-04', points=2)['wish']
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(w)
     first, extra = data['shifts'][:2]
     # Freeze a result that adds one person to each session; the current draft has applied only the second addition.
@@ -680,7 +680,7 @@ def test_dated_wish_charges_both_periods_including_its_last_day(h, period, first
 
 def test_pattern_wish_can_cover_leave_without_charging_a_date_wish_on_leave(h):
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-        'start': '2026-10-06T00:00:00+03:00', 'end': '2026-10-08T00:00:00+03:00', 'private_reason': 'Annual leave'})
+        'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-08T00:00:00+02:00', 'private_reason': 'Annual leave'})
     wish(h, '2026-10-01', last='2026-10-31', kind='min_days_off_together', limit=2)
     assert wish(h, '2026-10-06', status=409)['error']['code'] == 'WISH_ON_LEAVE'
 
@@ -692,8 +692,8 @@ def test_publication_records_pattern_results_and_charges_points_once(h):
     granted = wish(h, '2026-10-01', last='2026-10-31', kind='min_days_off_together', limit=2)['wish']
     w = h.workspace()
     for day in (4, 5, 9):
-        w = h.shift(w, start=f'2026-10-{day:02d}T08:00:00+03:00',
-                    end=f'2026-10-{day:02d}T12:00:00+03:00', people=[me])['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02d}T08:00:00+02:00',
+                    end=f'2026-10-{day:02d}T12:00:00+02:00', people=[me])['workspace']
     h.publish(w)
     rows = {w['id']: w for w in h.get('staff', '/api/wishes?start=2026-10-01&end=2026-11-01')['wishes']}
     assert rows[broken_run['id']]['outcome'] == rows[broken_weekend['id']]['outcome'] == 'declined'

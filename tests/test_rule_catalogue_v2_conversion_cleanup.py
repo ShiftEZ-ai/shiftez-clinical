@@ -249,8 +249,8 @@ def test_group_protection_remains_a_safety_rule_and_uses_membership_at_each_duty
         'starts_on': '2026-10-04', 'ends_on': '2026-10-05'})['record']
     workspace = h.workspace(start='2026-10-04', end='2026-10-06')
     for day in ('04', '05'):
-        workspace = h.shift(workspace, people=[person], start=f'2026-10-{day}T08:00:00+03:00',
-            end=f'2026-10-{day}T12:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, people=[person], start=f'2026-10-{day}T08:00:00+02:00',
+            end=f'2026-10-{day}T12:00:00+02:00')['workspace']
     before = h.snapshot(workspace)
     original = catalogue('protected_time', [line(uid(200), {'apply': {'value': None, 'level': 'mandatory'}},
         {'match': 'all', 'conditions': [{'field': 'programme_ids', 'op': 'any', 'values': [programme['id']]}]},

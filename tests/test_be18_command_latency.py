@@ -131,8 +131,8 @@ def test_scoped_edit_retains_unrelated_overlap_evidence_and_clears_changed_peer_
     w = h.shift(h.workspace(), people=[first], typ=typ)['workspace']
     w = h.shift(w, people=[first], service=1, typ=typ)['workspace']
     for service in (0, 1):
-        w = h.shift(w, people=[other], service=service, typ=typ, start='2026-10-05T08:00:00+03:00',
-                    end='2026-10-05T12:00:00+03:00')['workspace']
+        w = h.shift(w, people=[other], service=service, typ=typ, start='2026-10-05T08:00:00+02:00',
+                    end='2026-10-05T12:00:00+02:00')['workspace']
     detail = h.detail(w)
     prior = [f for f in detail['workspace']['validation']['findings']
              if f['code'] == 'TIME_OVERLAP' and f['person_id'] == other]
@@ -163,7 +163,7 @@ def test_manual_restriction_refusal_still_happens_before_queuing(h):
 @pytest.mark.parametrize('rule', ['max_duties', 'min_rest', 'forbidden_transition', 'restriction'])
 def test_apply_refuses_unsafe_bundles_synchronously_with_worker(h, rule):
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     pid = h.seed['people'][0]
     job, _, _ = proposal(h, w, [pid, pid])
     rules = {'max_duties': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'},
@@ -288,7 +288,7 @@ def test_scoped_comparison_matches_full_for_pooled_cover_and_person_windows(h):
     h.policy({'kind': 'min_rest', 'hours': 12})
     w = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
     w = h.shift(w, people=[], service=1)['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 people=[h.seed['people'][0]])['workspace']
     before = h.snapshot(w)
     after = copy.deepcopy(before)

@@ -104,8 +104,8 @@ def test_fairness_reads_live_wish_rows_only_for_legacy_publications(h, monkeypat
     from apps.api.services import planning
 
     wish = h.command('staff', 'wish.create', payload(h, day='2026-10-06', points=2))['wish']
-    workspace = h.shift(h.workspace(), start='2026-10-06T08:00:00+03:00',
-                        end='2026-10-06T12:00:00+03:00')['workspace']
+    workspace = h.shift(h.workspace(), start='2026-10-06T08:00:00+02:00',
+                        end='2026-10-06T12:00:00+02:00')['workspace']
     publication_snapshot = planning.publication_snapshot
     def snapshot(*args, **kwargs):
         result = publication_snapshot(*args, **kwargs)

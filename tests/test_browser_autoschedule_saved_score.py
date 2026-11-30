@@ -14,8 +14,8 @@ pytestmark = pytest.mark.browser
 
 def test_applied_job_score_saved_is_the_planner_footer_score(browser, cp_server, h):
     workspace = h.shift(h.workspace('Saved score acceptance'), people=[h.seed['people'][0]])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     job = run_job(h, workspace, generation_options={'mode': 'rebalance'})
     saved = job['result']['summary']['score_saved']
     h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],

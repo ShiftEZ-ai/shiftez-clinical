@@ -139,12 +139,12 @@ def test_api_new_open_quota_round_trip_approval_future_counting_and_attention(h)
 def test_repeat_window_context_counts_prior_publications_after_the_old_finite_end(h):
     person = h.seed['people'][0]
     previous = h.workspace(start='2028-01-01', end='2028-01-02')
-    previous = h.shift(previous, start='2028-01-01T08:00:00+03:00', end='2028-01-01T12:00:00+03:00',
+    previous = h.shift(previous, start='2028-01-01T08:00:00+02:00', end='2028-01-01T12:00:00+02:00',
                        people=[person])['workspace']
     h.publish(previous)
     quota = h.policy(rule(amount=1), {'person_id': person})
     workspace = h.workspace(start='2028-01-04', end='2028-01-05')
-    workspace = h.shift(workspace, start='2028-01-04T08:00:00+03:00', end='2028-01-04T12:00:00+03:00',
+    workspace = h.shift(workspace, start='2028-01-04T08:00:00+02:00', end='2028-01-04T12:00:00+02:00',
                         people=[person])['workspace']
     snapshot = h.snapshot(workspace)
     row = next(row for row in evaluate(snapshot)['quota_report']['rows'] if row['policy_id'] == quota['id'])

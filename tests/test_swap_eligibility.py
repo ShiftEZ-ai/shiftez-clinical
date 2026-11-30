@@ -54,21 +54,21 @@ def test_exchange_audience_matches_full_validation(h, monkeypatch, rule_kind, co
     identity(h, 'staff_three', ['staff'], eligible)
     evening, morning = [h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01',
         'definition': {}})['record']['id'] for name in ('Synthetic offered evening', 'Synthetic next morning')]
-    w = h.shift(h.workspace(), '2026-10-04T16:00:00+03:00', '2026-10-04T20:00:00+03:00', typ=evening)['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[blocked], typ=morning)['workspace']
-    w = h.shift(w, '2026-10-05T16:00:00+03:00', '2026-10-05T20:00:00+03:00', people=[eligible])['workspace']
+    w = h.shift(h.workspace(), '2026-10-04T16:00:00+02:00', '2026-10-04T20:00:00+02:00', typ=evening)['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[blocked], typ=morning)['workspace']
+    w = h.shift(w, '2026-10-05T16:00:00+02:00', '2026-10-05T20:00:00+02:00', people=[eligible])['workspace']
     dirty = rule_kind in {'peer_unavailable', 'location_capacity'}
     if dirty:
-        w = h.shift(w, '2026-10-04T16:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[blocked],
+        w = h.shift(w, '2026-10-04T16:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[blocked],
                     location=1 if rule_kind == 'peer_unavailable' else 0)['workspace']
     for day in (8, 9):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[blocked])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[blocked])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         neighbour = db.scalar(select(m.Shift).where(m.Shift.workspace_id == w['id'], m.Shift.assignment_type_id == morning))
         neighbour.locked = True  # Remains a rule target but cannot itself be offered in return.
         if dirty:
             peer = db.scalar(select(m.Shift).where(m.Shift.workspace_id == w['id'],
-                m.Shift.assignment_type_id == h.seed['type'], m.Shift.start == swaps.aware('2026-10-04T16:00:00+03:00')))
+                m.Shift.assignment_type_id == h.seed['type'], m.Shift.start == swaps.aware('2026-10-04T16:00:00+02:00')))
             peer.locked = True
         if rule_kind == 'location_capacity':
             db.get(m.Location, h.seed['locations'][0]).capacity = 2
@@ -76,7 +76,7 @@ def test_exchange_audience_matches_full_validation(h, monkeypatch, rule_kind, co
     scope = {'person_id': blocked}
     if rule_kind == 'peer_unavailable':
         h.command('coordinator', 'availability.record', {'person_id': blocked, 'kind': 'recorded_leave',
-            'start': '2026-10-04T16:00:00+03:00', 'end': '2026-10-04T20:00:00+03:00',
+            'start': '2026-10-04T16:00:00+02:00', 'end': '2026-10-04T20:00:00+02:00',
             'private_reason': 'Synthetic unchanged peer blocker'})
     elif rule_kind == 'location_capacity':
         with transaction(h.app.state.engine, write=True) as db:
@@ -145,11 +145,11 @@ def test_exchange_audience_matches_full_validation(h, monkeypatch, rule_kind, co
 def test_pair_reuses_person_rows_across_repeated_scopes_without_changing_snapshot(h, monkeypatch):
     proposer, blocked, eligible = h.seed['people']
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[blocked])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[eligible], location=1)['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[blocked])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[eligible], location=1)['workspace']
     publication_id, first, second, published = publish_pair(h, w)
     h.command('coordinator', 'availability.record', {'person_id': blocked, 'kind': 'actual_absence',
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'private_reason': 'Synthetic recipient-specific blocker'})
     snapshots, contexts = [], []
     original_snapshot, original_evaluate = swaps.domain_snapshot, swaps.evaluate
@@ -262,7 +262,7 @@ def test_staff_options_and_refusals_make_leave_and_protection_indistinguishable(
         rows.append(transition(h, offer, 'accept', login)['swap'])
     h.command('coordinator', 'availability.record', {
         'person_id': on_leave, 'kind': 'recorded_leave', 'private_reason': 'Synthetic leave note',
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'})
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'})
     h.policy({'kind': 'restriction', 'weekdays': [6], 'start_time': '08:00', 'end_time': '12:00'},
              {'person_id': protected})
 
@@ -407,7 +407,7 @@ def test_received_options_checks_only_own_return_duties_and_current_availability
     h.get('staff_two', path + '&assignment_id=' + second, status=422)
     h.get('staff_two', path + '&recipient_id=' + h.seed['people'][0], status=422)
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][1],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'PRIVATE synthetic absence note'})
     blocked = h.get('staff_two', path)['assignments'][0]
     assert blocked['eligible'] is False and blocked['message']
@@ -450,7 +450,7 @@ def test_received_give_away_options_recheck_single_transfer_and_do_not_disclose_
     path = '/api/swaps/options?swap_id=' + row['id']
     assert h.get('staff_two', path)['assignments'] == []
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][1],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'PRIVATE synthetic give-away blocker'})
     before = counts(h)
     options = h.get('staff_two', path)
@@ -465,8 +465,8 @@ def test_received_give_away_options_recheck_single_transfer_and_do_not_disclose_
 def test_return_before_consent_expiry_is_ineligible_while_a_later_return_allows_the_offer(h):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     w = h.shift(h.workspace(start='2026-09-19'))['workspace']
-    w = h.shift(w, '2026-09-19T08:00:00+03:00', '2026-09-19T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-09-19T08:00:00+02:00', '2026-09-19T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pid, first, _, _ = publish_pair(h, w)
     row = offered(h, pid, first)
     choices = h.get('staff_two', '/api/swaps/options?swap_id=' + row['id'])['assignments']
@@ -495,7 +495,7 @@ def test_changed_inputs_refuse_consent_atomically_on_postgres(pg, kind, stage):
                transition(h, row, 'counteroffer', 'staff_two',
                           {'assignment_id': second, 'reason': 'Exact synthetic return'}))['swap']
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][1],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'PRIVATE synthetic consent blocker'})
     before = counts(h)
     if stage == 'offer':
@@ -519,7 +519,7 @@ def test_undo_cannot_reopen_withdrawn_accepted_pair_after_inputs_make_it_ineligi
     row, _ = accepted(h, kind)
     withdrawn = transition(h, row, 'withdraw')['swap']
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][1],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'PRIVATE synthetic reopening blocker'})
     before = counts(h)
     error = transition(h, withdrawn, 'undo', status=422)['error']
@@ -588,8 +588,8 @@ def test_early_check_and_full_preparation_refuse_the_same_current_input(h, chang
 def test_return_options_keep_nearby_commitments_for_rest_without_rejecting_a_different_valid_return(h):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
-    w = h.shift(w, '2026-10-04T13:00:00+03:00', '2026-10-04T17:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pid, first, _, _ = publish_pair(h, w)
     h.policy({'kind': 'min_rest', 'hours': 12})
     give = recipient(h.get('staff', '/api/swaps/options?kind=give&assignment_id=' + first
@@ -616,9 +616,9 @@ def test_rest_rule_scoped_to_unchanged_neighbor_still_blocks_exact_pair(h, monke
     typ = h.configure('assignment_types', {'name': 'Synthetic neighboring duty', 'starts_on': '2020-01-01',
                                           'definition': {}})['record']
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     start, end = ('02:00', '06:00') if neighbor == 'before' else ('13:00', '17:00')
-    w = h.shift(w, '2026-10-04T' + start + ':00+03:00', '2026-10-04T' + end + ':00+03:00',
+    w = h.shift(w, '2026-10-04T' + start + ':00+02:00', '2026-10-04T' + end + ':00+02:00',
                 people=[h.seed['people'][1]], typ=typ['id'])['workspace']
     pid, first, _, source = publish_pair(h, w)
     second = next(p['id'] for shift in source['shifts'] if shift['start'].startswith('2026-10-06')
@@ -664,10 +664,10 @@ def test_next_day_rule_scoped_to_unchanged_target_is_not_hidden_by_intervening_d
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     first_type, target_type = [h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01',
         'definition': {}})['record'] for name in ('Synthetic evening', 'Synthetic next morning')]
-    w = h.shift(h.workspace(), '2026-10-04T16:00:00+03:00', '2026-10-04T20:00:00+03:00', typ=first_type['id'])['workspace']
-    w = h.shift(w, '2026-10-04T21:00:00+03:00', '2026-10-04T23:00:00+03:00', people=[h.seed['people'][1]])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]], typ=target_type['id'])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(h.workspace(), '2026-10-04T16:00:00+02:00', '2026-10-04T20:00:00+02:00', typ=first_type['id'])['workspace']
+    w = h.shift(w, '2026-10-04T21:00:00+02:00', '2026-10-04T23:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]], typ=target_type['id'])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pid, first, _, source = publish_pair(h, w)
     second = next(p['id'] for shift in source['shifts'] if shift['start'].startswith('2026-10-06')
                   for p in shift['participants'])
@@ -687,7 +687,7 @@ def test_next_day_rule_scoped_to_unchanged_target_is_not_hidden_by_intervening_d
 def test_cover_and_other_participants_supervision_are_checked_before_offer(h, requirement, expected_code, kind):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     definition = {'requirements': [{'minimum': 1, 'capabilities': [{'capability_id': h.seed['capability'], 'minimum': 1}]}]}
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     people = [h.seed['people'][0]]
     if requirement == 'supervision':
         definition = {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
@@ -697,7 +697,7 @@ def test_cover_and_other_participants_supervision_are_checked_before_offer(h, re
                    'supervisor_person_id': h.seed['people'][0]}]
     typ = h.configure('assignment_types', {'name': 'Synthetic swap cover', 'starts_on': '2020-01-01', 'definition': definition})['record']
     w = h.shift(h.workspace(), typ=typ['id'], people=people)['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pid, first, _, _ = publish_pair(h, w)
     if requirement in {'capability', 'supervision'}:
         capability_id = h.seed['capability'] if requirement == 'capability' else h.seed['supervisor_capability']
@@ -714,7 +714,7 @@ def test_cover_and_other_participants_supervision_are_checked_before_offer(h, re
 @pytest.mark.parametrize('kind', ['exchange', 'give'])
 def test_qualified_supervision_recipient_keeps_pairing_for_offer_and_consent(h, monkeypatch, kind):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     definition = {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
         'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}
     typ = h.configure('assignment_types', {'name': 'Synthetic qualified swap', 'starts_on': '2020-01-01',
@@ -727,12 +727,12 @@ def test_qualified_supervision_recipient_keeps_pairing_for_offer_and_consent(h, 
     return_typ = None
     if kind == 'exchange':
         return_typ = typ['id']
-        return_people = [{'person_id': h.seed['people'][1], 'start': '2026-10-05T08:00:00+03:00',
-                          'end': '2026-10-05T12:00:00+03:00', 'participation': 'supervisor'},
-                         {'person_id': h.seed['people'][2], 'start': '2026-10-05T08:00:00+03:00',
-                          'end': '2026-10-05T12:00:00+03:00', 'participation': 'trainee',
+        return_people = [{'person_id': h.seed['people'][1], 'start': '2026-10-05T08:00:00+02:00',
+                          'end': '2026-10-05T12:00:00+02:00', 'participation': 'supervisor'},
+                         {'person_id': h.seed['people'][2], 'start': '2026-10-05T08:00:00+02:00',
+                          'end': '2026-10-05T12:00:00+02:00', 'participation': 'trainee',
                           'supervisor_person_id': h.seed['people'][1]}]
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', typ=return_typ,
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', typ=return_typ,
                 people=return_people)['workspace']
     pid, first, second, _ = publish_pair(h, w)
     trials = []
@@ -798,7 +798,7 @@ def test_give_away_checks_the_proposer_losing_a_mandatory_minimum(h):
 def test_swap_cannot_duplicate_an_existing_participant_in_the_offered_session(h, kind):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     w = h.shift(h.workspace(), people=h.seed['people'][:2])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pid, first, _, _ = publish_pair(h, w)
     choice = recipient(h.get('staff', '/api/swaps/options?assignment_id=' + first + '&recipient_id=' + h.seed['people'][1]
         + '&kind=' + kind), h.seed['people'][1])
@@ -895,7 +895,7 @@ def department_swap_options(scale_harness):
                 for day in range(10):
                     on = date(2026, 10, 5) + timedelta(days=day)
                     shift = copy.deepcopy(template)
-                    shift.update(id=m.uid(), start=f'{on}T08:00:00+03:00', end=f'{on}T12:00:00+03:00')
+                    shift.update(id=m.uid(), start=f'{on}T08:00:00+02:00', end=f'{on}T12:00:00+02:00')
                     shift['participants'] = [{**shift['participants'][0], 'id': m.uid(), 'shift_id': shift['id'],
                         'person_id': person_id, 'start': shift['start'], 'end': shift['end']}]
                     data['shifts'].append(shift)
@@ -937,8 +937,8 @@ def test_options_say_why_nobody_can_take_a_duty_from_the_same_check(h):
     colleague = h.seed['people'][1]
     identity(h, 'staff_two', ['staff'], colleague)
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[colleague])['workspace']
-    w = h.shift(w, '2026-10-04T13:00:00+03:00', '2026-10-04T17:00:00+03:00', people=[colleague])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[colleague])['workspace']
+    w = h.shift(w, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', people=[colleague])['workspace']
     _, first, _, _ = publish_pair(h, w)
     path = '/api/swaps/options?assignment_id=' + first
     h.policy({'kind': 'min_rest', 'hours': 12})
@@ -955,7 +955,7 @@ def test_the_reason_nobody_can_take_a_duty_never_names_a_colleagues_protected_ti
     colleague = h.seed['people'][1]
     identity(h, 'staff_two', ['staff'], colleague)
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[colleague])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[colleague])['workspace']
     _, first, _, _ = publish_pair(h, w)
     h.policy({'kind': 'restriction', 'weekdays': [6], 'start_time': '08:00', 'end_time': '12:00'}, {'person_id': colleague})
     options = h.get('staff', '/api/swaps/options?assignment_id=' + first + '&kind=' + kind)

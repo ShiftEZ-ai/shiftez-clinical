@@ -13,7 +13,7 @@ from packages.domain.validation import person_in_scope
 
 
 def facts():
-    return {'organisation': {'timezone': 'Asia/Riyadh'}, 'workspace': {'department_id': 'd'},
+    return {'organisation': {'timezone': 'Etc/GMT-2'}, 'workspace': {'department_id': 'd'},
         'people': {'p': {'active': True, 'title': ''}, 'q': {'active': True, 'title': 'Explicit title'},
                    'gone': {'active': False, 'title': ''}},
         'categories': {'rank': {'name': 'Current rank', 'active': True, 'starts_on': '2020-01-01'},
@@ -60,7 +60,7 @@ def test_expired_rotation_authority_stops_flat_and_condition_rules(expired):
     row = {'rotation': data['rotations'][0], 'cohort': data['cohorts']['cohort'],
            'programme': data['programmes']['prog'], 'rotation_type': data['rotation_types']['type']}[expired]
     row['ends_on'] = '2026-10-03'
-    start, end = datetime.fromisoformat('2026-10-03T08:00:00+03:00'), datetime.fromisoformat('2026-10-03T12:00:00+03:00')
+    start, end = datetime.fromisoformat('2026-10-03T08:00:00+02:00'), datetime.fromisoformat('2026-10-03T12:00:00+02:00')
     assert not person_in_scope(data, {'rotation_type_id': 'type'}, 'p', start, end)
     assert not person_in_scope(data, {'conditions': {'match': 'all', 'conditions': [
         {'field': 'rotation_type_ids', 'op': 'any', 'values': ['type']}]}}, 'p', start, end)

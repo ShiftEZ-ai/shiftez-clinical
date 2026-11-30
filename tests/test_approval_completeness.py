@@ -42,7 +42,7 @@ def test_review_ready_receipt_remains_activatable_after_unrelated_changes(approv
     if change != 'none':
         other = h.workspace('Unrelated historical rota', start='2025-01-05', end='2025-01-12')
         if change == 'other_rota_shift':
-            h.shift(other, start='2025-01-06T08:00:00+03:00', end='2025-01-06T12:00:00+03:00', people=[])
+            h.shift(other, start='2025-01-06T08:00:00+02:00', end='2025-01-06T12:00:00+02:00', people=[])
     with transaction(h.app.state.engine) as db:
         current = db.get(m.Workspace, workspace['id'])
         receipt = db.get(m.Job, job['id'])
@@ -60,8 +60,8 @@ def test_review_ready_receipt_remains_activatable_after_unrelated_changes(approv
 
 def test_reviewed_rota_edit_requires_a_fresh_receipt_before_activation(approval_receipt):
     h, workspace, policy, job = approval_receipt
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     review = h.get('approver', f"/api/policies/{policy['id']}/review")
     effect, = review['effect']
     assert not review['ready'] and effect['status'] == 'not_checked'

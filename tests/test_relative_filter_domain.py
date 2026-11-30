@@ -13,7 +13,7 @@ def relative(token, **options):
 
 
 def context(day='2026-10-18', **options):
-    return EvaluationContext(timezone='Asia/Riyadh', week_start=0, today=date.fromisoformat(day), **options)
+    return EvaluationContext(timezone='Etc/GMT-2', week_start=0, today=date.fromisoformat(day), **options)
 
 
 def tree(field, op, value=None):
@@ -66,7 +66,7 @@ def test_calendar_month_and_quarter_boundaries(day, token, expected):
     (6, ('2026-10-18', '2026-10-24')),
 ])
 def test_week_start_is_department_configuration(week_start, expected):
-    ctx = EvaluationContext(timezone='Asia/Riyadh', week_start=week_start, today=date(2026, 10, 18))
+    ctx = EvaluationContext(timezone='Etc/GMT-2', week_start=week_start, today=date(2026, 10, 18))
     assert date_range('this_week', ctx) == expected
 
 
@@ -86,8 +86,8 @@ def test_rolling_ranges_include_today(token, n, unit, day, expected):
 
 
 @pytest.mark.parametrize('zone,instant,expected', [
-    ('Asia/Riyadh', '2026-10-17T20:59:00+00:00', '2026-10-17'),
-    ('Asia/Riyadh', '2026-10-17T21:00:00+00:00', '2026-10-18'),
+    ('Etc/GMT-2', '2026-10-17T21:59:00+00:00', '2026-10-17'),
+    ('Etc/GMT-2', '2026-10-17T22:00:00+00:00', '2026-10-18'),
     ('America/New_York', '2026-03-08T04:59:00+00:00', '2026-03-07'),
     ('America/New_York', '2026-03-08T07:01:00+00:00', '2026-03-08'),
     ('America/New_York', '2026-11-01T05:30:00+00:00', '2026-11-01'),
@@ -197,14 +197,14 @@ def test_viewer_tokens_are_resolved_once_from_supplied_context(token, field, sel
 
 
 def test_my_clinics_location_matches_descendants_through_shared_rule_holds_ancestry():
-    data = {'organisation': {'timezone': 'Asia/Riyadh', 'week_start': 0},
+    data = {'organisation': {'timezone': 'Etc/GMT-2', 'week_start': 0},
             'locations': {'wing': {'parent_id': None}, 'room': {'parent_id': 'wing'},
                           'subroom': {'parent_id': 'room'}, 'other-wing': {'parent_id': None}}}
     ctx = context(values={'my_clinics': {'location_ids': ['wing']}},
                   allowed_tokens=frozenset({'my_clinics'}))
     predicate = tree('location_ids', 'any', relative('my_clinics'))
     for location, expected in [('subroom', True), ('other-wing', False)]:
-        shift = {'start': '2026-10-18T08:00:00+03:00', 'location_id': location,
+        shift = {'start': '2026-10-18T08:00:00+02:00', 'location_id': location,
                  'service_ids': [], 'assignment_type_id': 'type'}
         assert evaluate(predicate, rule_holds(data, None, shift, None, None), ctx) == expected
 
@@ -276,16 +276,16 @@ def test_rule_and_audience_context_refuses_clock_and_viewer_tokens(evaluation_co
 
 
 def test_rule_holds_binds_relative_dates_to_each_duty_start():
-    data = {'organisation': {'timezone': 'Asia/Riyadh', 'week_start': 6}, 'people': {'p': {}}}
+    data = {'organisation': {'timezone': 'Etc/GMT-2', 'week_start': 6}, 'people': {'p': {}}}
     predicate = tree('date', 'is', relative('duty_day'))
-    for start in ('2026-10-17T20:59:00+00:00', '2026-10-17T21:00:00+00:00'):
+    for start in ('2026-10-17T21:59:00+00:00', '2026-10-17T22:00:00+00:00'):
         shift = {'start': start, 'service_ids': [], 'assignment_type_id': 'type'}
         # Participant time may differ; the rule is always anchored to the original duty.
         holds = rule_holds(data, 'p', shift, datetime(2026, 10, 20, tzinfo=timezone.utc),
                            datetime(2026, 10, 21, tzinfo=timezone.utc))
         assert evaluate(predicate, holds)
         fixed = tree('date', 'is', {'kind': 'absolute', 'value': '2026-10-18'})
-        assert evaluate(fixed, holds) == (start == '2026-10-17T21:00:00+00:00')
+        assert evaluate(fixed, holds) == (start == '2026-10-17T22:00:00+00:00')
 
 
 @pytest.mark.parametrize('query,operand,expected', [
@@ -334,8 +334,8 @@ def test_date_scoped_catalogue_rule_agrees_in_validator_map_score_and_solver(h, 
     person = h.seed['people'][0]
     workspace = h.workspace(start='2026-10-04', end='2026-10-09')
     for day in range(4, 8):
-        workspace = h.shift(workspace, f'2026-10-{day:02}T08:00:00+03:00',
-                            f'2026-10-{day:02}T12:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, f'2026-10-{day:02}T08:00:00+02:00',
+                            f'2026-10-{day:02}T12:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(workspace)
     where = {'conditions': [
         tree('date', 'between', [{'kind': 'absolute', 'value': '2026-10-05'},
@@ -355,7 +355,7 @@ def test_date_scoped_catalogue_rule_agrees_in_validator_map_score_and_solver(h, 
     validation = validate(deepcopy(data))
     breaches = [finding for finding in validation['findings'] if finding['rule_id'] == policy['id']]
     assert len(breaches) == 2 and all(finding['severity'] == 'warning' for finding in breaches)
-    assert {aware(finding['start']).astimezone(ZoneInfo('Asia/Riyadh')).date().isoformat()
+    assert {aware(finding['start']).astimezone(ZoneInfo('Etc/GMT-2')).date().isoformat()
             for finding in breaches} == {'2026-10-05', '2026-10-06'}
     mapped = rule_map(deepcopy(data))
     reached = next(rule for rule in mapped['rules'] if rule['id'] == policy['id'])
@@ -444,8 +444,8 @@ def test_absolute_date_set_condition_keeps_named_entry_semantics(op):
     absolute = deepcopy(legacy)
     absolute['conditions'][0].update(values=[], value={'kind': 'absolute', 'value': SET})
     stored = deepcopy(absolute)
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'date_sets': date_sets()}
-    shifts = [{'start': f'2026-10-{day:02}T08:00:00+03:00'} for day in (4, 5, 6, 7)]
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'date_sets': date_sets()}
+    shifts = [{'start': f'2026-10-{day:02}T08:00:00+02:00'} for day in (4, 5, 6, 7)]
     old = [conditions_match(data, legacy, None, shift, None, None) for shift in shifts]
     assert old == ([True, False, False, True] if op == 'none' else [False, True, True, False])
     assert [conditions_match(data, absolute, None, shift, None, None) for shift in shifts] == old

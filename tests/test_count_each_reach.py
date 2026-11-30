@@ -161,7 +161,7 @@ def test_unloaded_reach_preserves_flat_clinic_place_and_duty_requirements(h):
 def test_reach_records_exclude_cancelled_and_outside_period_sessions(h):
     _, data = base(h)
     outside = copy.deepcopy(data['shifts'][1])
-    outside.update(id='outside', start='2026-11-05T08:00:00+03:00', end='2026-11-05T12:00:00+03:00')
+    outside.update(id='outside', start='2026-11-05T08:00:00+02:00', end='2026-11-05T12:00:00+02:00')
     data['shifts'][1]['cancelled'] = True
     data['shifts'].append(outside)
     policy = rule(data, 'clinics', {'kind': 'max_duties', 'maximum': 6},
@@ -205,7 +205,7 @@ def test_reach_includes_a_person_and_line_joining_during_the_period(h):
         if member['person_id'] == person:
             member['starts_on'] = '2026-10-06'
     shift = data['shifts'][0]
-    shift.update(start='2026-10-07T08:00:00+03:00', end='2026-10-07T12:00:00+03:00')
+    shift.update(start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00')
     shift['participants'][0].update(start=shift['start'], end=shift['end'])
     policy = rule(data, 'joining-line', {'kind': 'max_duties', 'maximum': 6}, {'person_id': person})
     policy['starts_on'] = '2026-10-06'
@@ -310,7 +310,7 @@ def test_reach_numeric_runs_share_the_validator_and_shape_observations(h, kind, 
     shifts = []
     for index, day in enumerate(days):
         shift = copy.deepcopy(sample)
-        shift.update(id=f'run-{index}', start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')
+        shift.update(id=f'run-{index}', start=f'2026-10-{day:02}T08:00:00+02:00', end=f'2026-10-{day:02}T12:00:00+02:00')
         shift['participants'][0].update(id=f'person-{index}', start=shift['start'], end=shift['end'])
         shifts.append(shift)
     data['shifts'], data['focus_ids'] = shifts, [s['id'] for s in shifts]
@@ -327,7 +327,7 @@ def test_reach_numeric_runs_share_the_validator_and_shape_observations(h, kind, 
 def test_reach_exposes_rest_and_travel_pair_gaps(h, travel):
     _, data = base(h)
     first, second = data['shifts'][:2]
-    second.update(start='2026-10-04T18:00:00+03:00', end='2026-10-04T22:00:00+03:00')
+    second.update(start='2026-10-04T18:00:00+02:00', end='2026-10-04T22:00:00+02:00')
     second['participants'][0].update(person_id=h.seed['people'][0], start=second['start'], end=second['end'])
     data['shifts'] = [first, second]
     data['focus_ids'] = [s['id'] for s in data['shifts']]
@@ -371,7 +371,7 @@ def test_reach_supervision_reports_the_authoritative_paired_capacity(h):
     h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': rank, 'starts_on': '2020-01-01'})
     typ = h.configure('assignment_types', {'name': 'Reach capacity', 'starts_on': '2020-01-01', 'definition': {
         'supervision': {'trainee_category_ids': [rank], 'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 3}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     workspace = h.shift(h.workspace(), typ=typ['id'], people=[
         {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
         {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'}])['workspace']

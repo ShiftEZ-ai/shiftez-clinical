@@ -27,7 +27,7 @@ def test_skill_reach_previews_match_the_actual_clinic(grant, op, clinic):
         condition['values'] = [SKILL]
     scope = {'conditions': tree(condition, line('service_ids', CLINICS[clinic]))}
     policy = rule(data, 'Clinic skill reach', HOURS, scope)
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     shift = {'id': U('reach-duty'), 'assignment_type_id': 'T', 'location_id': 'room',
              'service_ids': [CLINICS[clinic]], 'start': start, 'end': end,
              'participants': [{'person_id': person, 'start': start, 'end': end}]}

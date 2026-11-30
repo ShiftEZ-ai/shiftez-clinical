@@ -21,7 +21,7 @@ def test_cancel_after_timezone_change_releases_protection_without_reinterpreting
     blocked, available = h.seed['people'][:2]
     typ = event_type(h, starts_on='2026-10-04', blocks_duties=True, rsvp=True,
                      default_audience={'person_ids': [blocked]})
-    row = event(h, typ, start=f'2026-10-04T{start}:00+03:00', end=f'2026-10-04T{end}:00+03:00',
+    row = event(h, typ, start=f'2026-10-04T{start}:00+02:00', end=f'2026-10-04T{end}:00+02:00',
         repeat=repeat(days=[{'weekday': 6, 'start_time': start, 'end_time': end}]), repeat_until='2026-10-26')
     original = occurrences(h)
     assert len(original) == 2
@@ -30,7 +30,7 @@ def test_cancel_after_timezone_change_releases_protection_without_reinterpreting
                         target['id'], target['revision'])['receipt']
     shift_start, shift_end = ('08:00', '12:00') if start == '09:00' else ('00:00', '04:00')
     w = h.shift(h.workspace(start='2026-10-03', end='2026-10-19'),
-        start=f'2026-10-04T{shift_start}:00+03:00', end=f'2026-10-04T{shift_end}:00+03:00',
+        start=f'2026-10-04T{shift_start}:00+02:00', end=f'2026-10-04T{shift_end}:00+02:00',
         people=[blocked], seed_restricted=True)['workspace']
     me = h.get('admin', '/api/me')
     org, dept = me['organisation'], me['department']
@@ -52,7 +52,7 @@ def test_cancel_after_timezone_change_releases_protection_without_reinterpreting
             available if protected else blocked}
 
     check(True)
-    assert len(projected(h, '2026-10-18T00:00:00+03:00', '2026-10-19T00:00:00+03:00')) == 1
+    assert len(projected(h, '2026-10-18T00:00:00+02:00', '2026-10-19T00:00:00+02:00')) == 1
     before_revision = input_revisions(h)
     current = definition(h, row)
     if scope == 'series':
@@ -67,10 +67,10 @@ def test_cancel_after_timezone_change_releases_protection_without_reinterpreting
     for previous in original:
         cancelled = after[previous['id']]
         assert cancelled['cancelled'] == (scope == 'series' or previous['id'] == target['id'])
-        assert cancelled['data']['timezone'] == previous['data']['timezone'] == 'Asia/Riyadh'
+        assert cancelled['data']['timezone'] == previous['data']['timezone'] == 'Etc/GMT-2'
         assert cancelled['data']['type'] == previous['data']['type']
         assert all(aware(cancelled[key]) == aware(previous[key]) for key in ('original_start', 'start', 'end'))
-    remaining = projected(h, '2026-10-18T00:00:00+03:00', '2026-10-19T00:00:00+03:00')
+    remaining = projected(h, '2026-10-18T00:00:00+02:00', '2026-10-19T00:00:00+02:00')
     assert len(remaining) == int(scope == 'occurrence'), 'Series cancellation also releases unmaterialised protection'
     with transaction(h.app.state.engine) as db:
         retained = db.scalar(select(m.AnnouncementReceipt).where(m.AnnouncementReceipt.id == receipt['id']))
@@ -83,7 +83,7 @@ def test_cancel_after_timezone_change_releases_protection_without_reinterpreting
             current['revision'], role='coordinator', status=422)
         assert rejected['error']['code'] == 'EVENT_TIMEZONE'
         rejected = h.configure('events', input_of(current, cancelled=False,
-            start='2026-10-04T10:00:00+03:00', end='2026-10-04T11:00:00+03:00'), row['id'],
+            start='2026-10-04T10:00:00+02:00', end='2026-10-04T11:00:00+02:00'), row['id'],
             current['revision'], role='coordinator', status=422)
         assert rejected['error']['code'] == 'EVENT_TIMEZONE'
         rejected = h.configure('events', value(typ, cancelled=True, repeat=repeat()),

@@ -77,8 +77,8 @@ def test_a_live_change_reads_only_on_the_pages_that_show_it(browser, live_server
             'value': {'name': 'Live scope tag', 'labels': ['people'], 'colour': 'violet'}, 'reason': 'Fictional'}))
         assert not unrelated, f'a change Requests does not show read {dict(unrelated)}'
         related = reads.caused_by('availability', lambda: command(planner, 'availability.record', {
-            'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+03:00',
-            'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Fictional leave'}))
+            'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
+            'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Fictional leave'}))
         lists = {route: n for route, n in related.items() if route.startswith('/api/requests/all?') and 'status=waiting' not in route}
         assert sum(lists.values()) == 1, f'the Requests list was not read exactly once: {dict(related)}'
         assert all(n == 1 for n in related.values()), f'a route was read more than once: {dict(related)}'
@@ -109,8 +109,8 @@ def test_a_rota_change_only_refreshes_the_open_rota(browser, live_server, h):
         command(page, 'shift.create', {
             'workspace_id': rota_a['id'], 'assignment_type_id': h.seed['type'],
             'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
-            'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00',
-            'participants': [{'person_id': h.seed['people'][0], 'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00'}],
+            'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00',
+            'participants': [{'person_id': h.seed['people'][0], 'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'}],
             'attributes': {}, 'override_reason': 'Scoped live update test'}, target=None, revision=rota_a['revision'])
         page.wait_for_function("([before]) => window.livePulses.length > before && window.livePulses.slice(before).some(p => (p.changes || []).some(c => c.scope === 'workspace' && c.id === '%s'))" % rota_a['id'], arg=[before], timeout=15000)
         # The one read it causes is the Schedule menu's rota list (its count of the rota changed elsewhere); the open
@@ -148,7 +148,7 @@ def test_an_open_request_form_is_not_reset_by_a_related_live_change(browser, liv
         before = page.evaluate('window.livePulses.length')
         command(page, 'availability.record', {
             'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-            'start': '2026-10-06T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00',
+            'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00',
             'private_reason': 'Scoped live update test'}, target=None, revision=None)
         page.wait_for_function("([before]) => window.livePulses.length > before && window.livePulses.slice(before).some(p => (p.changes || []).some(c => c.scope === 'availability'))", arg=[before], timeout=15000)
         page.clock.run_for(1000)

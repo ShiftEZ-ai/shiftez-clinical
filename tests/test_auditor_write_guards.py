@@ -9,8 +9,8 @@ def absence_bulk(h):
         "items": [{"payload": {
             "person_id": h.seed["people"][0],
             "kind": "actual_absence",
-            "start": "2026-10-04T09:00:00+03:00",
-            "end": "2026-10-04T10:00:00+03:00",
+            "start": "2026-10-04T09:00:00+02:00",
+            "end": "2026-10-04T10:00:00+02:00",
             "private_reason": "Synthetic auditor write guard",
         }}],
         "reason": "Synthetic auditor write guard",
@@ -27,7 +27,7 @@ def test_read_roles_cannot_apply_or_stage_bulk_writes(h, role):
 def test_auditor_and_staff_cannot_undo_or_withdraw_someone_elses_request(h):
     request = h.command("coordinator", "request.create", {
         "person_id": h.seed["people"][1], "kind": "meeting",
-        "start": "2026-10-04T09:00:00+03:00", "end": "2026-10-04T10:00:00+03:00",
+        "start": "2026-10-04T09:00:00+02:00", "end": "2026-10-04T10:00:00+02:00",
         "private_reason": "Synthetic request owned by another person",
     })["record"]
     decided = h.command("approver", "request.decide", {

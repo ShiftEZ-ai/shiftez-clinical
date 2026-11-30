@@ -103,7 +103,7 @@ def test_automation_switches_are_independent_and_ordinary_rotas_stay_manual(h, a
     if not auto_publish:
         assert h.lifecycle(result["workspace"], "publish")["workspace"]["status"] == "published"
     ordinary = h.shift(h.workspace(start="2026-10-11", end="2026-10-18"),
-                       start="2026-10-11T08:00:00+03:00", end="2026-10-11T12:00:00+03:00")["workspace"]
+                       start="2026-10-11T08:00:00+02:00", end="2026-10-11T12:00:00+02:00")["workspace"]
     assert h.lifecycle(h.lifecycle(ordinary, "submit")["workspace"], "approve", "approver")["workspace"]["status"] == "approved"
 
 
@@ -312,7 +312,7 @@ def test_swap_checks_only_changed_days_and_people_but_keeps_full_publication(req
     pid, first, second, _ = source_pair(h)
     # An ordinary amendment adds an unrelated day to the publication before consent starts.
     w = h.workspace(base=pid)
-    w = h.shift(w, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00",
+    w = h.shift(w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00",
                 people=[h.seed["people"][2]], typ=typ["id"])["workspace"]
     pub = h.publish(w)["publication_id"]
     source = h.get("coordinator", "/api/publications/" + pub)["snapshot"]
@@ -409,7 +409,7 @@ def test_neighboring_unmodified_day_still_blocks_a_swap_for_rest(h, boundary):
         settings(h, swap_auto_prepare=False)
     pid, _, _, _ = source_pair(h)
     w = h.workspace(base=pid)
-    w = h.shift(w, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00",
+    w = h.shift(w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00",
                 people=[h.seed["people"][0]])["workspace"]
     pid = h.publish(w)["publication_id"]
     source = h.get("coordinator", "/api/publications/" + pid)["snapshot"]
@@ -444,13 +444,13 @@ def test_late_scoped_neighbor_rule_blocks_swap_validation(request, database, mon
     typ = h.configure("assignment_types", {"name": "Synthetic unchanged neighbor", "starts_on": "2020-01-01",
                                           "definition": {}})["record"]
     if overnight:
-        w = h.shift(h.workspace(), "2026-10-04T20:00:00+03:00", "2026-10-05T08:00:00+03:00")["workspace"]
+        w = h.shift(h.workspace(), "2026-10-04T20:00:00+02:00", "2026-10-05T08:00:00+02:00")["workspace"]
     else:
         w = h.shift(h.workspace())["workspace"]
     neighbor_day, return_day = ("06", "08") if overnight else ("05", "06")
-    w = h.shift(w, f"2026-10-{neighbor_day}T08:00:00+03:00", f"2026-10-{neighbor_day}T12:00:00+03:00",
+    w = h.shift(w, f"2026-10-{neighbor_day}T08:00:00+02:00", f"2026-10-{neighbor_day}T12:00:00+02:00",
                 people=[h.seed["people"][1]], typ=typ["id"])["workspace"]
-    w = h.shift(w, f"2026-10-{return_day}T13:00:00+03:00", f"2026-10-{return_day}T17:00:00+03:00",
+    w = h.shift(w, f"2026-10-{return_day}T13:00:00+02:00", f"2026-10-{return_day}T17:00:00+02:00",
                 people=[h.seed["people"][1]])["workspace"]
     pid = h.publish(w)["publication_id"]
     source = h.get("coordinator", "/api/publications/" + pid)["snapshot"]
@@ -477,9 +477,9 @@ def test_late_scoped_neighbor_rule_blocks_swap_validation(request, database, mon
             # New bookings must be whole duties; inject legacy partial input only at the validation boundary.
             if any(p["id"] == rule["id"] and p["status"] == "active" for p in data["policies"]):
                 for shift in data["shifts"]:
-                    if aware(shift["start"]) == aware("2026-10-04T20:00:00+03:00"):
+                    if aware(shift["start"]) == aware("2026-10-04T20:00:00+02:00"):
                         for participant in shift["participants"]:
-                            participant["start"] = "2026-10-05T00:00:00+03:00"
+                            participant["start"] = "2026-10-05T00:00:00+02:00"
             return data
         monkeypatch.setattr(planning, "domain_snapshot", legacy_partial)
         monkeypatch.setattr(swaps, "domain_snapshot", legacy_partial)
@@ -552,8 +552,8 @@ def test_swap_quota_report_is_explicitly_scoped_and_personal_reports_stay_privat
         identity(h, 'staff_three', ['staff'], h.seed['people'][2])
         workspace = h.shift(h.workspace())['workspace']
         for day, person in [(5, 1), (6, 2), (7, 2)]:
-            workspace = h.shift(workspace, f'2026-10-{day:02}T08:00:00+03:00',
-                                f'2026-10-{day:02}T12:00:00+03:00', people=[h.seed['people'][person]])['workspace']
+            workspace = h.shift(workspace, f'2026-10-{day:02}T08:00:00+02:00',
+                                f'2026-10-{day:02}T12:00:00+02:00', people=[h.seed['people'][person]])['workspace']
         publication = h.publish(workspace)['publication_id']
         source = h.get('coordinator', '/api/publications/' + publication)['snapshot']
         first, second = [shift['participants'][0]['id'] for shift in source['shifts'][:2]]

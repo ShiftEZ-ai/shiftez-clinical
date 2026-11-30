@@ -48,7 +48,7 @@ def test_programme_lead_request_decision_rechecks_pending_trainee_membership(h):
     membership = next(row for row in h.get("programme_lead", "/api/catalogues")["programme_memberships"]
         if row["person_id"] == person and row["programme_id"] == programme["id"])
     request = h.command("staff", "request.create", {"person_id": person, "kind": "leave",
-        "start": "2026-10-05T08:00:00+03:00", "end": "2026-10-05T12:00:00+03:00",
+        "start": "2026-10-05T08:00:00+02:00", "end": "2026-10-05T12:00:00+02:00",
         "private_reason": "Synthetic roster decision"})["record"]
     value = {"items": [
         {"item_kind": "catalogue.update", "target_id": membership["id"], "expected_revision": membership["revision"],

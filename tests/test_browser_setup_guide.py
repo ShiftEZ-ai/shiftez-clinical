@@ -67,7 +67,7 @@ def test_health_lists_no_problem_whose_setup_step_is_not_done(browser, live_serv
     try:
         navigate(page, 'configuration/setup')
         titles = page.evaluate("""async () => { const {dataHealth} = await window.importBundle('setup_guide.js');
-          const ctx = c => ({me: {organisation: {timezone: 'Asia/Riyadh'}}, catalogues: c});
+          const ctx = c => ({me: {organisation: {timezone: 'Etc/GMT-2'}}, catalogues: c});
           const open = {catalogue() {}, page() {}};
           const person = {id: 'p1', display_name: 'Fictional Person'};
           return [dataHealth(ctx({people: [person]}), open).map(i => i.title),

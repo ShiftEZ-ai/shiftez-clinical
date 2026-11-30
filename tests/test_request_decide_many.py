@@ -27,7 +27,7 @@ def request_row(h, role="staff", person=None, kind="leave"):
     # These fixtures are distinct requests; exact duplicates now fail inside the serialized create transaction.
     number = getattr(h, '_batch_request_number', 0)
     h._batch_request_number = number + 1
-    start = datetime(2026, 10, 4, 9, tzinfo=timezone(timedelta(hours=3))) + timedelta(hours=2 * number)
+    start = datetime(2026, 10, 4, 9, tzinfo=timezone(timedelta(hours=2))) + timedelta(hours=2 * number)
     return {**h.command(role, "request.create", {
         "person_id": person or h.seed["people"][0], "kind": kind,
         "start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(),

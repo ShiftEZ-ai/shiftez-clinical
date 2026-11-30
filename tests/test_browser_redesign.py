@@ -16,8 +16,8 @@ def rota(h):
     w = h.workspace("Redesign rota", "2026-10-04", "2026-10-11")
     for day in range(4, 8):
         staff = [] if day == 5 else [people[day % len(people)]]
-        w = h.shift(w, f"2026-10-{day:02d}T08:00:00+03:00", f"2026-10-{day:02d}T12:00:00+03:00", people=staff)["workspace"]
-    w = h.shift(w, "2026-10-06T13:00:00+03:00", "2026-10-06T17:00:00+03:00", people=[people[1]], location=1)["workspace"]
+        w = h.shift(w, f"2026-10-{day:02d}T08:00:00+02:00", f"2026-10-{day:02d}T12:00:00+02:00", people=staff)["workspace"]
+    w = h.shift(w, "2026-10-06T13:00:00+02:00", "2026-10-06T17:00:00+02:00", people=[people[1]], location=1)["workspace"]
     return h.lifecycle(w, "validate")["workspace"]
 
 
@@ -231,8 +231,8 @@ def test_fill_panel_lists_people_not_available_in_view(browser, live_server, h):
     """F3: who cannot work an open place is a labelled section with its count, shown (not a closed disclosure)."""
     busy = h.seed["people"][0]
     w = h.workspace("Not available rota", "2026-10-04", "2026-10-11")
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[busy])["workspace"]
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[], location=1)["workspace"]
+    w = h.shift(w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[busy])["workspace"]
+    w = h.shift(w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[], location=1)["workspace"]
     w = h.lifecycle(w, "validate")["workspace"]
     who = h.snapshot(w)["people"][busy]["display_name"]
     context, page = sign_in(browser, live_server, "coordinator")
@@ -296,7 +296,7 @@ def test_staff_phone_next_duties_and_menu(browser, live_server, h):
     from datetime import timedelta
     start = clock_now().date() + timedelta(days=1); duty = start + timedelta(days=2)
     w = h.workspace("Staff published rota", start.isoformat(), (start + timedelta(days=7)).isoformat())
-    w = h.shift(w, f"{duty}T08:00:00+03:00", f"{duty}T12:00:00+03:00", people=[me["person_id"]])["workspace"]
+    w = h.shift(w, f"{duty}T08:00:00+02:00", f"{duty}T12:00:00+02:00", people=[me["person_id"]])["workspace"]
     h.publish(w)
     context, page = sign_in(browser, live_server, "staff", viewport={"width": 390, "height": 844})
     try:
@@ -337,7 +337,7 @@ def test_codes_tags_rules_applied_and_proposal_overlay(browser, live_server, h):
     h.configure("people", {**base, "short_code": "ZZQ", "tags": ["Locum"]}, first["id"], first["revision"])
     rule = h.policy({"kind": "min_rest", "hours": 12})
     w = h.shift(h.workspace("Overlay rota", "2026-10-04", "2026-10-11"), people=[first["id"]])["workspace"]
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[])["workspace"]
+    w = h.shift(w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[])["workspace"]
     context, page = sign_in(browser, live_server, "coordinator")
     try:
         navigate(page, "people")

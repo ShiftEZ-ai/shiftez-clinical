@@ -10,9 +10,9 @@ def test_conditional_overtime_transition_respects_cross_period_ordinary_work(h, 
     h.policy({'kind': 'forbidden_transition', 'from_type_ids': [h.seed['type']],
               'to_type_ids': [h.seed['type']], 'overtime_only': True})
     h.publish(h.shift(h.workspace(start='2026-10-03', end='2026-10-04'),
-        '2026-10-03T08:00:00+03:00', '2026-10-03T12:00:00+03:00')['workspace'])
+        '2026-10-03T08:00:00+02:00', '2026-10-03T12:00:00+02:00')['workspace'])
     result = h.shift(h.workspace(), people=[{'person_id': h.seed['people'][0], 'overtime': overtime,
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'}])
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}])
     assert ('FORBIDDEN_TRANSITION' in {f['code'] for f in result['validation']['findings']}) is overtime
     if overtime:
         h.lifecycle(result['workspace'], 'submit', status=422)
@@ -24,8 +24,8 @@ def test_half_day_protected_time_is_shared_by_allocation_publication_and_calenda
     from packages.domain.generation import generate
     person = h.seed['people'][0]
     h.command('coordinator', 'availability.record', {'person_id': person,
-        'kind': 'protected_time', 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'private_reason': 'Confidential academic detail'})
+        'kind': 'protected_time', 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'private_reason': 'Confidential academic detail'})
     morning = h.shift(h.workspace())
     assert 'UNAVAILABLE' in {f['code'] for f in morning['validation']['findings']}
     h.lifecycle(morning['workspace'], 'submit', status=422)
@@ -34,7 +34,7 @@ def test_half_day_protected_time_is_shared_by_allocation_publication_and_calenda
     candidate = generate(h.snapshot(empty))
     assert candidate['status'] == 'candidate_feasible'
     assert candidate['additions'] and all(a['participant']['person_id'] != person for a in candidate['additions'])
-    afternoon = h.shift(h.workspace(), '2026-10-04T12:00:00+03:00', '2026-10-04T16:00:00+03:00')
+    afternoon = h.shift(h.workspace(), '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00')
     assert afternoon['validation']['valid']
     h.publish(afternoon['workspace'])
     calendar = h.get('staff', '/api/calendar?start=2026-10-04&end=2026-10-05')
@@ -52,10 +52,10 @@ def test_prohibited_next_day_pair_is_distinct_from_rest_and_crosses_periods(h, n
     h.policy({'kind': 'forbidden_transition', 'from_type_ids': [evening['id']], 'to_type_ids': [h.seed['type']]},
              scope={'assignment_type_id': h.seed['type']})
     prior = h.shift(h.workspace(start='2026-10-03', end='2026-10-04'),
-        '2026-10-03T20:00:00+03:00', '2026-10-04T00:00:00+03:00', typ=evening['id'])['workspace']
+        '2026-10-03T20:00:00+02:00', '2026-10-04T00:00:00+02:00', typ=evening['id'])['workspace']
     h.publish(prior)
     w = h.workspace()
-    begin, end = next_date + 'T08:00:00+03:00', next_date + 'T12:00:00+03:00'
+    begin, end = next_date + 'T08:00:00+02:00', next_date + 'T12:00:00+02:00'
     payload = {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
         'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
         'start': begin, 'end': end, 'participants': [{'person_id': h.seed['people'][0], 'start': begin, 'end': end}]}
@@ -77,10 +77,10 @@ def test_prohibited_next_day_pair_is_distinct_from_rest_and_crosses_periods(h, n
 def test_rest_across_published_period_preview_and_publication(h, start, valid):
     h.policy({'kind':'min_rest','hours':8})
     previous=h.shift(h.workspace(start='2026-10-03',end='2026-10-04'),
-                     '2026-10-03T20:00:00+03:00','2026-10-04T00:00:00+03:00')['workspace']
+                     '2026-10-03T20:00:00+02:00','2026-10-04T00:00:00+02:00')['workspace']
     h.publish(previous)
     w=h.workspace()
-    begin='2026-10-04T'+start+':00+03:00'; end='2026-10-04T12:00:00+03:00'
+    begin='2026-10-04T'+start+':00+02:00'; end='2026-10-04T12:00:00+02:00'
     payload={'workspace_id':w['id'],'assignment_type_id':h.seed['type'],
              'location_id':h.seed['locations'][0],'service_ids':[h.seed['services'][0]],
              'start':begin,'end':end,'participants':[{'person_id':h.seed['people'][0],'start':begin,'end':end}]}
@@ -109,7 +109,7 @@ def test_fixed_clinic_assignee_timing_conflicts_and_following_update(h):
     assert clinic['participants'][0]['start']==clinic['start'] and clinic['participants'][0]['end']==clinic['end']
     assert w['validation']['valid']
     # A conflicting departmental shift cannot reach publication.
-    conflict=h.shift(w,'2026-10-05T09:00:00+03:00','2026-10-05T11:00:00+03:00',location=1)['workspace']
+    conflict=h.shift(w,'2026-10-05T09:00:00+02:00','2026-10-05T11:00:00+02:00',location=1)['workspace']
     assert 'TIME_OVERLAP' in {f['code'] for f in conflict['validation']['findings']}
     h.lifecycle(conflict,'submit',status=422)
     # Reconciliation retains explicitly assigned staff; new weekdays get usual assignees.
@@ -159,8 +159,8 @@ def test_rest_scope_matches_target_duty_but_counts_preceding_work(h,starts_on,sc
         'source':'Scoped rest boundary regression','starts_on':starts_on,
         'definition':{'scope':scope,'rule':{'kind':'min_rest','hours':8},'severity':'mandatory'}})['record']
     h.command('approver','policy.activate',{'reason':'Independent test review'},proposal['id'],proposal['revision'])
-    w=h.shift(h.workspace(),'2026-10-04T20:00:00+03:00','2026-10-05T00:00:00+03:00')['workspace']
-    w=h.shift(w,'2026-10-05T07:00:00+03:00','2026-10-05T11:00:00+03:00')['workspace']
+    w=h.shift(h.workspace(),'2026-10-04T20:00:00+02:00','2026-10-05T00:00:00+02:00')['workspace']
+    w=h.shift(w,'2026-10-05T07:00:00+02:00','2026-10-05T11:00:00+02:00')['workspace']
     findings=[f for f in w['validation']['findings'] if f['code']=='MIN_REST']
     assert findings, 'Rest must count the preceding duty outside the target scope/effective dates'
     h.lifecycle(w,'submit',status=422)
@@ -182,10 +182,10 @@ def test_ucc_rest_is_configurable_and_allows_split_fm_clinics(h):
     from packages.domain.validation import evaluate
     h.policy({'kind': 'min_rest', 'hours': 12}, {'service_id': h.seed['services'][1]})
     w = h.shift(h.workspace(), service=0)['workspace']
-    w = h.shift(w, '2026-10-04T13:00:00+03:00', '2026-10-04T16:00:00+03:00', service=0)['workspace']
+    w = h.shift(w, '2026-10-04T13:00:00+02:00', '2026-10-04T16:00:00+02:00', service=0)['workspace']
     assert not any(f['code'] == 'MIN_REST' for f in w['validation']['findings'])
-    w = h.shift(w, '2026-10-05T00:00:00+03:00', '2026-10-05T04:00:00+03:00', service=1)['workspace']
-    w = h.shift(w, '2026-10-05T12:00:00+03:00', '2026-10-05T16:00:00+03:00', service=0)['workspace']
+    w = h.shift(w, '2026-10-05T00:00:00+02:00', '2026-10-05T04:00:00+02:00', service=1)['workspace']
+    w = h.shift(w, '2026-10-05T12:00:00+02:00', '2026-10-05T16:00:00+02:00', service=0)['workspace']
     data = h.snapshot(w)
     assert len([f for f in evaluate(data)['findings'] if f['code'] == 'MIN_REST']) == 2
     for policy in data['policies']:

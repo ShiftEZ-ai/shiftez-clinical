@@ -157,9 +157,9 @@ def test_three_leave_problems_agree_across_api_health_home_and_resolution(h):
     from apps.api.services.issues import issue_key
     w = h.workspace('Three leave problems')
     for day in ('04', '05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00')['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00')['workspace']
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-              'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00', 'private_reason': 'Private'})
+              'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Private'})
     w = h.lifecycle(w, 'validate')['workspace']
     check = w['validation']
     assert check['error_count'] == check['score']['blocking_count'] == len(check['findings']) == 3

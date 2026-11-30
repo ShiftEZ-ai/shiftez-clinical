@@ -61,7 +61,7 @@ def live_changes(page):
 def test_check_the_later_draft_before_applying_chosen_suggestions(browser, live_server, h, view):
     from apps.worker.main import process_one
     w = h.shift(h.workspace('Earlier draft'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     later = h.workspace('Later draft', '2026-10-11', '2026-10-18')
     later = h.command('coordinator', 'workspace.context', {'context_draft_id': w['id'], 'reason': 'Set context draft'},
                       later['id'], later['revision'])['workspace']
@@ -113,7 +113,7 @@ def test_check_the_later_draft_before_applying_chosen_suggestions(browser, live_
         expect(dialog.get_by_text('Later draft check: solver status OPTIMAL', exact=True)).to_be_hidden()
         check.click()
         expect(fits).to_be_visible()
-        later = h.shift(later, start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00', people=[])['workspace']
+        later = h.shift(later, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[])['workspace']
         revisions[1] = later['revision']
         say([{'scope': 'workspace', 'id': later['id']}])
         expect(fits).to_have_count(0)

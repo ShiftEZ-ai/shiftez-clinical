@@ -112,8 +112,8 @@ def test_rule_sheet_sections_range_bar_exceptions_and_draft_days(browser, live_s
     a, b, _ = h.seed['people']
     w = h.workspace('November draft')
     for day in ('04', '05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T16:00:00+03:00', people=[a])['workspace']   # 8 h > 6 h on each day
-    w = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[b])['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T16:00:00+02:00', people=[a])['workspace']   # 8 h > 6 h on each day
+    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[b])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')

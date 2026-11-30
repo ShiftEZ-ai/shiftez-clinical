@@ -7,8 +7,8 @@ def test_same_day_calendar_matches_one_day_window_and_preserves_staff_scope(requ
     h = request.getfixturevalue(database)
     workspace = h.shift(h.workspace(), people=h.seed["people"][:2])["workspace"]
     first_day = h.detail(workspace)["shifts"][0]["id"]
-    workspace = h.shift(workspace, start="2026-10-05T08:00:00+03:00",
-                        end="2026-10-05T12:00:00+03:00")["workspace"]
+    workspace = h.shift(workspace, start="2026-10-05T08:00:00+02:00",
+                        end="2026-10-05T12:00:00+02:00")["workspace"]
     h.publish(workspace)
     same_day = "/api/calendar?start=2026-10-04&end=2026-10-04"
     one_day = "/api/calendar?start=2026-10-04&end=2026-10-05"

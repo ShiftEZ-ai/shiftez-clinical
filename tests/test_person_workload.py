@@ -58,7 +58,7 @@ def test_workload_counts_current_publications_once_and_drafts_only_when_selected
     w = h.shift(h.workspace(), people=[person])['workspace']
     publication = h.publish(w)['publication_id']
     amendment = h.detail(h.workspace(base=publication))['workspace']
-    amendment = h.shift(amendment, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[person])['workspace']
+    amendment = h.shift(amendment, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[person])['workspace']
     published = periods(h.get('staff', endpoint(person)))
     selected = periods(h.get('coordinator', endpoint(person, workspace_id=amendment['id'])))
     assert published['this_rota']['totals']['duties'] == 1
@@ -74,12 +74,12 @@ def test_workload_counts_current_publications_once_and_drafts_only_when_selected
 def test_workload_uses_effective_until_for_replaced_rotas(h):
     person = h.seed['people'][0]
     w = h.shift(h.workspace(), people=[person])['workspace']
-    w = h.shift(w, '2026-10-08T08:00:00+03:00', '2026-10-08T12:00:00+03:00', people=[person])['workspace']
+    w = h.shift(w, '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00', people=[person])['workspace']
     publication = h.publish(w)['publication_id']
     replacement = h.command('coordinator', 'workspace.create', {
         'name': 'Synthetic replacement', 'starts_on': '2026-10-07', 'ends_on': '2026-10-11',
         'replaces_publication_id': publication})['workspace']
-    replacement = h.shift(replacement, '2026-10-09T08:00:00+03:00', '2026-10-09T12:00:00+03:00', people=[person])['workspace']
+    replacement = h.shift(replacement, '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00', people=[person])['workspace']
     h.publish(replacement)
     result = periods(h.get('coordinator', endpoint(person)))
     assert result['this_month']['totals']['duties'] == 2  # October 4 + 9; October 8 is no longer in force.
@@ -89,7 +89,7 @@ def test_workload_uses_effective_until_for_replaced_rotas(h):
 def test_workload_compares_exact_quota_bounds_and_dated_person_line_limits(h):
     person, other, _ = h.seed['people']
     w = h.shift(h.workspace(), people=[person])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[person])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[person])['workspace']
     h.publish(w)
     quota = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
                       'metric': 'duties', 'comparison': 'target', 'amount': 3},
@@ -102,7 +102,7 @@ def test_workload_compares_exact_quota_bounds_and_dated_person_line_limits(h):
     assert (row['starts_on'], row['ends_on'], row['actual'], row['amount'], row['status']) == (
         '2026-10-01', '2026-11-01', 2, 3, 'below_target')
     limits = [r for r in result['limits'] if r['policy_id'] == cap['id']]
-    week_start = local_midnight(date(2026, 10, 4), 'Asia/Riyadh')
+    week_start = local_midnight(date(2026, 10, 4), 'Etc/GMT-2')
     # Once a dated person line is in force it counts its whole weekly window (the full-window design), so it sees both duties.
     assert {(r['maximum'], r['actual']) for r in limits if aware(r['start']) == week_start} == {(5, 1), (2, 2)}
     assert not [r for r in result['limits'] if r['kind'] == 'max_hours']
@@ -121,8 +121,8 @@ def test_workload_date_set_limits_and_quotas_match_validator(h, op):
                       'metric': 'reserved_hours', 'comparison': 'maximum', 'amount': 1}, scope, severity='advisory')
     workspace = h.workspace()
     for day in ('06', '07'):
-        workspace = h.shift(workspace, f'2026-10-{day}T08:00:00+03:00',
-                            f'2026-10-{day}T12:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, f'2026-10-{day}T08:00:00+02:00',
+                            f'2026-10-{day}T12:00:00+02:00', people=[person])['workspace']
     validation = h.detail(workspace)['workspace']['validation']
     checked_limit = next(row for row in validation['findings']
                          if row['rule_id'] == cap['id'] and row['code'] == 'MAX_HOURS')
@@ -146,10 +146,10 @@ def test_totals_use_planned_presence_units_and_reserved_limit_envelopes(h):
     data = h.snapshot(w)
     shift = data['shifts'][0]
     participant = shift['participants'][0]
-    shift['end'] = participant['end'] = '2026-10-04T16:00:00+03:00'
+    shift['end'] = participant['end'] = '2026-10-04T16:00:00+02:00'
     participant.update(overtime=True, team_lead=True, segments=[
-        {'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00'},
-        {'start': '2026-10-04T12:00:00+03:00', 'end': '2026-10-04T16:00:00+03:00'}])
+        {'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00'},
+        {'start': '2026-10-04T12:00:00+02:00', 'end': '2026-10-04T16:00:00+02:00'}])
     shift['type_snapshot']['definition'].update(session_units=2, session_unit_basis='proportional')
     totals = _totals(data, person, date(2026, 10, 4), date(2026, 10, 11))
     assert totals == {'duties': 1, 'hours': 6, 'reserved_hours': 8, 'session_units': 1.5,
@@ -157,9 +157,9 @@ def test_totals_use_planned_presence_units_and_reserved_limit_envelopes(h):
     cap = h.policy({'kind': 'max_hours', 'hours': 10})
     data['policies'] = [cap]
     assert next(r for r in _limits(data, person, date(2026, 10, 4), date(2026, 10, 11))
-                if r['start'] == '2026-10-03T21:00:00+00:00')['actual'] == 8
-    shift['start'] = participant['start'] = '2026-10-31T22:00:00+03:00'
-    shift['end'] = participant['end'] = '2026-11-01T02:00:00+03:00'
+                if r['start'] == '2026-10-03T22:00:00+00:00')['actual'] == 8
+    shift['start'] = participant['start'] = '2026-10-31T22:00:00+02:00'
+    shift['end'] = participant['end'] = '2026-11-01T02:00:00+02:00'
     participant['segments'] = []
     shift['type_snapshot']['definition']['session_unit_basis'] = 'fixed'
     november = _totals(data, person, date(2026, 11, 1), date(2026, 12, 1))
@@ -182,7 +182,7 @@ def person_workload_scale(scale_harness):
         typ = db.get(m.AssignmentType, h.seed['type'])
         shifts = []
         for index in range(500):
-            start = datetime.fromisoformat('2026-10-01T08:00:00+03:00') + timedelta(days=index % 30)
+            start = datetime.fromisoformat('2026-10-01T08:00:00+02:00') + timedelta(days=index % 30)
             shifts.append({'id': str(uuid.uuid4()), 'workspace_id': w['id'], 'assignment_type_id': typ.id,
                            'type_snapshot': {'name': typ.name, 'definition': copy.deepcopy(typ.definition)},
                            'service_ids': [], 'location_id': None, 'cancelled': False,

@@ -262,7 +262,7 @@ def test_catalogue_preview_binds_members_rolls_back_and_preserves_publication(bo
     policy = h.policy({"kind": "restriction", "weekdays": list(range(7)), "start_time": "00:00", "end_time": "24:00"},
                       {"conditions": tree(line("service_ids", tag["id"]))})
     workspace = h.shift(h.workspace("Future draft", "2026-10-11", "2026-10-18"),
-                        start="2026-10-11T08:00:00+03:00", end="2026-10-11T12:00:00+03:00")["workspace"]
+                        start="2026-10-11T08:00:00+02:00", end="2026-10-11T12:00:00+02:00")["workspace"]
     cmd = {"kind": "catalogue.update", "target_id": tag["id"], "expected_revision": tag["revision"],
            "payload": {"catalogue": "tags", "value": value(tag, colour="teal"), "reason": "Preview atomic tag edit",
                        "members": {"add": [ref("services", h.seed["services"][0])]}}}

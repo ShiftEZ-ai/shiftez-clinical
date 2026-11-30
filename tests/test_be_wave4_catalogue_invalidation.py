@@ -22,8 +22,8 @@ def test_closure_without_definition_history_refreshes_a_warm_catalogue(h):
     before = h.get('coordinator', '/api/catalogues?include=closures')
     stamp, history = revisions_and_history(h)
     created = h.command('coordinator', 'closure.create', {
-        'location_id': h.seed['locations'][0], 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'reason': 'Synthetic maintenance closure'})['record']
+        'location_id': h.seed['locations'][0], 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'reason': 'Synthetic maintenance closure'})['record']
     changed_stamp, changed_history = revisions_and_history(h)
     assert changed_history == history and changed_stamp[0] == stamp[0]
     assert changed_stamp[1] > stamp[1]

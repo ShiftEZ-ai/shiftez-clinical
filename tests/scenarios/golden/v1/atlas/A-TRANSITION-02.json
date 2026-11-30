@@ -39,14 +39,14 @@
      "payload": {"reason": "Independent synthetic approval"}},
     {"key": "earlier", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$earlier_type", "location_id": "$room", "service_ids": ["$service"],
-      "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00",
-      "participants": [{"start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "person_id": "$person", "fixed": false}]}},
+      "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00",
+      "participants": [{"start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "person_id": "$person", "fixed": false}]}},
     {"key": "later", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$later_type", "location_id": "$room", "service_ids": ["$service"],
-      "start": "2027-01-05T08:00:00+03:00", "end": "2027-01-05T12:00:00+03:00", "participants": []}},
+      "start": "2027-01-05T08:00:00+02:00", "end": "2027-01-05T12:00:00+02:00", "participants": []}},
     {"key": "second_later", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$later_type", "location_id": "$room", "service_ids": ["$service"],
-      "start": "2027-01-05T13:00:00+03:00", "end": "2027-01-05T17:00:00+03:00", "participants": []}}
+      "start": "2027-01-05T13:00:00+02:00", "end": "2027-01-05T17:00:00+02:00", "participants": []}}
   ],
   "expect": {
     "binding_rules": ["transition"],

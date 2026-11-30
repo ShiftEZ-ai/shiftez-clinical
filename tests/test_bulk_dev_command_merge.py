@@ -122,8 +122,8 @@ def protected_time_case(h):
         db.get(m.Programme, programme["id"]).owner_identity_id = owner
     h.configure("programme_memberships", {"person_id": h.seed["people"][0], "programme_id": programme["id"],
         "starts_on": "2026-01-01", "ends_on": "2027-01-01"})
-    value = {"person_id": h.seed["people"][0], "kind": "protected_time", "start": "2026-10-05T08:00:00+03:00",
-             "end": "2026-10-05T12:00:00+03:00", "private_reason": "Synthetic academic protected time"}
+    value = {"person_id": h.seed["people"][0], "kind": "protected_time", "start": "2026-10-05T08:00:00+02:00",
+             "end": "2026-10-05T12:00:00+02:00", "private_reason": "Synthetic academic protected time"}
     row = h.command("bulk_protection_lead", "availability.record", value)["record"]
     assert h.get("bulk_protection_lead", "/api/me")["roles"] == ["programme_lead"]
     return h, programme, value, row

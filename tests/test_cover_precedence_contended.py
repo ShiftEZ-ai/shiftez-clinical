@@ -24,9 +24,9 @@ def contended_cover(h, minimum=1, *, advisory=False):
         h.cover_target(minimum, scope)
     else:
         h.policy({'kind': 'minimum_cover', 'minimum': minimum}, scope)
-    workspace = h.shift(h.workspace(), end='2026-10-04T09:00:00+03:00',
+    workspace = h.shift(h.workspace(), end='2026-10-04T09:00:00+02:00',
                         people=[], service=2, typ=short_type)['workspace']
-    workspace = h.shift(workspace, end='2026-10-04T14:00:00+03:00',
+    workspace = h.shift(workspace, end='2026-10-04T14:00:00+02:00',
                         people=[], service=2, location=1, typ=long_type)['workspace']
     snapshot = h.snapshot(workspace)
     sessions = {s['assignment_type_id']: s['id'] for s in snapshot['shifts']}

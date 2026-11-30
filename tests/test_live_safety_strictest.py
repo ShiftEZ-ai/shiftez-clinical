@@ -72,8 +72,8 @@ def _catalogue(h, entry, number, key):
 
 def _rest_rota(h, person, gap_hours):
     workspace = h.workspace("Strictest rest draft")
-    first_start = datetime.fromisoformat("2026-10-04T08:00:00+03:00")
-    first_end = datetime.fromisoformat("2026-10-04T12:00:00+03:00")
+    first_start = datetime.fromisoformat("2026-10-04T08:00:00+02:00")
+    first_end = datetime.fromisoformat("2026-10-04T12:00:00+02:00")
     workspace = h.shift(workspace, people=[person],
                         start=first_start.isoformat(), end=first_end.isoformat())["workspace"]
     second_start = first_end + timedelta(hours=gap_hours)
@@ -170,8 +170,8 @@ def _supervised_rota(h, trainees, day="2026-10-04"):
                 "capability_id": h.seed["supervisor_capability"], "trainees_per_supervisor": 2,
                 "require_pairing": True}}})["record"]["id"]
         h._strictest_supervision_type = typ
-    start = f"{day}T08:00:00+03:00"
-    end = f"{day}T12:00:00+03:00"
+    start = f"{day}T08:00:00+02:00"
+    end = f"{day}T12:00:00+02:00"
     people = [{"person_id": supervisor, "start": start,
                "end": end, "participation": "supervisor"}]
     for person in trainee_ids:

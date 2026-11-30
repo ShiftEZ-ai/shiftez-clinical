@@ -61,7 +61,7 @@ def clinic_goal(h, metric, strengths=('medium', 'medium')):
                              balance_between_people=False)['record'])
     w = h.workspace(start='2026-10-04', end='2026-10-11')
     for day, service in (('04', 0), ('05', 1), ('06', 1)):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
                     people=[a, b] if pair else [a], service=service)['workspace']
     return goal, w
 
@@ -75,7 +75,7 @@ def test_person_counted_fairness_trends_keep_each_clinic_separate(h):
                     severity='advisory')
     workspace = h.workspace()
     for day, service in (('04', 0), ('05', 1), ('06', 1)):
-        workspace = h.shift(workspace, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00',
+        workspace = h.shift(workspace, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
                             people=[person], service=service)['workspace']
     publication = h.publish(workspace)['publication_id']
     reports = [report for report in h.get('coordinator', endpoint(person))['goals'] if report['policy_id'] == goal['id']]
@@ -181,11 +181,11 @@ def test_person_standing_matches_domain_pro_rata_target_and_history(h):
     unrelated = h.policy({'kind': 'balance_goal', 'metric': 'hours', 'period': 'month'},
                          scope={'person_ids': [b]}, severity='advisory')
     h.command('coordinator', 'availability.record', {'person_id': c, 'kind': 'recorded_leave',
-              'private_reason': 'Synthetic leave', 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-18T00:00:00+03:00'})
+              'private_reason': 'Synthetic leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-18T00:00:00+02:00'})
     w = h.shift(h.workspace(), people=[a, b])['workspace']
     publication = h.publish(w)['publication_id']
     draft = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-                    start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00', people=[a])['workspace']
+                    start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00', people=[a])['workspace']
     result = h.get('coordinator', endpoint(a, '?workspace_id=' + draft['id']))
     assert result['person_id'] == a and result['peers_visible'] is True
     assert any(r['metric'] == 'workload' for r in result['goals'])
@@ -222,7 +222,7 @@ def test_person_fairness_catalogue_dated_person_and_separate_clinic_lines(h):
                              balance_between_people=False)['record'])
     w = h.workspace(start='2026-10-04', end='2026-10-11')
     for day, service in (('04', 0), ('06', 0), ('08', 1)):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
                     people=[a], service=service)['workspace']
     reports = h.get('coordinator', endpoint(a, '?workspace_id=' + w['id']))['goals']
     reports = [r for r in reports if r['policy_id'] == goal['id']]
@@ -249,7 +249,7 @@ def test_person_grouped_fairness_reuses_shared_ranking_and_own_source_provenance
         'metric': 'duties', 'aim': 'target', 'period': 'rota', 'comparison': 'pooled'}})['record'])
     w = h.workspace()
     for day in (4, 5, 6, 7):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00',
                     people=[a])['workspace']
     [shared] = [r for r in f.goal_reports(h.snapshot(w)) if r['policy_id'] == goal['id']]
     result = h.get('coordinator', endpoint(a, '?workspace_id=' + w['id']))
@@ -572,7 +572,7 @@ def test_history_batches_thousand_goals_and_preserves_scalar_weekend_pair_window
         db.add(historical)
         db.flush()
         historical_session = {'id': str(uuid.uuid4()), 'assignment_type_id': type_id,
-            'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+            'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
             'cancelled': False, 'service_ids': services[:1], 'location_id': h.seed['locations'][0],
             'type_snapshot': {'definition': db.get(m.AssignmentType, type_id).definition}, 'participants': []}
         publication = m.Publication(department_id=h.seed['department_id'], workspace_id=historical.id,

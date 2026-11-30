@@ -24,7 +24,7 @@ def test_real_shared_publication_and_precise_absence_overlay(h):
     baseline=copy.deepcopy(staff["snapshot"])
     with transaction(h.app.state.engine) as db:
         issued_snapshot=copy.deepcopy(db.get(m.Publication,pid).snapshot)
-    result=h.command("coordinator","availability.record",{"person_id":h.seed["people"][0],"start":"2026-10-04T10:00:00+03:00","end":"2026-10-04T11:00:00+03:00","kind":"actual_absence","private_reason":"Private detail must not leak"})
+    result=h.command("coordinator","availability.record",{"person_id":h.seed["people"][0],"start":"2026-10-04T10:00:00+02:00","end":"2026-10-04T11:00:00+02:00","kind":"actual_absence","private_reason":"Private detail must not leak"})
     assert "private_reason" not in result["record"]
     live=h.get("coordinator",f"/api/publications/{pid}/coverage")
     assert "Private detail" not in str(live)
@@ -32,8 +32,8 @@ def test_real_shared_publication_and_precise_absence_overlay(h):
     assert evaluation and not evaluation["valid"]
     gaps=[g for g in evaluation["coverage"] if g["status"]=="gap"]
     assert len(gaps)==1
-    assert gaps[0]["start"]=="2026-10-04T07:00:00+00:00"
-    assert gaps[0]["end"]=="2026-10-04T08:00:00+00:00"
+    assert gaps[0]["start"]=="2026-10-04T08:00:00+00:00"
+    assert gaps[0]["end"]=="2026-10-04T09:00:00+00:00"
     current=h.get("staff","/api/publications/"+pid)["snapshot"]
     flag,=current['shifts'][0]['double_booking_conflicts']
     assert (flag['code'],flag['label'],flag['start'],flag['end']) == (
@@ -76,11 +76,11 @@ def test_alternative_drafts_are_not_official_conflicts(h):
 
 def test_cross_service_overlap_and_adjacent_boundary(h):
     first=h.shift(h.workspace())
-    overlap=h.shift(first["workspace"],"2026-10-04T11:00:00+03:00","2026-10-04T14:00:00+03:00",service=1,location=1)
+    overlap=h.shift(first["workspace"],"2026-10-04T11:00:00+02:00","2026-10-04T14:00:00+02:00",service=1,location=1)
     assert "TIME_OVERLAP" in codes(overlap)
     w=h.workspace("Adjacent independent alternative")
     one=h.shift(w)
-    adjacent=h.shift(one["workspace"],"2026-10-04T12:00:00+03:00","2026-10-04T15:00:00+03:00",service=1)
+    adjacent=h.shift(one["workspace"],"2026-10-04T12:00:00+02:00","2026-10-04T15:00:00+02:00",service=1)
     assert "TIME_OVERLAP" not in codes(adjacent)
 
 
@@ -98,7 +98,7 @@ def test_changed_inputs_invalidate_approval(h):
     h.configure("categories",{"name":"Unrelated future category","starts_on":"2027-01-01"})
     assert h.snapshot(w)['fingerprint']==approved_fingerprint
     h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],
-        'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
+        'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
         'kind':'actual_absence','private_reason':'Cannot attend the assigned duty'})
     # Mandatory findings now refuse before stale approval; both refusals remain visible.
     failed = h.lifecycle(w, "publish", status=422)["error"]
@@ -113,8 +113,8 @@ def test_publish_rejects_leave_approved_after_rota_approval(h):
     w = h.lifecycle(w, "approve", "approver")["workspace"]
     request = h.command("staff", "request.create", {
         "person_id": h.seed["people"][0],
-        "start": "2026-10-04T08:00:00+03:00",
-        "end": "2026-10-04T12:00:00+03:00",
+        "start": "2026-10-04T08:00:00+02:00",
+        "end": "2026-10-04T12:00:00+02:00",
         "private_reason": "Approved leave must block publication",
     })["record"]
     h.command("approver", "request.decide", {
@@ -192,7 +192,7 @@ def single_command_winner(h, commands, conflict_code, held_admission_lock, *, pu
 @pytest.mark.parametrize("held_admission_lock",[False,True])
 def test_concurrent_draft_writers_one_wins(h,held_admission_lock):
     w=h.workspace();h.client("coordinator")
-    payload={"workspace_id":w["id"],"assignment_type_id":h.seed["type"],"location_id":h.seed["locations"][0],"service_ids":[h.seed["services"][0]],"start":"2026-10-04T08:00:00+03:00","end":"2026-10-04T12:00:00+03:00","participants":[]}
+    payload={"workspace_id":w["id"],"assignment_type_id":h.seed["type"],"location_id":h.seed["locations"][0],"service_ids":[h.seed["services"][0]],"start":"2026-10-04T08:00:00+02:00","end":"2026-10-04T12:00:00+02:00","participants":[]}
     command={"kind":"shift.create","payload":payload,"expected_revision":w["revision"]}
     single_command_winner(h,[command,command],"STALE_REVISION",held_admission_lock)
     assert len(h.detail(w)["shifts"])==1
@@ -284,7 +284,7 @@ def test_notification_worker_deduplicates_and_acknowledgement_is_separate(h):
 
 def test_pending_request_does_not_block_until_independent_approval(h):
     w=h.shift(h.workspace())["workspace"]
-    req=h.command("staff","request.create",{"person_id":h.seed["people"][0],"start":"2026-10-04T09:00:00+03:00","end":"2026-10-04T10:00:00+03:00","private_reason":"Private family arrangement"})["record"]
+    req=h.command("staff","request.create",{"person_id":h.seed["people"][0],"start":"2026-10-04T09:00:00+02:00","end":"2026-10-04T10:00:00+02:00","private_reason":"Private family arrangement"})["record"]
     valid=h.lifecycle(w,"validate");assert valid["validation"]["valid"]
     h.command("approver","request.decide",{"decision":"approve","reason":"Request independently approved"},req["id"],req["revision"])
     invalid=h.lifecycle(valid["workspace"],"validate");assert "UNAVAILABLE" in codes(invalid)
@@ -304,7 +304,7 @@ def test_published_assignments_and_audit_are_immutable_in_database(h):
 
 def test_publication_changes_list_the_days_an_amendment_changed(h):
     w = h.shift(h.workspace())["workspace"]
-    w = h.shift(w, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00")["workspace"]
+    w = h.shift(w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00")["workspace"]
     one = h.publish(w)
     assert h.get("coordinator", "/api/publications/" + one["publication_id"] + "/changes")["days"] == []
     amendment = h.workspace("Amend one day", base=one["publication_id"])

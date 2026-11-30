@@ -16,7 +16,7 @@ def test_usual_assignee_condition_uses_frozen_recurrence_for_resolve_rows_and_ca
     first, second = h.seed["people"][:2]
     series = h.configure("recurring_series", {"name": "Synthetic usual assignees", "starts_on": "2026-10-01",
         "ends_on": "2027-01-01", "location_id": h.seed["locations"][0], "assignment_type_id": h.seed["type"],
-        "definition": {"anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
+        "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
             "default_person_ids": [first], "service_ids": [h.seed["services"][0]]}})["record"]
     if collection == "sessions":
         saved = h.shift(h.workspace(), people=[second])
@@ -72,7 +72,7 @@ def test_multi_person_flat_filters_and_negative_trees_share_participant_projecti
     else:
         row = h.configure("recurring_series", {"name": "Synthetic participant projection", "starts_on": "2026-10-01",
             "ends_on": "2027-01-01", "location_id": h.seed["locations"][0], "assignment_type_id": h.seed["type"],
-            "definition": {"anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
+            "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
                 "default_person_ids": people, "service_ids": [h.seed["services"][0]]}})["record"]
     selection = {"collection": collection, "where": {"as_of": "2026-10-04", "filters": {"id": [row["id"]], field: [values[field]]}}}
     assert post(h, "resolve", selection)["count"] == post(h, "rows", {"selection": selection})["count"] == 1
@@ -97,7 +97,7 @@ def test_participant_groups_bind_positive_fields_to_one_person_and_exclude_all_f
     elif collection == "recurring_series":
         row = h.configure(collection, {"name": "Synthetic group witnesses", "starts_on": "2026-10-01",
             "location_id": h.seed["locations"][0], "assignment_type_id": h.seed["type"],
-            "definition": {"anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
+            "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
                 "default_person_ids": [first, second], "service_ids": [h.seed["services"][0]]}})["record"]
     else:
         authored = line(who={"conditions": [{"field": "person_ids", "values": [first, second]}]},

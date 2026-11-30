@@ -188,11 +188,11 @@ def test_in_force_dependency_stamp_tracks_each_scheduling_input_family():
                                      'policy_seed_lines', 'type_lead_ownership')}
     versions = {'policies': 'p', 'tags': 't', 'tag_members': 'm'}
     source_revision = lambda value: tuple(sorted(value.items()))
-    baseline = in_force_dependency_stamp('2026-10-03', 'Asia/Riyadh', source_revision(families), versions)
+    baseline = in_force_dependency_stamp('2026-10-03', 'Etc/GMT-2', source_revision(families), versions)
     for family in families:
         changed = dict(families)
         changed[family] += 1
-        assert in_force_dependency_stamp('2026-10-03', 'Asia/Riyadh', source_revision(changed), versions) != baseline
+        assert in_force_dependency_stamp('2026-10-03', 'Etc/GMT-2', source_revision(changed), versions) != baseline
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

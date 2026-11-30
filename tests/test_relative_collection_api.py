@@ -196,15 +196,15 @@ def test_requests_end_filters_match_included_last_day_and_open_weekly_end(both, 
     with transaction(h.app.state.engine, write=True) as db:
         common = dict(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
                       created_by=h.seed["identities"]["coordinator"])
-        midnight = m.RequestRecord(**common, start=local_midnight(day - timedelta(days=1), "Asia/Riyadh"),
-            end=local_midnight(day + timedelta(days=1), "Asia/Riyadh"), private_reason="Synthetic all-day request")
-        daytime = m.RequestRecord(**common, start=local_midnight(day, "Asia/Riyadh") + timedelta(hours=8),
-            end=local_midnight(day, "Asia/Riyadh") + timedelta(hours=12), private_reason="Synthetic timed request")
-        earlier = m.RequestRecord(**common, start=local_midnight(day - timedelta(days=1), "Asia/Riyadh"),
-            end=local_midnight(day, "Asia/Riyadh"), private_reason="Synthetic earlier last day")
+        midnight = m.RequestRecord(**common, start=local_midnight(day - timedelta(days=1), "Etc/GMT-2"),
+            end=local_midnight(day + timedelta(days=1), "Etc/GMT-2"), private_reason="Synthetic all-day request")
+        daytime = m.RequestRecord(**common, start=local_midnight(day, "Etc/GMT-2") + timedelta(hours=8),
+            end=local_midnight(day, "Etc/GMT-2") + timedelta(hours=12), private_reason="Synthetic timed request")
+        earlier = m.RequestRecord(**common, start=local_midnight(day - timedelta(days=1), "Etc/GMT-2"),
+            end=local_midnight(day, "Etc/GMT-2"), private_reason="Synthetic earlier last day")
         availability = m.Availability(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
             recorded_by=h.seed["identities"]["coordinator"], kind="recorded_leave", private_reason="Synthetic recorded leave",
-            start=local_midnight(day - timedelta(days=1), "Asia/Riyadh"), end=local_midnight(day + timedelta(days=1), "Asia/Riyadh"))
+            start=local_midnight(day - timedelta(days=1), "Etc/GMT-2"), end=local_midnight(day + timedelta(days=1), "Etc/GMT-2"))
         patterns = [m.AvailabilityPattern(**common, starts_on=date(2026, 10, 1), ends_on=end, weekdays=[0],
             start_time="08:00", end_time="12:00", note="Synthetic weekly last day", status="active")
             for end in (day + timedelta(days=1), None)]
@@ -237,7 +237,7 @@ def test_requests_end_filters_match_included_last_day_and_open_weekly_end(both, 
 
 def test_sql_exclusive_end_operators_agree_with_inclusive_calendar_evaluator(both):
     day = date(2026, 11, 1)
-    for zone in ("Asia/Riyadh", "America/New_York"):
+    for zone in ("Etc/GMT-2", "America/New_York"):
         context = conditions.EvaluationContext(timezone=zone, week_start=6, today=day, table_key="requests")
         for raw, exclusive in ((local_midnight(day + timedelta(days=1), zone), True),
                                (local_midnight(day, zone) + timedelta(hours=12), True),
@@ -279,7 +279,7 @@ def test_prepared_recipient_context_reuses_duty_date_for_unlinked_identities_wit
 
 def test_requests_swap_end_filters_use_offered_assignment_last_day(both):
     h = both
-    workspace = h.shift(h.workspace(), start="2026-10-04T22:00:00+03:00", end="2026-10-05T02:00:00+03:00")["workspace"]
+    workspace = h.shift(h.workspace(), start="2026-10-04T22:00:00+02:00", end="2026-10-05T02:00:00+02:00")["workspace"]
     publication = h.publish(workspace)["publication_id"]
     snapshot = h.get("coordinator", "/api/publications/" + publication)["snapshot"]
     assignment_id = snapshot["shifts"][0]["participants"][0]["id"]

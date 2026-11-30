@@ -29,8 +29,8 @@ def paired_department(h, *, groups=1, sessions=8):
                 'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
                 'require_pairing': True}}})['record']
     w = h.workspace(start='2026-12-01', end='2027-01-01')
-    w = h.shift(w, typ=typ['id'], start='2026-12-01T08:00:00+03:00',
-                end='2026-12-01T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=typ['id'], start='2026-12-01T08:00:00+02:00',
+                end='2026-12-01T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     template = next(s for s in data['shifts'] if s['id'] in data['focus_ids'])
     source = h.seed['people'][0]
@@ -57,7 +57,7 @@ def paired_department(h, *, groups=1, sessions=8):
     for index in range(sessions):
         crew = crews[index % groups]
         day = date(2026, 12, 1) + timedelta(days=index // groups)
-        start, end = f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00'
+        start, end = f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00'
         shift = {**deepcopy(template), 'id': stable_id('session', index), 'start': start, 'end': end,
             'series_snapshot': {'definition': {'default_person_ids': crew, 'usual_assignees_fixed': True}},
             'participants': [{'id': stable_id('assignment', index, pid), 'person_id': pid,
@@ -148,7 +148,7 @@ def test_catalogue_publication_history_distribution_and_fix_causes(h):
     assert view['definition']['fairness']['metric'] == 'supervision'
     w = h.workspace()
     for day in range(4, 8):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         participants = [{'person_id': pid, 'start': start, 'end': end,
             'participation': 'trainee' if pid == trainee else 'supervisor',
             **({'supervisor_person_id': supervisor} if pid == trainee else {})}

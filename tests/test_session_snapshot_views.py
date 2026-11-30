@@ -19,9 +19,9 @@ def test_session_edit_snapshot_views_match_separate_reads(h):
     h.policy({'kind': 'balance_goal', 'metric': 'overtime_duties', 'aim': 'equal_share',
               'period': 'rolling', 'period_days': 84}, {'person_ids': [h.seed['people'][0]]}, severity='advisory')
     earlier = h.workspace(start='2026-08-09', end='2026-08-16')
-    earlier = h.shift(earlier, start='2026-08-09T08:00:00+03:00', end='2026-08-09T12:00:00+03:00')['workspace']
+    earlier = h.shift(earlier, start='2026-08-09T08:00:00+02:00', end='2026-08-09T12:00:00+02:00')['workspace']
     h.publish(earlier)
-    historical = absence(h, start='2026-08-10T08:00:00+03:00', end='2026-08-10T12:00:00+03:00')
+    historical = absence(h, start='2026-08-10T08:00:00+02:00', end='2026-08-10T12:00:00+02:00')
     workspace = h.shift(h.workspace())['workspace']
     shift = h.detail(workspace)['shifts'][0]
     plan = {'seed': m.uid(), 'at': m.now(), 'kind': 'shift.update', 'checks': []}

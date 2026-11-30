@@ -20,11 +20,11 @@ def open_duties(h, overtime):
     if overtime:
         draft, _ = overtime_draft(h)
         duty_type = h.detail(draft)['shifts'][0]['assignment_type_id']
-        return h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+        return h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                        people=[], typ=duty_type)['workspace']
     draft = h.workspace('Synthetic workload default')
     for day in ('04', '05'):
-        draft = h.shift(draft, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00',
+        draft = h.shift(draft, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
                         people=[])['workspace']
     return draft
 
@@ -185,7 +185,7 @@ def test_inherited_advisory_person_maximum_keeps_the_mandatory_zero(h):
     everyone = line(settings=settings, numbers={'max': {'value': 0}})
     advisory = line(who=person_scope(tag), settings=settings, numbers={'max': {'value': 1, 'level': 'high'}})
     personal = line(who=person_scope(person), settings=settings, numbers={'max': {'value': 2, 'level': None}})
-    draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                     people=[person])['workspace']
     # New proposals store a default strength. Exercise the inherited level retained on stored approved lines.
     source = add_policy(h, {'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2,
@@ -202,7 +202,7 @@ def test_broader_strength_change_preserves_a_captured_person_zero(h):
     person = h.seed['people'][0]
     convert(h)
     occupied = h.shift(h.workspace('Synthetic captured person cap'), people=[person])['workspace']
-    slot = h.shift(occupied, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])
+    slot = h.shift(occupied, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])
     draft = slot['workspace']
     job = run(h, draft, sessions=[slot['shift_id']], population=group(person))
 

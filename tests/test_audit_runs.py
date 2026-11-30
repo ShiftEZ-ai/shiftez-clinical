@@ -37,7 +37,7 @@ def test_scale_run_is_one_page_and_one_hydrated_event(scale_harness, database):
     with transaction(h.app.state.engine) as db:
         loaded = []
         event.listen(db, 'loaded_as_persistent', lambda _, row: loaded.append(row))
-        page = audit_log.folded(db, _query(h), ZoneInfo('Asia/Riyadh'), 100)
+        page = audit_log.folded(db, _query(h), ZoneInfo('Etc/GMT-2'), 100)
         # Deterministic row budget applies unchanged on slower CI hosts.
         assert len(loaded) == 1
         assert len(page['events']) == 1 and page['events'][0]['count'] == 5000
@@ -58,7 +58,7 @@ def test_cursor_preserves_whole_consecutive_runs_and_stable_timestamp_ties(reque
     with transaction(h.app.state.engine) as db:
         cursor, counts, seen = None, [], []
         while True:
-            page = audit_log.folded(db, _query(h), ZoneInfo('Asia/Riyadh'), 1, cursor)
+            page = audit_log.folded(db, _query(h), ZoneInfo('Etc/GMT-2'), 1, cursor)
             run = page['events'][0]
             counts.append(run['count'])
             seen.extend(row.id for row, _ in db.execute(audit_log.expand(_query(h), run['run_id'])))
@@ -73,9 +73,9 @@ def test_cursor_preserves_whole_consecutive_runs_and_stable_timestamp_ties(reque
 def test_runs_use_department_local_day(request, database):
     h = request.getfixturevalue(database)
     _add(h, [{'created_at': datetime.fromisoformat(stamp)} for stamp in (
-        '2026-10-03T20:59:00+00:00', '2026-10-03T21:01:00+00:00', '2026-10-03T22:01:00+00:00')])
+        '2026-10-03T21:59:00+00:00', '2026-10-03T22:01:00+00:00', '2026-10-03T23:01:00+00:00')])
     with transaction(h.app.state.engine) as db:
-        assert [row['count'] for row in audit_log.folded(db, _query(h), ZoneInfo('Asia/Riyadh'), 100)['events']] == [2, 1]
+        assert [row['count'] for row in audit_log.folded(db, _query(h), ZoneInfo('Etc/GMT-2'), 100)['events']] == [2, 1]
         assert [row['count'] for row in audit_log.folded(db, _query(h), ZoneInfo('America/New_York'), 100)['events']] == [3]
 
 
@@ -84,7 +84,7 @@ def test_runs_keep_catalogues_separate(h):
         'created_at': datetime(2026, 10, 3, 6, tzinfo=timezone.utc), 'detail': {'catalogue': kind}}
         for i, kind in enumerate(('services', 'services', 'locations'), 1)])
     with transaction(h.app.state.engine) as db:
-        assert [row['count'] for row in audit_log.folded(db, _query(h), ZoneInfo('Asia/Riyadh'), 100)['events']] == [1, 2]
+        assert [row['count'] for row in audit_log.folded(db, _query(h), ZoneInfo('Etc/GMT-2'), 100)['events']] == [1, 2]
 
 
 def test_action_catalogue_covers_command_branches_and_literal_audit_actions():

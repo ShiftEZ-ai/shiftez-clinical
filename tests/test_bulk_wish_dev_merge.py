@@ -65,8 +65,8 @@ def wish_with_evidence(h, role="staff"):
         {"day": "2026-10-05", "kind": "competing_wishes", "message": "Sensitive colleague details",
          "competing_wishes": [{"person_id": h.seed["people"][1], "person_name": "Sensitive colleague name"}]},
         {"day": "2026-10-05", "kind": "cover", "message": "Sensitive cover analysis",
-         "shift_id": str(uuid.uuid4()), "session_label": "Synthetic duty", "start": "2026-10-05T08:00:00+03:00",
-         "end": "2026-10-05T12:00:00+03:00"},
+         "shift_id": str(uuid.uuid4()), "session_label": "Synthetic duty", "start": "2026-10-05T08:00:00+02:00",
+         "end": "2026-10-05T12:00:00+02:00"},
     ]
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.StaffWish, saved["id"])

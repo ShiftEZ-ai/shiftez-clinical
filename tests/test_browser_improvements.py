@@ -15,7 +15,7 @@ pytestmark = pytest.mark.browser
 def test_choose_which_suggestions_to_apply_then_undo(browser, live_server, h):
     from apps.worker.main import process_one
     w = h.shift(h.workspace('Choose suggestions'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')
@@ -53,7 +53,7 @@ def test_choose_which_suggestions_to_apply_then_undo(browser, live_server, h):
 def test_chosen_apply_then_undo_restores_the_draft(browser, live_server, h):
     from apps.worker.main import process_one
     w = h.shift(h.workspace('Choose then undo'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')
@@ -98,7 +98,7 @@ def test_resolve_walks_through_open_places(browser, live_server, h):
 def test_arrow_keys_move_between_people_in_the_week(browser, live_server, h):
     a, b = h.seed['people'][:2]
     w = h.shift(h.workspace('Keyboard rota'), people=[a])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[b])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[b])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')
@@ -121,8 +121,8 @@ def test_arrow_keys_move_between_people_in_the_week(browser, live_server, h):
 
 def test_long_rota_is_scheduled_a_month_at_a_time(browser, live_server, h):
     w = h.workspace('Two month rota', '2026-10-04', '2026-12-04')
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, start='2026-11-20T08:00:00+03:00', end='2026-11-20T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, start='2026-11-20T08:00:00+02:00', end='2026-11-20T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')
@@ -254,7 +254,7 @@ PHONE_CUT_OFF = """() => [...document.querySelectorAll('.topbar *, main *')].fil
 def test_nothing_is_cut_off_on_a_phone(browser, live_server, h, role):
     me = h.get('staff', '/api/me')['person_id']
     h.publish(h.shift(h.workspace('Phone rota'), people=[me] if me else None)['workspace'])
-    h.shift(h.workspace('Phone draft', '2026-10-11', '2026-10-18'), start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00', people=[])
+    h.shift(h.workspace('Phone draft', '2026-10-11', '2026-10-18'), start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00', people=[])
     pages = {'coordinator': ['overview', 'today', 'planner', 'timeline', 'published', 'people', 'directory', 'rules', 'availability', 'swaps', 'reports', 'data', 'calendar'],
              'staff': ['overview', 'today', 'timeline', 'published', 'availability', 'swaps', 'reports', 'calendar']}[role]
     context, page = sign_in(browser, live_server, role)
@@ -304,7 +304,7 @@ def test_messages_about_a_page_clear_when_you_leave_it(browser, live_server, h):
 
 def test_empty_calendar_week_offers_the_next_scheduled_day(browser, live_server, h):
     """The schedule is one continuous timeline: the Year view shows where the next published day is and opens its week."""
-    h.publish(h.shift(h.workspace('Later rota', '2026-11-29', '2026-12-06'), start='2026-12-01T08:00:00+03:00', end='2026-12-01T12:00:00+03:00')['workspace'])
+    h.publish(h.shift(h.workspace('Later rota', '2026-11-29', '2026-12-06'), start='2026-12-01T08:00:00+02:00', end='2026-12-01T12:00:00+02:00')['workspace'])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/week/2026-11-15?edit=none')

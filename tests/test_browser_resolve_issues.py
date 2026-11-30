@@ -20,11 +20,11 @@ def conflicted(h):
     rule = h.command('approver', 'policy.activate', {'reason': 'Independent synthetic review'}, proposal['id'], proposal['revision'])['record']
     w = h.workspace('October issues')
     for day in (4, 5, 6):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[alex])['workspace']
-        w = h.shift(w, f'2026-10-{day:02}T13:00:00+03:00', f'2026-10-{day:02}T17:00:00+03:00', people=[alex])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[alex])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T13:00:00+02:00', f'2026-10-{day:02}T17:00:00+02:00', people=[alex])['workspace']
     # Recorded after the draft exists: leave binds an existing draft live (no baseline refresh).
     h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': '2026-10-05T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00', 'private_reason': 'Family medicine congress'})
+        'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Family medicine congress'})
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     return w, rule
 
@@ -43,9 +43,9 @@ def test_kept_meeting_has_the_same_cause_and_actions_in_both_result_sections(bro
 
     person = h.seed['people'][0]
     rota = h.shift(h.workspace(), people=[person])['workspace']
-    rota = h.shift(rota, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])['workspace']
+    rota = h.shift(rota, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
     meeting = h.command('coordinator', 'request.create', {'person_id': person, 'kind': 'meeting',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'private_reason': 'Synthetic meeting'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve synthetic meeting'},
               meeting['id'], meeting['revision'])
@@ -303,7 +303,7 @@ def test_reason_groups_and_session_cards_keep_the_reason_in_its_group(browser, l
     from apps.api.services.issues import issue_key
     from .test_leave_disclosure import setting
     w, rule = conflicted(h)
-    w = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     setting(h, 'details')
     gap = next(f for f in w['validation']['findings'] if f['code'] == 'COVERAGE_GAP' and f['start'].startswith('2026-10-07'))
@@ -476,8 +476,8 @@ def test_issue_words_cards_and_actions_that_do_not_apply(browser, live_server, h
             stored = db.get(m.Policy, rule['id'])
             stored.definition = {**stored.definition, 'exception_allowed': True}
     alex = h.seed['people'][0]
-    w = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[alex])['workspace']
-    w = h.shift(w, '2026-10-07T10:00:00+03:00', '2026-10-07T14:00:00+03:00', people=[alex])['workspace']
+    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[alex])['workspace']
+    w = h.shift(w, '2026-10-07T10:00:00+02:00', '2026-10-07T14:00:00+02:00', people=[alex])['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     setting(h, 'details')
     # A phone card shows the leave's dates and note.
@@ -656,7 +656,7 @@ def test_session_level_rows_name_their_session(browser, live_server, h):
     """LIVE-44: an issue about a session (no person) names the session where the person goes and says what is wrong in
     full, never "—" with "Breaks an advisory rule"."""
     w, _ = conflicted(h)
-    w = h.shift(h.detail(w)['workspace'], '2026-10-08T08:00:00+03:00', '2026-10-08T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.detail(w)['workspace'], '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:

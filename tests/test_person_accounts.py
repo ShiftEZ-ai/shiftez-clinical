@@ -94,7 +94,7 @@ def test_sessions_and_last_sign_in_are_department_scoped(linked):
     with transaction(linked.app.state.engine, write=True) as db:
         org_id = db.scalar(select(m.Organisation.id))
         department = m.Department(organisation_id=org_id, name="Other department (test)")
-        foreign_org = m.Organisation(name="Other organisation (test)")
+        foreign_org = m.Organisation(timezone='Etc/GMT-2', name="Other organisation (test)")
         db.add_all([department, foreign_org])
         db.flush()
         foreign_person = m.Person(organisation_id=foreign_org.id, display_name="Foreign person (test)")

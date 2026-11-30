@@ -28,7 +28,7 @@ def test_long_fortnight_is_readable_and_navigable_at_every_width(browser, live_s
     me = h.get('admin', '/api/me')
     h.command('admin', 'department.settings', {
         'department_name': me['department']['name'], 'department_revision': me['department']['revision'],
-        'organisation_name': me['organisation']['name'], 'timezone': 'Asia/Riyadh', 'week_start': 6,
+        'organisation_name': me['organisation']['name'], 'timezone': 'Etc/GMT-2', 'week_start': 6,
         'reason': 'Synthetic Sunday week start',
     }, me['department']['id'], me['organisation']['revision'])
     context, page = sign_in(browser, live_server, 'staff')
@@ -55,7 +55,7 @@ def test_long_fortnight_is_readable_and_navigable_at_every_width(browser, live_s
 def test_one_period_navigator_in_every_view_with_and_without_a_panel(browser, live_server, h):
     w = h.workspace('One navigator', '2026-10-04', '2026-10-11')
     w = h.shift(w, people=[])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:

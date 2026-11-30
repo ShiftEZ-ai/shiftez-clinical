@@ -225,7 +225,7 @@ def test_api_round_trip_dashboard_and_publication_trend_use_grouped_goals(h, bal
     assert saved['definition']['balance_between_people'] is balance
     w = h.workspace()
     for day in (4, 5, 6, 7):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[a])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[a])['workspace']
     dashboard = h.get('coordinator', '/api/fairness/goals?workspace_id=' + w['id'])
     goals = [goal for goal in dashboard['goals'] if goal['policy_id'] == saved['id']]
     assert len(goals) == (1 if balance else 2)
@@ -257,7 +257,7 @@ def test_quota_targets_share_dashboard_validation_score_and_solver_weights(h, ba
     # A complete month after policy activation preserves fractional targets; partial windows prorate.
     w = h.workspace(start='2026-11-01', end='2026-12-01')
     for day in (4, 5, 6, 7):
-        w = h.shift(w, f'2026-11-{day:02}T08:00:00+03:00', f'2026-11-{day:02}T12:00:00+03:00', people=[a])['workspace']
+        w = h.shift(w, f'2026-11-{day:02}T08:00:00+02:00', f'2026-11-{day:02}T12:00:00+02:00', people=[a])['workspace']
     data = h.snapshot(w)
     validation = evaluate(data)
     quota_rows = [row for row in validation['quota_report']['rows'] if row['policy_id'] == saved['id']]
@@ -314,7 +314,7 @@ def test_quota_share_terms_aggregate_each_person_without_changing_line_obligatio
     # This share comparison uses complete monthly obligations rather than a prorated one-week rota.
     w = h.workspace(start='2026-11-01', end='2026-12-01')
     for day in range(4, 10):
-        w = h.shift(w, f'2026-11-{day:02}T08:00:00+03:00', f'2026-11-{day:02}T12:00:00+03:00',
+        w = h.shift(w, f'2026-11-{day:02}T08:00:00+02:00', f'2026-11-{day:02}T12:00:00+02:00',
                     people=[a if day < 8 else b], service=0 if day < 8 else 1)['workspace']
     data = h.snapshot(w)
     validation = evaluate(data)
@@ -366,7 +366,7 @@ def test_overlapping_goal_history_counts_published_duties_once_and_keeps_source_
     h.publish(w)
     typ = anyone_leads(h)
     workspace = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'), typ=typ,
-                        start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00', people=[])['workspace']
+                        start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00', people=[])['workspace']
     with transaction(h.app.state.engine) as db:
         later = domain_snapshot(db, db.get(m.Workspace, workspace['id']))
     lead_key = f.goal_identity(lead_goal(later, typ))
@@ -399,7 +399,7 @@ def test_real_solver_quota_targets_use_each_line_strength_once(h):
     # The expected per-line score is for full monthly targets, unchanged by partial-window proration.
     w = h.workspace(start='2026-11-01', end='2026-12-01')
     for day in range(4, 9):
-        w = h.shift(w, f'2026-11-{day:02}T08:00:00+03:00', f'2026-11-{day:02}T12:00:00+03:00',
+        w = h.shift(w, f'2026-11-{day:02}T08:00:00+02:00', f'2026-11-{day:02}T12:00:00+02:00',
                     people=[a if day < 7 else b], service=0 if day < 7 else 1)['workspace']
     data = h.snapshot(w)
     for shift in data['shifts']:
@@ -499,8 +499,8 @@ def test_monthly_target_scores_use_the_same_full_or_partial_amounts(h, full_wind
     saved = approve(h, propose(h, rule['id'], rule['lines'], settings=rule['settings'])['record'])
     workspace = h.workspace(start='2026-11-01', end='2026-12-01') if full_window else h.workspace(start='2026-11-01', end='2026-11-08')
     for day in (4, 5, 6, 7):
-        workspace = h.shift(workspace, f'2026-11-{day:02}T08:00:00+03:00',
-                            f'2026-11-{day:02}T12:00:00+03:00', people=[a])['workspace']
+        workspace = h.shift(workspace, f'2026-11-{day:02}T08:00:00+02:00',
+                            f'2026-11-{day:02}T12:00:00+02:00', people=[a])['workspace']
     data = h.snapshot(workspace)
     checked = evaluate(data)
     rows = [row for row in checked['quota_report']['rows'] if row['policy_id'] == saved['id']]

@@ -44,7 +44,7 @@ def test_coordinator_sees_recorded_leave_type_and_note_only_when_the_policy_show
     setting(h, mode)
     typ = selected(h)
     record = h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-        'leave_type_id': typ['id'], 'start': f'{day()}T00:00:00+03:00', 'end': f'{day(1)}T00:00:00+03:00',
+        'leave_type_id': typ['id'], 'start': f'{day()}T00:00:00+02:00', 'end': f'{day(1)}T00:00:00+02:00',
         'private_reason': 'Recorded family note'})['record']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -90,7 +90,7 @@ def test_assignable_leave_has_no_schedule_impact_or_blocking_status(browser, liv
     typ = h.configure('leave_types', {'name': 'Assignable study', 'short_code': 'ASSTDY',
                                      'counts_as_unavailable': False})['record']
     record = h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-        'leave_type_id': typ['id'], 'start': f'{day()}T00:00:00+03:00', 'end': f'{day(1)}T00:00:00+03:00',
+        'leave_type_id': typ['id'], 'start': f'{day()}T00:00:00+02:00', 'end': f'{day(1)}T00:00:00+02:00',
         'private_reason': 'Synthetic study note'})['record']
     item = h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']
     assert item['impact_count'] == 0 and item['impact'] == []
@@ -109,9 +109,9 @@ def test_assignable_leave_has_no_schedule_impact_or_blocking_status(browser, liv
 def request_over_published_and_draft(h):
     published(h)
     draft = h.workspace('Next rota', day(), day(7))
-    h.shift(draft, f'{day(1)}T08:00:00+03:00', f'{day(1)}T12:00:00+03:00', people=[h.seed['people'][0]])
+    h.shift(draft, f'{day(1)}T08:00:00+02:00', f'{day(1)}T12:00:00+02:00', people=[h.seed['people'][0]])
     return h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave', 'private_reason': 'Planned leave',
-        'start': f'{day()}T00:00:00+03:00', 'end': f'{day(2)}T00:00:00+03:00'})['record']
+        'start': f'{day()}T00:00:00+02:00', 'end': f'{day(2)}T00:00:00+02:00'})['record']
 
 
 def test_reviewer_sees_published_and_draft_duties_a_request_affects(browser, live_server, h):

@@ -13,12 +13,12 @@ WEEK = """async (findingCount) => {
   const people = Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i}));
   const shifts = Array.from({length: 500}, (_, i) => {const d = days[i % 7];
     return {id: 's' + i, workspace_id: 'w', assignment_type_id: 't' + (i % 10), location_id: 'l', service_ids: ['v'],
-      start: `${d}T08:00:00+03:00`, end: `${d}T12:00:00+03:00`, attributes: {},
+      start: `${d}T08:00:00+02:00`, end: `${d}T12:00:00+02:00`, attributes: {},
       participants: [{id: 'a' + i, person_id: 'p' + (i % 150)}, {id: 'b' + i, person_id: 'p' + ((i + 7) % 150)}],
       type_snapshot: {name: 'Duty ' + (i % 10), definition: {fields: [], requirements: [{minimum: 1}]}}};});
   const findings = Array.from({length: findingCount}, (_, i) => ({shift_id: 's' + (i % 500), person_id: 'p' + (i % 150),
     severity: i % 3 ? 'warning' : 'error', code: 'RULE', message: 'Rule ' + (i % 20)}));
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people, services: [{id: 'v', name: 'Clinic'}], locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const data = {workspace: {id: 'perf', revision: 1, status: 'draft', starts_on: '2026-10-04', ends_on: '2026-10-11',
     validation: {findings, coverage: []}}, shifts, wishes: []};
@@ -76,12 +76,12 @@ MONTH = """async ([weeks, findingCount, agenda]) => {
   const people = Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i}));
   const shifts = Array.from({length: days.length * 17}, (_, i) => {const d = days[i % days.length];
     return {id: 's' + i, workspace_id: 'w', assignment_type_id: 't' + (i % 10), location_id: 'l', service_ids: ['v'],
-      start: `${d}T08:00:00+03:00`, end: `${d}T12:00:00+03:00`, attributes: {},
+      start: `${d}T08:00:00+02:00`, end: `${d}T12:00:00+02:00`, attributes: {},
       participants: [{id: 'a' + i, person_id: 'p' + (i % 150)}, {id: 'b' + i, person_id: 'p' + ((i + 7) % 150)}],
       type_snapshot: {name: 'Duty ' + (i % 10), definition: {fields: [], requirements: [{minimum: 1}]}}};});
   const findings = Array.from({length: findingCount}, (_, i) => ({shift_id: 's' + (i % shifts.length), person_id: 'p' + (i % 150),
     severity: i % 3 ? 'warning' : 'error', code: 'RULE', message: 'Rule ' + (i % 20)}));
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people, services: [{id: 'v', name: 'Clinic'}], locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const data = {workspace: {id: 'perf', revision: 1, status: 'draft', starts_on: days[0], ends_on: days.at(-1),
     validation: {findings, coverage: []}}, shifts, wishes: []};
@@ -143,7 +143,7 @@ def test_phone_agenda_draws_findings_once(browser, live_server, h):
 
 RESOLVE = """async (findingCount) => {
   const m = await window.importBundle('planner_week.js');
-  const shifts = Array.from({length: 500}, (_, i) => ({id: 's' + i, start: `2026-10-${String(4 + i % 28).padStart(2, '0')}T08:00:00+03:00`,
+  const shifts = Array.from({length: 500}, (_, i) => ({id: 's' + i, start: `2026-10-${String(4 + i % 28).padStart(2, '0')}T08:00:00+02:00`,
     participants: [{id: 'a' + i, person_id: 'p' + (i % 150)}], type_snapshot: {name: 'Duty', definition: {}}}));
   const findings = Array.from({length: findingCount}, (_, i) => ({shift_id: 's' + (i % 500), person_id: 'p' + (i % 150),
     severity: i % 3 ? 'warning' : 'error', code: 'RULE', message: 'Rule ' + (i % 20)}));
@@ -177,12 +177,12 @@ DAY = """async ([findingCount, inspect]) => {
   const people = Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i}));
   // A busy day: 20 sessions, two people each; the rota's findings spread over 500 sessions, a few on these.
   const shifts = hours.map((h, i) => ({id: 's' + i, workspace_id: 'w', assignment_type_id: 't' + (i % 10), location_id: 'l', service_ids: ['v'],
-    start: `${day}T${h}:00:00+03:00`, end: `${day}T${h}:45:00+03:00`, attributes: {},
+    start: `${day}T${h}:00:00+02:00`, end: `${day}T${h}:45:00+02:00`, attributes: {},
     participants: [{id: 'a' + i, person_id: 'p' + i}, {id: 'b' + i, person_id: 'p' + (i + 20)}],
     type_snapshot: {name: 'Duty ' + (i % 10), definition: {fields: [], requirements: [{minimum: 1}]}}}));
   const findings = Array.from({length: findingCount}, (_, i) => ({shift_id: 's' + (i % 500), person_id: 'p' + (i % 150),
     severity: i % 3 ? 'warning' : 'error', code: 'RULE', message: 'Rule ' + (i % 20)}));
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people, services: [{id: 'v', name: 'Clinic'}], locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const data = {workspace: {id: 'w', revision: 1, status: 'draft', starts_on: day, ends_on: '2026-10-06', validation: {findings, coverage: []}}, shifts, wishes: []};
   const hooks = {name: p => (p && p.display_name) || '', code: () => 'X', details: () => {}, dnd: n => n, proposal: null,
@@ -232,7 +232,7 @@ RULE_MARKS = """async ([extra, check]) => {
   // A department rota: 28 days, 1,000 sessions (500 on screen), 150 people; 600 ordinary marks, plus `extra` marks on
   // sessions and a duty that are not on screen (20 sessions each), which a scan of every mark per node read for every node.
   const days = Array.from({length: 28}, (_, i) => new Date(Date.UTC(2026, 9, 4 + i)).toISOString().slice(0, 10));
-  const shifts = Array.from({length: 1000}, (_, i) => ({id: 's' + i, start: `${days[i % 28]}T08:00:00+03:00`, end: `${days[i % 28]}T12:00:00+03:00`, participants: []}));
+  const shifts = Array.from({length: 1000}, (_, i) => ({id: 's' + i, start: `${days[i % 28]}T08:00:00+02:00`, end: `${days[i % 28]}T12:00:00+02:00`, participants: []}));
   const mark = (n, o) => ({kind: 'template_line', rule_id: 'r' + (n % 5), rule_name: 'Rule ' + (n % 5), text: 'Mark ' + n, by: null, at: null,
     people: [], services: [], locations: [], types: [], days: null, sessions: [], global: false, ...o});
   const markers = [];
@@ -243,7 +243,7 @@ RULE_MARKS = """async ([extra, check]) => {
   const map = {days, shifts: shifts.map(s => s.id), checked: true, fresh: true, rules: [], markers};
   const real = window.fetch;
   window.fetch = (url, o) => String(url).includes('/rule-map') ? Promise.resolve(new Response(JSON.stringify(map), {status: 200, headers: {'Content-Type': 'application/json'}})) : real(url, o);
-  const ctx = {me: {identity_id: 'me', organisation: {timezone: 'Asia/Riyadh'}}, catalogues: {people: []}};
+  const ctx = {me: {identity_id: 'me', organisation: {timezone: 'Etc/GMT-2'}}, catalogues: {people: []}};
   const data = {workspace: {id, revision: 1, status: 'draft', name: 'Perf', starts_on: days[0], ends_on: '2026-11-01', validation: {findings: []}},
     shifts, current_fingerprint: 'f', current_availability_revision: 1};
   const hooks = {editable: true, canPropose: false, canRequestException: false, policy: () => undefined, sentence: () => '',
@@ -313,7 +313,7 @@ COLOUR_BY_RANK = """async (memberships) => {
   const per = Math.max(1, Math.round(memberships / 150));
   const rows = Array.from({length: 150 * per}, (_, i) => {const p = i % 150, k = Math.floor(i / 150), now = k === per - 1;
     return {id: 'm' + i, person_id: 'p' + p, category_id: 'c' + (now ? p % 6 : (p + k + 1) % 6), starts_on: now ? '2020-01-01' : '2010-01-01', ends_on: now ? null : '2019-12-31'};});
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people: Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i})), services: [],
       memberships: rows, categories: Array.from({length: 6}, (_, i) => ({id: 'c' + i, name: 'Rank ' + i})), locations: [], assignment_types: []}};
   const s = {id: 's', assignment_type_id: 't', service_ids: ['v'], type_snapshot: {name: 'Duty'}};

@@ -47,7 +47,7 @@ def test_self_approval_cannot_weaken_an_active_safety_line(h, monkeypatch, hours
     from .governance_support import identity
 
     # Cloned departments reuse IDs and revision counts. Each lifecycle has its own catalogue day.
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00') + timedelta(days=hours))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00') + timedelta(days=hours))
     who = 'rule_reviewer'
     reviewer = identity(h, who, ['coordinator', 'approver'])
     h.command('admin', 'self_approval.grant', {'identity_id': reviewer, 'actions': ['rule.activate'],
@@ -80,7 +80,7 @@ def test_self_approval_cannot_weaken_an_active_safety_line(h, monkeypatch, hours
 def test_review_and_activation_compare_the_selected_older_copy(h, monkeypatch):
     from .governance_support import identity
 
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     who = 'rule_reviewer'
     reviewer = identity(h, who, ['coordinator', 'approver'])
     h.command('admin', 'self_approval.grant', {'identity_id': reviewer, 'actions': ['rule.activate'],
@@ -129,7 +129,7 @@ def test_advisory_cover_target_is_not_a_mandatory_obligation():
 def test_retiring_spread_evenly_requires_independence_for_mandatory_only(h, monkeypatch, severity):
     from .governance_support import identity
 
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     who = 'rule_reviewer'
     reviewer = identity(h, who, ['coordinator', 'approver'])
     h.command('admin', 'self_approval.grant', {'identity_id': reviewer, 'actions': ['rule.activate'],
@@ -163,11 +163,11 @@ def rule_for(h, kind):
 
 
 def safety_workspace(h, monkeypatch, kind):
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     workspace = h.shift(h.workspace())['workspace']
     if kind in {'min_rest', 'forbidden_transition'}:
-        workspace = h.shift(workspace, start='2026-10-05T04:00:00+03:00',
-                            end='2026-10-05T08:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, start='2026-10-05T04:00:00+02:00',
+                            end='2026-10-05T08:00:00+02:00')['workspace']
     return workspace
 
 
@@ -340,7 +340,7 @@ def test_cover_target_remains_scored_without_blocking(h):
 
 
 def test_advisory_block_quota_cap_does_not_block(h, monkeypatch):
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     workspace = h.workspace()
     person = h.seed['people'][0]
     cap = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 0,

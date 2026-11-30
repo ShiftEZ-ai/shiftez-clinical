@@ -143,12 +143,12 @@ def test_full_period_amendment_ledger_equals_fresh_rebuild_with_prior_and_later_
     h = backend
     goal(h, metric='duties', period='month')
     prior = h.shift(h.workspace(start='2026-10-01', end='2026-10-04'),
-                    start='2026-10-02T08:00:00+03:00', end='2026-10-02T12:00:00+03:00')['workspace']
+                    start='2026-10-02T08:00:00+02:00', end='2026-10-02T12:00:00+02:00')['workspace']
     h.publish(prior)
     w = h.shift(h.workspace(), people=h.seed['people'][:2])['workspace']
     base = h.publish(w)
     later = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-                    start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00')['workspace']
+                    start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00')['workspace']
     later = h.publish(later)
     amendment = h.workspace(base=base['publication_id'])
     shift = h.detail(amendment)['shifts'][0]
@@ -372,7 +372,7 @@ def test_edit_reply_health_and_delta_share_accepted_fix_count(backend):
                  if c['acknowledgeable'])
     accepted = [{**{key: cause[key] for key in ('evidence_hash',)}, 'cause_id': cause['id'], 'key': key,
                  'reason': 'Reviewed this shortfall', 'by': h.seed['identities']['coordinator'],
-                 'at': '2026-10-04T08:00:00+03:00', 'decisions': []}
+                 'at': '2026-10-04T08:00:00+02:00', 'decisions': []}
                 for key in cause['finding_keys']]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, w['id']).accepted_issues = accepted

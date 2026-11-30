@@ -15,15 +15,15 @@ def fixed_template(h):
     duty = h.configure('assignment_types', {'name': 'Synthetic fixed pair', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']
     return template(h, assignment_type_id=duty['id'], days=(0,), definition={
-        'anchor': '2026-10-04', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
+        'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': h.seed['people'][:2],
         'usual_assignees_fixed': True, 'close_when_all_usual_unavailable': False})
 
 
 def absence(h, kind):
     if kind != 'rotation':
-        leave(h, start='2026-10-05T08:00:00+03:00',
-              end='2026-10-05T10:00:00+03:00' if kind == 'partial' else '2026-10-05T12:00:00+03:00')
+        leave(h, start='2026-10-05T08:00:00+02:00',
+              end='2026-10-05T10:00:00+02:00' if kind == 'partial' else '2026-10-05T12:00:00+02:00')
         return 'UNAVAILABLE'
     programme = h.configure('programmes', {'name': 'Synthetic absence programme',
         'starts_on': '2020-01-01', 'ends_on': '2030-01-01'})['record']
@@ -64,8 +64,8 @@ def test_absent_fixed_usual_is_skipped_with_session_provenance_and_other_rota_co
     assert row['usual_assignee_unavailability'] == [{'person_id': absent, 'codes': [code],
         'fully_unavailable': kind != 'partial'}]
     assert 'Confidential' not in json.dumps(reply)
-    workspace = h.shift(workspace, start='2026-10-06T08:00:00+03:00',
-        end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-06T08:00:00+02:00',
+        end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     original = copy.deepcopy(data)
     other = next(duty for duty in data['shifts'] if duty['id'] != row['id'])

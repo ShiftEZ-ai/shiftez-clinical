@@ -161,7 +161,7 @@ def test_equivalence_without_targets_findings_quota_rows_score_and_model(h):
     """Rules saved with empty target fields check exactly as rules saved before targets existed."""
     add_quota(h, comparison='range', amount=1, maximum_amount=2)
     add_quota(h, comparison='maximum', amount=1)
-    w = h.shift(h.shift(h.workspace())['workspace'], start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(h.shift(h.workspace())['workspace'], start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     now = h.snapshot(w)
     assert any('target_amount' in p['definition']['rule'] for p in now['policies'] if p['definition']['rule']['kind'] == 'block_quota')
     before = without_target(now)

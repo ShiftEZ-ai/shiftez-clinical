@@ -17,8 +17,8 @@ def test_why_readers_share_fill_options_leave_disclosure_without_mutating_snapsh
     note = 'Private synthetic leave note'
     workspace = h.shift(h.workspace('Why leave readers'), people=[])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': '2026-10-03T00:00:00+03:00',
-        'end': '2026-10-06T00:00:00+03:00', 'private_reason': note})
+        'leave_type': 'Annual leave', 'start': '2026-10-03T00:00:00+02:00',
+        'end': '2026-10-06T00:00:00+02:00', 'private_reason': note})
     h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'], 'role': 'programme_lead',
         'starts_on': '2026-10-01', 'reason': 'Synthetic Why reader'})
     if mode != 'type':

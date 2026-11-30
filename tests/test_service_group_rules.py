@@ -11,16 +11,16 @@ def test_pooled_clinic_cover_counts_people_once_and_splits_peer_absence(request,
     h.policy({'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'},
         {'service_ids': h.seed['services'][:2]})
     w = h.shift(h.workspace(), people=[first])['workspace']
-    w = h.shift(w, start='2026-10-04T09:00:00+03:00', end='2026-10-04T11:00:00+03:00', people=[second], service=1)['workspace']
+    w = h.shift(w, start='2026-10-04T09:00:00+02:00', end='2026-10-04T11:00:00+02:00', people=[second], service=1)['workspace']
     findings = [f for f in evaluate(h.snapshot(w))['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP']
     assert len(findings) == 2 and all(f['detail']['available'] == 1 for f in findings)
     h.command('coordinator', 'availability.record', {'person_id': second, 'kind': 'recorded_leave',
-        'start': '2026-10-04T09:30:00+03:00', 'end': '2026-10-04T10:00:00+03:00', 'private_reason': 'Synthetic peer absence'})
+        'start': '2026-10-04T09:30:00+02:00', 'end': '2026-10-04T10:00:00+02:00', 'private_reason': 'Synthetic peer absence'})
     data = h.snapshot(w)
     gaps = [f for f in evaluate(data)['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP']
     assert len(gaps) == 3
     middle = next(f for f in gaps if f['start'].startswith('2026-10-04T06:30'))
-    assert middle['end'].startswith('2026-10-04T07:00') and middle['detail']['available'] == 1
+    assert middle['end'].startswith('2026-10-04T08:00') and middle['detail']['available'] == 1
     assert len(middle['detail']['affected_shift_ids']) == 2
     ineligible = copy.deepcopy(data)
     ineligible['availability'] = []
@@ -59,7 +59,7 @@ def test_clinic_group_shares_daily_and_quota_limits_without_double_counting(h):
     data = h.snapshot(first)
     data['shifts'][0]['service_ids'] = services
     assert evaluate(data)['valid'], evaluate(data)['findings']  # Shared duty counts once.
-    second = h.shift(first, '2026-10-04T13:00:00+03:00', '2026-10-04T17:00:00+03:00', service=1, typ=typ['id'])
+    second = h.shift(first, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', service=1, typ=typ['id'])
     codes = {f['code'] for f in second['validation']['findings']}
     assert 'MAX_DUTIES' in codes and any(c.startswith('QUOTA_') for c in codes)
     h.lifecycle(second['workspace'], 'submit', status=422)
@@ -142,12 +142,12 @@ def test_clinic_capacity_counts_published_peer_assignments_at_exact_overlap(h):
     h.policy({'kind': 'maximum_participants', 'maximum': 1, 'aggregation': 'service'},
              {'category_ids': [category], 'service_ids': [h.seed['services'][0]]})
     h.publish(h.shift(h.workspace())['workspace'])
-    result = h.shift(h.workspace(), start='2026-10-04T10:00:00+03:00', end='2026-10-04T14:00:00+03:00',
+    result = h.shift(h.workspace(), start='2026-10-04T10:00:00+02:00', end='2026-10-04T14:00:00+02:00',
                      people=[h.seed['people'][1]], location=1)
     limits = [f for f in result['validation']['findings'] if f['code'] == 'SCOPED_PARTICIPANT_LIMIT']
     assert limits and all(f['detail']['scheduled'] == 2 for f in limits)
-    assert all(aware(f['start']) == aware('2026-10-04T10:00:00+03:00') and
-               aware(f['end']) == aware('2026-10-04T12:00:00+03:00') for f in limits)
+    assert all(aware(f['start']) == aware('2026-10-04T10:00:00+02:00') and
+               aware(f['end']) == aware('2026-10-04T12:00:00+02:00') for f in limits)
     h.lifecycle(result['workspace'], 'submit', status=422)
     data = h.snapshot(result['workspace'])
     focal = next(s for s in data['shifts'] if s['id'] in data['focus_ids'])
@@ -156,7 +156,7 @@ def test_clinic_capacity_counts_published_peer_assignments_at_exact_overlap(h):
     assert candidate['additions'] and candidate['status'] == 'candidate_feasible'
     assert all(a['participant']['person_id'] not in h.seed['people'][:2] for a in candidate['additions'])
     # Another clinic and an end-exclusive boundary cannot consume this clinic's seats.
-    later = h.shift(h.workspace(), start='2026-10-04T12:00:00+03:00', end='2026-10-04T16:00:00+03:00',
+    later = h.shift(h.workspace(), start='2026-10-04T12:00:00+02:00', end='2026-10-04T16:00:00+02:00',
                     people=[h.seed['people'][1]], location=1)
     assert 'SCOPED_PARTICIPANT_LIMIT' not in {f['code'] for f in later['validation']['findings']}
     other = h.shift(h.workspace(), people=[h.seed['people'][1]], location=1, service=1)
@@ -184,7 +184,7 @@ def test_capacity_overflow_requires_selected_rank_and_never_waives_rest(h, aggre
         h.lifecycle(invalid['workspace'], 'submit', status=422)
     h.publish(valid['workspace'])
     h.policy({'kind': 'min_rest', 'hours': 12})
-    result = h.shift(h.workspace(), start='2026-10-04T16:00:00+03:00', end='2026-10-04T20:00:00+03:00', people=h.seed['people'][:2])
+    result = h.shift(h.workspace(), start='2026-10-04T16:00:00+02:00', end='2026-10-04T20:00:00+02:00', people=h.seed['people'][:2])
     assert 'MIN_REST' in {f['code'] for f in result['validation']['findings']}
     h.lifecycle(result['workspace'], 'submit', status=422)
 
@@ -198,7 +198,7 @@ def test_allocation_uses_normal_places_before_explicit_overflow(h, normal_altern
             'metric': 'duties', 'comparison': 'minimum', 'amount': 1}, {'person_id': person})
     w = h.shift(h.workspace(), people=[])['workspace']
     if normal_alternative:
-        w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     result = generate(h.snapshot(w))
     assert result['status'] == 'candidate_feasible'
     assert len(result['additions']) == 2

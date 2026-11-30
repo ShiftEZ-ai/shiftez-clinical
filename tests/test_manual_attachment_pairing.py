@@ -195,7 +195,7 @@ def test_manual_pairing_checks_the_supervisor_only_during_actual_trainee_presenc
     timing = {}
     start, end = START, END
     if case == 'overnight_rank':
-        start, end = '2026-10-04T22:00:00+03:00', '2026-10-05T02:00:00+03:00'
+        start, end = '2026-10-04T22:00:00+02:00', '2026-10-05T02:00:00+02:00'
         timing = {'default_timing': {'start_time': '22:00', 'end_time': '02:00'}}
         h.command('coordinator', 'membership.create', {'person_id': trainee,
             'category_id': h.seed['trainee_category'], 'starts_on': '2026-10-05'})
@@ -213,8 +213,8 @@ def test_manual_pairing_checks_the_supervisor_only_during_actual_trainee_presenc
     if case == 'shared_gap':
         people[0]['participation'] = 'trainee'
         for person in people[:2]:
-            person['segments'] = [{'start': START, 'end': '2026-10-04T09:00:00+03:00'},
-                                  {'start': '2026-10-04T10:00:00+03:00', 'end': END}]
+            person['segments'] = [{'start': START, 'end': '2026-10-04T09:00:00+02:00'},
+                                  {'start': '2026-10-04T10:00:00+02:00', 'end': END}]
     reply = h.shift(h.workspace(), start=start, end=end, typ=typ, people=people)
     for shift in (reply['shifts'][0], h.detail(reply['workspace'])['shifts'][0]):
         assert next(p['supervisor_person_id'] for p in shift['participants'] if p['person_id'] == trainee) == mentor
@@ -290,7 +290,7 @@ def test_manual_pairing_keeps_supervisor_grouped_limits_across_other_sessions(h)
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week', 'group_by': 'supervisor'},
              {'person_id': trainee})
     workspace = h.shift(h.workspace(), typ=typ, people=people(trainee, first, attached, paired=attached))['workspace']
-    start, end = '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00'
+    start, end = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'
     reply = h.shift(workspace, start=start, end=end, typ=typ, people=[{**p, 'start': start, 'end': end}
         for p in people(trainee, first, attached)])
     added = next(shift for shift in reply['shifts'] if shift['start'].startswith('2026-10-05'))

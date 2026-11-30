@@ -9,7 +9,7 @@ from scripts.generate_contracts import render
 
 
 def test_existing_calendar_and_conditions_serialize_unchanged():
-    calendar = {'schema_version': 1, 'timezone': 'Asia/Riyadh', 'week': [], 'overrides': []}
+    calendar = {'schema_version': 1, 'timezone': 'Etc/GMT-2', 'week': [], 'overrides': []}
     assert s.OperatingCalendarDefinition.model_validate(calendar).model_dump(mode='json') == calendar
     condition = {'field': 'service_ids', 'op': 'any', 'values': ['clinic']}
     assert s.Condition.model_validate(condition).model_dump(mode='json') == condition

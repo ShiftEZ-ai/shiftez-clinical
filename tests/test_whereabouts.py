@@ -50,7 +50,7 @@ def fixture(h, *, source='published', people=None, starts=START, ends=END):
             day = starts + timedelta(days=offset)
             if day >= ends:
                 continue
-            lo = local_midnight(day, 'Asia/Riyadh') + timedelta(hours=8)
+            lo = local_midnight(day, 'Etc/GMT-2') + timedelta(hours=8)
             shift = m.Shift(workspace_id=workspace.id, assignment_type_id=typ.id, type_revision=typ.revision,
                 type_snapshot={'name': typ.name, 'definition': typ.definition}, location_id=h.seed['locations'][0],
                 start=lo, end=lo + timedelta(hours=4))
@@ -64,7 +64,7 @@ def fixture(h, *, source='published', people=None, starts=START, ends=END):
             workspace.status = 'published'
             db.add(m.Publication(department_id=dep, workspace_id=workspace.id, sequence=1, starts_on=starts,
                 ends_on=ends, published_by=author, snapshot={}, validation={'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}}, fingerprint='0' * 64))
-        lo = local_midnight(starts + timedelta(days=10), 'Asia/Riyadh')
+        lo = local_midnight(starts + timedelta(days=10), 'Etc/GMT-2')
         db.add(m.Availability(person_id=people[0], department_id=dep, start=lo, end=lo+timedelta(days=1),
             kind='recorded_leave', leave_type_id=leave_type.id, private_reason='PRIVATE REASON NEVER RETURN', recorded_by=author))
         db.flush()
@@ -129,7 +129,7 @@ def test_source_selection_drafts_and_usual_only_in_future_rota_free_months(h):
         typ = db.get(m.AssignmentType, h.seed['type'])
         db.add(m.RecurringSeries(department_id=h.seed['department_id'], name='Usual synthetic work',
             starts_on=date(2026, 1, 1), ends_on=date(2027, 2, 1), assignment_type_id=typ.id,
-            location_id=h.seed['locations'][0], definition={'anchor': '2026-01-05', 'timezone': 'Asia/Riyadh',
+            location_id=h.seed['locations'][0], definition={'anchor': '2026-01-05', 'timezone': 'Etc/GMT-2',
                 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
                 'service_ids': h.seed['services'][:1], 'default_person_ids': ids['people']}))
     rows = h.get('coordinator', PATH + '&hide=leave')['people']
@@ -301,7 +301,7 @@ def test_department_year_sql_work_budget(h, monkeypatch, record_property):
         # 500 sessions/month × 12, all 150 people; SQL inputs, not solver or elapsed-time budgets.
         for month in range(1, 13):
             for n in range(500):
-                lo = local_midnight(date(2026, month, n % 28 + 1), 'Asia/Riyadh') + timedelta(hours=8)
+                lo = local_midnight(date(2026, month, n % 28 + 1), 'Etc/GMT-2') + timedelta(hours=8)
                 sid, aid = m.uid(), m.uid()
                 sessions.append({'id': sid, 'workspace_id': workspace.id, 'assignment_type_id': typ.id, 'type_revision': typ.revision,
                     'type_snapshot': {'name': typ.name, 'definition': typ.definition}, 'location_id': h.seed['locations'][0],

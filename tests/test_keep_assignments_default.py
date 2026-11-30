@@ -35,7 +35,7 @@ def test_new_and_inherited_department_defaults_keep_assignments(h):
     assert generation_manifest()['default_options']['mode'] == 'fill_gaps'
     first = h.seed['people'][0]
     w = h.shift(h.workspace(), people=[first])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                     revision=w['revision'])['job']
     with transaction(h.app.state.engine, write=True) as db:
@@ -205,7 +205,7 @@ def test_settings_undo_restores_assignment_mode_provenance_and_next_run(h, defau
 ])
 def test_settings_inherited_mode_marker_rejects_ambiguous_or_nonboolean_values(options):
     payload = {'department_name': 'Synthetic department', 'department_revision': 1,
-               'organisation_name': 'Synthetic organisation', 'timezone': 'Asia/Riyadh', 'week_start': 6,
+               'organisation_name': 'Synthetic organisation', 'timezone': 'Etc/GMT-2', 'week_start': 6,
                'reason': 'Synthetic invalid mode restore check', **options}
     with pytest.raises(ValidationError):
         DepartmentSettingsInput.model_validate(payload)

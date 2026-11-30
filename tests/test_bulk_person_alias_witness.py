@@ -44,7 +44,7 @@ def subjects(h, collection):
     else:
         row = h.configure(collection, {"name": "Synthetic alias witnesses", "starts_on": "2026-10-01",
             "location_id": h.seed["locations"][0], "assignment_type_id": h.seed["type"],
-            "definition": {"anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
+            "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
                 "default_person_ids": people, "service_ids": [h.seed["services"][0]]}})["record"]
         selection = {"collection": collection, "where": {"filters": {"id": [row["id"]]}}}
     selection["where"]["as_of"] = "2026-10-04"

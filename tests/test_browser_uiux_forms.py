@@ -61,7 +61,7 @@ def test_manual_session_times_survive_type_selection_and_explicit_reset_keeps_th
 @pytest.mark.parametrize('copy', [False, True], ids=['edit', 'copy'])
 def test_existing_and_copied_sessions_keep_their_custom_clock_times(browser, live_server, h, copy):
     typ = configured_type(h)
-    h.shift(h.workspace(), start='2026-10-04T09:00:00+03:00', end='2026-10-04T12:30:00+03:00', typ=typ['id'])
+    h.shift(h.workspace(), start='2026-10-04T09:00:00+02:00', end='2026-10-04T12:30:00+02:00', typ=typ['id'])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page)

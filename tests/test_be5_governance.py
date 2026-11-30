@@ -88,8 +88,8 @@ def assert_current_self_review_permission(h, monkeypatch):
     workspace = h.command('solo', 'workspace.create', {'name': 'Own rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
     workspace = h.command('solo', 'shift.create', {'workspace_id': workspace['id'], 'assignment_type_id': h.seed['type'],
         'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
-        'participants': [{'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'}]},
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+        'participants': [{'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}]},
         revision=workspace['revision'])['workspace']
     workspace = h.lifecycle(workspace, 'submit', 'solo')['workspace']
     assert 'reviews' not in counts()
@@ -192,7 +192,7 @@ def binding_fixture(h):
     broad = line(numbers={'max': {'value': 1, 'level': 'mandatory'}})
     current = approve(h, propose(h, 'duties_per_week', [broad])['record'])
     workspace = h.shift(h.workspace())['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     return broad, current, workspace
 
 
@@ -354,7 +354,7 @@ def test_wish_priority_configuration_is_versioned_audited_and_undoable(request, 
     h = request.getfixturevalue(database)
     before = h.get('admin', '/api/me')
     publications = {month: h.publish(h.shift(h.workspace(f'Ledger {month}', f'2026-{month:02}-01', f'2026-{month+1:02}-01'),
-        start=f'2026-{month:02}-01T08:00:00+03:00', end=f'2026-{month:02}-01T12:00:00+03:00')['workspace'])['publication_id']
+        start=f'2026-{month:02}-01T08:00:00+02:00', end=f'2026-{month:02}-01T12:00:00+02:00')['workspace'])['publication_id']
         for month in (7, 8, 9)}
     saved = save_settings(h, {}, generation_defaults={'scoring': {
         'wish_priority_decay': 0.8, 'wish_granted_credit': 1, 'wish_history_periods': 2}})

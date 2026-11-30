@@ -22,10 +22,10 @@ def gap_input(length, limit=2_147_483_647, worked=()):
     for offset in range(length):
         day = (start + timedelta(days=offset)).isoformat()
         shifts.append({'id': f'gap-{offset}', 'assignment_type_id': 'type', 'cancelled': False,
-                       'start': day + 'T08:00:00+03:00', 'end': day + 'T12:00:00+03:00',
-                       'participants': [{'person_id': 'person', 'start': day + 'T08:00:00+03:00'}]
+                       'start': day + 'T08:00:00+02:00', 'end': day + 'T12:00:00+02:00',
+                       'participants': [{'person_id': 'person', 'start': day + 'T08:00:00+02:00'}]
                        if offset in worked else []})
-    return {'organisation': {'timezone': 'Asia/Riyadh'},
+    return {'organisation': {'timezone': 'Etc/GMT-2'},
             'workspace': {'starts_on': start.isoformat(), 'ends_on': (start + timedelta(days=length)).isoformat()},
             'shifts': shifts, 'policies': [], 'wishes': [{'id': 'gap-wish', 'person_id': 'person',
                 'kind': 'min_days_off_together', 'limit': limit, 'points': 3, 'weight': 0.3,

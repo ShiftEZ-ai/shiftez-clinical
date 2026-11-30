@@ -95,13 +95,13 @@ def test_no_lead_choice_without_a_lead_setting_and_staff_see_they_lead(browser, 
         context.close()
     from datetime import timedelta
     from zoneinfo import ZoneInfo
-    today = clock_now().astimezone(ZoneInfo('Asia/Riyadh')).date()
+    today = clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date()
     day = (today + timedelta(days=3)).isoformat()
     typ = h.configure('assignment_types', {'name': 'Led today', 'starts_on': '2020-01-01', 'definition': {
         'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']['id']
     activate(h, proposal(h, [line(typ, [a])]))
     w = h.workspace('Led this week', today.isoformat(), (today + timedelta(days=7)).isoformat())
-    start, end = f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00'
+    start, end = f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00'
     w = h.shift(w, start, end, typ=typ, people=[{'person_id': a, 'start': start, 'end': end, 'team_lead': True}])['workspace']
     h.publish(w)
     context, page = sign_in(browser, live_server, 'staff')
@@ -127,7 +127,7 @@ def test_filled_session_lead_context_is_fresh_or_visibly_unavailable(browser, li
                        'shared_duty_reason': 'One fictional shared team'}})['record']
     activate(h, proposal(h, [line(typ['id'], [b])]))
     w = h.workspace('Filled headcount without lead')
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     w = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': typ['id'],
         'location_id': h.seed['locations'][0], 'service_ids': h.seed['services'], 'start': start, 'end': end,
         'participants': [{'person_id': pid, 'start': start, 'end': end} for pid in (a, b)],

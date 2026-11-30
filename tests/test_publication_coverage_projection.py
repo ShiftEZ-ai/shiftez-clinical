@@ -37,7 +37,7 @@ def test_publication_coverage_accepts_slim_audit_snapshot_and_enforces_staff_dut
         publication = m.Publication(workspace_id=w.id, department_id=w.department_id, sequence=1,
             starts_on=w.starts_on, ends_on=w.ends_on, current=True, published_by=w.created_by,
             fingerprint="0" * 64, validation=validation,
-            snapshot={"timezone": "Asia/Riyadh", "shifts": [], "services": {}, "locations": {}})
+            snapshot={"timezone": "Etc/GMT-2", "shifts": [], "services": {}, "locations": {}})
         db.add(publication)
         db.flush()
         path = f"/api/publications/{publication.id}/coverage"

@@ -18,10 +18,10 @@ def test_subscription_projects_frozen_personal_duties_and_matches_full_snapshot(
     me = h.get('staff', '/api/me')['person_id']
     other = next(pid for pid in h.seed['people'] if pid != me)
     workspace = h.shift(h.workspace(), people=[me, other])['workspace']
-    workspace = h.shift(workspace, start='2026-10-06T08:00:00+03:00',
-                        end='2026-10-06T12:00:00+03:00', people=[me])['workspace']
-    workspace = h.shift(workspace, start='2026-10-07T08:00:00+03:00',
-                        end='2026-10-07T12:00:00+03:00', people=[other])['workspace']
+    workspace = h.shift(workspace, start='2026-10-06T08:00:00+02:00',
+                        end='2026-10-06T12:00:00+02:00', people=[me])['workspace']
+    workspace = h.shift(workspace, start='2026-10-07T08:00:00+02:00',
+                        end='2026-10-07T12:00:00+02:00', people=[other])['workspace']
     publication = h.publish(workspace)
     statements = []
     with transaction(h.app.state.engine) as db:
@@ -43,7 +43,7 @@ def test_subscription_projects_frozen_personal_duties_and_matches_full_snapshot(
 
         event.listen(h.app.state.engine, 'before_cursor_execute', executed)
         try:
-            projected = calendar_feeds.publication_calendars(db, [light], me, 'Asia/Riyadh')
+            projected = calendar_feeds.publication_calendars(db, [light], me, 'Etc/GMT-2')
         finally:
             event.remove(h.app.state.engine, 'before_cursor_execute', executed)
         snapshot, _, _ = projected[0]

@@ -22,9 +22,9 @@ def test_home_request_dates_and_saved_weekly_wish_match_requests(browser, live_s
     day = clock_now().date() + timedelta(days=4)
     person = h.seed['people'][0]
     for kind, start, end in (
-        ('leave', f'{day}T00:00:00+03:00', f'{day + timedelta(days=1)}T00:00:00+03:00'),
-        ('meeting', f'{day + timedelta(days=2)}T00:00:00+03:00', f'{day + timedelta(days=5)}T00:00:00+03:00'),
-        ('administrative', f'{day + timedelta(days=6)}T09:00:00+03:00', f'{day + timedelta(days=6)}T12:30:00+03:00')):
+        ('leave', f'{day}T00:00:00+02:00', f'{day + timedelta(days=1)}T00:00:00+02:00'),
+        ('meeting', f'{day + timedelta(days=2)}T00:00:00+02:00', f'{day + timedelta(days=5)}T00:00:00+02:00'),
+        ('administrative', f'{day + timedelta(days=6)}T09:00:00+02:00', f'{day + timedelta(days=6)}T12:30:00+02:00')):
         h.command('staff', 'request.create', {'person_id': person, 'kind': kind, 'start': start, 'end': end,
                                              'private_reason': 'Private fixture reason'})
     h.command('staff', 'availability_pattern.propose', {'person_id': person, 'weekdays': [1], 'start_time': '13:00',
@@ -61,7 +61,7 @@ def test_home_linked_person_roles_only_offer_available_actions(browser, live_ser
     # A published duty ahead: Add to calendar is offered only when there is something to add (L18).
     soon = clock_now().date() + timedelta(days=3)
     h.publish(h.shift(h.workspace('Linked roles rota', soon.isoformat(), (soon + timedelta(days=7)).isoformat()),
-                      f'{soon}T08:00:00+03:00', f'{soon}T12:00:00+03:00', people=[person])['workspace'])
+                      f'{soon}T08:00:00+02:00', f'{soon}T12:00:00+02:00', people=[person])['workspace'])
     roles = [('linked-approver', ['approver'], True, False),
              ('linked-credentialer', ['credentialer'], False, False),
              ('linked-operator', ['operator'], False, False),

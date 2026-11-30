@@ -16,26 +16,26 @@ def mixed_requests(h):
     own, other = h.seed['people'][:2]
     identity(h, 'summary-colleague', ['staff'], other)
     workspace = h.workspace('Home summary duty', day.isoformat(), (day + timedelta(days=7)).isoformat())
-    workspace = h.shift(workspace, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00')['workspace']
-    workspace = h.shift(workspace, f'{day + timedelta(days=1)}T08:00:00+03:00',
-                        f'{day + timedelta(days=1)}T12:00:00+03:00', people=[other])['workspace']
+    workspace = h.shift(workspace, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00')['workspace']
+    workspace = h.shift(workspace, f'{day + timedelta(days=1)}T08:00:00+02:00',
+                        f'{day + timedelta(days=1)}T12:00:00+02:00', people=[other])['workspace']
     publication = h.publish(workspace)['publication_id']
     duty = h.get('staff', '/api/swaps/options')['assignments'][0]
     swap = h.command('staff', 'swap.offer', {'publication_id': publication, 'assignment_id': duty['assignment_id'],
         'recipient_person_id': other, 'expires_at': (clock_now() + timedelta(hours=4)).isoformat(),
         'reason': 'Summary swap message'})['swap']
     leave = h.command('staff', 'request.create', {'person_id': own, 'kind': 'leave',
-        'start': f'{day + timedelta(days=1)}T00:00:00+03:00', 'end': f'{day + timedelta(days=2)}T00:00:00+03:00',
+        'start': f'{day + timedelta(days=1)}T00:00:00+02:00', 'end': f'{day + timedelta(days=2)}T00:00:00+02:00',
         'private_reason': 'Home must never carry this private request reason'})['record']
     h.command('staff', 'availability_pattern.propose', {'person_id': own, 'weekdays': [1], 'start_time': '13:00',
         'end_time': '17:00', 'starts_on': day.isoformat(), 'note': 'Weekly summary note'})
     h.command('staff', 'wish.create', {'person_id': own, 'first_day': (day + timedelta(days=20)).isoformat(),
         'last_day': (day + timedelta(days=20)).isoformat(), 'kind': 'prefer_off', 'points': 1, 'note': 'Wish summary note'})
     h.command('coordinator', 'availability.record', {'person_id': own, 'kind': 'actual_absence',
-        'start': f'{day + timedelta(days=3)}T08:00:00+03:00', 'end': f'{day + timedelta(days=3)}T10:00:00+03:00',
+        'start': f'{day + timedelta(days=3)}T08:00:00+02:00', 'end': f'{day + timedelta(days=3)}T10:00:00+02:00',
         'private_reason': 'Home must never carry this recorded absence reason'})
     other_request = h.command('summary-colleague', 'request.create', {'person_id': other, 'kind': 'leave',
-        'start': f'{day}T00:00:00+03:00', 'end': f'{day + timedelta(days=1)}T00:00:00+03:00',
+        'start': f'{day}T00:00:00+02:00', 'end': f'{day + timedelta(days=1)}T00:00:00+02:00',
         'private_reason': 'Other person private reason'})['record']
     return own, swap, leave, other_request
 

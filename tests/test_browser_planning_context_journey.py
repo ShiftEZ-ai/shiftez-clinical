@@ -17,7 +17,7 @@ def test_recorded_facts_are_dated_incomplete_and_readonly(browser, live_server, 
     h.policy({'kind': 'block_quota', 'starts_on': '2026-12-06', 'ends_on': '2026-12-13',
               'metric': 'duties', 'comparison': 'minimum', 'amount': 2}, {'person_id': person})
     w = h.shift(h.workspace('Fictional December context', '2026-12-01', '2027-01-01'),
-        start='2026-12-06T08:00:00+03:00', end='2026-12-06T12:00:00+03:00', people=[])['workspace']
+        start='2026-12-06T08:00:00+02:00', end='2026-12-06T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_rota(page, w['id'])
