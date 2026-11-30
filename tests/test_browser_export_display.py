@@ -28,7 +28,12 @@ pytestmark = pytest.mark.browser
 NAMES = ('Staff 01(test)', 'Staff 02(test)')
 
 
+PHONE_FORMATS = {'Print / PDF': 'PDF', 'Image (PNG)': 'Image', 'Data (CSV)': 'CSV'}
+
+
 def format_as(dialog, label):
+    if (dialog.page.viewport_size or {}).get('width', 1280) <= 720:  # the phone labels
+        label = PHONE_FORMATS[label]
     dialog.get_by_role('radiogroup', name='Format', exact=True).get_by_role('radio', name=label, exact=True).click()
 
 
@@ -332,7 +337,8 @@ def test_csv_uses_the_original_dates_filter_and_person_search(browser, live_serv
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
         format_as(dialog, 'Data (CSV)')
         if query == NAMES[0]:
-            expect(dialog.get_by_role('status')).to_contain_text(f'{1 if layout == "day" else 2} rows')
+            # People's CSV is its own grid: one line for the one person found ("1 row", not "1 rows").
+            expect(dialog.get_by_role('status')).to_contain_text({'day': '1 row', 'people': '1 row'}.get(layout, '2 rows'))
             with page.expect_download() as saved:
                 dialog.get_by_role('button', name='Save CSV', exact=True).click()
             path = tmp_path / f'{layout}.csv'
@@ -341,11 +347,21 @@ def test_csv_uses_the_original_dates_filter_and_person_search(browser, live_serv
             assert raw.startswith(b'\xef\xbb\xbf') and raw.endswith(b'\r\n')
             assert b'\n' not in raw.replace(b'\r\n', b'')
             rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
+            if layout == 'people':
+                # Person, the days by their date, then the view's totals (Hours by default), in the view's order.
+                assert rows[0][0] == 'Person' and rows[0][-1] == 'Hours' and len(rows) == 2, rows
+                line = dict(zip(rows[0], rows[1], strict=True))
+                assert 'Staff 01' in line['Person'] and line['4 Oct 2026'] and line['6 Oct 2026'], line
+                assert re.fullmatch(r'\d+( / [\d.]+)? h', line['Hours']), line
+                expect(dialog).to_have_count(0)
+                settled(page)
+                expect(search).to_have_value(query)
+                assert screen_state(page) == before
+                return
             assert rows[0] == ['When', 'Duty', 'Place', 'Service', 'People', 'Status']
             # Constructed from the fixture, never read from the List or the CSV preview. A session search draws the person
-            # it names first (SW3-A-31, e5a7e55b9), whatever the random ids' order; the People layout's search finds rows
-            # of people and leaves each session's people in their own order (app.ts weekView.matchPeople).
-            people = sorted(zip(h.seed['people'][:2], NAMES, strict=True)) if layout == 'people' else zip(NAMES, NAMES)
+            # it names first (SW3-A-31, e5a7e55b9), whatever the random ids' order.
+            people = zip(NAMES, NAMES)
             expected = {'When': '4 Oct 2026 08:00–12:00', 'Duty': 'QA clinic', 'Place': place,
                         'Service': service, 'People': '; '.join(name for _, name in people), 'Status': 'Covered'}
             expected_rows = [expected]
@@ -396,9 +412,16 @@ def test_export_list_columns_wrap_and_order_restore_exact_screen_and_device(brow
             expect(preview.locator('th[data-col=service]')).to_have_count(1)
             assert screen_state(page) == before
         elif exit_path == 'what':
-            dialog.get_by_label('What', exact=True).select_option(other['id'])
+            # What is the one picker (several views allowed): swap Current view for the other view, then back.
+            def what(add, drop):
+                dialog.get_by_role('button', name=re.compile('^What:')).click()
+                choices = page.locator('.picker')
+                choices.get_by_role('option', name=add, exact=True).check()
+                choices.get_by_role('option', name=drop, exact=True).uncheck()
+                page.keyboard.press('Escape')
+            what(other['name'], 'Current view')
             expect(preview.locator('th[data-col=service]')).to_have_count(1)
-            dialog.get_by_label('What', exact=True).select_option('')
+            what('Current view', other['name'])
             expect(preview.locator('th[data-col=service]')).to_have_count(1)
             assert screen_state(page) == before
         if exit_path in ('reset', 'what', 'cancel-close'):
@@ -654,7 +677,7 @@ def test_preview_finishing_during_save_cannot_enable_duplicate_or_download_after
             const toBlob=HTMLCanvasElement.prototype.toBlob;
             HTMLCanvasElement.prototype.toBlob=function(callback,...args){p.encodes++;
                 toBlob.call(this,blob=>{window.releasePng=()=>{callback(blob);p.finished=true;};},...args);};
-            exportDialog({views:[],rota:true,canShare:true,restore:()=>p.restores++,draw:()=>{
+            exportDialog({views:[],days:['2026-10-05','2026-10-11'],rota:true,canShare:true,restore:()=>p.restores++,draw:()=>{
                 p.draws++;return new Promise(resolve=>window.finishPreview=()=>resolve([source]));}});}''')
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
         page.wait_for_function('() => exportRace.draws===1')

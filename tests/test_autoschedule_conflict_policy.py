@@ -38,7 +38,7 @@ def test_continue_flagged_reuses_the_policy_and_keeps_mandatory_breaks(h):
     assert not result['validation']['valid']
     assert result['conflict']['strict_status'] == 'INFEASIBLE'
     assert any(f['severity'] == 'error' for f in finding_observations(result['validation']))
-    assert result['search_stop']['reason'] == 'time_limit' or result['search_stop']['reason'] == 'conflict'
+    assert result['search_stop']['reason'] == 'model_proven'
     assert result['breaks']
 
 

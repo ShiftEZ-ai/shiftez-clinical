@@ -3,7 +3,7 @@
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
 import {bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
-import {readFailed,refused,failedNote,couldntLoad} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
+import {readFailed,refused,failedNote,couldntLoad,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
 import {LINE_ENDING_DAYS,TERMS} from './terms.js';
@@ -26,7 +26,7 @@ import {departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './
 import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
-import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,type Conditions,type Condition,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts} from './generated.js';
+import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {goalMeasure,METRIC_WORDS} from './balance_goal.js';
@@ -233,7 +233,7 @@ const kindOf=(field:string)=>RULE_FIELDS.find(f=>f.key===field)?.kind||'';
 export function namer(ctx:Context){
   const cache=new Map<string,Map<string,Row>>(),tags=new Map((ctx.catalogues.tags||[]).map(t=>[t.id,t]));
   const of=(kind:string)=>{let m=cache.get(kind);if(!m){m=new Map((ctx.catalogues[kind]||[]).map(r=>[r.id,r]));cache.set(kind,m);}return m;};
-  const label=(field:string,value:string)=>{const tag=tags.get(value);if(tag)return '#'+tag.name;const kind=kindOf(field);return kind?labelOf(of(kind).get(value)):value;};
+  const label=(field:string,value:string)=>{const tag=tags.get(value);if(tag)return '#'+tag.name;if(field==='roles')return roleLabel(value);const kind=kindOf(field);return kind?labelOf(of(kind).get(value)):value;};
   return {label,tag:(value:string)=>tags.get(value)};
 }
 /** A who or where value in words: a clinic in a who is the people who can work there, never the clinic itself. */
@@ -1061,7 +1061,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           const withLine=(value:Settings)=>{const lines=fresh?[...draft.lines,{...w,settings:value}]:draft.lines.map(l=>l.id===w.id?{...w,settings:value}:l);
             return checkLines(e,{on:true,lines,settings:draft.settings}).then(r=>settingIssues(r,`rule.catalogue.lines.${lines.findIndex(l=>l.id===w.id)}.settings.`));};
           const edit:HTMLButtonElement=button(s.editable?'Edit…':'Details…',()=>settingsPopover(ctx,e,edit,own,s.editable,value=>{w.settings=fresh?suggestedSettings(e,own,value):value;d.body.dispatchEvent(new Event('change',{bubbles:true}));settingsSection.replaceWith(settingsSection=lineSettings());paint();reach.changed();},
-            0,undefined,s.editable&&canCheck?withLine:undefined,true,draft.settings),'secondary small');
+            0,undefined,s.editable&&canCheck?withLine:undefined,true,draft.settings,w.measure),'secondary small');
           const reset=s.editable&&rows.length?button('Use the rule’s settings',()=>{delete w.settings;settingsSection.replaceWith(settingsSection=lineSettings());d.body.dispatchEvent(new Event('change',{bubbles:true}));paint();reach.changed();},'ghost small'):null;
           const sec=section(el('span',{},'Settings for this line'),rows.length?list:el('p',{class:'muted'},'Uses the rule’s settings.'),el('div',{class:'rc-lp-tools-row'},edit,reset));
           return sec;
@@ -1283,7 +1283,8 @@ function strength(level:string|null|undefined):string{
 /** Each number keeps its own strength. A target whose slots are advisory can never become mandatory. */
 const mandatoryNumber=(e:RuleCatalogueEntry,k:string)=>e.levels.includes('mandatory')&&!(e.numbers[k]||[]).every(s=>s.advisory);
 /** A blank strength with no broader line to take it from: what the server applies (rule_lines._levels' fallback). */
-const fallbackLevel=(e:RuleCatalogueEntry,k:string)=>mandatoryNumber(e,k)?'mandatory':'medium';
+const fallbackLevel=(e:RuleCatalogueEntry,k:string)=>e.id==='allocation_order'?
+  e.default_line.numbers?.[k]?.level??'medium':mandatoryNumber(e,k)?'mandatory':'medium';
 /** A number's strength as it applies: its own, else the broader line's, else the fallback (null: the broader line's is blank too). */
 function strengthOf(e:RuleCatalogueEntry,k:string,line:RuleLine,inh?:Inherited):string|null{
   return displayedStrength(line,k,line.numbers?.[k]?.level??(inh?.[k]?inh[k].level:fallbackLevel(e,k))).level;
@@ -1435,7 +1436,7 @@ const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',ov
   to_type_ids:'Not these duty types',within_days:'Within days',series_length:'After a run of',rest_days:'Days off after',from_location_id:'From place',to_location_id:'To place',person_ids:'People',
   when_person_ids:'Only when these people are on duty',mode:'Together or apart',level:'On the same',aggregation:'Counted',assignment_type_ids:'Duty types',service_ids:'Clinics',trainee_category_ids:'Trainee ranks',
   volunteer_required:'Only when they volunteer',overflow_maximum:'Extra places',overflow_category_ids:'Ranks that may use extra places',holder:'Across',maximum_gap:'Maximum gap',required_policy_ids:'Under the limits of',shape:'Shape',participation:'Who counts',rounding:'Round a share',
-  prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
+  proration_basis:'Proration basis',prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
   priority:'Priority',session_priority:'Session order',overtime_priority:'Overtime order',supervisor_relationship:'Supervisor',balance_by:'Balance',balance_weight:'Balance importance',
   balance_window:'Balance over',balance_window_days:'Days in the run',balance_target_mode:'Mode to aim for',balance_target_share:'Share to aim for (0–1)',
   share_adjustment:'Share of a fair amount',tolerance_percent:'Leeway around the aim (%)',tolerance_units:'Leeway of at least',
@@ -1450,6 +1451,7 @@ const KIND_SETTING_WORDS:Record<string,string>={'block_quota.window_days':'Days 
 /** `e`: the catalogue entry, whose own labels (`setting_labels`) come first. */
 export const settingWords=(kind:string,f:string,e?:Pick<RuleCatalogueEntry,'setting_labels'>)=>e?.setting_labels?.[f]||KIND_SETTING_WORDS[`${kind}.${f}`]||SETTING_WORDS[f]||words(f);
 const SETTING_HELP:Record<string,string>={continuity:'The same lead: one person leads from start to end. Hand over: people present for part of the duty may each lead their part.',repeat:'With no counting end, counting follows the line’s Valid dates.',window_anchor_on:'Blocks repeat from this date. Empty: from the first counting date.',prorate_department_days:'Someone in the department for part of the period gets a matching share of the number.',
+  proration_basis:'Rotation weekdays use the rotation clinic’s opening days, or department days if the clinic has no calendar. Countable session days use the dates of matching sessions. Maximums stay fixed.',
   reference_days:'Someone in the department this many days gets the whole number.',rounding:'How a part share becomes a whole number.',
   window_days:'Used when counted over any run of days.',balance_window_days:'Used when balanced over any run of days.',period_days:'Days or months back, not both.',period_months:'Days or months back, not both.',
   leave_buffer_days:'Also keep this many days free before and after leave.',overflow_maximum:'Places allowed above the number, for the ranks below.',
@@ -1500,7 +1502,12 @@ const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:
 const isTree=(p:Record<string,any>)=>[p,...(p.anyOf||[])].some((x:Record<string,any>)=>String(x.$ref||'').endsWith('/Conditions'));
 const isTreeList=(p:Record<string,any>)=>p.type==='array'&&String(p.items?.$ref||'').endsWith('/Conditions');
 /** Which conditions a tree setting may use: a share picks duties and people; the others pick people (schemas LEAD_FIELDS). */
-const treeFields=(ctx:Context,f:string)=>ruleConditionFields(ctx).filter(x=>f==='within'||!SESSION_FIELDS.includes(x.key));
+const treeFields=(ctx:Context,f:string,p:Record<string,any>)=>limitedFields(ruleConditionFields(ctx),p['x-condition-fields'])??ruleConditionFields(ctx).filter(x=>f==='within'||!SESSION_FIELDS.includes(x.key));
+/** A tree setting the contract limits (`x-condition-fields`: Who triggers cover) offers only those fields, in that order;
+ *  Role among them lists the contract's roles (the rule fields leave Role out). null: no limit. */
+export const limitedFields=(fields:ConditionField[],only?:readonly string[]):ConditionField[]|null=>{if(!only)return null;
+  const role:ConditionField={key:'roles',label:CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles')!.label,group:'Who · people',choices:ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)}))};
+  return only.flatMap(k=>[role,...fields].filter(x=>x.key===k));};
 /** An ordered list of condition trees ("most preferred first"): one shared builder per choice, numbered; + Add next choice. */
 function orderedTrees(label:string,fields:ConditionField[],given:Conditions[]){
   const items=given.map(t=>conditionBuilder(fields,t,{allOf:true}));
@@ -1545,14 +1552,25 @@ const listFor=(field:string)=>/person/.test(field)?'people':/type_ids|type_order
  *  lines all carry them (a converted "Not after" or "Companion cover") needs nothing at the rule level. */
 export const missingNeeds=(e:Entry,settings:Settings,lines:RuleLine[]=[])=>{
   const empty=(v:unknown)=>v==null||v===''||Array.isArray(v)&&!v.length;
-  return Object.entries(e.needs||{}).flatMap(([kind,fields])=>fields.filter(f=>empty(settings[kind]?.[f])&&(!lines.length||lines.some(l=>empty(l.settings?.[kind]?.[f]))))
-    .map(f=>settingWords(kind,f,e)));};
+  const has=(s:Settings|undefined,kind:string,fields:string[])=>fields.some(f=>!empty(s?.[kind]?.[f]));
+  // A trigger either form supplies (needs cannot say "one of"): a rule with neither asks for its conditions.
+  const triggers=Object.entries(ONE_OF_NEEDS).filter(([kind,fields])=>e.line_settings?.[kind]?.includes(fields[0])&&!fields.some(f=>e.needs?.[kind]?.includes(f)))
+    .filter(([kind,fields])=>!has(settings,kind,fields)&&(!lines.length||lines.some(l=>!has(l.settings,kind,fields)))).map(([kind,fields])=>settingWords(kind,fields[0],e));
+  return [...Object.entries(e.needs||{}).flatMap(([kind,fields])=>fields.filter(f=>empty(settings[kind]?.[f])&&(!lines.length||lines.some(l=>empty(l.settings?.[kind]?.[f]))))
+    .map(f=>settingWords(kind,f,e))),...triggers];};
+/** Settings of which one is needed, the first being the one a new rule offers: Companion cover's conditions, or the
+ *  named people older rules keep. */
+const ONE_OF_NEEDS:Record<string,string[]>={minimum_cover:['when_conditions','when_person_ids']};
+/** Conditions replace a named trigger (the server takes one or the other): Keep drops the named people, and a line
+ *  whose rule names some clears them with [] (left out, the line would inherit them). */
+export const clearNamedTrigger=(out:Settings,inherited:Settings={})=>{const c=out.minimum_cover;if(!c?.when_conditions)return out;
+  delete c.when_person_ids;if((inherited.minimum_cover?.when_person_ids||[]).length)c.when_person_ids=[];return out;};
 /** `balance`: the rule's Balance between people (the rule's own Settings; a line's have none). */
 /** `validate`: the server's rule check of these settings, as `{field: "kind.field", message}` issues; Keep shows each
  *  beside its setting (a pair set halfway, a share without its duties) and keeps the popover open. */
 export type SettingIssue={field:string;message:string};
 export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,current:Settings,editable:boolean,keep:(value:Settings,balance?:boolean)=>void,overriding=0,balance?:boolean,
-  validate?:(value:Settings)=>Promise<SettingIssue[]>,forLine=false,inherited:Settings={}){
+  validate?:(value:Settings)=>Promise<SettingIssue[]>,forLine=false,inherited:Settings={},measure?:RuleLine['measure']){
   const defs=await definitionSchema(),mapping=defs.properties.rule.discriminator.mapping as Record<string,string>;
   const read:(()=>[string,string,unknown])[]=[],slots=new Map<string,HTMLElement>(),readers=new Map<string,()=>[string,string,unknown]>();
   const kinds=Object.keys(e.line_settings).filter(k=>settingFields(k,e,forLine).length);
@@ -1560,6 +1578,8 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
     const props=(defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties||{}) as Settings,now=current[kind]||{},need=e.needs?.[kind]||[];
     const rows=settingFields(kind,e,forLine).flatMap(f=>{const reads=read.length,out=(():(HTMLElement|string)[]=>{
       const p=props[f];if(!p)return [];
+      // A named trigger shows only where one is stored (kept readable); a new rule picks Who triggers cover instead.
+      if(f==='when_person_ids'&&!need.includes(f)&&settingFields(kind,e,forLine).includes('when_conditions')&&!(now[f]||[]).length&&!(inherited[kind]?.[f]||[]).length)return [];
       // A nullable number (Days around leave) is {anyOf:[{type:'integer'},{type:'null'}]}.
       const type=p.type??p.anyOf?.find((x:Row)=>x.type&&x.type!=='null')?.type;
       const label=settingWords(kind,f,e)+(need.includes(f)?' (needed)':''),value=now[f],enumOf=p.enum||p.anyOf?.find((x:Row)=>x.enum)?.enum,help=e.setting_help?.[f]||SETTING_HELP[f];
@@ -1587,7 +1607,7 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       const withHelp=(wrap:HTMLElement)=>{if(help)wrap.append(el('small',{class:'hint'},help));return [own(wrap)];};
       // Condition trees: the shared builder (read-only roles read its facts).
       if(isTree(p)||isTreeList(p)){
-        const fields=treeFields(ctx,f),trees=(isTreeList(p)?value||[]:value?[value]:[]) as Conditions[];
+        const fields=treeFields(ctx,f,p),trees=(isTreeList(p)?value||[]:value?[value]:[]) as Conditions[];
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),
           lineFact?el('b',{},lineFact):trees.length?el('div',{},...trees.map(t=>conditionBuilder(fields,t,{readOnly:true}).root)):el('b',{},'Not set'),help?el('small',{class:'hint'},help):'')];
         if(isTreeList(p)){const o=orderedTrees(label,fields,trees);read.push(()=>{const v=o.read();return [kind,f,v.length?v:cleared];});return withHelp(o.wrap);}
@@ -1640,7 +1660,7 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
     panel.append(...kinds.flatMap(section),el('div',{class:'actions rc-settings-actions'},button(editable?'Cancel':'Close',close,'ghost small'),
       ...(editable?[keepBtn]:[])));
     // A setting as chosen here, else the line's rule, else the entry's default, else the contract's.
-    const valueOf=(kind:string,f:string)=>{const r=readers.get(`${kind}.${f}`);
+    const valueOf=(kind:string,f:string)=>{if(kind==='block_quota'&&f==='metric'&&measure)return measure;const r=readers.get(`${kind}.${f}`);
       return String((r?r()[2]:current[kind]?.[f])??inherited[kind]?.[f]??e.default_settings?.[kind]?.[f]??defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties?.[f]?.default);};
     const applies={...APPLIES_UNMARKED,...Object.assign({},...kinds.map(k=>appliesMarked(k,defs.$defs[mapping[k]?.split('/').pop()||'']?.properties||{})))} as Record<string,Applies>;
     const fit=()=>{for(const [key,when] of Object.entries(applies)){
@@ -1667,6 +1687,7 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       const out:Settings={};for(const r of read){const [kind,f,v]=r();if(v!==undefined&&!slots.get(`${kind}.${f}`)?.hidden)(out[kind]??={})[f]=v;}
       // Settings the editor does not show (block dates written by the server) stay as they were.
       for(const [kind,v] of Object.entries(current))for(const [f,x] of Object.entries(v))if(!settingFields(kind,e,forLine).includes(f))(out[kind]??={})[f]=x;
+      clearNamedTrigger(out,inherited);
       // Pairs that belong together (conditional credit, a share and its duties) are the server check's to refuse.
       // Busy, not disabled: a disabled button drops focus, which would close the popover.
       if(validate){if(keepBtn.getAttribute('aria-busy')==='true')return;keepBtn.setAttribute('aria-busy','true');

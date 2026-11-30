@@ -742,6 +742,40 @@ def test_hover_card_returns_after_a_redraw_under_a_resting_pointer(browser, live
         context.close()
 
 
+def test_a_shift_under_a_resting_pointer_keeps_the_focused_chips_card(browser, live_server, h):
+    """Keyboard focus holds a chip's card while the mouse rests on a day heading. The day columns move, another day comes
+    under the still mouse and the browser hovers it: the focused chip keeps its card (WCAG 1.4.13)."""
+    w = three_session_week(h, 'Resting pointer rota')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        days = page.locator('.wk-grid .wk-head > .wk-day')
+        expect(days.nth(1)).to_be_visible()
+        first, second = days.nth(0).bounding_box(), days.nth(1).bounding_box()
+        page.mouse.move(second['x'] + second['width'] / 2, second['y'] + second['height'] / 2)
+        chip = page.locator('.wk-grid button.pchip').first
+        page.keyboard.press('Tab')
+        chip.focus()
+        expect(chip).to_be_focused()
+        page.wait_for_function("""c => { const card = document.querySelector('.hovercard');
+          return !!card && (c.getAttribute('aria-describedby') || '').split(' ').includes(card.id); }""",
+                               arg=chip.element_handle())
+        # Read as the hover arrives on the first day, after the app's own handler has run.
+        page.evaluate("""() => { window.hoverOnFirstDay = null;
+          const day = document.querySelector('.wk-grid .wk-head > .wk-day');
+          window.addEventListener('pointerover', e => {
+            if (window.hoverOnFirstDay || !(e.target instanceof Element) || e.target.closest('.wk-day') !== day) return;
+            const card = document.querySelector('.hovercard');
+            window.hoverOnFirstDay = {kept: !!card && (document.activeElement.getAttribute('aria-describedby') || '')
+              .split(' ').includes(card.id)}; }); }""")
+        page.locator('.wk-grid').evaluate("""(g, by) => g.style.setProperty('--wk-head',
+          `${g.querySelector('.wk-corner').getBoundingClientRect().width + by}px`)""", second['x'] - first['x'])
+        page.wait_for_function('() => window.hoverOnFirstDay')
+        assert page.evaluate('() => window.hoverOnFirstDay.kept'), 'the day under the still mouse took the focused chip card'
+    finally:
+        context.close()
+
+
 def test_grid_tab_order_settles_once_per_frame(browser, live_server, h):
     """SI-39 / SI-45: many changes to the grid in one go rewrite its tab order once, not once per change."""
     w = three_session_week(h, 'Settle once rota')
@@ -844,6 +878,12 @@ def test_exchange_refusal_is_said_at_once_and_save_does_not_ask_again(browser, l
         # The date and its time are one unit, and who and when keep to one line on a desktop.
         expect(checks.locator('td:nth-child(2) .date-units > span').first).to_have_text(re.compile(r'Oct 2026 \d{1,2}:\d\d$'))
         assert checks.locator('td').first.evaluate('c => getComputedStyle(c).whiteSpace') == 'nowrap'
+        # Nothing was exchanged, so nothing is to be cancelled: the row keeps who, when and both sessions, not the rota's
+        # next step. The optional reason says so once, in its label's cue: no placeholder says it again.
+        expect(checks).to_contain_text(re.compile(r'\S and \S.* overlap'))
+        expect(checks).not_to_contain_text('cancel one occurrence')
+        expect(dialog.locator('label[data-cue=optional]')).to_have_text('Change reason')
+        assert dialog.get_by_label('Change reason', exact=True).get_attribute('placeholder') is None
         asked = len(previews)
         dialog.get_by_role('button', name='Exchange', exact=True).click()
         expect(dialog.get_by_role('button', name='Exchange', exact=True)).to_be_enabled()

@@ -2,7 +2,7 @@ import copy
 from uuid import NAMESPACE_URL, uuid5
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, case, delete, exists, func, insert, select, tuple_, update
+from sqlalchemy import and_, case, delete, exists, func, insert, or_, select, tuple_, update
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
 from packages.domain.recurrence import expand, inactive, series_state, stored_series_definition, with_series_state
@@ -64,10 +64,17 @@ def _running_workspace_job(db, workspace_id):
         m.Job.status.in_({'queued', 'running'})).limit(1))
 
 
+def _context_dependents(workspace_id):
+    # Dependents can include private targets. Return only whether deletion is possible.
+    dependent = m.Workspace.__table__.alias()
+    return exists(select(1).where(dependent.c.context_draft_id == workspace_id))
+
+
 def delete_draft_refused_clause(workspace_id):
     return and_(
         ~exists(select(1).where(m.WorkspaceBaseline.workspace_id == workspace_id)),
-        exists(select(1).where(m.PublicationChangeList.workspace_id == workspace_id)))
+        or_(exists(select(1).where(m.PublicationChangeList.workspace_id == workspace_id)),
+            _context_dependents(workspace_id)))
 
 
 def _delete_draft_refused(db, workspace):
@@ -182,6 +189,8 @@ def archive(db, actor, command):
                     'This draft is already archived; restore it before editing', 409)
             command = command.model_copy(update={'kind': 'workspace.archive'})
         else:
+            require(not db.scalar(select(_context_dependents(workspace.id))), 'WORKSPACE_REFERENCED',
+                    'Another draft uses this rota for checks; archive it instead', 409)
             require(not _delete_draft_refused(db, workspace), 'DRAFT_DELETE_FORBIDDEN',
                     'This draft holds published changes; archive it instead.', 409)
             referenced = db.scalar(select(m.WorkspaceForkBase.id).where(
@@ -411,7 +420,7 @@ def assignment_reply_available(db, command):
             return False
         if command.kind == 'workspace.undo':
             target = undo_target(db, workspace)
-            change = db.get(m.ChangeSet, target) if target else None
+            change = db.get(m.ChangeSet, target.id) if target else None
         else:
             change = db.scalar(latest_change(workspace, m.ChangeSet))
             if change is not None and not change.before_snapshot.get('_undo_of'):
@@ -634,7 +643,7 @@ def assignment_validation_scope(data, before, previous):
 
 def changed(db, actor, workspace, before, reason, *, content_changed=True, undoable=True,
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
-            staffed_creation=False, generation_apply=False):
+            staffed_creation=False, generation_apply=False, edit_action=None):
     """Every draft edit: one ChangeSet (one Undo) and a synchronous check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
@@ -662,13 +671,18 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     else:
         before = {**before, '_review_action': 'return'}
     bulk = db.info.get("bulk")
+    edit_action = edit_action or db.info.get('_draft_edit_action')
     changes = bulk.setdefault("workspace_changes", {}) if bulk is not None else {}
     change = changes.get(workspace.id) if undoable else None
     # A failed preview savepoint expunges a newly created change set; never reuse that entry.
     if change is not None and change in db and not change.undone:
         change.resulting_content_revision = workspace.content_revision
+        edit_action = 'bulk.apply'
+        if change.before_snapshot.get('_edit_action') != edit_action:
+            change.before_snapshot = {**change.before_snapshot, '_edit_action': edit_action}
     else:
-        change = m.ChangeSet(workspace_id=workspace.id, before_snapshot=before,
+        change = m.ChangeSet(workspace_id=workspace.id,
+                             before_snapshot={**before, '_edit_action': edit_action} if undoable and edit_action else before,
                              resulting_content_revision=workspace.content_revision,
                              actor_id=actor.identity_id, reason=reason, undone=not undoable)
         db.add(change)
@@ -694,7 +708,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
                             _overlap_output=overlap_result,
                             creation_before=before if staffed_creation else None,
                             final_compute=(db.info.get('_planning_preparation') or {}).get('kind')
-                                in {'shift.action', 'shift.copy', 'series.expand', 'shift.update', 'workspace.undo', 'workspace.redo'})
+                                in {'shift.action', 'shift.copy', 'series.expand', 'shift.update',
+                                    'workspace.context', 'workspace.undo', 'workspace.redo'})
         if overlap_result:
             db.info['_command_overlap_flags'] = overlap_result['flags']
     else:
@@ -780,7 +795,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     now = [{**row, 'double_booking_conflicts': flags.get(row['id'], [])}
            if flags.get(row['id']) or old_flags.get(row['id']) else row for row in now]
     was = {r['id']: r for r in before_rows}
-    changed_rows = session_actions(db, actor, [row for row in now if was.get(row['id']) != row], disclose=False)
+    changed_rows = snapshots.project_draft_type_labels(db, workspace, [row for row in now if was.get(row['id']) != row])
+    changed_rows = session_actions(db, actor, changed_rows, disclose=False)
     result = finding_actions(db, actor, {**result, **({'checking': True} if pending_reply else {})})
     delta = edit_delta(before, workspace, changed_rows, sorted(set(was) - {r['id'] for r in now}),
                        previous_validation, result, scope=locals().get('delta_scope'),
@@ -788,8 +804,11 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
                        current_input_revision=current_organisation.get('input_revision'),
                        current_availability_revision=current_organisation.get('availability_revision'),
                        bounded=not generation_apply)
-    workspace_record = {**record(workspace, exclude=("validation",)),
-                        'can_undo': undoable or undo_target(db, workspace) is not None}
+    target = change if undoable else undo_target(db, workspace)
+    # A command receipt must not retain a colleague's identity. The detail read projects it for the viewer.
+    workspace_record = {**record(workspace, exclude=("validation",)), 'can_undo': target is not None,
+                        'undo_edit': describe_undo_target(db, actor, workspace, target, action=edit_action)
+                        if target is not None and target.actor_id == actor.identity_id else None}
     if undoable:
         workspace_record['undo_change_id'] = change.id
     from .people import with_adjustment_names
@@ -1325,6 +1344,8 @@ def create_workspace(db, actor, command, settings):
     from .workspace_access import append_access
     if value.visibility == 'private':
         admit_private(db, actor)
+    if value.context_draft_id:
+        require_context_draft(db, actor, value.context_draft_id, value.starts_on)
     organisation = db.get(m.Organisation, actor.organisation_id)
     fork_source, fork_base_content = None, None
     if value.source_workspace_id:
@@ -1458,6 +1479,24 @@ def create_workspace(db, actor, command, settings):
     return {"workspace": workspace_value, "baseline": baseline_projection(baseline),
             "snapshot_hash": baseline.payload_hash, "validation": result, 'setup': setup, 'template_skipped': skipped_people,
             'overlaps': schedule.overlaps(db, workspace.department_id, workspace)}
+
+
+def require_context_draft(db, actor, context_id, starts_on):
+    source = db.scalar(select(m.Workspace.id).where(
+        m.Workspace.id == context_id, m.Workspace.department_id == actor.department_id,
+        m.Workspace.ends_on <= starts_on, *snapshots.context_draft_clauses()))
+    require(source is not None, 'INVALID_CONTEXT_DRAFT',
+            'Choose a shared draft in this department that ends before this rota starts')
+
+
+def set_context_draft(db, actor, command):
+    value = s.WorkspaceContextInput.model_validate(command.payload)
+    workspace = draft(db, actor, command.target_id, command.expected_revision)
+    if value.context_draft_id:
+        require_context_draft(db, actor, value.context_draft_id, workspace.starts_on)
+    before = workspace_content(db, workspace)
+    workspace.context_draft_id = value.context_draft_id
+    return changed(db, actor, workspace, before, value.reason)
 
 
 def resolve_overlap(db, actor, command):
@@ -2198,7 +2237,8 @@ def latest_change(workspace, *columns, skip_single_sort=False, before=None):
 
 def edit_history_head(db, workspace, before=None):
     C = m.ChangeSet
-    return db.execute(latest_change(workspace, C.id, C.undone, C.actor_id,
+    return db.execute(latest_change(workspace, C.id, C.undone, C.actor_id, C.created_at,
+        C.before_snapshot['_edit_action'].as_string().label('edit_action'),
         C.before_snapshot['_undo_of'].as_string().label('undo_of'),
         skip_single_sort=True, before=before)).first()
 
@@ -2222,7 +2262,22 @@ def undo_target(db, workspace, head=None):
                 or before.head_revision is None or before.revision >= before.head_revision):
             return None
         head = edit_history_head(db, workspace, before)
-    return head.id if head is not None and not head.undone else None
+    return head if head is not None and not head.undone else None
+
+
+def describe_undo_target(db, actor, workspace, target, *, action=None, show_name=False):
+    if target is None:
+        return None
+    from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, audit_summary
+    action = getattr(target, 'edit_action', action)
+    own = target.actor_id == actor.identity_id
+    name = None
+    if show_name and not own:
+        from .people import visible_identity_names
+        name = visible_identity_names(db, actor, [target.actor_id]).get(target.actor_id)
+    return {'id': target.id, 'revision': workspace.revision, 'own': own, 'author': name,
+            'label': audit_summary(action) if action in AUDIT_ACTION_CATALOGUE else 'changed the rota',
+            'at': aware(target.created_at).isoformat()}
 
 
 def put_back(db, actor, workspace, snapshot, current):
@@ -2242,11 +2297,15 @@ def put_back(db, actor, workspace, snapshot, current):
     workspace.accepted_issues = prior.get('accepted_issues', [])
     workspace.starts_on = date.fromisoformat(str(prior['starts_on']))  # a placement beside a published rota is undone too
     workspace.replaces_publication_id = prior.get('replaces_publication_id')
+    if (context_id := prior.get('context_draft_id')) != workspace.context_draft_id:
+        if context_id is not None:
+            scoped(db, m.Workspace, context_id, actor)
+        workspace.context_draft_id = context_id
     restored = record(workspace)
     copy_snapshot_into(db, actor, workspace, {'shifts': [r for i, r in before_shifts.items() if i not in same]}, preserve_ids=True)
     return (len(same) != len(before_shifts) or len(same) != len(current['shifts']) or any(
         current['workspace'][key] != restored[key]
-        for key in ('target_overrides', 'rule_adjustments', 'starts_on', 'replaces_publication_id')))
+        for key in ('target_overrides', 'rule_adjustments', 'starts_on', 'replaces_publication_id', 'context_draft_id')))
 
 
 def undo(db, actor, command):
@@ -2257,9 +2316,10 @@ def undo(db, actor, command):
         db.refresh(workspace, with_for_update={'key_share': True, 'of': m.Workspace})
         draft(db, actor, command.target_id, command.expected_revision)
     target = undo_target(db, workspace)
-    require(value.undo_of is None or value.undo_of == target, "STALE_UNDO", "This edit can no longer be undone", 409)
+    require(value.undo_of is None or target is not None and value.undo_of == target.id,
+            "STALE_UNDO", "This edit can no longer be undone", 409)
     require(target is not None, "NO_UNDO", "Nothing left to undo", 409)
-    change = db.get(m.ChangeSet, target)
+    change = db.get(m.ChangeSet, target.id)
     current = workspace_content(db, workspace)
     require_change_authority(db, actor, workspace, current, after=change.before_snapshot)
     content_changed = put_back(db, actor, workspace, change.before_snapshot, current)
@@ -2292,16 +2352,24 @@ def undo(db, actor, command):
 
 
 def edit_availability(db, actor, workspace):
-    """Return Undo and Redo availability using the same edit lookup as both commands."""
-    if workspace.status != 'draft' or workspace.archived_at is not None:
-        return False, False
+    """Read the exact Undo edit and Redo availability with the same history lookup as both commands."""
+    if not actor.permits('coordinator') or workspace.status != 'draft' or workspace.archived_at is not None:
+        return {'can_undo': False, 'undo_edit': None}, False
     row = edit_history_head(db, workspace)
-    return (row is not None and undo_target(db, workspace, row) is not None,
-            row is not None and row.undo_of is not None and row.actor_id == actor.identity_id)
+    target = undo_target(db, workspace, row) if row is not None else None
+    return ({'can_undo': target is not None,
+             'undo_edit': describe_undo_target(db, actor, workspace, target, show_name=True)},
+            _has_redo(row, actor.identity_id))
 
 
 def redo_available(db, actor, workspace):
-    return edit_availability(db, actor, workspace)[1]
+    if workspace.status != 'draft' or workspace.archived_at is not None:
+        return False
+    return _has_redo(edit_history_head(db, workspace), actor.identity_id)
+
+
+def _has_redo(row, identity_id):
+    return row is not None and row.undo_of is not None and row.actor_id == identity_id
 
 
 def require_redo_placements(db, actor, workspace, snapshot, current):
@@ -2672,7 +2740,8 @@ def validation_stamp(db, workspace):
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
     # Callers drop the last four (workspace) fields to share sources across a draft's own edits.
-    return (snapshots._baseline_hint(db, workspace), organisation.revision, organisation.input_revision,
+    return (snapshots._baseline_hint(db, workspace), snapshots.context_draft_hint(db, workspace),
+            organisation.revision, organisation.input_revision,
             organisation.availability_revision, department.revision, department.catalogue_revision,
             workspace.revision, workspace.content_revision, workspace.status, workspace.archived_at)
 
@@ -2726,6 +2795,11 @@ def _lock_review_check_inputs(db, actor, data):
     return organisation
 
 
+def require_official_context(db, workspace):
+    require(not snapshots.context_draft_hint(db, workspace), 'CONTEXT_DRAFT_UNPUBLISHED',
+            'Publish the earlier draft or remove it as context before this rota goes to review', 409)
+
+
 def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     if command.kind == 'workspace.validate':
         workspace = validation_workspace(db, actor, command, check_revision=validation is None)
@@ -2771,6 +2845,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                                  "at": m.now().isoformat(), "reason": value.reason}
     else:
         require_role(actor, "coordinator")
+    if action in {'submit', 'publish'}:
+        require_official_context(db, workspace)
     if action == "reopen":
         require(workspace.status in {"submitted", "approved"}, "WORKFLOW_STATE", "Only a reviewed candidate can be reopened", 409)
         return_note = workspace.return_note
@@ -2894,6 +2970,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         superseded, trimmed, effective_until = schedule.make_room(db, workspace)
         sequence = (db.scalar(select(func.max(m.Publication.sequence)).where(m.Publication.department_id == actor.department_id)) or 0) + 1
         workspace.status = "published"
+        workspace.context_draft_id = None
         workspace.revision += 1
         snapshot = publication_snapshot(db, workspace, result, own_shifts=own, data=acquired)
         from apps.api.db import bump_snapshot_input_revisions
