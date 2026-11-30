@@ -141,11 +141,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 
 ## Environments
 - **ci**: per change, on the runner; synthetic data only.
-- **dev**: integrates green builds of `main` through the dev admission gate. Synthetic data and test accounts only
-  (names ending "(test)").
-- **staging** deploys tagged release candidates only. Unattended deploys start once the staging receiver is live.
-  Until then, the staging deploy record says how each candidate was deployed. The owner's testing and the speed
-  gates run there with separate synthetic data, identities and keys.
+- **dev**: deploys every green build of `main` automatically through the dev admission gate. Synthetic data and
+  test accounts (names ending "(test)"), recreated by the seed or the import, so dev takes no backups: a failed
+  migration there means a reseed.
+- **staging**: deploys every release-candidate tag automatically once its CI gate and image build are green, with
+  no per-candidate approval. The owner's testing and the speed gates run there with separate synthetic data,
+  identities and keys. Staging takes an automatic backup before any destructive migration.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
   only. The production administrator account is created by the owner.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
@@ -196,18 +197,20 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   image concurrency group. Use exact digests for deploys because out-of-order builds can move the floating `dev`
   tag backwards. Workflows have no deploy access. The receiving system verifies the image ID and revision.
   Deployment commands live in the private runbook.
-- **Dev admission gate.** Admit green `main` commits with a scanned public image. Verify its digest and its
-  `image.yml` provenance offline, pinning the signer workflow and `refs/heads/main` before startup. The operator record holds the
-  commit, digest, time and health result. Unattended deployment and its GitHub deployment row are tracked in
-  issue 1279.
+- **Dev admission gate.** The dev receiver deploys the newest green `main` commit with a scanned public image,
+  with no per-build approval. Before startup it verifies the digest and its `image.yml` provenance offline, pinning
+  the signer workflow and `refs/heads/main`, and runs a destructive migration only when the reviewed-destructive
+  list names it. A failed health check rolls back to the last good digest. The operator record holds the commit,
+  digest, time and health result.
 - **Staging deploy gate.** After the candidate image is published and attested and its commit passes the required
   CI gate, the tag build publishes a prerelease with `handoff.json`, reusing an empty draft for the same tag
   on a full rerun. The staging receiver polls Releases. It uses the record for discovery and waits until the
   named tag build attempt and CI gate both read completed with success. It verifies the exact public image
   digest and its provenance against the signer workflow and tag ref.
-  It holds one lock across deployment, health and smoke checks, and any rollback. A failed check triggers automatic
-  rollback to the last good digest. The staging deploy record captures the commit, digest, verdict, candidate
-  session and rollback rehearsal. Booked windows apply only to production deploys.
+  It takes a verified backup when the candidate runs a migration on the reviewed-destructive list. It holds one
+  lock across deployment, health and smoke checks, and any rollback. A failed check triggers automatic rollback to
+  the last good digest. Candidates deploy with no per-candidate approval. The staging deploy record captures the
+  commit, digest, verdict, health and smoke results. Booked windows apply only to production deploys.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
   recorded decision. Thereafter, each passing deploy records an audit row.
 - **Production deploy gate.** Use exactly the digest staging qualified for the same commit. The Delivery Lead
@@ -223,7 +226,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   matching GitHub deployment when that integration is available. Keep private operational evidence in the
   append-only deploy audit and reference it from the board deploy item.
 - A migration on the reviewed-destructive list runs only with explicit confirmation naming its revision.
-  The Delivery Lead confirms on non-production after a verified backup. Only the owner confirms on production.
+  On non-production, the Delivery Lead confirms by adding the revision and its file digest to the list. Staging
+  runs it after a verified backup; dev reseeds instead. Only the owner confirms on production.
   A new entry needs the Master Lead's decision. Approval for a production deploy and approval for destructive
   real-data work are separate decisions under the project rules.
 - Before redeploying during a diagnosis, save the API and worker logs. Redeployment replaces the containers.
@@ -246,8 +250,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 | Rule | Reason | Review date |
 | --- | --- | --- |
 | One attested artifact across environments | Version tags build and attest a scanned image separately from main. Staging and production use the same candidate digest. Promoting the candidate digest at the final tag is tracked in issue 1917. | 2026-12-23 |
-| Automatic dev deployments and GitHub deployment audit | The operator records deploys in the deploy audit. Unattended delivery and the matching GitHub deployment record are open in issue 1279. | 2026-12-01 |
-| Staging rollback rehearsal and GitHub deployment audit | The deploy audit holds staging evidence. The staging gate still needs a recorded rehearsal and GitHub deployment evidence. | 2026-12-01 |
+| Automatic dev and staging deploys | The receivers are being switched on: dev in issue 1279, then staging. The deploy audit holds each deploy. | 2026-12-01 |
+| GitHub deployment rows and staging rollback rehearsal | The deploy audit holds dev and staging evidence. Matching GitHub deployment rows and a recorded staging rollback rehearsal follow and do not gate deploys. | 2026-12-23 |
 | Scheduled production backups and quarterly restore evidence | Backup and drill tools exist. Production scheduling and a completed quarterly production drill await evidence. | 2026-12-01 |
 | Nightly full suite | The hosted schedule starts suites only when capacity allows. Separate nightly quarantine reporting is tracked in issue 1003. | 2026-12-01 |
 | First-attempt CI | The exception in Test policy remains until issue 1473 removes it. | 2026-12-01 |
