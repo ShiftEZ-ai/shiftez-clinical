@@ -585,6 +585,39 @@ def check_protected_transition(data, ids, spec):
             'bindings': {'transition': len(errors)}}
 
 
+@register_check
+def check_lead_count_conflict(data, ids, spec):
+    expected = spec['expect']
+    outcome = expected['conflict']
+    data = {**data, 'generation_options': {**data['generation_options'], **spec['inputs']['generation_options']}}
+    check = evaluate(data)
+    [conflict] = [f for f in check['findings'] if f['code'].startswith('LEAD')]
+    assert conflict['code'] == outcome['code'] and conflict['shift_id'] is None
+    [bounds] = conflict['detail']['bounds']
+    assert not check['valid']
+    assert {slot: bound['line_id'] for slot, bound in bounds.items()} == outcome['lines']
+    assert {slot: bound['value'] for slot, bound in bounds.items()} == outcome['values']
+    assert set(conflict['detail']['affected_shift_ids']) == {ids[k] for k in outcome['duties']}
+
+    from packages.domain.generation import generate as greedy
+    for result in [greedy(data, 5), *(solve(data, seed) for seed in expected['seed_robustness']['seeds'])]:
+        assert result['solver_status'] == outcome['status']
+        assert not result['additions'] and not result['removals']
+        assert result['conflict']['causes'][0]['message'] == conflict['message']
+
+    # Removing either incompatible bound restores a solvable range.
+    bindings = {}
+    for slot in ('minimum', 'maximum'):
+        modified = copy.deepcopy(data)
+        [overlay] = [p for p in modified['policies'] if p.get('_lead_count_sources')]
+        [line] = overlay['definition']['rule']['lines']
+        del line['numbers']['min' if slot == 'minimum' else 'max']
+        result = solve(modified, expected['seed_robustness']['seeds'][0])
+        assert result['status'] == 'candidate_feasible', result
+        bindings[slot] = 1
+    return {'assertions': {'conflict', 'seed_robustness'}, 'bindings': bindings}
+
+
 def check_scenario(data, ids, spec):
     checks = scenario_checks()
     name = spec.get('check')

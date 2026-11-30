@@ -14,6 +14,7 @@ import uuid
 from packages.contracts.rule_catalogue import GREEDY_NOT_APPLIED
 from packages.contracts.schemas import GENERATION_SCOPE_CAPABILITY
 from . import leadership
+from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, trainee_intervals, named_people, session_matches, person_free
@@ -894,6 +895,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     unsupported = [p["kind"] for p in data['policies'] if p["kind"] not in MANIFEST["supported_rule_kinds"]]
     if unsupported:
         return {"status": "unsupported_rules", "unsupported": sorted(set(unsupported)), "algorithm_version": ALGORITHM_VERSION}
+    count_conflicts, _ = leadership.count_conflicts(data, shifts)
+    if count_conflicts:
+        return {'algorithm_version': ALGORITHM_VERSION, **safety_count_conflict(data, count_conflicts)}
     # Rule definitions stay fixed during trials; stable bucket views reuse the run's applicability cache.
     data['_counted_policies'] = counting_views(data, data['policies'])
     # Which rules and time windows match a session never depends on who is on it: answer each once for the whole run
@@ -1025,7 +1029,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             initial = evaluate(data)
     # A trainee not yet paired with their attached consultant is paired at the end (pair_attached), not an input conflict.
     initial_noncoverage = [f for f in finding_observations(initial) if f["severity"] == "error" and f["code"] not in COVERAGE_CODES | {"QUOTA_BELOW_MINIMUM", "ATTACHMENT_PAIRING"}]
-    configuration = [f for f in initial_noncoverage if not f.get('person_id') and f['code'] not in assignment_limits]
+    configuration = [f for f in initial_noncoverage if not f.get('person_id')
+                     and f['code'] not in assignment_limits | {leadership.LEAD_COUNT_CONFLICT}]
     if configuration:
         return {"status": "invalid_inputs", "validation": initial, "algorithm_version": ALGORITHM_VERSION,
                 "removals": [], "message": "Resolve configuration conflicts before scheduling; no changes proposed."}

@@ -39,7 +39,7 @@ from .solver_control import SolverControl, Cancelled, TimeLimit, StopGraceExpire
 from .solver_progress import precheck_issues
 from .solver_provenance import policy_name
 from .generation_scope import pooled_anchor, population_allows, protects_existing, scope_receipt, selected_session_ids
-from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
+from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, safety_count_conflict
 from .cp_sat_score import ScorePrecisionError
 from .recurrence import inactive, with_series_state, series_candidate_allowed, series_definition
 from .fill_priority import STAGE_ORDER, allocation_order_rules, stage_label
@@ -452,6 +452,8 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
 
     def in_scope(f):
         detail = f.get('detail') or {}
+        if f['code'] == leadership.LEAD_COUNT_CONFLICT:
+            return not selected.isdisjoint(detail['affected_shift_ids'])
         if f['code'] == 'SUPERVISION_LEVEL' and detail.get('within') == 'calendar_week':
             return not selected.isdisjoint(detail['affected_shift_ids'])
         if f.get('shift_id') in by_id:
@@ -566,6 +568,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_policy_name_static'] = {}
     leadership.prepare(data)
     shifts = [s for s in data['shifts'] if not inactive(s)]
+    count_conflicts, _ = leadership.count_conflicts(data, (s for s in shifts if s['id'] in selected))
+    if count_conflicts:
+        publish_issues(count_conflicts, 'blocking')
+        return {**result, **safety_count_conflict(data, count_conflicts)}
     setup_issues = []
     def setup_issue(code, message, shift=None, person=None, a=None, b=None, severity='error', rule=None, extra=None):
         if severity == 'error':
