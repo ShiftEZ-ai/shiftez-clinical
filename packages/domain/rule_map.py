@@ -48,6 +48,9 @@ def weakens_safety(policy, entry):
             slot = slot_for_number(catalogue_entry(rule['id'], rule.get('catalogue_version', 1)), entry['number'], rule,
                                    line, line['numbers'])
             if slot['kind'] == 'spread_evenly' and slot['field']:
+                # Splitting one member out changes the group being distributed.
+                if entry.get('person_id'):
+                    return True
                 original = line['numbers'][entry['number']].get('value')
                 return original is None or entry['amount'] > original
     field, _, direction = NUMBERS.get(definition['rule']['kind'], (None, None, None))

@@ -246,6 +246,31 @@ def test_mixed_catalogue_classifies_only_the_binding_slot_and_keeps_safety_lines
     assert weakens_safety(policy, unsafe) and adjusted_rules(policy, [unsafe]) == policy
 
 
+def test_spread_safety_compares_the_whole_group():
+    binding = line(numbers={'max': {'value': 1, 'level': 'mandatory'}})
+    policy = {'id': str(uuid4()), 'definition': {'rule': {'kind': 'catalogue',
+              'catalogue_version': 2, 'id': 'spread_evenly', 'lines': [binding]}}}
+    adjustment = scoped_payload(policy, binding, str(uuid4()), amount=0)
+    assert weakens_safety(policy, adjustment)
+    assert not weakens_safety(policy, {**adjustment, 'person_id': None})
+
+
+def test_spread_adjustment_refuses_a_person_but_allows_the_whole_line(h):
+    binding = line(numbers={'max': {'value': 1, 'level': 'mandatory'}})
+    policy = approve(h, propose(h, 'spread_evenly', [binding], catalogue_version=2)['record'])
+    rota = h.workspace()
+    adjustment = scoped_payload(policy, binding, h.seed['people'][0], amount=0)
+    refused = h.command('coordinator', 'workspace.rule_adjust', adjustment, rota['id'], rota['revision'], status=409)
+    assert refused['error']['code'] == 'SAFETY_RULE'
+    assert preview(h, rota, adjustment, status=409)['error']['code'] == 'SAFETY_RULE'
+    assert not h.detail(rota)['workspace']['rule_adjustments']
+
+    group = {**adjustment, 'person_id': None}
+    saved = h.command('coordinator', 'workspace.rule_adjust', group, rota['id'], rota['revision'])['workspace']
+    [row] = saved['rule_adjustments']
+    assert row['person_id'] is None and row['amount'] == 0
+
+
 def test_scopes_cannot_silently_override_whole_rule_pause_or_overlapping_everyone_scope(h):
     binding, policy, rota = binding_fixture(h)
     value = scoped_payload(policy, binding, h.seed['people'][0])
