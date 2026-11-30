@@ -60,7 +60,7 @@ def test_long_multi_picker_review_names_every_selection_once_and_saves_all(brows
         page.get_by_role('button', name='New duty type', exact=True).click()
         dialog = page.get_by_role('dialog', name='New duty type')
         dialog.get_by_label('Name', exact=True).fill('Complete reviewed ranks')
-        trigger = dialog.get_by_role('button', name=re.compile(r'^Permitted ranks · empty means any eligible rank:'))
+        trigger = dialog.get_by_role('button', name=re.compile(r'^Permitted ranks:'))
         trigger.click()
         picker = dialog.locator('.picker')
         for name in names[:3]:
