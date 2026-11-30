@@ -419,4 +419,25 @@ def access_command(db, actor, command, settings):
                 # Disabling always succeeds here: the app already refuses this identity on every request.
                 require(not enable, "SIGN_IN_SERVICE_UNAVAILABLE", str(exc), 503)
         return {"record": record(row, exclude=("password_hash",))}
+    if command.kind == "identity.link_person":
+        value = s.IdentityPersonLink.model_validate(command.payload)
+        from .accounts import managed
+        row, _ = managed(db, actor, command.target_id, need_account=False)
+        # Your own link decides whose duties, requests and approvals are yours: another admin changes it.
+        require(row.id != actor.identity_id, "OWN_SIGN_IN",
+                "Ask another admin to change the person linked to your own sign-in", 409)
+        expected(row, command.expected_revision)
+        require(row.person_id != value.person_id, "IDENTITY_STATE", "This sign-in is already linked to that person"
+                if value.person_id else "This sign-in has no linked person", 409)
+        if value.person_id:
+            person_access(db, actor, value.person_id)
+            # The person row lock serializes concurrent links of one person, across departments too.
+            db.execute(select(m.Person.id).where(m.Person.id == value.person_id).with_for_update())
+            require(db.scalar(select(m.Identity.id).where(m.Identity.person_id == value.person_id, m.Identity.id != row.id,
+                                                          m.Identity.disabled.is_(False)).limit(1)) is None,
+                    "PERSON_LINKED", "This person is already linked to another active sign-in. "
+                    "Remove that link or disable that sign-in first", 409)
+        previous = row.person_id
+        row.person_id, row.revision = value.person_id, row.revision + 1
+        return {"record": record(row, exclude=("password_hash",)), "previous_person_id": previous}
     require(False, "UNKNOWN_COMMAND", "Unknown access command")
