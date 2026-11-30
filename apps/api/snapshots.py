@@ -1107,6 +1107,16 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     current = catalogue_inputs.get(key) or {}
                     saved.update({ident: current[ident] for ident in ids if ident in current})
                     saved_inputs[key] = saved
+                if location_ids:
+                    # Booked places need their types for validation even when the baseline predates both.
+                    locations = saved_inputs['locations']
+                    location_types = dict(saved_inputs.get('location_types') or {})
+                    missing_types = {locations[ident]['location_type_id'] for ident in location_ids & locations.keys()}
+                    missing_types -= location_types.keys() | {None}
+                    if missing_types:
+                        location_types.update({row.id: record(row) for row in db.scalars(
+                            select(m.LocationType).where(m.LocationType.id.in_(missing_types)))})
+                        saved_inputs['location_types'] = location_types
                 shared_inputs = saved_inputs
             else:
                 shared_inputs = saved_inputs
