@@ -50,7 +50,7 @@ def check_quota_proration(data, ids, spec):
     weekend_work = change_basis(structural['basis'])
     [policy] = [p for p in weekend_work['policies'] if p['id'] == rule]
     [line] = policy['definition']['rule']['lines']
-    line.update(measure='weekends', ends_on=weekend['line_ends_on'])
+    line['ends_on'] = weekend['line_ends_on']
     line['settings']['block_quota'].update(metric='weekends', weekend_start=weekend['weekend_start'], weekend_days=1)
     line['numbers']['min']['value'] = weekend['amount']
     row = observed(weekend_work)
