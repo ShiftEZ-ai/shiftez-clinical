@@ -70,6 +70,43 @@ def test_approver_home_uses_one_actionable_review_count(browser, live_server, h)
         context.close()
 
 
+def test_home_review_stays_current_until_a_publication_enters_its_check_window(browser, live_server, h):
+    from .test_later_month_submit_currency import month
+
+    today = local_today()
+
+    def rota(name, offset):
+        start = month_start(today, offset)
+        return month(h, name, start.isoformat(), month_start(today, offset + 1).isoformat(),
+                     (start + timedelta(days=4)).isoformat())
+
+    checked = rota('Rota waiting for review', 1)
+    neighbouring = rota('Neighbouring rota', 2)
+    distant = rota('Distant rota', 5)
+    h.lifecycle(checked, 'submit')
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'home')
+        cell = page.locator(f'.home-month[data-month="{checked["starts_on"][:7]}"]')
+        badge = cell.locator('.badge.warn')
+        resubmit = page.locator('.home-needs li[data-need=resubmit]')
+        expect(badge).to_have_text('Waiting for approval')
+        expect(resubmit).to_have_count(0)
+
+        h.publish(distant)
+        with page.expect_response(lambda response: response.url.endswith('/api/home') and response.ok):
+            page.reload()
+        expect(badge).to_have_text('Waiting for approval')
+        expect(resubmit).to_have_count(0)
+
+        h.publish(neighbouring)
+        page.reload()
+        expect(resubmit).to_contain_text('Rota waiting for review')
+    finally:
+        context.close()
+
+
 def populated(h):
     """A published rota from last month (today: a morning the staff member leads with a colleague, an afternoon on
     overtime, an evening; their next duties tomorrow and in three days), a draft after it with an open place, a leave
