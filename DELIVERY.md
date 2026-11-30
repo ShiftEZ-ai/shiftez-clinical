@@ -200,9 +200,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Deployment commands live in the private runbook.
 - **Dev admission gate.** The dev receiver deploys the newest green `main` commit with a scanned public image,
   with no per-build approval. Before startup it verifies the digest and its `image.yml` provenance offline, pinning
-  the signer workflow and `refs/heads/main`, and runs a destructive migration only when the reviewed-destructive
-  list names it (see the non-production migration rule below). A failed health check rolls back to the last good
-  digest. The operator record holds the commit, digest, time and health result.
+  the signer workflow and `refs/heads/main`. It holds the deploy only when a destructive migration above dev's
+  current schema revision is missing from the reviewed-destructive list (the non-production migration rule
+  below). A failed health check rolls back to the last good digest. The operator record holds the commit, digest,
+  time and health result.
 - **Staging deploy gate.** After the candidate image is published and attested and its commit passes the required
   CI gate, the tag build publishes a prerelease with `handoff.json`, reusing an empty draft for the same tag
   on a full rerun. The staging receiver polls Releases. It uses the record for discovery and waits until the
