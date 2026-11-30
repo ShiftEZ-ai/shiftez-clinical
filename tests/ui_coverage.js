@@ -1,8 +1,11 @@
 // Installed only by browser-test contexts. Event targets are read before app handlers can replace them.
-({record}) => {
+({record, phoneQuery, phoneWidth, desktopWidth}) => {
   const native = 'button,a[href],area[href],input:not([type=hidden]),select,textarea,summary,[contenteditable=true]';
+  const focusable = '[tabindex]:not([tabindex^="-"]),[data-action],[onclick],audio[controls],video[controls],iframe,object,embed';
   const roles = 'button link menuitem menuitemcheckbox menuitemradio tab textbox searchbox combobox listbox option checkbox radio switch slider spinbutton scrollbar treeitem'.split(' ');
-  const controls = [native, ...roles.map(role => `[role~=${role}]`)].join(',');
+  const controls = [native, focusable, ...roles.map(role => `[role~=${role}]`)].join(',');
+  const hasClick = node => typeof node.onclick === 'function';
+  const isControl = node => node.matches(controls) || hasClick(node);
   const overlays = 'dialog[open],[role=dialog],.popover';
   const hidden = node => node.matches('[hidden],[inert],[aria-hidden=true]') ||
     getComputedStyle(node).display === 'none' || getComputedStyle(node).visibility === 'hidden';
@@ -28,27 +31,31 @@
   }
   const rolesFromContent = new Set(['button', 'link', 'tab', 'menuitem', 'menuitemradio', 'menuitemcheckbox', 'radio', 'checkbox', 'switch', 'option', 'treeitem']);
   function role(node) {
-    const declared = (node.getAttribute('role') || '').split(/\s+/).find(role => roles.includes(role));
+    const declared = (node.getAttribute('role') || '').trim().split(/\s+/)[0];
     if (declared) return declared;
-    if (node.matches('a,area')) return 'link';
+    if (node.matches('a[href],area[href]')) return 'link';
     if (node.matches('button,summary')) return 'button';
     if (node.matches('select')) return node.multiple || node.size > 1 ? 'listbox' : 'combobox';
-    if (!node.matches('input')) return 'textbox';
+    if (node.matches('textarea,[contenteditable=true]')) return 'textbox';
+    if (!node.matches('input')) return {IMG:'img', TD:'cell', TH:node.scope === 'row' ? 'rowheader' : 'columnheader'}[node.tagName] || 'generic';
     if (node.matches('input[list]')) return 'combobox';
     return {button:'button', submit:'button', reset:'button', image:'button', file:'button',
       checkbox:'checkbox', radio:'radio', search:'searchbox', range:'slider', number:'spinbutton'}[node.type] || 'textbox';
   }
   const routetabs = new Set(['access', 'configuration', 'insights', 'system']);
+  const phone = matchMedia(phoneQuery);
+  const widthBucket = () => phone.matches ? phoneWidth : desktopWidth;
   const signIn = () => document.querySelector('.login-form')?.checkVisibility({visibilityProperty: true});
   function surface() {
     const main = document.querySelector('#main[data-loaded-view]');
-    if (signIn()) return {page:'sign-in', tab:document.querySelector('.login-form input[type=password]')?.checkVisibility() ? 'password' : '', width:innerWidth};
+    const width = widthBucket();
+    if (signIn()) return {page:'sign-in', tab:document.querySelector('.login-form input[type=password]')?.checkVisibility() ? 'password' : '', width};
     if (!main) return null;
     const loaded = main.dataset.loadedView;
     const route = location.hash.slice(1).split('?')[0].split('/');
     const page = loaded === 'desktop-only' ? route[0] : loaded;
     const tab = loaded === 'desktop-only' ? 'desktop notice' : routetabs.has(page) ? main.dataset.loadedTab || '' : '';
-    return {page, tab, width:innerWidth};
+    return {page, tab, width};
   }
   function scope(node) {
     const overlay = node.closest('dialog,[role=dialog],[role=menu],.popover');
@@ -56,7 +63,13 @@
     return {region:overlay ? name(overlay) : '', panel:panel ? name(panel) : ''};
   }
   const describe = node => ({control_role:role(node), name:name(node), ...scope(node)});
-  const inventory = () => [...document.querySelectorAll(controls)].filter(visible).map(describe);
+  function inventory() {
+    const nodes = [...document.querySelectorAll('*')];
+    const found = new Set(nodes.filter(node => isControl(node) && visible(node)));
+    const missed = nodes.filter(node => (node.tabIndex >= 0 || hasClick(node) || node.hasAttribute('data-action')) &&
+      !found.has(node) && visible(node));
+    return {controls: [...found].map(describe), missed: missed.map(node => ({tag:node.localName, ...describe(node)}))};
+  }
   const tabs = () => [...document.querySelectorAll('[role=tab][aria-selected=true]:not([id^=page-tab-])')]
     .filter(visible).map(node => ({name:name(node), group:name(node.closest('[role=tablist]') || node), ...scope(node)}));
   const declared = '[aria-haspopup]:not([aria-haspopup=false]),.mobile-menu,.search-trigger';
@@ -123,8 +136,8 @@
   for (const type of ['click', 'input', 'change', 'keydown']) window.addEventListener(type, event => {
     // Playwright selectOption and fill on non-text fields dispatch input/change themselves.
     if ((type === 'click' || type === 'keydown') && !event.isTrusted) return;
-    const node = event.target instanceof Element && event.target.closest(controls);
-    const location = surface() || (lastSurface && {...lastSurface, width:innerWidth});
+    const node = event.composedPath().find(node => node instanceof Element && isControl(node));
+    const location = surface() || (lastSurface && {...lastSurface, width:widthBucket()});
     if (node && location && visible(node)) send('actions', location, describe(node));
   }, true);
   window.__uiCoverage.flush = async () => { await accountRead; await pending; };

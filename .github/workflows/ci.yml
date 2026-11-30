@@ -567,11 +567,7 @@ jobs:
         submodules: false
         lfs: false
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      if: >-
-        (github.event_name == 'pull_request' && steps.producers.outputs.run_affected_unit == 'true') ||
-        (steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run == '' &&
-         (github.event_name == 'push' && github.ref == 'refs/heads/main' ||
-          github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'))
+      if: github.event_name == 'pull_request' && steps.producers.outputs.run_affected_unit == 'true'
       with:
         ref: ${{ github.sha }}
         path: candidate
@@ -686,47 +682,6 @@ jobs:
       env:
         QUALIFICATION_ARTIFACT_ID: ${{ steps.qualification.outputs.artifact-id }}
       run: printf 'Queue qualification artifact id %s\n' "$QUALIFICATION_ARTIFACT_ID"
-    - name: Generate browser coverage from the selected shard evidence
-      if: >-
-        steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run == '' &&
-        (github.event_name == 'push' && github.ref == 'refs/heads/main' ||
-         github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')
-      continue-on-error: true
-      run: python3 -I candidate/scripts/ui_coverage_map.py .candidate-evidence/test-results .run/ui-coverage --head "$GITHUB_SHA"
-    - name: Read the verified browser evidence run and attempt
-      id: coverage-run
-      if: steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run != ''
-      env:
-        QUEUE_RUN: ${{ needs.checks.outputs.queue_run }}
-      run: |
-        printf 'id=%s\nattempt=%s\n' "${QUEUE_RUN%:*}" "${QUEUE_RUN#*:}" >> "$GITHUB_OUTPUT"
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      id: coverage-download
-      if: steps.coverage-run.outcome == 'success'
-      continue-on-error: true
-      with:
-        run-id: ${{ steps.coverage-run.outputs.id }}
-        github-token: ${{ github.token }}
-        name: ui-coverage-${{ steps.coverage-run.outputs.attempt }}
-        path: .run/ui-coverage
-    - name: Match reused browser coverage to the landed commit
-      id: coverage-head
-      if: steps.coverage-download.outcome == 'success'
-      continue-on-error: true
-      run: python3 -I -c 'import json, os; assert json.load(open(".run/ui-coverage/coverage.json"))["head"] == os.environ["GITHUB_SHA"]'
-    - name: Keep the browser coverage map
-      if: >-
-        steps.producers.outputs.run_verdict == 'true' &&
-        (needs.checks.outputs.queue_run == '' || steps.coverage-head.outcome == 'success') &&
-        (github.event_name == 'push' && github.ref == 'refs/heads/main' ||
-         github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')
-      continue-on-error: true
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ui-coverage-${{ github.run_attempt }}
-        path: .run/ui-coverage/
-        if-no-files-found: error
-        retention-days: 7
   static:
     name: Static checks
     needs: checks
@@ -851,6 +806,83 @@ jobs:
         # reaches the queue and refuses every merge group; run those tests once more as a merge group would.
         files=$(grep -lE 'make_known_failures|trusted_ci|trusted_verdict|canary_evidence|latest_reports|node_census|hosted_ci|working_policy' tests/test_*.py | grep -v '^tests/test_browser')
         GITHUB_EVENT_NAME=merge_group python -m pytest -q -p no:cacheprovider $files
+  browser-coverage:
+    name: Browser coverage
+    needs: [checks, browser]
+    if: >-
+      always() && !cancelled() && needs.checks.result == 'success' &&
+      (needs.browser.result == 'success' || needs.browser.result == 'skipped' && needs.checks.outputs.queue_run != '') &&
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' ||
+       github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: .
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ needs.checks.outputs.candidate_sha }}
+        path: candidate
+        fetch-depth: 1
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      if: needs.checks.outputs.queue_run == ''
+      with:
+        name: ci-plan-${{ needs.checks.outputs.artifact_attempt }}
+        path: .browser-evidence/plan
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      if: needs.checks.outputs.queue_run == ''
+      with:
+        pattern: ci-test-*-browser-*
+        path: .browser-evidence/shards
+    - name: Generate browser coverage from the planned browser shards
+      if: needs.checks.outputs.queue_run == ''
+      run: |
+        python3 -I - <<'PY'
+        import json
+        import os
+        from pathlib import Path
+
+        path = Path('.browser-evidence/plan/shard-plan.json')
+        plan = json.loads(path.read_bytes())
+        assert plan['sha'] == os.environ['GITHUB_SHA'], 'The browser plan differs from the candidate'
+        plan['suites'] = {'browser': plan['suites']['browser']}
+        path.write_text(json.dumps(plan), encoding='utf-8')
+        PY
+        python3 -I candidate/.github/scripts/latest_reports.py .browser-evidence/shards --plan .browser-evidence/plan/shard-plan.json
+        python3 -I candidate/scripts/ui_coverage_map.py .browser-evidence/shards .run/ui-coverage --head "$GITHUB_SHA"
+    - name: Read the verified browser evidence run and attempt
+      id: coverage-run
+      if: needs.checks.outputs.queue_run != ''
+      env:
+        QUEUE_RUN: ${{ needs.checks.outputs.queue_run }}
+      run: |
+        printf 'id=%s\nattempt=%s\n' "${QUEUE_RUN%:*}" "${QUEUE_RUN#*:}" >> "$GITHUB_OUTPUT"
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      if: needs.checks.outputs.queue_run != ''
+      with:
+        run-id: ${{ steps.coverage-run.outputs.id }}
+        github-token: ${{ github.token }}
+        name: ui-coverage-${{ steps.coverage-run.outputs.attempt }}
+        path: .run/ui-coverage
+    - name: Match browser coverage to the candidate
+      run: python3 -I -c 'import json, os; assert json.load(open(".run/ui-coverage/coverage.json"))["head"] == os.environ["GITHUB_SHA"]'
+    - name: Keep the browser coverage map
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ui-coverage-${{ github.run_attempt }}
+        path: .run/ui-coverage/
+        if-no-files-found: error
+        retention-days: 7
 'on':
   pull_request:
     types:

@@ -1,46 +1,75 @@
 """Hosted inventory of the configurations the role coverage contract can open."""
 import re
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect
 
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_NAMES
+from .browser_seed import seeded
 from .test_browser import ROOT, browser, live_server, navigate, new_context, open_app, sign_in  # noqa: F401
 from .test_browser_operator_role_coverage import NAV_HIDDEN, PAGES, ROLE_PAGES, ROLE_TABS, all_roles  # noqa: F401
 from .test_browser_operator_role_coverage import unread_item
 from .test_browser_requests import leave
+from .ui_coverage import DESKTOP_WIDTH, PHONE_WIDTH
 
 pytestmark = pytest.mark.browser
-WIDTHS = (1440, 390)
+WIDTHS = (DESKTOP_WIDTH, PHONE_WIDTH)
+ROLE_SCREENS = [(role, key) for role in ROLE_NAMES for key in PAGES if key in ROLE_PAGES[role]]
 TOOLBAR = '.page-actions button,.dt-toolbar button'
 ROW_ITEMS = '[role=menuitem]:not(.danger)'
 LOCAL_GROUPS = '[role=tablist]:not(:has(> [id^=page-tab-])):visible'
+# These POSTs compute results or previews without applying a change.
+READ_POSTS = re.compile(r'/api/(?:'
+    r'(?:account-onboarding|catalogue|commands|fairness|series|timeline|tags/[^/]+)/preview|'
+    r'planner/(?:preview|continuation-preview|issues/replace-preview|fill-options|staffing-suggestions|why)|'
+    r'rotation-board/reference-preview|people/properties|time/resolve|eligibilities/[^/]+/published-impact|'
+    r'workspaces/[^/]+/(?:adjustment-effect|lead-context|readiness|observations/[^/]+/evidence)|'
+    r'rules/catalogue/[^/]+/(?:check|effect)|policies/(?:check|[^/]+/(?:review|relax|promote-adjustment))|'
+    r'bulk/(?:resolve|rows)|conditions/(?:resolve-operands?|parse-date))')
 
 
 def viewport(width):
     return {'width': width, 'height': 900}
 
 
-def prevent_commands(context):
-    context.route('**/api/commands', lambda route: route.abort() if route.request.method == 'POST' else route.continue_())
+def read_request(method, path):
+    return method in {'GET', 'HEAD', 'OPTIONS'} or method == 'POST' and bool(READ_POSTS.fullmatch(path))
 
 
-def seed_inventory(h, role):
+def prevent_writes(context):
+    def guard(route):
+        if read_request(route.request.method, urlsplit(route.request.url).path):
+            route.fallback()
+        else:
+            route.abort()
+    context.route('**/*', guard)
+
+
+@seeded
+def seed_inventory(h):
     h.publish(h.shift(h.workspace('Fictional published inventory rota'))['workspace'])
     h.shift(h.workspace('Fictional draft inventory rota'))
     leave(h, kind='meeting')
+
+
+@pytest.fixture
+def populated_inventory(h, request, role):
+    seed_inventory(h)
+    request.getfixturevalue('all_roles')
     with transaction(h.app.state.engine, write=True) as db:
         unread_item(db, h, h.seed['identities'][role], 'Fictional inventory item')
 
 
 def snapshot(browser, page, role):
-    page.wait_for_function('window.__uiCoverage.surface() !== null')
+    page.wait_for_function('() => window.__uiCoverage.surface() !== null')
     state = page.evaluate('''() => {
         const ui = window.__uiCoverage;
-        return {surface:ui.surface(), controls:ui.inventory(), tabs:ui.tabs()};
+        return {surface:ui.surface(), tabs:ui.tabs(), ...ui.inventory()};
     }''')
     assert state['surface'], 'The inventory reached a screen without a loaded address'
+    assert not state['missed'], f"Visible controls missing from {state['surface']}: {state['missed']}"
     assert state['controls'], state['surface']
     if browser.coverage is not None:
         browser.coverage.add('inventory', {**state['surface'], 'role': role,
@@ -129,61 +158,53 @@ def test_inventory_page_contract_lists_every_route():
 
 
 @pytest.mark.parametrize('width', WIDTHS)
-@pytest.mark.parametrize('role', ROLE_NAMES)
-def test_inventory_role_screens_and_controls(browser, live_server, all_roles, role, width):
-    seed_inventory(all_roles, role)
+@pytest.mark.parametrize('role,key', ROLE_SCREENS)
+def test_inventory_role_screen_and_controls(browser, populated_inventory, live_server, role, width, key):
     context, page = sign_in(browser, live_server, role, viewport(width), coverage_inventory=True, reduced_motion='reduce')
-    prevent_commands(context)
+    prevent_writes(context)
     try:
-        nav = set(page.locator('#department-nav [data-route]').evaluate_all('nodes => nodes.map(n => n.dataset.route)'))
-        required = ROLE_PAGES[role] - {'inbox'} - {key for held, key in NAV_HIDDEN if held == role}
-        assert required <= nav <= ROLE_PAGES[role]
-        for key in PAGES:
-            if key not in ROLE_PAGES[role]:
-                continue
-            navigate(page, key)
-            expect(page.locator('#main')).to_have_attribute('data-loaded-tab', re.compile('.*'))
-            tabs = page.locator('#main [role=tab][id^=page-tab-]')
-            names = tabs.evaluate_all('nodes => nodes.map(window.__uiCoverage.describe).map(n => n.name)')
-            if key in ROLE_TABS.get(role, {}):
-                assert names == ROLE_TABS[role][key]
-            addresses = tabs.evaluate_all('nodes => nodes.map(n => n.id.slice("page-tab-".length))')
-            if addresses:
-                for tab in addresses:
-                    navigate(page, f'{key}/{tab}')
-                    walk_local_tabs(browser, page, role)
-            elif key == 'configuration':
-                sections = page.locator('.config-nav [data-section]')
-                for section in sections.evaluate_all('nodes => nodes.map(n => n.dataset.section)'):
-                    control = sections.and_(page.locator(f'[data-section="{section}"]'))
-                    control.click()
-                    expect(page.locator('.config-pane')).to_have_attribute('data-kind', section)
-                    expect(page.locator('#main')).to_have_attribute('data-loaded-view', key)
-                    walk_local_tabs(browser, page, role)
-            else:
+        if key == 'home':
+            nav = set(page.locator('#department-nav [data-route]').evaluate_all('nodes => nodes.map(n => n.dataset.route)'))
+            required = ROLE_PAGES[role] - {'inbox'} - {hidden for held, hidden in NAV_HIDDEN if held == role}
+            assert required <= nav <= ROLE_PAGES[role]
+        navigate(page, key)
+        tabs = page.locator('#main [role=tab][id^=page-tab-]')
+        names = tabs.evaluate_all('nodes => nodes.map(window.__uiCoverage.describe).map(n => n.name)')
+        if key in ROLE_TABS.get(role, {}):
+            assert names == ROLE_TABS[role][key]
+        addresses = tabs.evaluate_all('nodes => nodes.map(n => n.id.slice("page-tab-".length))')
+        if addresses:
+            for tab in addresses:
+                navigate(page, f'{key}/{tab}')
                 walk_local_tabs(browser, page, role)
+        elif key == 'configuration':
+            sections = page.locator('.config-nav [data-section]')
+            for section in sections.evaluate_all('nodes => nodes.map(n => n.dataset.section)'):
+                control = sections.and_(page.locator(f'[data-section="{section}"]'))
+                control.click()
+                expect(page.locator('.config-pane')).to_have_attribute('data-kind', section)
+                expect(page.locator('#main')).to_have_attribute('data-loaded-view', key)
+                walk_local_tabs(browser, page, role)
+        else:
+            walk_local_tabs(browser, page, role)
     finally:
         context.close()
 
 
-@pytest.mark.parametrize('role', ROLE_NAMES)
-def test_inventory_employee_phone_views(browser, live_server, all_roles, role):
-    seed_inventory(all_roles, role)
-    context, page = sign_in(browser, live_server, role, viewport(390), coverage_inventory=True,
+@pytest.mark.parametrize('role,key', ROLE_SCREENS)
+def test_inventory_employee_phone_view(browser, populated_inventory, live_server, role, key):
+    context, page = sign_in(browser, live_server, role, viewport(PHONE_WIDTH), coverage_inventory=True,
                             phone_notice=True, reduced_motion='reduce')
-    prevent_commands(context)
+    prevent_writes(context)
     try:
-        for key in PAGES:
-            if key not in ROLE_PAGES[role]:
-                continue
-            page.evaluate('key => { location.hash = key; }', key)
-            main = page.locator('#main')
-            expect(main).to_have_attribute('data-loaded-view', re.compile(f'^(?:{key}|desktop-only)$'))
-            if main.get_attribute('data-loaded-view') == 'desktop-only':
-                expect(page.get_by_role('button', name='Continue anyway', exact=True)).to_be_visible()
-                snapshot(browser, page, role)
-            else:
-                walk_local_tabs(browser, page, role)
+        page.evaluate('key => { location.hash = key; }', key)
+        main = page.locator('#main')
+        expect(main).to_have_attribute('data-loaded-view', re.compile(f'^(?:{key}|desktop-only)$'))
+        if main.get_attribute('data-loaded-view') == 'desktop-only':
+            expect(page.get_by_role('button', name='Continue anyway', exact=True)).to_be_visible()
+            snapshot(browser, page, role)
+        else:
+            walk_local_tabs(browser, page, role)
     finally:
         context.close()
 
@@ -208,14 +229,21 @@ def test_inventory_discovers_new_controls_in_a_toolbar_popup(browser):
         page = context.new_page()
         page.set_content('''<main id="main" data-loaded-view="example"><header class="page-actions">
             <button onclick="document.querySelector('dialog').showModal()">New control</button>
-            </header><button hidden>Hidden</button></main><dialog aria-label="Example form">
+            </header><button hidden>Hidden</button><span tabindex="0" aria-label="Scroll area">Scroll area</span>
+            <span data-action="details" aria-label="Row details">Row details</span>
+            <span id="callback" aria-label="Callback">Callback</span></main><dialog aria-label="Example form">
             <label for="choice">Choice</label><select id="choice"><option>First</option></select>
             <a href="#example">Details</a></dialog>''')
-        assert [(c['control_role'], c['name']) for c in page.evaluate('window.__uiCoverage.inventory()')] == [('button', 'New control')]
+        page.locator('#callback').evaluate('node => {node.onclick = () => {}; }')
+        discovered = page.evaluate('window.__uiCoverage.inventory()')
+        assert not discovered['missed']
+        assert [(c['control_role'], c['name']) for c in discovered['controls']] == [
+            ('button', 'New control'), ('generic', 'Scroll area'), ('generic', 'Row details'), ('generic', 'Callback')]
         key, = opener_keys(page, TOOLBAR)
         assert open_popup(page, key, TOOLBAR)
-        controls = page.evaluate('window.__uiCoverage.inventory()')
-        assert {(c['control_role'], c['name']) for c in controls if c['region'] == 'Example form'} == {
+        discovered = page.evaluate('window.__uiCoverage.inventory()')
+        assert not discovered['missed']
+        assert {(c['control_role'], c['name']) for c in discovered['controls'] if c['region'] == 'Example form'} == {
             ('combobox', 'Choice'), ('link', 'Details')}
     finally:
         context.close()
@@ -224,7 +252,7 @@ def test_inventory_discovers_new_controls_in_a_toolbar_popup(browser):
 def test_recorder_follows_new_controls_and_page_transitions(monkeypatch, tmp_path, request, live_server):
     monkeypatch.setenv('UI_COVERAGE_DIR', str(tmp_path))
     browser = request.getfixturevalue('browser')
-    context = new_context(browser, viewport(390))
+    context = new_context(browser, viewport(420))
     try:
         page = context.new_page()
         page.route('**/api/me', lambda route: route.fulfill(json={'roles': ['staff']}))
@@ -243,15 +271,26 @@ def test_recorder_follows_new_controls_and_page_transitions(monkeypatch, tmp_pat
         page.get_by_role('button', name='Next screen').click()
         page.get_by_role('combobox', name='Choice').select_option('second')
         page.get_by_role('searchbox', name='Entry').fill('Synthetic value')
+        page.set_viewport_size(viewport(1024))
         page.get_by_role('button', name='Keyboard').press('Tab')
         page.evaluate('window.__uiCoverage.flush()')
         coverage = browser.coverage
         assert {(r['page'], r['role'], r['width'], r['control_role'], r['name']) for r in coverage.rows['actions'].values()} == {
-            ('first', 'staff', 390, 'button', 'Next screen'),
-            ('second', 'staff', 390, 'combobox', 'Choice'),
-            ('second', 'staff', 390, 'searchbox', 'Entry'),
-            ('second', 'staff', 390, 'button', 'Keyboard'),
+            ('first', 'staff', PHONE_WIDTH, 'button', 'Next screen'),
+            ('second', 'staff', PHONE_WIDTH, 'combobox', 'Choice'),
+            ('second', 'staff', PHONE_WIDTH, 'searchbox', 'Entry'),
+            ('second', 'staff', DESKTOP_WIDTH, 'button', 'Keyboard'),
         }
         assert {r['page'] for r in coverage.rows['visits'].values()} == {'first', 'second'}
     finally:
         context.close()
+
+
+def test_inventory_probes_allow_reads_and_block_writes():
+    assert read_request('GET', '/api/feedback')
+    assert read_request('POST', '/api/commands/preview')
+    assert read_request('POST', '/api/tags/example/preview')
+    assert read_request('POST', '/api/bulk/rows')
+    assert not any(read_request('POST', path) for path in (
+        '/api/commands', '/auth/logout', '/api/feedback', '/api/admin/auth-config/undo', '/api/account-onboarding/apply'))
+    assert not any(read_request(method, '/api/commands/preview') for method in ('PUT', 'PATCH', 'DELETE'))

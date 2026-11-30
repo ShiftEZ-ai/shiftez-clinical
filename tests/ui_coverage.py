@@ -1,12 +1,15 @@
 """Optional, per-node browser evidence. No field values, addresses or request bodies."""
 import hashlib
 import json
+from functools import cache
 from pathlib import Path
+import re
 
 from packages.contracts.schemas import ROLE_NAMES
 
 
 INIT = Path(__file__).with_suffix('.js')
+DESKTOP_WIDTH, PHONE_WIDTH = 1440, 390
 
 
 class UICoverage:
@@ -37,7 +40,16 @@ class UICoverage:
         (self.folder / filename).write_text(json.dumps({'node': self.nodeid, **rows}), encoding='utf-8')
 
 
+@cache
+def init_script(record):
+    source = (INIT.parents[1] / 'apps/web/src/dom.ts').read_text(encoding='utf-8')
+    phone_query = re.search(r"const phoneMedia=.*?matchMedia\('([^']+)'\)", source)
+    assert phone_query, 'Read the client phone breakpoint from dom.ts'
+    options = {'record': record, 'phoneQuery': phone_query[1], 'desktopWidth': DESKTOP_WIDTH, 'phoneWidth': PHONE_WIDTH}
+    return f"({INIT.read_text(encoding='utf-8')})({json.dumps(options)})"
+
+
 def install(context, coverage=None):
     if coverage is not None:
         context.expose_binding('__recordUiCoverage', coverage.record)
-    context.add_init_script(f"({INIT.read_text(encoding='utf-8')})({{record:{json.dumps(coverage is not None)}}})")
+    context.add_init_script(init_script(coverage is not None))
