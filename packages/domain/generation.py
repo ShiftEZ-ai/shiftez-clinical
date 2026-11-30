@@ -18,12 +18,13 @@ from .generation_scope import population_allows, protects_existing, scope_receip
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, trainee_intervals, named_people, session_matches, person_free
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps
-from .conditions import active_rules, bucket_keys, counting_key, counting_views, rule_holds, scope_tree, scope_applies, scope_matches_throughout
+from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
 from .supervision_levelling import levelled_order, session_spread_policies
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
 from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, first_trainee_place_rank,
                             mandatory_order_groups, stage_progress)
+from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
 # 43: reject proposals that introduce or worsen missing supervision.
 ALGORITHM_VERSION = "bounded-greedy-44"
@@ -643,6 +644,24 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
 def _generate_with_redistribution(snapshot: dict, time_budget_seconds: float, *, cancelled=None) -> dict:
     deadline = time.monotonic() + time_budget_seconds
     first = _generate(snapshot, time_budget_seconds, cancelled=cancelled)
+    protection = first.pop('_try_transition_protection', False)
+    remaining = deadline - time.monotonic()
+    if protection and remaining > 0 and not (cancelled and cancelled()):
+        preferred = _generate(snapshot, remaining, cancelled=cancelled, protect_transitions=True)
+        pairs = preferred.pop('_protected_transition_pairs', {})
+        # The preference may change a greedy choice only when the whole result is feasible
+        # and it meets at least as much demand as the existing order.
+        if (pairs and preferred['status'] == 'candidate_feasible'
+                and deficit_score(preferred['validation']) <= deficit_score(first['validation'])):
+            before = _proposal_placements(snapshot, first)
+            after = _proposal_placements(snapshot, preferred)
+            wins = 0
+            for (pid, earlier, later), sid in pairs.items():
+                protected = sid, pid
+                other = (later if sid == earlier else earlier), pid
+                wins += int(protected in after and other in before) - int(other in after and protected in before)
+            if wins > 0 and _keeps_transition_quality(snapshot, first, preferred):
+                return preferred
     if first.get('status') not in {'candidate_with_gaps', 'unknown_time_limit'} or not first.get('additions'):
         return first
     gaps = {f['shift_id'] for f in first['unmet_requirements'] if f.get('shift_id')}
@@ -652,6 +671,7 @@ def _generate_with_redistribution(snapshot: dict, time_budget_seconds: float, *,
     # shortcut: one alternative order, not an optimizer; extend only if measured gaps justify it.
     # Rebuild from the immutable input so only this run's suggestions can be redistributed.
     second = _generate(snapshot, remaining, gaps, cancelled=cancelled)
+    second.pop('_try_transition_protection', None)
     better = (second.get('validation') and
               deficit_score(second['validation']) < deficit_score(first['validation']))
     chosen = second if better else first
@@ -659,6 +679,24 @@ def _generate_with_redistribution(snapshot: dict, time_budget_seconds: float, *,
     if not chosen['validation']['valid'] and 'unknown_time_limit' in {first['status'], second['status']}:
         chosen['status'] = 'unknown_time_limit'
     return chosen
+
+
+def _keeps_transition_quality(snapshot, first, preferred):
+    from .proposal_reconciliation import overlay
+    from .score import flags, schedule_score
+
+    baseline = {(shift['id'], p['person_id']): flags(p)
+                for shift in snapshot['shifts'] for p in shift['participants']}
+    options = snapshot.get('generation_options', snapshot.get('generation_defaults'))
+
+    def quality(result):
+        candidate = overlay(snapshot, result, range(len(result['additions'])), range(len(result['removals'])),
+                            transient=True)
+        components = schedule_score(candidate, result['validation'], options, baseline=baseline, limit=0)['components']
+        return (components['fairness']['value'], components['stability']['value'])
+
+    return all(old is None or new is not None and new >= old
+               for old, new in zip(quality(first), quality(preferred)))
 
 
 def own_duty_blocked(data, shift, participant, own, known):
@@ -826,7 +864,7 @@ def pair_attached(data, shifts, added, removals, period):
                 added.append({'shift_id': shift['id'], 'participant': paired, **duty_labels(data, shift)})
 
 
-def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *, cancelled=None) -> dict:
+def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *, cancelled=None, protect_transitions=False) -> dict:
     deadline = time.monotonic() + time_budget_seconds
     def interrupted():
         return time.monotonic() >= deadline or bool(cancelled and cancelled())
@@ -871,15 +909,29 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     data['_person_dates_cache'] = {}
     data['_line_index_cache'] = {}
     data['_workload_normalization_cache'] = {}
+    order_rules = allocation_order_rules(data['policies'])
+    if any(p['definition']['severity'] == 'mandatory' for p in order_rules):
+        data['_order_kept_assignments'] = {
+            (s['id'], p['person_id']) for s in data['shifts'] for p in s['participants']
+            if s['id'] not in focus & selected or s['locked'] or period.get('base_publication_id')
+            or keep_assignment(data, s, p)}
     policies_by_id = {p['id']: p for p in data['policies']}
     counted_cover = {(p['id'], (p.get('template_line') or {}).get('line'), (p.get('template_line') or {}).get('slot'),
         p['definition']['severity'], p['definition'].get('strength', 'medium'), counting_key(p)): p
         for p in counting_views(data, [p for p in data['policies'] if p['definition']['rule']['kind'] == 'minimum_cover'])
-        if 'count_bucket' in p}
+        if 'count_bucket' in p or p['definition']['rule'].get('when_conditions')}
     def cover_policy(f):
         detail = f.get('detail') or {}
-        return counted_cover[f['rule_id'], detail.get('line'), detail.get('slot'), detail['rule_severity'],
-                             detail.get('rule_strength', 'medium'), counting_key(detail)] if 'count_bucket' in detail else policies_by_id[f['rule_id']]
+        return counted_cover.get((f['rule_id'], detail.get('line'), detail.get('slot'), detail.get('rule_severity'),
+                                  detail.get('rule_strength', 'medium'), counting_key(detail))) or policies_by_id[f['rule_id']]
+
+    def can_fill_cover(finding, shift, pid):
+        if finding['code'] != 'SCOPED_COVERAGE_GAP':
+            return True
+        policy = cover_policy(finding)
+        rule = policy['definition']['rule']
+        return (rule.get('companion_count') == 'supervisor' or not cover_trigger_ids(data, rule, shift, [pid])) and (
+            scope_matches_throughout(data, policy['definition']['scope'], pid, shift, aware(finding['start']), aware(finding['end'])))
     removals = []
     if not period.get('base_publication_id'):
         for shift in shifts:
@@ -908,8 +960,15 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     assignment_limits = {'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT'}
     repairable = OWN_DUTY_CODES | assignment_limits | {'NOT_ELIGIBLE', 'RESTRICTION', 'FULL_ASSIGNMENT_REQUIRED',
                                                        'SUPERVISOR_REQUIRED', 'SUPERVISION_PAIRING'}
+    protected_pairs = {}
     if repairing:
         editable = {s['id']: s for s in shifts if not s['locked']}
+        sides = protected_transition_sides(data['policies'])
+        if sides and (conflicts := protected_transition_conflicts(sides, initial)):
+            movable = {(p['person_id'], s['id']) for s in editable.values() for p in s['participants']
+                       if not keep_assignment(data, s, p)}
+            protected_pairs = {(pid, earlier, later): sid for (pid, earlier, later), sid in conflicts.items()
+                               if (pid, earlier) in movable and (pid, later) in movable}
         editable_by_person = {}
         for shift in editable.values():
             for p in shift['participants']:
@@ -936,9 +995,16 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     continue
                 if not f.get('person_id') and f.get('shift_id') not in editable:
                     continue
+                first_to_remove = f.get('shift_id')
+                if protect_transitions and protected_pairs and f['code'] == 'FORBIDDEN_TRANSITION':
+                    detail = f['detail']
+                    pair = detail['from_shift_id'], detail['to_shift_id']
+                    protected = protected_pairs.get((f['person_id'], *pair))
+                    if protected is not None:
+                        first_to_remove = pair[0] if protected == pair[1] else pair[1]
                 candidates = sorted(editable_by_person.get(f.get('person_id'),
                     [editable[f['shift_id']]] if f.get('shift_id') in editable else []),
-                                    key=lambda s: s['id'] != f.get('shift_id'))
+                                    key=lambda s: s['id'] != first_to_remove)
                 for shift in candidates:
                     participant = next((p for p in shift['participants'] if (p['person_id'] == f.get('person_id')
                         or f['code'] in assignment_limits and shift['id'] == f.get('shift_id'))
@@ -998,7 +1064,6 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         changed = wish_outcomes(trial, {pid: after})
         return sum(w['weight'] * (changed[w['id']][0] - before[w['id']][0])
                    for w in wishes if w['id'] in before)
-    order_rules = allocation_order_rules(data['policies'])
     trainee_order_rules = [p for p in order_rules if p['definition']['rule'].get('first_trainee_places')]
     first_place_ranks = {p['definition']['rule']['session_priority'] for p in trainee_order_rules}
     if first_place_ranks:
@@ -1119,6 +1184,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 and qualified(data, pid, shift, definition, a, b)
                 and not rotation_blocks(data, pid, a, b) and not restriction_blocks(data, pid, shift, a, b)
                 and not any(overlaps(a, b, aware(r['start']), aware(r['end'])) for r in person_rows(data, 'availability', pid))]
+        single_seat = any(row.get('maximum') == 1 for row in definition['requirements'])
         for _seat in range(100):
             if interrupted():
                 timed_out = True
@@ -1143,6 +1209,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     quota_need[row['person_id']] = quota_need.get(row['person_id'], 0) + max(0, -row['difference'])
             coverage_needed = [f for f in coverage_findings(baseline)
                 if f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', [])]
+            companion_gap = any((f.get('detail') or {}).get('supervisor_shortfalls') for f in coverage_needed)
             if not quota_need and not coverage_needed:
                 break
             current_ids = {p["person_id"] for p in shift["participants"]}
@@ -1154,12 +1221,13 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 settings[pid] = allocation_settings(data, shift, pid, history=history[pid])
             if timed_out:
                 break
+            # A full-duty assignment can use the only seat before its required skills are covered.
             skill_gaps = {(f['detail']['capability_id'], aware(f['start']), aware(f['end']))
-                          for f in coverage_needed if f['code'] == 'CAPABILITY_GAP' and f['shift_id'] == shift['id']}
-            ordered = sorted(pool, key=lambda x: (-quota_need.get(x, 0),
-                             -settings[x][0] - pattern_priority(x, shift), hours[x],
-                             not any(skill in capabilities_for(data, x, shift, lo, hi) for skill, lo, hi in skill_gaps),
-                             x))
+                          for f in coverage_needed if single_seat and f['code'] == 'CAPABILITY_GAP'
+                          and f['severity'] == 'error' and f['shift_id'] == shift['id']}
+            ordered = sorted(pool, key=lambda x: (
+                not all(skill in capabilities_for(data, x, shift, lo, hi) for skill, lo, hi in skill_gaps),
+                -quota_need.get(x, 0), -settings[x][0] - pattern_priority(x, shift), hours[x], x))
             # A session still short of its team lead fills a seat with someone who may lead first.
             lead = leadership.summary(data, shift)
             if lead and needs_leads(shift):
@@ -1180,9 +1248,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 # A resident/intern shortfall cannot be filled by another rank.
                 # Reuse the exact scoped-cover selector; retain broader trials
                 # for other cover kinds and for matching personal quotas.
-                if pid not in quota_need and not any(f['code'] != 'SCOPED_COVERAGE_GAP' or (
-                        pid not in cover_policy(f)['definition']['rule'].get('when_person_ids', [])
-                        and scope_matches_throughout(data, cover_policy(f)['definition']['scope'], pid, shift, aware(f['start']), aware(f['end']))) for f in coverage_needed):
+                if pid not in quota_need and not any(can_fill_cover(f, shift, pid) for f in coverage_needed):
                     continue
                 if interrupted():
                     timed_out = True
@@ -1206,7 +1272,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 attached = attached_to(data, pid, shift, a, b) if intervals else {}
                 order_trainee = intervals and any(
                     allocation_policy_matches(data, p, shift, pid) for p in trainee_order_rules)
-                needs_pair = intervals and (supervision.get('require_pairing') or attached or any(
+                needs_pair = intervals and (companion_gap or supervision.get('require_pairing') or attached or any(
                         p['status'] == 'active' and (p['kind'] in {'supervision_limit', 'spread_evenly'} or
                             p['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
                             p['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
@@ -1324,6 +1390,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         summary.update(summarise(data, validation, [], focus & selected, trial_limit=0))
     return {"status": "unknown_time_limit" if timed_out else "candidate_feasible" if validation["valid"] else "candidate_with_gaps",
             "algorithm_version": ALGORITHM_VERSION, "input_fingerprint": snapshot["fingerprint"],
+            **({'_try_transition_protection': True} if protected_pairs and not protect_transitions else {}),
+            **({'_protected_transition_pairs': protected_pairs} if protected_pairs and protect_transitions else {}),
             "additions": added, "removals": removals, "validation": validation,
             "issues": [f for f in validation['findings'] if f['severity'] == 'error'
                        and f['code'] not in COVERAGE_CODES | {'QUOTA_BELOW_MINIMUM'}],

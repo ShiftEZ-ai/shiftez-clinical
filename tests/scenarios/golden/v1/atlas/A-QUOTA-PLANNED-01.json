@@ -1,0 +1,421 @@
+{
+  "id": "A-QUOTA-PLANNED-01",
+  "check": "check_quota_planned",
+  "revision": 2,
+  "title": "A workload minimum follows the planned part of a long window",
+  "intent": "The first draft and a later draft using it as context each carry their planned share of the minimum.",
+  "pressure": "A twelve-duty minimum spans three four-week periods. The first draft can meet its share with four duties. A later draft must count the earlier draft in both the plan and the available session days.",
+  "covers": {
+    "kind.block_quota": [
+      "validator",
+      "counterfactual"
+    ],
+    "kind.block_quota.proration_basis": [
+      "validator",
+      "counterfactual"
+    ]
+  },
+  "commands": [
+    {
+      "key": "rank",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "categories",
+        "value": {
+          "name": "A-QUOTA-PLANNED-01 Clinician",
+          "starts_on": "2020-01-01"
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "service",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "services",
+        "value": {
+          "name": "A-QUOTA-PLANNED-01 Continuity clinic",
+          "starts_on": "2020-01-01"
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "location_kind",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "location_types",
+        "value": {
+          "name": "A-QUOTA-PLANNED-01 Clinic room",
+          "starts_on": "2020-01-01"
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "location",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "locations",
+        "value": {
+          "name": "A-QUOTA-PLANNED-01 Duty room",
+          "starts_on": "2020-01-01",
+          "location_type_id": "$location_kind",
+          "capacity": 3
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "p0",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "people",
+        "value": {
+          "display_name": "A-QUOTA-PLANNED-01 Clinician 1",
+          "tags": [
+            "golden"
+          ]
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "member0",
+      "role": "admin",
+      "kind": "membership.create",
+      "payload": {
+        "person_id": "$p0",
+        "category_id": "$rank",
+        "starts_on": "2020-01-01"
+      }
+    },
+    {
+      "key": "eligible0",
+      "role": "admin",
+      "kind": "eligibility.create",
+      "payload": {
+        "person_id": "$p0",
+        "service_id": "$service",
+        "starts_on": "2020-01-01"
+      }
+    },
+    {
+      "key": "p1",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "people",
+        "value": {
+          "display_name": "A-QUOTA-PLANNED-01 Clinician 2",
+          "tags": [
+            "golden"
+          ]
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "member1",
+      "role": "admin",
+      "kind": "membership.create",
+      "payload": {
+        "person_id": "$p1",
+        "category_id": "$rank",
+        "starts_on": "2020-01-01"
+      }
+    },
+    {
+      "key": "eligible1",
+      "role": "admin",
+      "kind": "eligibility.create",
+      "payload": {
+        "person_id": "$p1",
+        "service_id": "$service",
+        "starts_on": "2020-01-01"
+      }
+    },
+    {
+      "key": "type",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "assignment_types",
+        "value": {
+          "name": "A-QUOTA-PLANNED-01 Half-day clinic",
+          "starts_on": "2020-01-01",
+          "definition": {
+            "requirements": [
+              {
+                "minimum": 1,
+                "maximum": 1
+              }
+            ]
+          }
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "workspace",
+      "role": "coordinator",
+      "kind": "workspace.create",
+      "payload": {
+        "name": "Part-week quota",
+        "starts_on": "2027-03-01",
+        "ends_on": "2027-03-29"
+      }
+    },
+    {
+      "key": "workload",
+      "role": "coordinator",
+      "kind": "rule.propose",
+      "payload": {
+        "catalogue_id": "workload_limit",
+        "catalogue_version": 2,
+        "lines": [
+          {
+            "id": "00000000-0000-4000-8000-000000009150",
+            "who": {
+              "conditions": [
+                {
+                  "field": "person_ids",
+                  "values": [
+                    "$p0"
+                  ]
+                }
+              ]
+            },
+            "starts_on": "2027-03-01",
+            "ends_on": "2027-05-24",
+            "measure": "duties",
+            "period": {
+              "kind": "block",
+              "starts_on": "2027-03-01",
+              "ends_on": "2027-05-24"
+            },
+            "settings": {
+              "block_quota": {
+                "proration_basis": "countable_session_days"
+              }
+            },
+            "numbers": {
+              "min": {
+                "value": 12,
+                "level": "mandatory"
+              }
+            }
+          }
+        ],
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "s0",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$workspace",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-03-01T08:00:00+03:00",
+        "end": "2027-03-01T12:00:00+03:00",
+        "participants": []
+      }
+    },
+    {
+      "key": "s1",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$workspace",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-03-03T08:00:00+03:00",
+        "end": "2027-03-03T12:00:00+03:00",
+        "participants": []
+      }
+    },
+    {
+      "key": "s2",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$workspace",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-03-08T08:00:00+03:00",
+        "end": "2027-03-08T12:00:00+03:00",
+        "participants": []
+      }
+    },
+    {
+      "key": "s3",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$workspace",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-03-10T08:00:00+03:00",
+        "end": "2027-03-10T12:00:00+03:00",
+        "participants": []
+      }
+    },
+    {
+      "key": "workload_activate",
+      "role": "approver",
+      "kind": "policy.activate",
+      "target": "$workload",
+      "revision": "$workload.revision",
+      "payload": {
+        "acknowledge_unresolved": true,
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "followup",
+      "role": "coordinator",
+      "kind": "workspace.create",
+      "payload": {
+        "name": "Linked quota draft",
+        "starts_on": "2027-03-29",
+        "ends_on": "2027-04-26",
+        "context_draft_id": "$workspace"
+      }
+    },
+    {
+      "key": "followup_0",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$followup",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-03-29T08:00:00+03:00",
+        "end": "2027-03-29T12:00:00+03:00",
+        "participants": []
+      }
+    },
+    {
+      "key": "followup_1",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$followup",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-03-31T08:00:00+03:00",
+        "end": "2027-03-31T12:00:00+03:00",
+        "participants": []
+      }
+    },
+    {
+      "key": "followup_2",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$followup",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-04-05T08:00:00+03:00",
+        "end": "2027-04-05T12:00:00+03:00",
+        "participants": []
+      }
+    },
+    {
+      "key": "followup_3",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$followup",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-04-07T08:00:00+03:00",
+        "end": "2027-04-07T12:00:00+03:00",
+        "participants": []
+      }
+    }
+  ],
+  "expect": {
+    "binding_rules": [
+      "workload"
+    ],
+    "validator": {
+      "amount": 4,
+      "planned_days": 28,
+      "window_days": 84,
+      "matching_days": 4,
+      "person": "p0"
+    },
+    "counterfactual": {
+      "on": "candidate_feasible",
+      "sessions": [
+        "s0",
+        "s1",
+        "s2",
+        "s3"
+      ],
+      "shortage": "QUOTA_STRUCTURAL_SHORTFALL"
+    },
+    "seed_robustness": {
+      "seeds": [
+        11,
+        29,
+        47
+      ],
+      "workers": 1,
+      "orders": "shuffle inputs for each seed"
+    },
+    "context_draft": {
+      "workspace": "followup",
+      "amount": 4,
+      "planned_days": 56,
+      "working_days": 4,
+      "full_working_days": 8
+    }
+  },
+  "inputs": {
+    "generation_options": {
+      "mode": "rebalance",
+      "shortlist_width": 0
+    }
+  }
+}

@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, holding, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -27,6 +27,38 @@ def test_a_schedule_redraw_never_takes_back_an_address_already_changed(browser, 
                                  location.hash = 'rules'; }""")
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'rules')
         assert page.evaluate('location.hash') == '#rules'
+    finally:
+        context.close()
+
+
+def test_a_planner_draw_still_reading_never_takes_a_sub_page_address(browser, live_server, h):
+    """A phone's Open all in Fix list opens #schedule/issues while a planner draw with Auto-schedule open may still be
+    reading the panel's job list: that draw, finishing later, must not write its week address over the Fix list's."""
+    w = h.shift(h.workspace('Fix list address'))['workspace']
+    panel_jobs = re.compile(r'/api/jobs\?workspace_id=' + re.escape(w['id']) + '$')
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 900})
+    try:
+        # Every address write that leaves a sub-page, recorded as it happens (the app's own wrapper runs underneath).
+        page.evaluate("""() => { const write = history.replaceState; window.lostSubPage = [];
+            history.replaceState = function (...args) { const before = location.hash; write.apply(this, args);
+                if (before.startsWith('#schedule/issues') && !location.hash.startsWith('#schedule/issues'))
+                    window.lostSubPage.push(location.hash); }; }""")
+        progress = page.locator('.top-progress.on')
+        with holding(page) as held:
+            held.hold(panel_jobs)
+            page.evaluate("key => { location.hash = key; }", f"schedule/week/2026-10-04?edit={w['id']}&review=proposal")
+            wait_held(page, held[panel_jobs])
+            # The draw has swapped in its bar (past its last page check) and now waits for the open panel's job list.
+            expect(page.get_by_role('button', name='Switch draft · Fix list address', exact=True)).to_be_visible()
+            page.evaluate("key => { location.hash = key; }", f"schedule/issues?draft={w['id']}")
+            expect(page.locator('#main').get_by_role('group', name='Fix list', exact=True)).to_be_visible()
+            # The Fix list has drawn; the held planner draw still keeps the page's progress bar on.
+            expect(progress).to_have_count(1)
+            held.release(panel_jobs)
+        # The bar goes off only once every page draw has settled, so the held draw has run to its end on the Fix list.
+        expect(progress).to_have_count(0)
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        assert page.evaluate('window.lostSubPage') == []
     finally:
         context.close()
 

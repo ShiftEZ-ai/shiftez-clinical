@@ -655,7 +655,7 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
             explained = [rule for rule in explained if rule['rule_id'] in requested]
             selected = {rule['rule_id'] for rule in explained}
         conflicts = explained_conflicts(data, starts_on=day, ends_on=day + timedelta(days=1), rule_ids=selected)
-        revisions = {policy['id']: policy.get('revision', 1) for policy in data['policies']}
+        revisions = {policy['id']: policy['revision'] for policy in data['policies']}
         rules = [{'rule_id': rule['rule_id'], 'revision': revisions[rule['rule_id']],
                   'catalogue_id': rule.get('catalogue_id'), 'question_group': _question_group_key(rule['question_group']),
                   'safety': rule['safety'], 'level': rule['level'],
@@ -663,9 +663,12 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
                   'summary_short': rule.get('summary_short') or rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
                   'unexplained': bool(rule.get('unexplained')),
                   'line_ids': rule.get('line_ids') or []} for rule in explained]
-        fingerprint = rule_set_fingerprint(source, day, rules)
+        fingerprint, person_exception_count, exception_ids = rule_set_fingerprint(source, day, rules, data=data)
+        for rule in rules:
+            rule['person_exception_ids'] = exception_ids.get(rule['rule_id'], [])
     return {'at': day, 'status': None, 'groups': _question_groups(), 'rules': rules,
-            'conflicts': conflicts, 'people_table': people_table, 'fingerprint': fingerprint}
+            'conflicts': conflicts, 'people_table': people_table, 'fingerprint': fingerprint,
+            'person_exception_count': person_exception_count}
 
 
 def _line_overlaps(row, would, *, outranked=None, both=None):
@@ -852,6 +855,7 @@ def rules_source(db, actor, workspace_id, *, baseline_id=None) -> RulesCapture:
         if row['department_id'] != actor.department_id:
             continue
         if not (all(isinstance(row.get(key), str) for key in ('id', 'name', 'kind'))
+                and type(row.get('revision')) is int and row['revision'] >= 1
                 and row.get('status') in ('active', 'proposed', 'retired')
                 and isinstance(rule, dict) and isinstance(rule.get('kind'), str)):
             raise _captured_rules_problem()
@@ -874,6 +878,7 @@ def rules_source(db, actor, workspace_id, *, baseline_id=None) -> RulesCapture:
                 continue
             first, last = (date.fromisoformat(exception[key]) for key in ('starts_on', 'ends_on'))
             if (not all(str(UUID(exception[key])) == exception[key] for key in ('id', 'person_id'))
+                    or type(exception.get('revision')) is not int or exception['revision'] < 1
                     or type(exception['policy_revision']) is not int or exception['policy_revision'] < 1
                     or first.isoformat() != exception['starts_on'] or last.isoformat() != exception['ends_on']
                     or first >= last):
@@ -1533,7 +1538,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     try:
         value = s.PolicyDefinition.model_validate({'balance_between_people': body.get('balance_between_people', True),
                                                  "rule": {"kind": "catalogue", "id": catalogue_id, "catalogue_version": entry.get("catalogue_version", 1), "on": body.get("on", True),
-                                                            "settings": body.get("settings") or {}, "lines": lines}})
+                                                            "settings": body.get("settings") or {}, "lines": lines}},
+                                                 context={'authoring': not stored})
     except ValidationError as error:
         if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
             raise
@@ -1594,7 +1600,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         if defaults_changed:
             # Inherited settings can change the counting body and expose duplicates or invalid combinations.
             try:
-                value = s.PolicyDefinition.model_validate(definition)
+                value = s.PolicyDefinition.model_validate(definition, context={'authoring': not stored})
             except ValidationError as error:
                 if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
                     raise
@@ -1796,7 +1802,8 @@ def propose(db, actor, command):
                                                     "merged_ids": [current.id] if current else [],
                                                     "seeded_line_ids": sorted(seeds),
                                                     "exception_allowed": bool(current and current.definition.get("exception_allowed")
-                                                                              and not s.safety_rule(current.definition))})
+                                                                              and not s.safety_rule(current.definition))},
+                                                   context={'authoring': True})
     definition = validated.model_dump(mode="json", exclude={"rule": {"lines"}})
     definition["rule"]["lines"] = [
         _proposal_line(line, was) for line, was in zip(validated.rule.lines, body["lines"])]
