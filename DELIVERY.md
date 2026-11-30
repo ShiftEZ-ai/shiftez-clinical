@@ -161,6 +161,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 3. Open the file privately and give the one-time setup link to the first administrator. The command prints the
    file path. If the transaction cannot be confirmed, keep the file private and check whether the installation
    was initialized before retrying with a new file.
+4. Once the account has accepted its invitation, run `python scripts/manage.py grant-operator --username <name> --reason <text> --output <file>` on the host with direct database access to grant operator access in its department.
 
 ## Releases
 - Start release-candidate preparation as soon as the milestone's work and candidate criteria are met.
