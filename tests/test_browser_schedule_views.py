@@ -595,6 +595,25 @@ def test_published_session_details_show_the_live_check(browser, live_server, h, 
         context.close()
 
 
+def test_published_schedule_agrees_with_approval_after_draft_qualifications_change(browser, live_server, h):
+    from .test_publication_coverage_projection import draft_with_late_qualifications
+
+    saved, _ = draft_with_late_qualifications(h)
+    h.publish(saved['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'schedule/week/2026-10-04?edit=none')
+        grid = page.locator('#schedule-view[data-live-checked]')
+        expect(grid).to_be_visible()
+        expect(grid.locator('.iss-mark.error')).to_have_count(0)
+        expect(grid.locator('button.pchip.gap')).to_have_count(0)
+        expect(page.locator('.app-footer .health-pills')).to_contain_text('All clear')
+        grid.locator('button.pchip').first.click()
+        expect(page.locator('.dock-panel')).to_contain_text('Passes every check')
+    finally:
+        context.close()
+
+
 def test_personal_week_properties_say_row_details_and_keep_the_time_and_place_label(browser, live_server, h):
     """C4-F03: on your own read-only Week a duty's chip keeps its time and place (S-12); Time, Location, Service and Hours are
     row details there and View settings says so. Hide all and showing Time again only change the row."""
