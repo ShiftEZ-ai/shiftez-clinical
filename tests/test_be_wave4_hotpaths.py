@@ -113,7 +113,8 @@ def test_people_projection_cannot_reuse_manager_contacts(h):
         assert {'id', 'display_name', 'current_category_ids', 'tags'} <= row.keys()
         assert 'directory_section' not in row
         assert row['employee_number_redacted'] is True
-        assert read(role, missing)['employee_number_redacted'] is True
+        # A person with no rank yet is not a current member, so roles outside people management never see them.
+        assert all(p['id'] != missing['id'] for p in h.get(role, '/api/catalogues?include=people')['people'])
     assert read('coordinator')['staff_number'] == 'staff-secret'
 
 
