@@ -6,8 +6,8 @@ from zoneinfo import ZoneInfo
 from alembic import op
 import sqlalchemy as sa
 
-revision = '0161_org_settings_authority'
-down_revision = '0160_seeded_pager_name'
+revision = '0163_org_settings_authority'
+down_revision = '0162_calendar_feed_detail'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 DESTRUCTIVE_REVIEWED = (

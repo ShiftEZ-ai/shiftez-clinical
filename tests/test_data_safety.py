@@ -1528,8 +1528,8 @@ def test_org_settings_upgrade_keeps_existing_authority_with_audited_grants(sessi
 
     url = session_limits_database
     cfg = manage.alembic_config(url)
-    revision = '0161_org_settings_authority'
-    command.upgrade(cfg, '0160_seeded_pager_name')
+    revision = '0163_org_settings_authority'
+    command.upgrade(cfg, '0162_calendar_feed_detail')
     engine = make_engine(url)
     start, expiry = date(2020, 1, 1), m.now().date() + timedelta(days=30)
     try:

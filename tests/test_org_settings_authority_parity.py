@@ -24,7 +24,7 @@ INHERITANCE_PATHS = [(parent, child) for parent in s.ROLE_NAMES
                      for child in s.ROLE_NAMES if child != parent and child in INHERITANCE_MAP[parent]]
 COVERAGE = [pytest.param(1, False, id='one-department'), pytest.param(3, False, id='all-three-departments'),
             pytest.param(3, True, id='third-department-with-no-binding')]
-backfill = import_module('migrations.versions.0161_org_settings_authority')
+backfill = import_module('migrations.versions.0163_org_settings_authority')
 
 
 def base_authority(db, identity_id, organisation_id):
