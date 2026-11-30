@@ -878,6 +878,12 @@ def test_exchange_refusal_is_said_at_once_and_save_does_not_ask_again(browser, l
         # The date and its time are one unit, and who and when keep to one line on a desktop.
         expect(checks.locator('td:nth-child(2) .date-units > span').first).to_have_text(re.compile(r'Oct 2026 \d{1,2}:\d\d$'))
         assert checks.locator('td').first.evaluate('c => getComputedStyle(c).whiteSpace') == 'nowrap'
+        # Nothing was exchanged, so nothing is to be cancelled: the row keeps who, when and both sessions, not the rota's
+        # next step. The optional reason says so once, in its label's cue: no placeholder says it again.
+        expect(checks).to_contain_text(re.compile(r'\S and \S.* overlap'))
+        expect(checks).not_to_contain_text('cancel one occurrence')
+        expect(dialog.locator('label[data-cue=optional]')).to_have_text('Change reason')
+        assert dialog.get_by_label('Change reason', exact=True).get_attribute('placeholder') is None
         asked = len(previews)
         dialog.get_by_role('button', name='Exchange', exact=True).click()
         expect(dialog.get_by_role('button', name='Exchange', exact=True)).to_be_enabled()
