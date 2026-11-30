@@ -4106,6 +4106,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .vs-row>.icon{width:16px;height:16px;color:var(--muted)}
 .vs-row>.hint{text-align:right;min-width:0}
 .vs-foot{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:8px}
+.vs-foot>.hint{padding-inline:11px}  /* starts where a ghost button's content does (1 px border, 10 px padding), wrapped or not */
 .vs-prop{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:6px;padding:3px 4px 3px 2px;border-radius:var(--r-sm);font-size:13px}
 .vs-prop>span{display:flex;flex-direction:column;min-width:0}
 .vs-prop small{color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -5303,6 +5304,22 @@ button.tl-ag-item{cursor:pointer}
 .export-checks{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px}
 .export-actions{align-items:center;gap:8px;margin-top:14px}
 .export-summary{color:var(--muted);font-size:12.5px}
+/* Several sets (views × date ranges): the contents list above the preview, its selected row the one previewed. */
+.export-left{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:12px}
+.export-left>.export-preview{flex:none}
+.export-left:has(>.export-set-box:not([hidden]))>.export-preview{height:min(42vh,400px)}
+.export-set-box{max-height:min(30vh,280px);overflow:auto;border:1px solid var(--line);border-radius:var(--r-lg)}
+.export-set{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1.6fr) minmax(0,1.6fr) 80px 120px;gap:4px 12px;align-items:center;padding:8px 12px;border-top:1px solid var(--line);font-size:13px;cursor:pointer}
+.export-set-head{position:sticky;top:0;z-index:1;border-top:0;background:var(--surface);color:var(--muted);font-size:12px;font-weight:600;cursor:default}
+.export-sets>.export-set:hover,.export-set.on{background:var(--hover)}
+.export-set.on>.export-set-view{font-weight:600}
+.export-set-days{display:flex;flex-direction:column;gap:2px}
+.export-set-why,.export-set-state{display:inline-flex;align-items:center;gap:6px}
+.export-set-why{color:var(--muted);font-size:12px}
+.export-set-why>svg,.export-set-state>svg{width:14px;height:14px;flex:none}
+.export-set-error{grid-column:1/-1;color:var(--err-text)}
+.export-dates-row{display:flex;gap:4px;align-items:end}
+.export-dates-row>:first-child{flex:1;min-width:0}
 /* A page: the paper's size with its margins as padding, the footer at the bottom. */
 .export-page{box-sizing:border-box;width:var(--pw);min-height:var(--ph);padding:var(--pm);display:flex;flex-direction:column;background:var(--surface);color:var(--ink);font-family:var(--font);font-size:13px;line-height:1.5;overflow-wrap:break-word;box-shadow:var(--sh-md)}
 .export-page *{animation:none!important;transition:none!important}
@@ -5402,7 +5419,9 @@ button.tl-ag-item{cursor:pointer}
 .export-body .wk-cell>.pchip{flex:0 1 auto;max-width:100%}
 .export-body .wk-grid.mo .wk-cell{gap:3px}  /* paper has no pointer targets: Month keeps its denser fit-page scale */
 .export-offscreen{position:fixed;left:-100000px;top:0}
-@media(max-width:720px){.export-split{flex-direction:column}.export-form{width:auto;max-height:none}.export-preview{flex:none;height:40vh}}
+@media(max-width:720px){.export-split{flex-direction:column}.export-form{width:auto;max-height:none}.export-preview{flex:none;height:40vh}
+  .export-set{grid-template-columns:minmax(0,1fr) auto;min-height:44px}.export-set-head{display:none}
+  .export-left:has(>.export-set-box:not([hidden]))>.export-preview{display:none}.export-set-box{max-height:none}}
 @media print{
   body.exporting>:not(#export-print){display:none!important}
   body.exporting{margin:0;background:var(--print-bg)}
