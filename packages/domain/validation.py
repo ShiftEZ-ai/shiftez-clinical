@@ -2139,25 +2139,35 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         add("TIME_OVERLAP", f"{' and '.join(names)} overlap; cancel one occurrence",
             conflict['shift_id'], conflict['person_id'], aware(conflict['start']), aware(conflict['end']),
             extra=detail)
-    from .fill_priority import mandatory_order_groups
-    cached_order = partial.get('mandatory_order_groups') if partial else None
-    ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
-                      else mandatory_order_groups(data, shifts, focus))
+    ordered_groups = ()
+    if partial is None or complete_partial or partial['shifts']:
+        from .fill_priority import mandatory_order_groups
+        cached_order = partial.get('mandatory_order_groups') if partial else None
+        ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
+                          else mandatory_order_groups(data, shifts, focus))
+    from .generation import assignment_fixed
+    kept_assignments = data.get('_order_kept_assignments', ())
     for tiers in ordered_groups:
         earlier_gap = None
         for rows in tiers:
             tier_gap = None
             for row in rows:
-                members = {p['person_id'] for p in shifts_by_id[row.shift_id]['participants']} & row.eligible
-                filled = sum(any(a <= row.start and row.end <= b for a, b in presence[row.shift_id, pid])
-                             for pid in members)
-                if filled > row.minimum and earlier_gap and (row.shift_id in focus or earlier_gap.shift_id in focus):
+                duty = shifts_by_id[row.shift_id]
+                present = {p['person_id']: p for p in duty['participants'] if p['person_id'] in row.eligible
+                           and any(a <= row.start and row.end <= b
+                                   for a, b in presence[row.shift_id, p['person_id']])}
+                if earlier_gap and (row.shift_id in focus or earlier_gap.shift_id in focus):
                     anchor = row if row.shift_id in focus else earlier_gap
                     if partial is None or complete_partial or anchor.shift_id in partial['shifts']:
-                        add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
-                            anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
-                            extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
-                if filled < row.required and (tier_gap is None or row.shift_id in focus):
+                        fixed = {pid for pid, p in present.items()
+                                 if duty['locked'] or assignment_fixed(duty, p)
+                                 or (row.shift_id, pid) in kept_assignments}
+                        if (len(fixed) > row.cover_allowance()
+                                or len(present) - len(fixed) > row.cover_allowance(fixed)):
+                            add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
+                                anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
+                                extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
+                if len(present) < row.required and (tier_gap is None or row.shift_id in focus):
                     tier_gap = row
             earlier_gap = earlier_gap or tier_gap
     non_session_found = len(findings)
