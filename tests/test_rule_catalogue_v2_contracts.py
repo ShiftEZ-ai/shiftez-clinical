@@ -55,6 +55,8 @@ def test_registry_retains_all_historical_ids_and_exposes_counts_from_the_registr
     ('session_units', {'kind': 'calendar_month'}, 'block_quota'),
     ('training_credit', {'kind': 'fixed', 'days': 14, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}, 'block_quota'),
     ('reserved_hours', {'kind': 'block', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}, 'block_quota'),
+    ('weekends', {'kind': 'fixed', 'days': 28, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+                  'anchor_on': '2026-10-01'}, 'block_quota'),
 ])
 def test_typed_workload_write_and_read_share_one_canonical_storage(measure, period, kind):
     parsed = s.CatalogueRule.model_validate(rule(line(measure=measure, period=period)))
@@ -276,6 +278,39 @@ def test_allocation_fallback_priority_uses_primitive_bounds_and_type(bad):
                settings={'allocation_preference': {'session_priority': bad}})
     with pytest.raises(ValidationError):
         s.CatalogueRule.model_validate(rule(raw, id='preferences'))
+
+
+def test_first_trainee_places_belong_to_allocation_order():
+    place = line(numbers={'session_priority': {'value': 10, 'level': 'medium'}},
+                 settings={'allocation_preference': {'first_trainee_places': True}})
+    saved = s.CatalogueRule.model_validate(rule(place, id='allocation_order')).lines[0]
+    assert saved.settings['allocation_preference']['first_trainee_places'] is True
+    from packages.domain.rule_lines import expand
+    both = s.CatalogueRule.model_validate(rule(
+        {**place, 'numbers': {**place['numbers'], 'priority': {'value': 5, 'level': 'high'}}},
+        id='allocation_order'))
+    copies = expand({'id': uid(), 'definition': {'rule': both.model_dump(mode='json')}})
+    assert {copy['template_line']['slot']: copy['definition']['rule']['first_trainee_places']
+            for copy in copies} == {'priority': False, 'session_priority': True}
+    with pytest.raises(ValidationError):
+        s.CatalogueRule.model_validate(rule(place, id='preferences'))
+    with pytest.raises(ValidationError, match='require a session rank'):
+        s.AllocationPreference.model_validate({'kind': 'allocation_preference', 'priority': 0,
+                                               'first_trainee_places': True})
+
+
+def test_mandatory_level_is_available_only_for_the_allocation_place():
+    place = line(numbers={'session_priority': {'value': 10, 'level': 'mandatory'}})
+    model = s.CatalogueRule.model_validate(rule(place, id='allocation_order'))
+    assert model.lines[0].numbers['session_priority'].level == 'mandatory'
+    with pytest.raises(ValidationError, match='cannot be mandatory'):
+        s.CatalogueRule.model_validate(rule(place, id='preferences'))
+    with pytest.raises(ValidationError, match='cannot be mandatory'):
+        s.CatalogueRule.model_validate(rule(
+            line(numbers={'priority': {'value': 10, 'level': 'mandatory'}}), id='allocation_order'))
+    with pytest.raises(ValidationError, match='Only a ranked Allocation order line'):
+        s.PolicyDefinition.model_validate({'rule': {'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
+                                           'severity': 'mandatory'})
 
 
 def test_every_folded_v1_id_redirects_to_an_existing_v2_rule():

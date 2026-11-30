@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
-from .test_browser import browser, live_server, navigate, sign_in, route_fetch  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, route_fetch, reconnect  # noqa: F401
 from .test_browser_published_changes import FakeChanges, published, open_session, local_today
 from .test_browser_fairness_dashboard import october, section
 from .test_browser_rule_catalogue import flag
@@ -207,7 +207,33 @@ def test_home_leave_clash_replace_opens_the_replacement_list_for_the_person_on_l
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
         assert f"edit={w['id']}" in page.url
         expect(page.locator('.wk-panel').get_by_role('heading', name='Replace ' + who)).to_be_visible()
+        expect(page.locator('.wk-panel').get_by_role('heading', name='Can take over', exact=True)).to_be_visible()
         expect(page.locator(f'#schedule-view {draft_chip(b)}').first).to_be_focused()
+    finally:
+        context.close()
+
+
+def test_a_redraw_that_renames_the_focused_duty_chip_keeps_focus_on_it(browser, live_server, h):
+    """Issue 2072: a rota check landing after a link focused a duty chip renames it (it now breaks a rule) and draws the
+    grid again; focus stays on that duty's chip, found by its assignment, instead of dropping to the page."""
+    a, b, _ = h.seed['people']
+    w = h.workspace('Renamed chip rota', '2026-10-04', '2026-10-11')
+    h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[a, b])
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        chip = page.locator(f'#schedule-view {draft_chip(b)}').first
+        chip.focus()
+        expect(chip).to_be_focused()
+        # The name it had before the redraw, which the redraw changes (as a check's result does); the old chip is kept
+        # so the wait below sees the grid drawn again.
+        drawn = chip.evaluate("""n => {window.focusedBeforeRedraw = n; const was = n.getAttribute('aria-label');
+            n.setAttribute('aria-label', 'Not checked yet'); return was;}""")
+        reconnect(page)  # a live refresh: the whole Schedule is drawn again
+        page.wait_for_function('() => !window.focusedBeforeRedraw.isConnected')
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+        expect(chip).to_have_attribute('aria-label', drawn)
+        expect(chip).to_be_focused()
     finally:
         context.close()
 

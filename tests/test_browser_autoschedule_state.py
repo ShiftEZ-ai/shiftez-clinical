@@ -579,8 +579,7 @@ def test_closed_panel_holds_no_endless_skeleton_after_address_or_reload(browser,
         for arrival in ('address', 'reload'):
             if arrival == 'reload':
                 page.reload()
-            # The panel and its first read of the rota's runs land in one step (schedulingPanel): attached = read.
-            expect(panel.locator('.auto-body')).to_be_attached()
+            # A draft opens on its window: the closed panel is built with the whole rota, on its first use (below).
             expect(panel).to_be_hidden()
             expect(panel.locator('.loading')).to_have_count(0)
             # A failed read on opening says so in the panel, with Retry; Retry reads again and shows the result.
@@ -594,6 +593,8 @@ def test_closed_panel_holds_no_endless_skeleton_after_address_or_reload(browser,
             failed.click()
             expect(panel.get_by_role('region', name='Review')).to_be_visible()
             expect(panel.locator('.loading')).to_have_count(0)
+            # The panel and its first read of the rota's runs land in one step (schedulingPanel): attached = read.
+            expect(panel.locator('.auto-body')).to_be_attached()
     finally:
         context.close()
 
@@ -693,6 +694,53 @@ def test_a_queued_run_not_compared_yet_never_says_the_rota_changed(browser, cp_s
         expect(panel).not_to_contain_text('Older run')
     finally:
         page.unroute_all(behavior='ignoreErrors')
+        context.close()
+        for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']:
+            if j['status'] in ('queued', 'running'):  # left for no later test's worker
+                h.command('coordinator', 'job.cancel', {'reason': 'Browser test clean-up'}, j['id'], j['revision'])
+
+
+# The page's job-list reply, counted once the app has its text (the app's own handling of it runs in the same task).
+COUNT_JOB_LISTS = r"""(() => {window.__jobLists = 0; const f0 = window.fetch;
+  window.fetch = async (...a) => {const r = await f0(...a);
+    if (/\/api\/jobs\?workspace_id=/.test(String(a[0]?.url || a[0]))) {const text = r.text.bind(r);
+      r.text = () => text().then(t => {window.__jobLists++; return t;});}
+    return r;};})()"""
+
+
+def test_a_queued_run_found_before_the_page_is_shown_opens_the_panel(browser, cp_server, h):
+    """A rota opened on its window (Week, desktop) finds a queued run with one job-list read. When that reply lands while
+    the page is still built off screen (its skeleton showed, so it stays its 400 ms), the run opens the panel once the
+    page is shown; it was dropped as a page no longer on screen (issues 2069 and 1999). The page clock orders it: the
+    reply is handled, a frame passes, and only then may the skeleton give way."""
+    w = h.shift(h.workspace('Run found early'), people=[])['workspace']
+    h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    panel = page.locator('#auto-panel')
+    parts, jobs = re.compile(r'/api/workspaces/[^/?]+/parts'), re.compile(r'/api/jobs\?workspace_id=')
+    try:
+        page.evaluate(COUNT_JOB_LISTS)
+        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
+        page.clock.pause_at(clock + timedelta(seconds=1))
+        with holding(page) as held:
+            held.hold(parts)
+            held.hold(jobs)
+            page.evaluate(f"location.hash = '#planner/{w['id']}'")
+            wait_held(page, held[parts])
+            page.clock.run_for(400)  # the page's skeleton has shown: the page waits for it before it is put on screen
+            held.release(parts)
+            wait_held(page, held[jobs])
+            assert page.locator('#schedule-view').count() == 0  # built off screen: the skeleton is what shows
+            held.release(jobs)
+            wait_until(page, lambda: page.evaluate('window.__jobLists') >= 1, 'the job list never reached the page')
+            page.clock.run_for(50)  # the frame after the reply, before the skeleton may give way (300 ms later)
+            assert page.locator('#schedule-view').count() == 0
+            page.clock.resume()
+            expect(panel).to_be_visible()  # the queued run opens the panel on the page now shown
+            expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
+            # The rota's only run, not applied: Recent runs shows only beside a second run, so the head says its state.
+            expect(panel.locator('.auto-head small')).to_have_text('Run found early · queued')
+    finally:
         context.close()
         for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']:
             if j['status'] in ('queued', 'running'):  # left for no later test's worker

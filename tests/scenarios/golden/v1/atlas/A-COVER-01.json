@@ -1,5 +1,6 @@
 {
   "id": "A-COVER-01",
+  "check": "check_cover",
   "revision": 3,
   "title": "Cover (two distinct eligible people)",
   "intent": "Hard scoped cover overcomes advisory pressure for one participant",

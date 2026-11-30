@@ -133,7 +133,9 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         expect(planner_filter(page).locator('.cond-line .pick-button').first).to_contain_text(person)
         close_popover(page)
         expect(page.get_by_role('checkbox',name=re.compile('^Select '))).to_have_count(1)
-        page.get_by_role('checkbox',name=re.compile('^Select ')).first.check()
+        # A draft opens on its window: this first press reads the whole rota, then ticks the box drawn whole.
+        page.get_by_role('checkbox',name=re.compile('^Select ')).first.click()
+        expect(page.get_by_role('checkbox',name=re.compile('^Select ')).first).to_be_checked()
         page.locator('#selection-bar').get_by_role('button',name='Close sessions',exact=True).click()
         form=page.get_by_role('dialog');form.get_by_label('Closure reason',exact=True).fill('Preview one exact cancellation')
         form.get_by_role('button',name='Calculate impact',exact=True).click()
@@ -433,6 +435,10 @@ def test_drag_lights_targets_hides_card_and_has_no_native_title(browser, live_se
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         chips = page.locator('.wk-grid button.pchip.draggable')
         expect(chips).to_have_count(2)
+        chips.first.click()
+        panel = page.locator('.wk-panel')
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
         expect(page.locator('button.pchip[title]')).to_have_count(0)
         chips.first.hover()
         expect(page.locator('.hovercard')).to_have_count(1)
@@ -456,6 +462,9 @@ def test_drop_shows_the_preview_before_the_reason(browser, live_server, h):
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         chips = page.locator('.wk-grid button.pchip.draggable')
+        chips.first.evaluate("c => c.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: new DataTransfer()}))")
+        expect(page.locator('.toast.info')).to_contain_text('Whole rota loaded · drag again')
+        expect(page.get_by_role('dialog', name='Exchange two assignments')).to_have_count(0)
         chips.first.drag_to(chips.nth(1))
         dialog = page.get_by_role('dialog', name='Exchange two assignments')
         expect(dialog.get_by_text('Not saved yet', exact=False)).to_be_visible(timeout=20000)
@@ -474,6 +483,10 @@ def test_names_carry_no_drag_listeners_of_their_own(browser, live_server, h):
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         chips = page.locator('.wk-grid button.pchip.draggable')
         expect(chips).to_have_count(2)
+        chips.first.click()
+        panel = page.locator('.wk-panel')
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
         cdp = context.new_cdp_session(page)
         chip = cdp.send('Runtime.evaluate', {'expression': "document.querySelector('.wk-grid button.pchip.draggable')"})['result']
         own = {x['type'] for x in cdp.send('DOMDebugger.getEventListeners', {'objectId': chip['objectId']})['listeners']}
@@ -536,9 +549,12 @@ def test_select_these_ticks_in_place_and_the_selection_survives_a_week_change(br
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
-        grid = page.locator('.wk-grid').element_handle()
         page.locator('.wk-rowhead').first.click(button='right')
-        page.get_by_role('menuitem', name=re.compile(r'^Select these 3 sessions')).click()
+        select = page.get_by_role('menuitem', name=re.compile(r'^Select these 3 sessions'))
+        expect(select).to_be_visible()
+        # The menu opens on the rota drawn whole (its first use on the window): Select these must not draw it again.
+        grid = page.locator('.wk-grid').element_handle()
+        select.click()
         bar = page.locator('#selection-bar')
         expect(bar).to_contain_text('3 sessions selected')
         assert grid.evaluate('g => g.isConnected')
@@ -726,6 +742,40 @@ def test_hover_card_returns_after_a_redraw_under_a_resting_pointer(browser, live
         context.close()
 
 
+def test_a_shift_under_a_resting_pointer_keeps_the_focused_chips_card(browser, live_server, h):
+    """Keyboard focus holds a chip's card while the mouse rests on a day heading. The day columns move, another day comes
+    under the still mouse and the browser hovers it: the focused chip keeps its card (WCAG 1.4.13)."""
+    w = three_session_week(h, 'Resting pointer rota')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        days = page.locator('.wk-grid .wk-head > .wk-day')
+        expect(days.nth(1)).to_be_visible()
+        first, second = days.nth(0).bounding_box(), days.nth(1).bounding_box()
+        page.mouse.move(second['x'] + second['width'] / 2, second['y'] + second['height'] / 2)
+        chip = page.locator('.wk-grid button.pchip').first
+        page.keyboard.press('Tab')
+        chip.focus()
+        expect(chip).to_be_focused()
+        page.wait_for_function("""c => { const card = document.querySelector('.hovercard');
+          return !!card && (c.getAttribute('aria-describedby') || '').split(' ').includes(card.id); }""",
+                               arg=chip.element_handle())
+        # Read as the hover arrives on the first day, after the app's own handler has run.
+        page.evaluate("""() => { window.hoverOnFirstDay = null;
+          const day = document.querySelector('.wk-grid .wk-head > .wk-day');
+          window.addEventListener('pointerover', e => {
+            if (window.hoverOnFirstDay || !(e.target instanceof Element) || e.target.closest('.wk-day') !== day) return;
+            const card = document.querySelector('.hovercard');
+            window.hoverOnFirstDay = {kept: !!card && (document.activeElement.getAttribute('aria-describedby') || '')
+              .split(' ').includes(card.id)}; }); }""")
+        page.locator('.wk-grid').evaluate("""(g, by) => g.style.setProperty('--wk-head',
+          `${g.querySelector('.wk-corner').getBoundingClientRect().width + by}px`)""", second['x'] - first['x'])
+        page.wait_for_function('() => window.hoverOnFirstDay')
+        assert page.evaluate('() => window.hoverOnFirstDay.kept'), 'the day under the still mouse took the focused chip card'
+    finally:
+        context.close()
+
+
 def test_grid_tab_order_settles_once_per_frame(browser, live_server, h):
     """SI-39 / SI-45: many changes to the grid in one go rewrite its tab order once, not once per change."""
     w = three_session_week(h, 'Settle once rota')
@@ -828,6 +878,12 @@ def test_exchange_refusal_is_said_at_once_and_save_does_not_ask_again(browser, l
         # The date and its time are one unit, and who and when keep to one line on a desktop.
         expect(checks.locator('td:nth-child(2) .date-units > span').first).to_have_text(re.compile(r'Oct 2026 \d{1,2}:\d\d$'))
         assert checks.locator('td').first.evaluate('c => getComputedStyle(c).whiteSpace') == 'nowrap'
+        # Nothing was exchanged, so nothing is to be cancelled: the row keeps who, when and both sessions, not the rota's
+        # next step. The optional reason says so once, in its label's cue: no placeholder says it again.
+        expect(checks).to_contain_text(re.compile(r'\S and \S.* overlap'))
+        expect(checks).not_to_contain_text('cancel one occurrence')
+        expect(dialog.locator('label[data-cue=optional]')).to_have_text('Change reason')
+        assert dialog.get_by_label('Change reason', exact=True).get_attribute('placeholder') is None
         asked = len(previews)
         dialog.get_by_role('button', name='Exchange', exact=True).click()
         expect(dialog.get_by_role('button', name='Exchange', exact=True)).to_be_enabled()
