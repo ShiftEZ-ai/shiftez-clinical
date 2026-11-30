@@ -3486,8 +3486,10 @@ function exportView(){
   const copy=():ExportSource=>({...scheduleExport!(),view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days}});
   // Drawn for paper: every person in a month's cells, every row of the List.
   // A draw that could not read its days fails (the dialog says the set was not drawn): its note is never the schedule.
+  // redraw() sets drawFailure; TypeScript keeps the null assigned before the await, so it is read through its declared type.
   const paper=async()=>{weekView.forPrint=true;drawFailure=null;try{await redraw();
-    if(drawFailure)throw new Error(couldntLoad(drawFailure.what,drawFailure.cause));return copy();}finally{weekView.forPrint=false;}};
+    const failed=drawFailure as {what:string;cause:unknown}|null;
+    if(failed)throw new Error(couldntLoad(failed.what,failed.cause));return copy();}finally{weekView.forPrint=false;}};
   // Changes made inside the dialog (View settings in display mode, People) for this export alone: laid over the chosen
   // view on every draw, dropped when the dialog closes. Saving them is the Schedule's own Save as view.
   // `axes`: Rows, Columns and Cells show (and the layout they make), applied through the saved-view reader so a repeated
