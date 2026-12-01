@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from .test_overtime_volunteer import offer_rule, offer, decide, facts, conditions, REASON
-from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, holding, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, holding, wait_held, reconnect  # noqa: F401
 from .test_browser_requests import new_request, row, PHONE
 from .test_browser_live_scopes import command
 
@@ -49,6 +49,38 @@ def test_eligible_staff_offer_overtime_and_a_coordinator_approves(browser, live_
         navigate(page, f"people?open={h.seed['people'][0]}&tab=facts")
         expect(page.get_by_text('Volunteered · 1 day')).to_be_visible()
         expect(page.get_by_role('button', name='Open the overtime request')).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_a_requests_redraw_does_not_write_over_an_address_set_meanwhile(browser, live_server, h):
+    """Issue 2282: a Requests redraw that lands after another address was set, while its hashchange event is still to
+    come, wrote #requests?open=… back over it, so People never opened. The page writes only an address the app has
+    read (routeSeen, app.ts). Here the hashchange is held back until the redraw has landed, so that order is certain."""
+    offer_rule(h)
+    offer(h)
+    item = next(i for i in h.get('coordinator', '/api/requests/all')['items'] if i.get('kind') == 'overtime_availability')
+    key = f"people?open={h.seed['people'][0]}&tab=facts"
+    lists = re.compile(r'/api/requests/all\?(?!id=)')
+    context, page = sign_in(browser, live_server, 'coordinator', PHONE)
+    try:
+        navigate(page, f"requests?open={item['id']}")
+        approve = page.get_by_role('region', name='Available for overtime').get_by_role('button', name='Approve', exact=True)
+        expect(approve).to_be_visible()
+        shown = approve.element_handle()
+        with holding(page) as held:
+            held.hold(lists)
+            reconnect(page)  # a background refresh draws Requests again; its list read waits here
+            wait_held(page, held[lists])
+            page.evaluate("""key => new Promise(done => {
+                addEventListener('hashchange', e => {e.stopImmediatePropagation(); setTimeout(done);}, {capture: true, once: true});
+                location.hash = key;})""", key)
+            held.release(lists)
+            # The redraw has rebuilt the open request's panel, writing its address if it still does.
+            page.wait_for_function("button => !button.isConnected", arg=shown)
+        assert page.evaluate('location.hash') == '#' + key, 'the Requests redraw wrote over the new address'
+        page.evaluate("dispatchEvent(new HashChangeEvent('hashchange'))")
+        expect_loaded(page, key)
     finally:
         context.close()
 
