@@ -68,7 +68,7 @@ def proposal_guard_matches(result, version, guard):
     return snapshot_hash(proposal_body(result)) == expected
 
 
-def prepare(db, actor, command):
+def prepare(db, actor, command, *, full_check=False):
     value = s.GenerationApply.model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
     job, version = load_apply_job(db, actor, value.job_id)
@@ -124,7 +124,7 @@ def prepare(db, actor, command):
     defaults = current['department'].get('generation_defaults')
     baseline = workspace.validation if (not workspace.base_publication_id
         and not population_changed and complete_check(workspace.validation, current, defaults)) else None
-    if not population_changed and not workspace.base_publication_id and background_checks_available(db):
+    if not full_check and not population_changed and not workspace.base_publication_id and background_checks_available(db):
         from packages.domain.validation_scope import assignment_scope, evaluate_assignments
         from packages.domain.proposal_reconciliation import overlay
         candidate = overlay(current, normalized, ai, ri)
@@ -175,13 +175,17 @@ def prepare(db, actor, command):
             'current_stamp': stamp, 'overlap_flags': flags, 'summary_cache': summary_cache}
 
 
+def require_context_link(earlier, later, hint):
+    require(later.status == 'draft' and later.archived_at is None
+            and hint.get('context_draft', {}).get('id') == earlier.id,
+            'INVALID_CONTEXT_DRAFT', 'Choose a later draft that uses this earlier draft as context', 409)
+
+
 def continuation_drafts(db, actor, value):
     earlier = draft(db, actor, value.proposal.workspace_id, value.earlier_revision)
     later = scoped(db, m.Workspace, value.later_workspace_id, actor)
     expected(later, value.later_revision)
-    require(later.status == 'draft' and later.archived_at is None
-            and context_draft_hint(db, later).get('context_draft', {}).get('id') == earlier.id,
-            'INVALID_CONTEXT_DRAFT', 'Choose a later draft that uses this earlier draft as context', 409)
+    require_context_link(earlier, later, context_draft_hint(db, later))
     return earlier, later
 
 
@@ -193,10 +197,11 @@ def continuation_currency(db, actor, earlier, later, job_id):
     return preparation_stamp(db, earlier), preparation_stamp(db, later), job.revision
 
 
-def prepare_continuation(db, actor, value):
+def prepare_continuation(db, actor, value, *, plan=None):
     earlier, later = continuation_drafts(db, actor, value)
-    plan = prepare(db, actor, s.Command(kind='generation.apply', expected_revision=value.earlier_revision,
-                                       payload=value.proposal.model_dump(mode='json')))
+    if plan is None:
+        plan = prepare(db, actor, s.Command(kind='generation.apply', expected_revision=value.earlier_revision,
+                                           payload=value.proposal.model_dump(mode='json')))
     require(plan['receipt']['status'] == 'ready', 'RECONCILIATION_REQUIRED',
             'Review the current proposal selection before checking continuation', 409)
     after = plan['data']
@@ -216,13 +221,13 @@ def require_current_continuation(db, actor, value, before):
             'STALE_INPUTS', 'The proposal or scheduling inputs changed during the check', 409)
 
 
-def solve_continuation(data):
+def solve_continuation(data, *, cancelled=None):
     from packages.domain.cp_sat import generate
     from .jobs import FEASIBILITY_CHECK_SECONDS
 
     deadline = monotonic() + FEASIBILITY_CHECK_SECONDS
     result = generate(data, FEASIBILITY_CHECK_SECONDS, workers=1, feasibility_only=True,
-                      cancelled=lambda: monotonic() >= deadline)
+                      cancelled=lambda: monotonic() >= deadline or (cancelled is not None and cancelled()))
     validation = result.get('validation') or {}
     status = 'inconclusive'
     if result['status'] == 'requirements_conflict':

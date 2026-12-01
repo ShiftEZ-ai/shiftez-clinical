@@ -32,6 +32,8 @@ Data split
 - Organisation data: everything else. A row is owned directly (it carries organisation_id) or through a named
   parent (a shift through its workspace, an assignment through its shift). Stored JSON, job and outbox payloads,
   files and cache entries belong to the row or scope they were made for, and their keys carry that scope.
+- Linked scheduling sequence inputs, step bindings and apply receipts belong to the sequence job's department.
+  Each referenced draft and generation job is checked in that department.
 - Every new table, stored format, cache namespace and job payload declares its owner in this module.
 
 Placement

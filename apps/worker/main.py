@@ -23,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import defer, load_only
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles
+from apps.api.services import generation_sequence
 from apps.api.services.common import may_name_swap
 from apps.api import live
 from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle, is_transient_database_error,
@@ -50,7 +51,7 @@ from .failure_logging import job_exception_fields
 log = logging.getLogger("rota.worker")
 
 _HEAVY_JOB_KINDS = ('generation', 'feasibility', 'catalogue_proof', 'swap_audience',
-                    'merge_preview', 'merge_apply', 'fill_options')
+                    'merge_preview', 'merge_apply', 'fill_options', generation_sequence.KIND)
 _GENERATION_STAGE_KEYS = tuple(s.GENERATION_PROGRESS_STAGES)
 _GENERATION_SEARCH_STAGE_START = _GENERATION_STAGE_KEYS.index('finding')
 _GENERATION_SCORING_STAGE_START = _GENERATION_STAGE_KEYS.index('scoring')
@@ -626,7 +627,7 @@ def enabled_jobs():
 
 def oldest_queued_job(engine):
     with transaction(engine) as db:
-        job = db.execute(select(m.Job.id, m.Job.created_at).where(enabled_jobs(), m.Job.status == 'queued')
+        job = db.execute(select(m.Job.id, m.Job.created_at).where(enabled_jobs(), generation_sequence.ready_to_lease(), m.Job.status == 'queued')
                          .order_by(m.Job.created_at, m.Job.id).limit(1)).first()
         return ({'job_id': job.id, 'queued_seconds': max(0, (m.now() - aware(job.created_at)).total_seconds())}
                 if job else {'job_id': None, 'queued_seconds': 0})
@@ -637,7 +638,7 @@ def job_available(db, *, recovering_worker=None, kinds=None):
     lost = func.coalesce(m.Job.heartbeat_at, m.Job.started_at) < m.now() - timedelta(seconds=JOB_LEASE_SECONDS)
     if recovering_worker is not None:
         lost = or_(lost, m.Job.worker_id == recovering_worker)
-    return db.scalar(select(m.Job.id).where(enabled, or_(m.Job.status == 'queued',
+    return db.scalar(select(m.Job.id).where(enabled, or_((m.Job.status == 'queued') & generation_sequence.ready_to_lease(),
         (m.Job.status == 'running') & lost)).limit(1)) is not None
 
 
@@ -661,6 +662,16 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         .limit((db.get_bind().get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size)
         .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
     for old in expired:
+        attempt_base = old.result['attempt_base'] if old.kind == generation_sequence.KIND else 0
+        retry = old.attempts - attempt_base < 3
+        if old.kind == generation_sequence.KIND:
+            if retry:
+                old.status = 'queued'
+                generation_sequence.signal(db, old)
+            else:
+                generation_sequence.stop(db, old, 'failed', 'WORKER_LEASE_EXPIRED',
+                                         'The worker lost its lease before applying the step')
+            continue
         if old.kind == 'planner_preview':
             from apps.api.services import planner_tools
             identity = db.get(m.Identity, old.requested_by)
@@ -675,7 +686,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 old.progress = job_progress_record(old.progress)
                 old.revision += 1
                 continue
-        old.status = "queued" if old.attempts < 3 else "failed"
+        old.status = "queued" if retry else "failed"
         old.error_code = "WORKER_LEASE_EXPIRED"
         native_cp_sat = old.kind == "generation" and old.input_snapshot.get('generation_engine') == 'cp_sat'
         if native_cp_sat and stale_generation_compiler(old.input_snapshot):
@@ -738,7 +749,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 old.result = {**(old.result or {}), 'resume_available': True}
         old.revision += 1
         queue_generation_outcome(db, old)
-    queued = select(m.Job).where(wanted, m.Job.status == "queued")
+    queued = select(m.Job).where(wanted, m.Job.status == "queued", generation_sequence.ready_to_lease())
     # A feature can pause a live lease. Count it until expiry, across both worker lanes.
     heavy = m.Job.kind.in_(_HEAVY_JOB_KINDS)
     if db.scalar(select(m.Job.id).where(m.Job.status == "running", heavy, lease_expired.is_not(True)).limit(1)):
@@ -759,6 +770,9 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         return None
     identity = db.get(m.Identity, job.requested_by)
     if identity.disabled or not may_run(db, identity, job):
+        if job.kind == generation_sequence.KIND:
+            generation_sequence.stop(db, job, 'failed', 'ACCESS_REVOKED', 'The requester no longer has access')
+            return None
         job.status, job.error_code = "failed", "ACCESS_REVOKED"
         job.progress = job_progress_record(job.progress)
         job.completed_at = m.now()
@@ -857,6 +871,12 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                  options=[defer(m.Job.input_snapshot), defer(m.Job.result)])
     if not job or job.status != "running" or job.attempts != claim["attempt"] or job.worker_id != WORKER_ID:
         return False
+    if job.kind == generation_sequence.KIND:
+        outcome, code, reason, evidence = result or (
+            'stale' if error and error.startswith('STALE_') else 'failed',
+            error or 'ACCESS_REVOKED', 'The active scheduling step did not finish', {})
+        generation_sequence.stop(db, job, outcome, code, reason, **evidence)
+        return True
     if job.kind == 'feasibility' and result is not None and not error:
         raise ValueError('Feasibility proof must be staged before completion')
     if feasibility_projection is not None:
@@ -1347,6 +1367,11 @@ def prepare_deferred_generation(engine, claim, settings):
                       identity.display_name, current_roles(db, identity.id, workspace.department_id),
                       identity.person_id, 'worker')
         require(actor.permits('coordinator'), 'FORBIDDEN', 'The requester no longer has coordinator access', 403)
+        sequence_binding = prior.get(generation_sequence.BINDING)
+        if sequence_binding is not None:
+            from apps.api.services.planning import draft
+            draft(db, actor, workspace.id, expected_revision)
+            generation_sequence.check_previous(db, workspace, sequence_binding)
         requested = generation_request_from_snapshot(workspace, prior)
         value = s.JobInput.model_validate({**requested, 'diagnostic_proposal': prior.get('diagnostic_proposal', False)})
         retained_population = prior.get('planning_population')
@@ -1432,6 +1457,8 @@ def prepare_deferred_generation(engine, claim, settings):
             snapshot['fix_list_before'] = rota_summary(workspace.validation,
                 accepted_issues=workspace.accepted_issues or [])['fix_list']
         snapshot['_generation_request'] = requested
+        if sequence_binding is not None:
+            snapshot[generation_sequence.BINDING] = sequence_binding
         if 'continuation' in prior:
             snapshot['continuation'] = prior['continuation']
         if not deferred:
@@ -1758,6 +1785,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                'function': origin.tb_frame.f_code.co_name,
                                                'line': origin.tb_lineno} if origin is not None else None})
                         result.update(generation_fix_lists_fallback(claim['input'], result))
+            elif claim['kind'] == generation_sequence.KIND:
+                if interactive:
+                    raise InteractiveWriteRefused()
+                try:
+                    result = generation_sequence.run_step(engine, claim, settings, WORKER_ID, stopped.is_set)
+                except Problem as refused:
+                    result = ('stale' if refused.code.startswith('STALE_') else 'failed',
+                              refused.code, refused.message, {})
             elif claim['kind'] == 'feasibility':
                 if interactive:
                     # The proof row is written outside the guarded finish transaction.

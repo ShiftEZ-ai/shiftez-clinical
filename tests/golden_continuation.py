@@ -61,6 +61,18 @@ def check_continuation(data, ids, spec):
     assert [p['person_id'] for p in shift(blocked, ids['night'])['participants']] == [ids['p0']]
     assert not shift(open_, ids['night'])['participants']
 
+    sequence = h.command('coordinator', 'generation.sequence.start', {
+        'steps': [{'workspace_id': workspace['id'], 'expected_revision': workspace['revision']}
+                  for workspace in (earlier, later)], 'reason': 'Check the full synthetic sequence',
+    })['sequence_id']
+    assert h.process_jobs()
+    assert h.process_jobs()
+    reviewed = h.get('coordinator', f'/api/planner/generation-sequences/{sequence}')
+    assert reviewed['error_code'] == expect['sequence_error']
+    assert reviewed['solver_status'] == 'INFEASIBLE'
+    assert 'apply_receipt_id' not in reviewed['steps'][0] and 'job_id' not in reviewed['steps'][1]
+    assert persisted() == before
+
     bindings = {}
     for rule in ('rest', 'transition'):
         forced = deepcopy(blocked)
@@ -94,4 +106,4 @@ def check_continuation(data, ids, spec):
     request['later_revision'] = h.detail(later)['workspace']['revision']
     cancel(earlier, staleness['earlier'])
     assert preview(good, 409)['error']['code'] == 'STALE_REVISION'
-    return {'assertions': {'rest', 'transition', 'quota', 'staleness', 'seed_robustness'}, 'bindings': bindings}
+    return {'assertions': {'rest', 'transition', 'quota', 'sequence_error', 'staleness', 'seed_robustness'}, 'bindings': bindings}

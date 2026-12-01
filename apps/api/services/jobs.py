@@ -673,6 +673,8 @@ def cancel_job(db, actor, command):
     require_role(actor, *s.PERMISSIONS["job.cancel"])
     value = s.JobCancelInput.model_validate(command.payload)
     job = scoped(db, m.Job, command.target_id, actor)
+    from .generation_sequence import KIND as SEQUENCE_KIND
+    require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
     from .planning_groups import guard_job_control
     guard_job_control(db, actor, job)
     if value.only_if_queued:
@@ -722,6 +724,9 @@ def apply_generation(db, actor, command):
     job, version = load_apply_job(db, actor, value.job_id)
     require(job.workspace_id == workspace.id and job.kind == "generation" and job.status == "succeeded",
             "JOB_STATE", "Select a completed generation job for this workspace", 409)
+    from .generation_sequence import BINDING
+    require(job.input_snapshot.get(BINDING) == db.info.get(BINDING),
+            'SEQUENCE_ONLY', 'This proposal can only be applied by its scheduling sequence', 409)
     require(plan['actor_id'] == actor.identity_id and plan['department_id'] == actor.department_id
             and plan['workspace_id'] == workspace.id, 'RECONCILIATION_CONTEXT', 'Reconcile in the current department', 409)
     receipt = plan['receipt']

@@ -1971,6 +1971,12 @@ def create_app(settings: Settings | None = None, engine=None):
         return {'status': status, 'solver_status': solver_status,
                 'earlier_revision': value.earlier_revision, 'later_revision': value.later_revision}
 
+    @app.get('/api/planner/generation-sequences/{sequence_id}')
+    def generation_sequence_details(sequence_id: s.ID, request: Request):
+        from .services.generation_sequence import read
+        with transaction(engine) as db:
+            return read(db, actor_for(request, db), sequence_id)
+
     @app.post("/api/planner/issues/replace-preview")
     def issues_replace_preview(value: s.IssuePreviewInput, request: Request):
         from .services.issues import preview
@@ -3559,7 +3565,8 @@ def create_app(settings: Settings | None = None, engine=None):
                               m.Job.search_control, m.Job.read_metadata, m.Job.input_fingerprint, m.Job.error_code, m.Job.started_at,
                               m.Job.completed_at, m.Job.attempts, m.Job.heartbeat_at, m.Job.progress,
                               m.Job.id, m.Job.revision, m.Job.created_at, m.Job.department_id)
-            history_filters = [m.Job.department_id == actor.department_id,
+            from .services.generation_sequence import KIND as SEQUENCE_KIND
+            history_filters = [m.Job.department_id == actor.department_id, m.Job.kind != SEQUENCE_KIND,
                 or_(m.Job.kind.not_in(['merge_preview', 'merge_apply']), m.Job.requested_by == actor.identity_id),
                 *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience'])] if workspace_id else []),
                 *([m.Job.kind.in_(['feasibility', 'catalogue_proof'])] if not actor.permits("coordinator", "operator") else []),
@@ -3664,6 +3671,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                .options(*status_options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             job = scoped(db, m.Job, job_id, actor, options=status_options)
+            from .services.generation_sequence import KIND as SEQUENCE_KIND
+            require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
             projection = status_metadata(db, job.id)
@@ -3718,6 +3727,8 @@ def create_app(settings: Settings | None = None, engine=None):
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             # Keep the loaded row alive so scoped reuses it while enforcing its access checks.
             job = scoped(db, m.Job, job_id, actor, options=options)
+            from .services.generation_sequence import KIND as SEQUENCE_KIND
+            require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             deferred = True if job.read_metadata is None and job.status in {'queued', 'running'} else None
             require_role(actor, "coordinator", *( ["approver"] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor)
