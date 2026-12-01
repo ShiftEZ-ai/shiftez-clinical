@@ -16,10 +16,13 @@ from packages.contracts.schemas import ROLE_LABELS, ROLE_NAMES, RoleName
 from packages.domain.time import aware, now
 from .test_announcement_receipts import receipts
 from .test_browser import decide, expect_loaded, navigate, open_rota, open_scheduling, save_dialog, sign_in
+from .test_browser_fairness_dashboard import section
 from .test_browser_operator_governance_actions import command_response
 from .test_browser_person_card import open_card
+from .test_browser_planner_why import open_why
 from .test_browser_requests import new_request
 from .test_contact_configuration import contact_type, set_value
+from .test_planner_why import why
 
 WIDTHS = (1440, 390)
 THEMES = ("light", "dark")
@@ -54,11 +57,10 @@ class Journey:
 
 
 class Run:
-    def __init__(self, browser, origin, harness, width, theme, stack, credentials, process_jobs):
+    def __init__(self, browser, origin, harness, width, theme, stack, credentials):
         self.browser, self.origin, self.h = browser, origin, harness
         self.viewport = {"width": width, "height": 844 if width == 390 else 1000}
         self.theme, self.stack, self.credentials = theme, stack, credentials
-        self.process_jobs = process_jobs
         self.pages = {}
         self.role = None
         self.token = uuid4().hex[:10]
@@ -194,6 +196,24 @@ def send_swap(run):
             and row["first_assignment_id"] == assignment["assignment_id"], "Swap offer differs from the duty or colleague selected")
 
 
+def save_wish(run):
+    page = run.page
+    navigate(page, "requests")
+    form = new_request(page, "Wish")
+    day = run.day(30)
+    form.get_by_label("I would like", exact=True).select_option("prefer_off")
+    form.get_by_label("From", exact=True).fill(str(day))
+    form.get_by_label("To (included)", exact=True).fill(str(day))
+    points = int(form.get_by_label("Points", exact=True).input_value())
+    saved = run.commit("wish.create", lambda: save_dialog(form, "Add wish"))["wish"]
+    wishes = run.h.get("staff", f"/api/wishes?start={day}&end={day + timedelta(days=1)}")["wishes"]
+    person_id = run.me("staff")["person_id"]
+    require(any(row["id"] == saved["id"] and row["kind"] == "prefer_off" and row["status"] == "open"
+                and row["person_id"] == person_id and row["points"] == points
+                and row["first_day"] == row["last_day"] == str(day) for row in wishes),
+            "The employee's saved wish differs from the selected day or points")
+
+
 def add_person(run):
     name = f"{ROLE_LABELS['staff']} {run.token} (test)"
     page = run.page
@@ -203,6 +223,10 @@ def add_person(run):
     form.get_by_label("Display name", exact=True).fill(name)
     form.get_by_label("Change reason", exact=True).fill(REASON)
     save_dialog(form)
+    profile = page.get_by_role("region", name=name, exact=True)
+    expect(profile).to_be_visible()
+    profile.get_by_role("button", name="Close panel", exact=True).click()
+    expect(profile).to_be_hidden()
     page.reload()
     expect_loaded(page, "people")
     page.get_by_label("Search people", exact=True).fill(name)
@@ -310,13 +334,14 @@ def read_announcement(run):
 
 def edit_draft(run):
     h = run.h
+    page = run.page
+    page.wait_for_function("async () => (await fetch('/health/service')).ok", polling=250)
     day = run.day(20)
     following = day + timedelta(days=1)
     workspace = h.workspace("Verification draft " + run.token, str(day), str(day + timedelta(days=3)))
     run.workspace = run.shift(workspace, day, [])
     run.open_shift = h.detail(run.workspace)["shifts"][0]["id"]
     run.manual_person = h.seed["people"][0]
-    page = run.page
     open_rota(page, run.workspace["id"])
     page.get_by_role("main").get_by_role("button", name="Add session", exact=True).click()
     form = page.get_by_role("region", name="Add session", exact=True)
@@ -337,14 +362,25 @@ def edit_draft(run):
     run.manual_shift = manual[0]["id"]
 
 
+def review_open_session(run):
+    page = run.page
+    workspace = run.h.detail(run.workspace)["workspace"]
+    panel = open_why(page, workspace, phone=run.viewport["width"] == WIDTHS[1])
+    explanation, = why(run.h, workspace, [run.open_shift])["sessions"]
+    available = [row for row in explanation["rows"] if row["group"] == "free"]
+    require(available, "The open session has no available candidate in its saved draft")
+    expect(panel.get_by_role("region", name=f"Could work here ({len(available)})")).to_contain_text(
+        available[0]["display_name"])
+    panel.get_by_role("button", name="Close panel", exact=True).click()
+    expect(panel).to_be_hidden()
+
+
 def generate(run):
     page = run.page
     open_scheduling(page)
     panel = page.locator("#auto-panel")
     reply = run.commit("job.create", panel.get_by_role("button", name="Run auto-schedule", exact=True).click)
     run.job_id = reply["job"]["id"]
-    if run.process_jobs:
-        require(run.process_jobs(), "The worker did not process the queued generation job")
     panel.get_by_role("button", name="Review latest result", exact=True).click(timeout=60_000)
     results = page.get_by_role("dialog", name="Auto-schedule results", exact=True)
     expect(results.get_by_text(re.compile(r"^Solver status: (OPTIMAL|FEASIBLE)\b"))).to_be_visible()
@@ -392,6 +428,34 @@ def publish_draft(run):
     check_assignments(run, snapshot["shifts"])
 
 
+def read_fairness(run):
+    seed_publication(run, 27)
+    page = run.page
+    navigate(page, "insights/fairness")
+    page.get_by_label("Period", exact=True).select_option("custom")
+    last_day = run.duty_day + timedelta(days=1)
+    end = page.get_by_label("Until (included)", exact=True)
+    page.get_by_label("From", exact=True).fill(str(run.duty_day))
+    end.fill(str(last_day))
+    end.blur()
+    page.get_by_label("Measure", exact=True).select_option("duties")
+    name = next(row["display_name"] for row in run.catalogues["people"] if row["id"] == run.staff)
+    distribution = section(page, "distribution")
+    with page.expect_response(lambda response: "/api/fairness/sessions?" in response.url) as captured:
+        distribution.get_by_role("button", name=re.compile(rf"^{re.escape(name)}: 1 duties\b")).click()
+    reply = captured.value
+    require(reply.ok, "The Fairness drill-down read failed")
+    result = reply.json()
+    expected = run.h.get("coordinator", "/api/publications/" + run.publication)["snapshot"]["shifts"]
+    assigned = {shift["id"] for shift in expected if any(p["person_id"] == run.staff for p in shift["participants"])}
+    counted = {row["shift_id"] for period in result["publications"] for row in period["sessions"]}
+    require(result["person"]["id"] == run.staff and result["starts_on"] == str(run.duty_day)
+            and result["ends_on"] == str(last_day + timedelta(days=1)) and result["total"] == len(assigned) == 1
+            and counted == assigned, "Fairness counted a different duty or period than the published rota")
+    drill = page.get_by_role("region", name=f"Duties · {name}", exact=True)
+    expect(drill.locator("tbody tr")).to_have_count(1)
+
+
 JOURNEYS = (
     Journey("staff-phone", "staff", ("J4", "J8", "J11"), (
         Step("Open my published schedule", "After reload, my scheduled duty is visible and the publication contains my assignment.", open_schedule),
@@ -399,9 +463,10 @@ JOURNEYS = (
         Step("Open colleague contact card", "The role-visible phone is callable and the private phone is absent from the card and API.", open_colleague),
         Step("Subscribe to calendar", "A private link is present and an API read confirms the subscription is active.", subscribe),
     )),
-    Journey("requests", "staff", ("J2",), (
+    Journey("requests", "staff", ("J2", "J10"), (
         Step("Send leave request", "The employee's request is saved as waiting for the chosen day.", send_request),
         Step("Send swap offer", "The saved offer matches the published duty and intended colleague.", send_swap),
+        Step("Save a day-off wish", "The employee reads back the open wish with the chosen day and points.", save_wish),
     )),
     Journey("people-access", "admin", ("J1", "J11"), (
         Step("Add person", "After reload, the newly added person is searchable by display name.", add_person),
@@ -418,13 +483,17 @@ JOURNEYS = (
         Step("Post an announcement", "The content API returns the saved title and message.", post_announcement),
         Step("Read the announcement", "The employee sees the announcement and the receipts API records their read.", read_announcement, "staff"),
     )),
-    Journey("schedule-publish", "coordinator", ("J4", "J5", "J7", "J8"), (
+    Journey("schedule-publish", "coordinator", ("J4", "J5", "J6", "J7", "J8"), (
         Step("Save a manual draft assignment", "The saved draft contains the assigned person on the new session.", edit_draft),
+        Step("Review the open session", "Why shows the available count and a named candidate from the explanation API.", review_open_session),
         Step("Run auto-schedule", "A feasible or optimal run proposes filling the open session with no removals.", generate),
         Step("Apply the proposal", "The saved draft contains the generated assignment and keeps the manual assignment.", apply_schedule),
         Step("Submit the draft", "The draft's saved state is submitted.", submit_draft),
         Step("Approve the draft", "The draft's saved state is approved after independent review.", approve_draft, "approver"),
         Step("Publish the rota", "The published snapshot contains the manual and generated assignments.", publish_draft),
+    )),
+    Journey("fairness", "coordinator", ("J9",), (
+        Step("Read the duties behind a Fairness total", "The selected period counts exactly the person's published duty in the drill-down.", read_fairness),
     )),
 )
 
@@ -447,12 +516,12 @@ def failed_step(name, error, ms=0, screenshot=None):
     return {"name": name, "status": "fail", "ms": ms, "screenshot": screenshot, "error": error}
 
 
-def run_journey(journey, browser, origin, harness, width, theme, out, *, credentials=None, process_jobs=None):
+def run_journey(journey, browser, origin, harness, width, theme, out, *, credentials=None):
     require(journey.role in ROLE_NAMES and all(step.role is None or step.role in ROLE_NAMES for step in journey.steps),
             "Unknown journey role")
     results = []
     with ExitStack() as stack:
-        run = Run(browser, origin, harness, width, theme, stack, credentials or {}, process_jobs)
+        run = Run(browser, origin, harness, width, theme, stack, credentials or {})
         for index, step in enumerate(journey.steps, 1):
             run.role = step.role or journey.role
             started = perf_counter()

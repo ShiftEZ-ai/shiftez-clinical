@@ -47,7 +47,8 @@
         390
       ],
       "jobs": [
-        "J2"
+        "J2",
+        "J10"
       ],
       "steps": [
         {
@@ -59,6 +60,11 @@
           "name": "Send swap offer",
           "role": "staff",
           "output": "The saved offer matches the published duty and intended colleague."
+        },
+        {
+          "name": "Save a day-off wish",
+          "role": "staff",
+          "output": "The employee reads back the open wish with the chosen day and points."
         }
       ]
     },
@@ -173,6 +179,7 @@
       "jobs": [
         "J4",
         "J5",
+        "J6",
         "J7",
         "J8"
       ],
@@ -181,6 +188,11 @@
           "name": "Save a manual draft assignment",
           "role": "coordinator",
           "output": "The saved draft contains the assigned person on the new session."
+        },
+        {
+          "name": "Review the open session",
+          "role": "coordinator",
+          "output": "Why shows the available count and a named candidate from the explanation API."
         },
         {
           "name": "Run auto-schedule",
@@ -206,6 +218,26 @@
           "name": "Publish the rota",
           "role": "coordinator",
           "output": "The published snapshot contains the manual and generated assignments."
+        }
+      ]
+    },
+    {
+      "id": "fairness",
+      "roles": [
+        "coordinator"
+      ],
+      "widths": [
+        1440,
+        390
+      ],
+      "jobs": [
+        "J9"
+      ],
+      "steps": [
+        {
+          "name": "Read the duties behind a Fairness total",
+          "role": "coordinator",
+          "output": "The selected period counts exactly the person's published duty in the drill-down."
         }
       ]
     }
