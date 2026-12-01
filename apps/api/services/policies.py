@@ -1182,6 +1182,9 @@ def restore_proposal(db, actor, command):
         current = catalogue_version(db, actor, policy.definition["rule"]["id"], "active")
         require(current is None or current.id in (policy.definition.get("merged_ids") or []), "STALE_REVISION",
                 "This rule changed since you opened it; reload and try again", 409)
+        if db.info.get("bulk"):
+            # Release any earlier waiting proposal in the database before restoring this one.
+            db.flush()
     policy.status, policy.active = "proposed", previous.snapshot["active"]
     advance_revision(db, policy)
     history(db, actor, "policy", policy, value.reason)
