@@ -158,9 +158,10 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
         const x=f.choices?.length?select(label,f.choices,every.get(f.key)||''):field(label,'text',every.get(f.key)||'');
         // A single possible choice is chosen by the select itself.
         if(x.input.value&&!every.has(f.key))every.set(f.key,x.input.value);
-        // Typed text is read once typing settles, as the pasted text is; a choice at once.
+        // Typed text is read once typing settles, as the pasted text is; a choice at once. Typing outdates a reading
+        // still on its way, or its late reply would enable Review before the text typed is read.
         if(f.choices?.length)x.input.addEventListener('change',()=>{every.set(f.key,x.input.value);void analyse();});
-        else x.input.addEventListener('input',()=>{every.set(f.key,x.input.value);hold();window.clearTimeout(timer);timer=window.setTimeout(analyse,150);});
+        else x.input.addEventListener('input',()=>{every.set(f.key,x.input.value);reads.start();hold();window.clearTimeout(timer);timer=window.setTimeout(analyse,150);});
         return x.wrap;});
       mapping.replaceChildren(el('div',{class:'dt-pop-label'},'Columns'),el('div',{class:'table-scroll'},el('table',{class:'plain-table'},
         el('thead',{},el('tr',{},el('th',{scope:'col'},'Pasted column'),el('th',{scope:'col'},'Goes to'),...(adding?[]:[el('th',{scope:'col'},'Used for')]))),

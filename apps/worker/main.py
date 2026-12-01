@@ -1585,7 +1585,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     return
                 state, prepared = snapshot
                 try:
-                    if retry_write(engine, lambda db: checkpoint_job(db, claim, state, prepared=prepared), deadline=lease_deadline):
+                    alive = retry_write(engine, lambda db: checkpoint_job(
+                        db, claim, state, prepared=prepared, clear_terminal=False), deadline=lease_deadline)
+                    if alive:
                         with checkpoint_lock:
                             if pending_checkpoint is state:
                                 pending_checkpoint = None
