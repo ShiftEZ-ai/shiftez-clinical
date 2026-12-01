@@ -22,7 +22,7 @@ import {exportDialog,awayMap,type ExportSource,type ExportGroups} from './schedu
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,actsOn,defaultRotaStates,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,actsOn,defaultRotaStates,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
 import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
@@ -1945,6 +1945,8 @@ async function drawPage(live=false){
       });}}}
   catch(e){if(serial===renderSerial){
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
+    // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
+    drawFailure={what:failedPageName(),cause:e};
     const unreachable=e instanceof ApiError&&(e.status===0||e.status>=500)&&!sessionChanged(e);
     if(unreachable&&(keep&&!main.querySelector('.planner-main[inert]')||shownBefore.length)){if(!keep){main.replaceChildren(...shownBefore.filter(n=>!(n instanceof Element&&n.matches('.stale-banner'))));staleShown(main).inert=false;restoreTableScroll(main);restoreRulesScroll(main);}
       refreshFailed=true;main.setAttribute('data-loaded-view',view);showStale(true,e);orient();return;}
@@ -2334,8 +2336,9 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     if(checkUnstarted===key){if(!sessionChanged(e))reportError(e);}
     // It names what stopped it (maintenance's cause) above the grid with Check again, never a toast that goes away (B7).
     // A failed job with no named cause is its own words alone (checkStoppedWords); a refused
-    // synchronous check keeps the server's words after the elapsed time.
-    else if(!sessionChanged(e)){const err=e as ApiError,s=stoppedWords(Date.now()-checkStarted,err.details),job=e instanceof CheckJobStopped;
+    // synchronous check keeps the server's words after the lead; a 4xx answer is a refusal before anything ran, so
+    // its lead says no elapsed time, except STALE_INPUTS: the check ran and stopped when its inputs changed.
+    else if(!sessionChanged(e)){const err=e as ApiError,job=e instanceof CheckJobStopped,ran=job||err.code==='STALE_INPUTS'||!(err.status>=400&&err.status<500),s=stoppedWords(Date.now()-checkStarted,err.details,ran);
       checkStop={rota:w.id,lead:job&&!s.cause?err.message:s.lead,cause:s.cause||(job?'':err.message),refused:checkRefused(err.code,err.status)};}settle();});
 }
 // A double-booked session cancelled elsewhere (another draft, a recurring session) leaves the open draft's check out of
@@ -2658,9 +2661,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   if(windowed&&!(memo&&scheduleCache.windows.has(range))){
     if(scheduleCache.windows.size>=24)scheduleCache.windows.delete(scheduleCache.windows.keys().next().value!);
     // A failed read: with a draft, the draft still shows (and a toast says what is missing); without one, the view says so.
-    // More days than one read gives (only an export without page breaks asks for so many): refused here, before reading.
-    const tooLong=Math.round((Date.parse(addDays(period.days.at(-1)!,1))-Date.parse(period.days[0]))/864e5)>SCHEDULE_SESSIONS_MAX_DAYS;
-    const read=(tooLong?Promise.reject(new Error(`Choose up to ${SCHEDULE_SESSIONS_MAX_DAYS} days at a time, or break PDF and image pages by week or month.`))
+    // More days than one read gives (only an export without page breaks asks for so many): read in pieces within it, as one window.
+    const pieces=sessionPieces(period.days[0],addDays(period.days.at(-1)!,1),SCHEDULE_SESSIONS_MAX_DAYS);
+    const read=(pieces.length>1?Promise.all(pieces.map(([a,b])=>get<ScheduleWindow>(`/api/schedule/sessions?start=${a}&end=${b}`))).then(joinWindows)
       :pre?.range===range&&pre.window||get<ScheduleWindow>('/api/schedule/sessions?'+range)).catch(e=>{scheduleCache.windows.delete(range);if(sessionChanged(e))throw e;
       if(draftData)notify(couldntLoad('the published sessions',e),'error',undefined,e);return {failed:(e as Error).message,cause:e as unknown};});
     scheduleCache.windows.set(range,read);}
@@ -3607,7 +3610,8 @@ function exportView(){
       const shown=schedView,layout=shown==='year'?'calendar':rendererOf(shown),rota=exportRota;
       // Chosen dates: a custom range from the first day's week start, clipped to the dates (periodNow).
       if(o.from&&o.to){exportSpan=[o.from,o.to];planDay=o.from;setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(o.to)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5)+1;}
-      else if(o.range==='rota'&&rota){planDay=String(rota.starts_on);setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(rota.ends_on)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5);}
+      // This rota: the rota's own days, not from its week start.
+      else if(o.range==='rota'&&rota){exportSpan=[String(rota.starts_on),addDays(String(rota.ends_on),-1)];planDay=String(rota.starts_on);setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(rota.ends_on)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5);}
       else if(o.range!=='view'&&o.range!=='rota')setLayoutRange(layout,o.range);
       // Pages per week or month keep the view's layout, one draw per chunk; a month already pages by week (its week bands); a year is one sheet.
       // Chosen dates draw a Month or Year view's days as a custom range, so they page per chunk too.

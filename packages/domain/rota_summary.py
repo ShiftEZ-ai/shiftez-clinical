@@ -275,9 +275,13 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     acknowledgeable &= bool(source.get('kind')) and source['kind'] not in NEVER_OVERRIDDEN
                     acknowledgeable &= observation['code'] not in COVERAGE_CODES
                 if rid:
-                    query = {'source': rid, **({'line': line} if line is not None else {})}
-                    lines[rid, str(line), slot] = {'rule_id': rid, 'line': line, 'line_id': source.get('line_id'), 'slot': slot,
-                                                  'href': '#rules?' + urlencode(query)}
+                    targets = detail.get('rule_lines') if observation['code'] == 'LEAD_COUNT_CONFLICT' else None
+                    for target in targets or [{'policy_id': rid, 'line_index': line,
+                                               'line_id': source.get('line_id'), 'slot': slot}]:
+                        rule_id, number, bound = target['policy_id'], target['line_index'], target['slot']
+                        query = {'source': rule_id, **({'line': number} if number is not None else {})}
+                        lines[rule_id, str(number), bound] = {'rule_id': rule_id, 'line': number,
+                            'line_id': target['line_id'], 'slot': bound, 'href': '#rules?' + urlencode(query)}
                 if observation.get('person_id'):
                     pids.add(observation['person_id'])
                 sids.update(detail.get('affected_shift_ids') or ([observation['shift_id']] if observation.get('shift_id') else []))
@@ -443,6 +447,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             people_subject=people_subject, need=need, have=have, quota_phrase=quota_phrase,
             sessions_subject=sessions_subject, coverage_sentence=coverage_sentence)
         cause_sentence = contract_cause_sentence(codes, family, fallback_sentence)
+        if codes == {'LEAD_COUNT_CONFLICT'}:
+            cause_sentence = evidence[0]['message']
         session_findings = {}
         for row in evidence:
             for sid in row['shift_ids']:
