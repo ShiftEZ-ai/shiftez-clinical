@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api.settings import Settings
 
-from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding  # noqa: F401
+from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held  # noqa: F401
 from .test_browser import whole_list
 
 pytestmark = pytest.mark.browser
@@ -991,11 +991,22 @@ def test_a_saved_view_keeps_its_as_of_day_after_a_reload(browser, live_server, h
         expect(dialog).not_to_be_visible()
         saved = h.get('coordinator', '/api/table-views?table=people')['views']
         assert next(v for v in saved if v['name'] == 'On 1 September')['definition']['as_of'] == '2026-09-01'
-        page.reload()
-        navigate(page, 'people')
-        # The saved view's As of is back (the Filter count) before the popover is opened.
-        expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter'))).to_contain_text('1')
-        pop = toolbar(page.locator('#main'), 'Filter')
+        # People draws at once with its defaults and takes the saved view when the views arrive; a view with a day then
+        # draws the page again for that day (table_view.ts). Held here, that first draw is certain: its Filter count of 1
+        # is the default Active filter, so the count alone never said the day was back (issue 2414).
+        views = re.compile(r'/api/table-views\?table=people')
+        with holding(page) as held:
+            held.hold(views)
+            page.reload()
+            navigate(page, 'people')
+            wait_held(page, held[views])
+            expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter'))).to_contain_text('1')
+            expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter: as of'))).to_have_count(0)
+            held.release(views)
+        # The page drawn for the view's day: a loaded People whose Filter names that day.
+        main = page.locator('#main[data-loaded-view="people"]')
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Sep 2026'))).to_be_visible()
+        pop = toolbar(main, 'Filter')
         expect(pop).to_contain_text(re.compile('1 Sep 2026'))
         expect(pop.locator('.dt-as-of input')).to_have_value(re.compile('1 Sep 2026'))
     finally:
