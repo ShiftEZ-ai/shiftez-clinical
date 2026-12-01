@@ -649,7 +649,7 @@ jobs:
       if: steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run == ''
       env:
         CI_ALLOWANCE_DATE: ${{ needs.checks.outputs.allowance_date }}
-        GH_TOKEN: ${{ github.event_name == 'pull_request' && github.token || '' }}
+        GH_TOKEN: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.token || '' }}
         CANDIDATE_SHA: ${{ needs.checks.outputs.candidate_sha }}
         MEASUREMENT: ${{ needs.checks.outputs.measurement }}
         UNIT_COUNT: ${{ needs.checks.outputs.unit_count }}
