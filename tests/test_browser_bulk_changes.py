@@ -1121,6 +1121,122 @@ def test_saved_views_that_do_not_load_cost_people_one_wait(browser, live_server,
         context.close()
 
 
+def test_a_list_waiting_for_its_saved_views_shows_its_toolbar_disabled_and_its_page_header_works(browser, live_server, h):
+    """Issue 2414 (the Design Lead's decision): a list opening on a remembered saved view waits for the views before its
+    first draw. Its toolbar is drawn but disabled, "Loading saved views…" says why, the rows are a skeleton and the page
+    header stays usable. The views read starts at start-up and the list joins it: one request."""
+    h.command('admin', 'table_view.create', {'table_key': 'catalogue-services', 'name': 'Services by name', 'definition': {}})
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
+    try:
+        navigate(page, 'configuration/services')
+        main = page.locator('#main')
+        toolbar(main, 'Saved views').get_by_role('menuitemradio', name=re.compile('^Services by name')).click()
+        expect(main.get_by_role('button', name=re.compile('^Saved views: Services by name'))).to_be_visible()
+        navigate(page, 'home')
+        views = re.compile(r'/api/table-views\?table=catalogue-services')
+        with holding(page) as held:
+            held.hold(views)
+            page.reload()
+            expect_loaded(page, 'home')
+            wait_held(page, held[views])  # asked at start-up, before the list is opened
+            navigate(page, 'configuration/services')
+            tools, body = main.locator('.dt-toolbar'), main.locator('.dt-body')
+            expect(tools).to_be_visible()
+            expect(tools.locator('button.dt-saved')).to_be_disabled()
+            expect(tools.locator('button, input, select')).not_to_have_count(0)
+            expect(tools.locator('button:not(:disabled), input:not(:disabled), select:not(:disabled)')).to_have_count(0)
+            expect(body).to_have_attribute('aria-busy', 'true')
+            expect(body).to_contain_text('Loading saved views…')
+            main.get_by_role('button', name='New service', exact=True).click()
+            dialog = page.get_by_role('dialog', name='New service', exact=True)
+            expect(dialog).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+            assert len(held[views]) == 1, 'the list asked for its saved views again'
+            held.release(views)
+        expect(main.get_by_role('button', name=re.compile('^Saved views: Services by name'))).to_be_enabled()
+        expect(body).to_have_attribute('aria-busy', 'false')
+        expect(body).not_to_contain_text('Loading saved views…')
+    finally:
+        context.close()
+
+
+def test_saved_views_that_do_not_load_draw_today_with_retry_and_a_retry_redraws_nothing(browser, live_server, h):
+    """Issue 2414: a views read that fails ends the wait: People draws for today with "Couldn’t load saved views." in the
+    warning style and Retry, its toolbar alive. Views a Retry brings fill the Saved views menu only: the list stays on
+    today, drawn once, until the person picks a view."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        name = remembered_dated_view(h, page)
+        expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
+        views, failing = re.compile(r'/api/table-views\?table=people'), {'on': True}
+        page.route(views, lambda route: route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}})
+                   if failing['on'] else route.continue_())
+        page.reload()
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
+        notice = main.locator('.notice.warning', has_text='Couldn’t load saved views.')
+        expect(notice).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        expect(main.locator('button.dt-saved')).to_be_enabled()
+        failing['on'] = False
+        notice.get_by_role('button', name='Retry', exact=True).click()
+        expect(notice).to_have_count(0)
+        menu = toolbar(main, 'Saved views')
+        expect(menu.get_by_role('menuitemradio', name=re.compile('^' + name))).to_be_visible()
+        close_popover(page)
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        assert people_renders(page) == 1, 'the views a Retry brought redrew People'
+    finally:
+        context.close()
+
+
+def test_a_dated_default_view_seen_once_makes_the_next_first_open_wait_and_draw_once(browser, live_server, h):
+    """Issue 2414: whenever saved views arrive the device keeps, per list, only whether its default view has a day of its
+    own. On a later first open in a session, a list whose default has one waits for the views and draws once, on that
+    day; a list without one draws at once. (The first open ever on a device has no hint yet: a recorded gap.)"""
+    dated = h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'On 1 January 2021',
+                                                           'definition': {'as_of': '2021-01-01'}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
+                                                        'view_id': dated['id'], 'clear': False})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        navigate(page, 'people')
+        main = page.locator('#main')
+        dated_filter = main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))
+        expect(dated_filter).to_be_visible()  # the default, taken after a first draw (the gap)
+        # Back on the built-in view: the device then remembers no named view for People, only the hint.
+        toolbar(main, 'Saved views').get_by_role('menuitemradio', name=re.compile('^Default view')).click()
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        assert page.evaluate("""() => Object.keys(localStorage).filter(k => k.endsWith('.people#dated'))
+            .map(k => localStorage.getItem(k)).join() === '1'"""), 'no hint (or more than a flag) for People'
+        assert page.evaluate("""() => Object.keys(localStorage).filter(k => k.endsWith('.people'))
+            .every(k => !JSON.parse(localStorage.getItem(k)).viewId)"""), 'People still remembers a named view'
+        navigate(page, 'home')
+        people, services = re.compile(r'/api/table-views\?table=people'), re.compile(r'/api/table-views\?table=catalogue-services')
+        with holding(page) as held:
+            held.hold(people)
+            held.hold(services)
+            page.reload()
+            expect_loaded(page, 'home')
+            wait_held(page, held[people])  # asked at start-up: the hint says People's default has a day
+            # Services has no hint: it draws at once while its views are on their way.
+            navigate(page, 'configuration/services')
+            wait_held(page, held[services])
+            expect(main.locator('.dt-body tr[data-row]').first).to_be_visible()
+            expect(main.locator('button.dt-saved')).to_be_enabled()
+            page.evaluate("location.hash = '#people'")
+            expect(main.locator('.loading.page-sk[aria-busy="true"]')).to_be_attached()
+            expect(main).not_to_have_attribute('data-loaded-view', 'people')
+            held.release(people)
+            expect_loaded(page, 'people')
+        expect(dated_filter).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Saved views: On 1 January 2021'))).to_be_visible()
+        assert people_renders(page) == 1, 'People drew more than once on its first open'
+    finally:
+        context.close()
+
+
 def test_an_explicit_preset_clears_an_earlier_condition(browser, live_server, h):
     """Review #18: Home's "Person without a rank" opens People filtered to Active people without a rank; a "Status is
     not Active" condition left from an earlier visit no longer hides them."""
@@ -2232,8 +2348,9 @@ def test_a_late_select_all_reply_never_undoes_a_clear(browser, live_server, h):
 
 
 def test_a_late_saved_view_never_overwrites_a_newer_as_of_day(browser, live_server, h):
-    """Pre-review #8: People on a saved view of 1 Jan 2030, reloaded; the saved views are slow to arrive and 15 Nov 2026
-    is chosen meanwhile: when they arrive, 15 Nov stays."""
+    """Pre-review #8: People on a saved view of 1 Jan 2030, reloaded, with the saved views slow to arrive. Since issue 2414
+    People waits for them (no Filter to change the day meanwhile, DESIGN.md Loading) and opens on 1 Jan 2030; 15 Nov 2026
+    chosen then stays: no late read of the views takes the day back."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     held = []
     try:
@@ -2249,15 +2366,17 @@ def test_a_late_saved_view_never_overwrites_a_newer_as_of_day(browser, live_serv
         expect(dialog).not_to_be_visible()
         page.route('**/api/table-views*', lambda route: held.append(route) if route.request.method == 'GET' else route.continue_())
         page.reload()
-        navigate(page, 'people')
+        wait_held(page, held)
         main = page.locator('#main')
-        toolbar(main, 'Filter').locator('.dt-as-of input').fill('15/11/2026')
-        page.keyboard.press('Tab')
-        close_popover(page)
-        assert held, 'the saved views were read'
+        expect(main.get_by_role('button', name=re.compile('^Filter'))).to_have_count(0)
         for route in held:
             route.continue_()
         page.unroute('**/api/table-views*')
+        expect_loaded(page, 'people')
+        expect(toolbar(main, 'Filter').locator('.dt-as-of input')).to_have_value(re.compile('1 Jan 2030'))
+        toolbar(main, 'Filter').locator('.dt-as-of input').fill('15/11/2026')
+        page.keyboard.press('Tab')
+        close_popover(page)
         page.wait_for_load_state('networkidle')
         expect(toolbar(main, 'Filter').locator('.dt-as-of input')).to_have_value(re.compile('15 Nov 2026'))
     finally:

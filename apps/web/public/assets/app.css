@@ -2255,6 +2255,8 @@ button.pg-more{min-width:var(--target-min)}
 .dt-tool{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;max-width:240px}
 .dt-tool>.icon{width:16px;height:16px;color:var(--muted)}
 .dt-tool:hover{background:var(--hover);color:var(--ink)}
+/* Disabled while the list waits for its saved views (table_view.ts): drawn in place, plainly not usable. */
+.dt-tool:disabled,.dt-tool:disabled:hover{background:transparent;color:var(--muted)}
 .dt-tool.on{color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent-ring)}
 .dt-tool.on>.icon{color:var(--accent-text)}
 .dt-tool-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
