@@ -52,13 +52,38 @@ MARKS = ", ".join([
     ".wk-day.sd-ctx",              # Week/Month: a day outside the draft's dates (one grey, "Outside this rota")
 ])
 
-_COLLECT = """([root, marks]) => {
-  const r = document.querySelector(root); if (!r) return null;
-  const shown = n => n.checkVisibility ? n.checkVisibility({checkVisibilityCSS: true}) : !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
+_ROW = """k => {
+  const bounds = k.getBoundingClientRect();
+  const items = [...k.querySelectorAll(':scope > li')];
+  const visible = items.map(n => [n, n.getBoundingClientRect()]).filter(([n, r]) =>
+      r.width > 0 && r.height > 0 && getComputedStyle(n).visibility === 'visible');
+  const isEntry = n => n.hasAttribute('data-lg-entry');
+  const more = k.querySelector(':scope > .lg-more > button');
+  return {
+      fits: getComputedStyle(k).flexWrap === 'nowrap'
+          && k.scrollWidth <= k.clientWidth + 1 && k.scrollHeight <= k.clientHeight + 1,
+      oneRow: new Set(visible.map(([, r]) => Math.round((r.top + r.bottom) / 2))).size === 1,
+      contained: visible.every(([, r]) => r.left >= bounds.left - 1 && r.right <= bounds.right + 1
+          && r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1 && r.right <= innerWidth + 1),
+      entries: items.filter(isEntry).map(n => n.innerHTML),
+      shown: visible.map(([n]) => n).filter(isEntry).map(n => n.innerHTML),
+      more: more && {text: more.textContent, name: more.getAttribute('aria-label')},
+      label: k.getAttribute('aria-label'),
+  };
+}"""
+
+_SHOWN = """n => (n.checkVisibility ? n.checkVisibility({checkVisibilityCSS: true}) : true)
+  && !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length)"""
+_BUSY = '[aria-busy="true"]'
+_KEY = ".view-legend:not([hidden])"
+
+_COLLECT = """([root, marks, busy, keySelector], shown, snapshotRow) => {
+  const r = document.querySelector(root);
+  if (!r || r.closest(busy)) return null;
   // A key's own swatches, and cards or popovers opened over the view, are not the view's marks (the view may be a panel).
   const away = n => { const a = n.closest('.view-legend, [role=tooltip], .hovercard, [popover], dialog, .tl-card'); return !!a && a !== r && r.contains(a); };
   const stamped = [...r.querySelectorAll('[data-lg]')].filter(n => shown(n) && !away(n)).flatMap(n => n.getAttribute('data-lg').split(' ').filter(Boolean));
-  const keys = [...r.querySelectorAll('.view-legend:not([hidden])')].filter(shown);
+  const keys = [...r.querySelectorAll(keySelector)].filter(shown);
   const entries = keys.flatMap(k => [...k.querySelectorAll('li[data-lg-entry]')].map(n => n.getAttribute('data-lg-entry')));
   const bare = [...r.querySelectorAll(marks)].filter(n => shown(n) && !away(n) && !n.closest('[data-lg], [data-lg-self]'))
     .map(n => n.outerHTML.slice(0, 160));
@@ -78,39 +103,43 @@ _COLLECT = """([root, marks]) => {
   }).map(li => li.getAttribute('data-lg-entry') + ' ' + JSON.stringify(li.textContent.trim().slice(0, 60))));
   // An exemption names itself: a data-lg-self element says its meaning in its own words.
   const mute = [...r.querySelectorAll('[data-lg-self]')].filter(n => shown(n) && !n.textContent.trim()).map(n => n.outerHTML.slice(0, 160));
-  return {stamped, entries, bare, clipped, cut, overlaps, mute, keys: keys.map(k => k.getAttribute('data-lg-key'))};
+  return {stamped, entries, bare, clipped, cut, overlaps, mute, keys: keys.map(k => k.getAttribute('data-lg-key')), rows: keys.map(snapshotRow)};
 }"""
 
 _FRAME = "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
 
 
+_FIND_ROW = """([selector, index, busy], shown, snapshotRow) => {
+  const keys = [...document.querySelectorAll(selector)].filter(shown);
+  if (index === null && keys.length > 1) return {count: keys.length};
+  const key = keys.at(index ?? 0);
+  return !key || key.closest(busy) ? null : {row: snapshotRow(key)};
+}"""
+
+
+def _snapshot(page: Page, read: str, args):
+    # Wait for the page to commit and copy the DOM state in that same browser call.
+    handle = page.wait_for_function(f"args => ({read})(args, {_SHOWN}, {_ROW})", arg=args)
+    try:
+        return handle.json_value()
+    finally:
+        handle.dispose()
+
+
 @contextmanager
-def legend_entries(page: Page, key):
-    """Entries a reader can use: the visible row plus every item in its +N popover, with the same words and symbols."""
-    expect(key).to_be_visible()
-    page.evaluate(_FRAME)
-    # A redraw moves swatches from the old entries to the new ones. Read the current row in one browser call.
-    row = key.evaluate_all("""([k]) => {
-        if (!k?.isConnected) return null;
-        const bounds = k.getBoundingClientRect();
-        const items = [...k.querySelectorAll(':scope > li')];
-        const visible = items.map(n => [n, n.getBoundingClientRect()]).filter(([n, r]) =>
-            r.width > 0 && r.height > 0 && getComputedStyle(n).visibility === 'visible');
-        const isEntry = n => n.hasAttribute('data-lg-entry');
-        const more = k.querySelector(':scope > .lg-more > button');
-        return {
-            fits: getComputedStyle(k).flexWrap === 'nowrap'
-                && k.scrollWidth <= k.clientWidth + 1 && k.scrollHeight <= k.clientHeight + 1,
-            oneRow: new Set(visible.map(([, r]) => Math.round((r.top + r.bottom) / 2))).size === 1,
-            contained: visible.every(([, r]) => r.left >= bounds.left - 1 && r.right <= bounds.right + 1
-                && r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1 && r.right <= innerWidth + 1),
-            entries: items.filter(isEntry).map(n => n.innerHTML),
-            shown: visible.map(([n]) => n).filter(isEntry).map(n => n.innerHTML),
-            more: more && {text: more.textContent, name: more.getAttribute('aria-label')},
-            label: k.getAttribute('aria-label'),
-        };
-    }""")
-    assert row is not None, 'The legend was detached before it could be read'
+def legend_entries(page: Page, selector: str, index: int | None = None):
+    """Entries a reader can use from the visible key matching the CSS selector."""
+    snapshot = _snapshot(page, _FIND_ROW, [selector, index, _BUSY])
+    assert "row" in snapshot, f"{selector} matches {snapshot['count']} visible legends"
+    key = page.locator(selector).filter(visible=True)
+    if index is not None:
+        key = key.nth(index)
+    with _checked_entries(page, key, snapshot["row"]) as entries:
+        yield entries
+
+
+@contextmanager
+def _checked_entries(page: Page, key, row):
     assert row['fits'], 'The legend must fit without wrapping or scrolling'
     assert row['oneRow'], 'Legend items must share a single row'
     assert row['contained'], 'Visible legend items must fit within the key and viewport'
@@ -153,10 +182,10 @@ def legend_state(page: Page, root="#main", scrollers=()):
 
     def take():
         # Overflow can replace the containing popover; retain the marks and entries it was explaining.
-        got = page.evaluate(_COLLECT, [root, MARKS])
-        assert got is not None, f"{root} is not on the page"
-        for key in page.locator(root).locator(".view-legend:visible").all():
-            with legend_entries(page, key):
+        got = _snapshot(page, _COLLECT, [root, MARKS, _BUSY, _KEY])
+        for index, row in enumerate(got["rows"]):
+            key = page.locator(root).locator(_KEY).filter(visible=True).nth(index)
+            with _checked_entries(page, key, row):
                 pass
         seen["stamped"] |= set(got["stamped"]); seen["entries"] |= set(got["entries"])
         seen["bare"] += [b for b in got["bare"] if b not in seen["bare"]]; seen["keys"] |= set(got["keys"])
@@ -175,7 +204,6 @@ def legend_state(page: Page, root="#main", scrollers=()):
 def assert_legend_matches(page: Page, root="#main", scrollers=(), expect_marks=None):
     """Every mark on screen has its key entry, every entry a mark on screen, and no mark is drawn without its key.
     `expect_marks`: entry names (after "<key id>:") the fixture is meant to produce, so a view that draws nothing fails."""
-    page.evaluate(_FRAME)  # keys fill on a microtask after drawing
     seen = legend_state(page, root, scrollers)
     assert not seen["bare"], f"Marks drawn without a legend entry (use legend().mark): {seen['bare'][:5]}"
     assert not seen["clipped"], f"A key scrolls or clips its row: {sorted(seen['clipped'])}"

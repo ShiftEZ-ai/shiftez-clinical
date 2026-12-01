@@ -79,7 +79,8 @@ function loadSentences(){
   if(!dataNow)return;const k=keyOf(dataNow);if(saidKey===k)return;saidKey=k;said=null;conflicts=[];overlaps=new Map();
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
     const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.rule_ids[0]!==c.rule_ids[1]);if(pinned)drawPanel();},
-    ()=>{if(saidKey===k)saidKey='';});  // the rows keep the client's sentence; the next draw asks again
+    ()=>{if(saidKey===k){saidKey='';  // the rows keep the client's sentence; the next draw asks again
+      if(dataNow&&keyOf(dataNow)===k&&ready())host?.querySelector(':scope>.rk-panel')?.setAttribute('aria-busy','false');}});
 }
 /** A marker with its days as a set and its place in the map's order (every result keeps the server's order). */
 type Mark={m:Marker;n:number;days:Set<number>|null};
@@ -538,6 +539,7 @@ function drawPanel(focus=false){
   const body=el('div',{class:'rk-body'});
   const sub=el('small',{},t.sub||'');
   const aside=keep||el('aside',{class:'rk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'rk-title'});
+  aside.setAttribute('aria-busy','true');
   aside.replaceChildren(
     el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',x),body);
   sidePanel(aside,{key:'rules-in-context',width:380,dismiss:close});
@@ -644,6 +646,8 @@ function drawPanel(focus=false){
     list.replaceChildren(...out);
   }
   renderList();
+  // The fallback list can be read while the explainer is still preparing the final rows and their key.
+  aside.setAttribute('aria-busy',String(said===null));
   markSelection();
   body.scrollTop=scroll;
   if(back?.search){const q=aside.querySelector<HTMLInputElement>('input[type=search]');q?.focus({preventScroll:true});q?.setSelectionRange(back.at??q.value.length,back.at??q.value.length);}
@@ -726,7 +730,9 @@ function drawWhenReady(state:object,focus:boolean){
   const shown=()=>host?.querySelector<HTMLElement>(':scope>.rk-panel');
   // Opening it still moves focus in once its rules arrive, unless the person has gone elsewhere meanwhile.
   loadRuleMap(dataNow).then(()=>{if(mine())drawPanel(focus&&(document.activeElement===document.body||document.activeElement===opener?.deref()||!!shown()?.contains(document.activeElement)));})
-    .catch(e=>{if(mine())shown()?.querySelector('.rk-body')?.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>drawPanel(),'secondary small'));});
+    .catch(e=>{const panel=mine()?shown():null;if(!panel)return;
+      panel.querySelector('.rk-body')?.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>drawPanel(),'secondary small'));
+      panel.setAttribute('aria-busy','false');});
 }
 /** Whether a rule-map answer asked for rota version `asked` by the pinned panel `state` may still draw: the same pin is
  *  open and the planner still shows that version. */
