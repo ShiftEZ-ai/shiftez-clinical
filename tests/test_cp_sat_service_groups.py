@@ -9,6 +9,8 @@ from packages.domain.cp_sat import generate
 from packages.domain.rule_catalogue_migration import who_where
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
+from .golden_checks import place
+from .scheduler_departments import apply
 from . import test_service_group_rules as cases
 from .test_rule_catalogue_guard import catalogue, line
 from .test_schedule_score_scale import department
@@ -105,6 +107,76 @@ def _pooled_receipt_fixture():
     data['generation_options'] = {'mode': 'fill_gaps'}
     data['fingerprint'] = 'pooled-fixture-v1'
     return data
+
+
+def _catalogue_cover(data, *lines):
+    [policy] = data['policies']
+    _, where = who_where(policy['definition']['scope'])
+    cover = catalogue('people_per_session', *({**row, 'where': where} for row in lines),
+                      settings={'minimum_cover': {'aggregation': 'service_group'}})
+    data['policies'] = [{**policy, 'kind': 'catalogue', 'definition': cover['definition']}]
+
+
+def _cover_gaps(data):
+    return sorted((f['severity'], f['detail']['required'], f['detail']['available'])
+                  for f in finding_observations(evaluate(data)) if f['code'] == 'SCOPED_COVERAGE_GAP')
+
+
+def test_pooled_cover_compiles_minimum_and_target_from_one_line():
+    from packages.domain.score import schedule_score
+
+    data = _pooled_receipt_fixture()
+    _catalogue_cover(data, line(numbers={'min': {'value': 2, 'level': 'mandatory'},
+                                        'target': {'value': 3, 'level': 'medium'}}))
+    first, second, _ = data['people']
+    data['planning_population'] = {'pooled-a': [first], 'pooled-b': [second]}
+
+    short = copy.deepcopy(data)
+    place(short, 'pooled-a', [first])
+    assert ('error', 2, 1) in _cover_gaps(short)
+    short['planning_population']['pooled-b'] = []
+    probe = generate(short, 5, deterministic=True, feasibility_only=True)
+    assert probe['solver_status'] == 'INFEASIBLE', probe
+
+    result = generate(data, 5, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    candidate = apply(data, result)
+    validation = evaluate(candidate)
+    assert validation['valid'], validation
+    assert _cover_gaps(candidate) == [('warning', 3, 2)]
+    canonical = schedule_score(candidate, validation, data['generation_options'])['components']['rules']['value']
+    assert canonical < 1
+    assert result['compiled_component_values']['rules'] == pytest.approx(canonical, abs=0.000051)
+    coverage = next(row for row in result['objectives'] if row['name'] == 'coverage')
+    assert coverage['value'] == 0 and coverage['proven_optimal'], coverage
+
+
+@pytest.mark.parametrize('shared_source', [False, True], ids=['approved-lines', 'projected-pieces'])
+def test_pooled_cover_keeps_the_stricter_person_scope(shared_source):
+    data = _pooled_receipt_fixture()
+    first, second, third = data['people']
+    broad = line(numbers={'min': {'value': 2, 'level': 'mandatory'}})
+    narrow = line(numbers={'min': {'value': 2, 'level': 'mandatory'}},
+                  who={'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [first, second]}]})
+    if shared_source:
+        # Projected variants of an approved line retain that line's public provenance.
+        narrow.update(_source_identity=broad['id'], _source_index=0)
+    _catalogue_cover(data, broad, narrow)
+    data['planning_population'] = {'pooled-a': [first], 'pooled-b': [second, third]}
+
+    result = generate(data, 5, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    candidate = apply(data, result)
+    assert evaluate(candidate)['valid']
+    assert {row['participant']['person_id'] for row in result['additions']} >= {first, second}
+
+    short = copy.deepcopy(data)
+    place(short, 'pooled-a', [first])
+    place(short, 'pooled-b', [third])
+    assert _cover_gaps(short) == [('error', 2, 1)]
+    data['planning_population']['pooled-b'] = [third]
+    probe = generate(data, 5, deterministic=True, feasibility_only=True)
+    assert probe['solver_status'] == 'INFEASIBLE', probe
 
 
 def test_pooled_cover_fixed_seed_keeps_solver_receipt():
