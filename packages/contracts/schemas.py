@@ -5579,16 +5579,27 @@ class WorkspaceUndoInput(Decision):
     undo_of: ID | None = None
 
 
-class ApprovalNote(Schema):
-    """An independent approval needs no invented reason; retain the legacy reason input."""
+class ApprovalText(Schema):
     note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
     reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ''
 
     @model_validator(mode='after')
+    def one_approval_text(self):
+        if self.note is not None and self.reason and self.reason != self.note:
+            raise ValueError('Supply one approval note')
+        return self
+
+    @property
+    def recorded_reason(self) -> str:
+        return self.reason or self.note or ''
+
+
+class ApprovalNote(ApprovalText):
+    """An independent approval needs no invented reason; retain the legacy reason input."""
+
+    @model_validator(mode='after')
     def approval_note(self):
         if self.note is not None:
-            if self.reason and self.reason != self.note:
-                raise ValueError('Supply one approval note')
             self.reason = self.note
         self.note = self.reason or None
         return self
@@ -9480,7 +9491,7 @@ class RotaItemDecision(Schema):
         return self
 
 
-class ReviewDecisionInput(ApprovalNote):
+class ReviewDecisionInput(ApprovalText):
     delegation_id: ID | None = None
     decisions: list[RotaItemDecision] = Field(default_factory=list)
     rejected_review_item_ids: list[str] = Field(default_factory=list)
