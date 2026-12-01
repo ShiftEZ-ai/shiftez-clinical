@@ -140,9 +140,13 @@ def test_worker_removal_reuses_the_department_preimage(scale_harness, monkeypatc
         measured_reads = len(acquisitions)
         # Compare on the same saved rows, clock and revisions with the original full acquisition.
         overlay = db.info.pop('_prepared_shift_edit', None)
+        share = planning._same_admission_sessions
+        # The reference shares no match cache between its passes either.
+        planning._same_admission_sessions = lambda *args: False
         try:
             reference, fresh = admission(db, *args, **{**kwargs, 'edit_sources': None})
         finally:
+            planning._same_admission_sessions = share
             if overlay is not None:
                 db.info['_prepared_shift_edit'] = overlay
             del acquisitions[measured_reads:]
@@ -163,7 +167,9 @@ def test_worker_removal_reuses_the_department_preimage(scale_harness, monkeypatc
     assert acquisitions == [len(detail['shifts']), 1]
     actual_before, actual_after, fresh_before, fresh_after = admission_caches
     assert actual_before is not None and actual_before is actual_after
-    assert fresh_before is not None and fresh_before is fresh_after and fresh_before is not actual_before
+    # The unshared reference passes never see the saved check's shared cache, nor one of their own.
+    assert fresh_before is not actual_before and fresh_after is not actual_before
+    assert fresh_before is None or fresh_before is not fresh_after
 
 
 def test_department_admission_match_cache_parity(h, monkeypatch):
