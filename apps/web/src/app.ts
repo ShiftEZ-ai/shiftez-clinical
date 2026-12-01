@@ -69,7 +69,7 @@ import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession} from './types.js';
 import {fillOptions} from './candidates.js';
-import {applyEditDelta,applyCheckDelta,withoutOwnCheck,remoteEdit} from './edit_delta.js';
+import {applyEditDelta,applyDecision,applyCheckDelta,withoutOwnCheck,remoteEdit} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
@@ -447,7 +447,8 @@ function patchDraft(r:Row,kind:string):boolean{
   // A new row, not the old one changed: the draft on screen shares it until the draft is read again.
   // RESP-REVIEW: a reply with its delta (edit, Undo, Redo) patches the draft held, so the redraw reads nothing; any
   // other reply, a stale delta or a revision that does not follow on drops it and the draft is read whole (edit_delta.ts).
-  const patched=applyEditDelta(held,r);
+  // #1389: an approval's reply carries the rota's new state, so the held rota takes it and the top bar redraws at once.
+  const patched=applyEditDelta(held,r)||(lifecycle?applyDecision(held,r):null);
   if(patched)scheduleCache.drafts.set(id,patched);else scheduleCache.drafts.delete(id);
   if(row&&plannerMemo){const list=plannerMemo.page.workspaces;list[list.indexOf(row)]={...row,...r.workspace,health:r.health??row.health};}
   // Advance the drawn window only from this page's save receipt, not from a background read of a newer rota.

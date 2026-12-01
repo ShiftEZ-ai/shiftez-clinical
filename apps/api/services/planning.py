@@ -3057,6 +3057,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     from .published_changes import review_payload
     return {"workspace": record(workspace, exclude=("validation",)), "validation": workspace.validation,
             **review_payload(db, workspace, actor),
+            # An approval's reply carries the reader's review progress, so the page shows the new state at once.
+            **({'review_progress': reviews.viewer_progress(db, actor, workspace, current_fingerprint=fp)}
+               if action == 'approve' else {}),
             'fix_list': acknowledged_gaps.projection(workspace),
             'review_items': acknowledged_gaps.review_items(workspace),
             'review_item_decisions': (workspace.validation or {}).get('review_item_decisions', []),

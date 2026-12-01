@@ -95,3 +95,14 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   return {...held,workspace:{...held.workspace,...w,validation},shifts,current_fingerprint:d.current_fingerprint,
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
 }
+
+/** An approval's reply (#1389): the rota's new state and the reader's review_progress, its sessions and check unchanged.
+ *  The held whole rota takes them, so every view of it redraws in the approved state at once, never after a whole read.
+ *  null when it cannot be applied exactly (no review_progress, an older or other rota, sessions changed): read it whole. */
+export function applyDecision(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
+  const w=reply?.workspace as Row|undefined;
+  if(!held||held.partial||!w||!reply!.review_progress||String(w.id)!==String(held.workspace.id)
+    ||Number(w.revision)<=Number(held.workspace.revision)||w.content_revision!==held.workspace.content_revision)return null;
+  // The reply's workspace has no validation: the held check (findings, coverage) stays, as the approval kept it.
+  return {...held,workspace:{...held.workspace,...w,validation:held.workspace.validation},review_progress:reply!.review_progress};
+}
