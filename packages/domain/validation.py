@@ -1779,9 +1779,8 @@ def weakens_type_staffing(before, after):
                 distinct_groups.append(seats)
         return floor, cap, skills, distinct_groups
 
-    # Open extra cover gates skill and seat floors on someone being booked, so switching to it weakens those floors.
-    if (not is_open_extra_cover(before) and is_open_extra_cover(after)
-            and any(row.get('capabilities') for row in before.get('requirements') or ())):
+    # Open extra cover gates every floor (skills, seats, team leads) on someone being booked, so switching to it is a reduction.
+    if not is_open_extra_cover(before) and is_open_extra_cover(after):
         return True
     old, new = spans(before), spans(after)
     if old == new:
