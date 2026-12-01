@@ -25,7 +25,9 @@ from .supervision_levelling import levelled_order, session_spread_policies
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
 from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, mandatory_order_groups,
-                            recorded_trainee_pairs, stage_progress, trainee_place_credit, trainee_place_policy)
+                            allocation_week, counts_distinct_trainees, recorded_trainee_pairs, stage_progress,
+                            trainee_place_credit, trainee_place_pairs, trainee_place_policy, trainee_place_rows,
+                            trainee_place_source)
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
 # 43: reject proposals that introduce or worsen missing supervision.
@@ -1112,6 +1114,13 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     prefer_places = options['scoring']['weights']['preferences'] > 0
     trainee_order_rules = [p for p in order_rules if p['definition']['rule'].get('first_trainee_places')
                            and (prefer_places or trainee_place_placement(p, options['allocation_order']) == 'tier')]
+    reach_shifts = defaultdict(dict)
+    reach_by_week = {}
+    if any(counts_distinct_trainees(p) for p in trainee_order_rules):
+        for duty in data['shifts']:
+            if duty['id'] in focus and not inactive(duty):
+                reach_shifts[allocation_week(data, duty)][duty['id']] = duty
+
     first_place_ranks = {p['definition']['rule']['session_priority'] for p in trainee_order_rules}
     if first_place_ranks:
         first_place_ranks.add(0)  # A supervisor added during the run can make a previously unranked pair eligible.
@@ -1277,6 +1286,24 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 settings[pid] = allocation_settings(data, shift, pid, history=history[pid])
             if timed_out:
                 break
+            named_loads = Counter(supervisor for _, supervisor in recorded_trainee_pairs(data, shift)) if trainee_order_rules else {}
+            week = allocation_week(data, shift) if reach_shifts else None
+            reach_pairs = set()
+            if week is not None:
+                if week not in reach_by_week:
+                    reached = set()
+                    duties = reach_shifts[week]
+                    trainee_place_rows(data, duties, trainee_place_pairs(data, duties), order_rules, reached=reached)
+                    reach_by_week[week] = reached
+                reached = reach_by_week[week]
+                supervisors = [p['person_id'] for p in shift['participants'] if not named_loads[p['person_id']]
+                               and qualified_supervisor(data, shift, p, a, b)]
+                reach_pairs = {(pid, supervisor) for pid in pool if pid not in current_ids
+                               for supervisor in supervisors if supervisor != pid
+                               and (policy := trainee_place_policy(data, shift, pid, {supervisor}, order_rules)) is not None
+                               and counts_distinct_trainees(policy)
+                               and (trainee_place_source(policy), week, pid) not in reached}
+            new_trainees = {pid for pid, _ in reach_pairs}
             # A candidate books the whole duty and consumes the only seat in every capped window.
             skill_gaps = {(f['detail']['capability_id'], aware(f['start']), aware(f['end']))
                           for f in coverage_needed if single_seat and f['code'] == 'CAPABILITY_GAP'
@@ -1287,7 +1314,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     skill in capabilities_for(data, pid, shift, lo, hi) for skill, lo, hi in skill_gaps)}
             ordered = sorted(pool, key=lambda x: (
                 x in skill_misses,
-                -quota_need.get(x, 0), -settings[x][0] - pattern_priority(x, shift), hours[x], x))
+                -quota_need.get(x, 0), x not in new_trainees,
+                -settings[x][0] - pattern_priority(x, shift), hours[x], x))
             # A session still short of its team lead fills a seat with someone who may lead first.
             lead = leadership.summary(data, shift)
             lead_candidates = set()
@@ -1308,7 +1336,6 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 -settings[pid][2] - overtime_priorities.get(pid, 0)))
             candidates = ([] if extra_cover
                           else [(pid, False) for pid in ordered]) + [(pid, True) for pid in overtime_order if settings[pid][1]]
-            named_loads = Counter(supervisor for _, supervisor in recorded_trainee_pairs(data, shift)) if trainee_order_rules else {}
             for pid, overtime in candidates:
                 if pid in current_ids:
                     continue
@@ -1359,11 +1386,14 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     loads = [p.get('supervisor_person_id') for p in shift['participants']]
                     balanced = levelled_order(pairings, loads) if level else list(pairings)
                     counts = named_loads if order_trainee else {}
-                    ordered_pairs = {s for s in pairings if order_trainee
+                    ordered_pairs = {s: policy for s in pairings if order_trainee
                         and (policy := trainee_place_policy(data, shift, pid, {s}, order_rules)) is not None
                         and (prefer_places or trainee_place_placement(policy, options['allocation_order']) == 'tier')}
-                    open_pairs = {s for s in ordered_pairs if trainee_place_credit(range(counts[s] + 1), (pid,))}
+                    open_pairs = {s for s, policy in ordered_pairs.items()
+                                  if trainee_place_credit(range(counts[s] + 1), (pid,))
+                                  and (not counts_distinct_trainees(policy) or (pid, s) in reach_pairs)}
                     pairings.sort(key=lambda supervisor_id: (attached.get(supervisor_id) != 'required',
+                        (pid, supervisor_id) not in reach_pairs,
                         (2 if counts[supervisor_id] else 0) if supervisor_id in ordered_pairs else 1,
                         supervisor_id not in attached,
                         balanced.index(supervisor_id) if level else 0,
@@ -1432,6 +1462,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         'person_id': pid, 'start': prior['start'], 'end': prior['end'],
                         'reason': 'Moved to reduce uncovered duties'})
             shift["participants"].append(participant)
+            if week is not None:
+                reach_by_week.pop(week, None)
+                for other, _ in displaced:
+                    reach_by_week.pop(allocation_week(data, other), None)
             single_seat = False
             history[pid].append((shift, participant))
             own_errors.pop(pid, None)

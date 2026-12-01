@@ -22,6 +22,12 @@ def test_golden_first_trainee_place_choices(golden_case):
     golden_case('A-SPREAD-01', check_first_place_choices)
 
 
+def test_golden_distinct_trainee_reach(golden_case):
+    from tests.golden_atlas import check_distinct_trainee_reach
+
+    golden_case('A-SPREAD-01', check_distinct_trainee_reach)
+
+
 def test_golden_pack_registers_every_scenario_and_check():
     manifest = json.loads((PACK / 'manifest.json').read_text(encoding='utf-8'))
     files = sorted(path for folder in PACK.iterdir() if folder.is_dir()

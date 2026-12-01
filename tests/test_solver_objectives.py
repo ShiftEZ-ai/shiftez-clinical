@@ -2,9 +2,11 @@ from collections import defaultdict
 from copy import deepcopy
 
 import pytest
+from ortools.sat.python import cp_model
 from pydantic import ValidationError
 from packages.contracts.schemas import GenerationOptions, ScoreWeights
 from packages.domain.cp_sat import generate
+from packages.domain.fill_priority import distinct_trainee_credits
 from packages.domain.score import flags, schedule_score
 from packages.domain.time import aware
 from packages.domain.validation import evaluate
@@ -13,6 +15,19 @@ from packages.domain.validation import evaluate
 def test_objective_order_requires_all_four_priorities_once():
     with pytest.raises(ValidationError):
         GenerationOptions(objective_order=['targets', 'targets', 'changes', 'balance'])
+
+
+def test_distinct_trainee_place_count_is_exact_even_without_maximizing_it():
+    model = cp_model.CpModel()
+    group = {0: (1, [('trainee one', 1), ('trainee two', 1)]),
+             1: (1, [('trainee one', 1)]), 2: (0, [('trainee three', 1)])}
+    observed = distinct_trainee_credits(group, lambda: None)
+    compiled = distinct_trainee_credits(group, lambda: None, model)
+    count = sum(compiled.values())
+    model.minimize(count)
+    solver = cp_model.CpSolver()
+    assert solver.solve(model) == cp_model.OPTIMAL
+    assert solver.value(count) == sum(observed.values()) == 2
 
 
 def test_reserved_hours_balance_and_configurable_stability_weight(h):

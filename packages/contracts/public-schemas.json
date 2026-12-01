@@ -4093,6 +4093,15 @@
             "title": "First Trainee Places",
             "type": "boolean"
           },
+          "count": {
+            "default": "places",
+            "enum": [
+              "places",
+              "distinct_trainees"
+            ],
+            "title": "Count",
+            "type": "string"
+          },
           "overtime_priority": {
             "default": 0,
             "maximum": 1000000,
@@ -17577,6 +17586,15 @@
             "default": false,
             "title": "First Trainee Places",
             "type": "boolean"
+          },
+          "count": {
+            "default": "places",
+            "enum": [
+              "places",
+              "distinct_trainees"
+            ],
+            "title": "Count",
+            "type": "string"
           },
           "overtime_priority": {
             "default": 0,

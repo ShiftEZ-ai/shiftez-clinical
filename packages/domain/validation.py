@@ -1056,20 +1056,30 @@ def restriction_blocks(data, pid, shift, a, b):
     return next(blocking_restrictions(data, pid, shift, a, b), None) is not None
 
 
-def matching_size(seats: list[str], capabilities: dict[str, set[str]]) -> int:
-    """Bipartite matching: one distinct person per requested capability seat."""
-    matched: dict[str, int] = {}
+def distinct_matches(seats, check=lambda: None):
+    """Maximum matching as person to seat over the given eligible incidences."""
+    matched = {}
 
-    def assign(seat_index, seen):
-        for person, caps in capabilities.items():
-            if seats[seat_index] not in caps or person in seen:
+    def assign(seat, seen):
+        check()
+        for person in seats[seat]:
+            if person in seen:
                 continue
             seen.add(person)
             if person not in matched or assign(matched[person], seen):
-                matched[person] = seat_index
+                matched[person] = seat
                 return True
         return False
-    return sum(assign(i, set()) for i in range(len(seats)))
+
+    for seat in seats:
+        assign(seat, set())
+    return matched
+
+
+def matching_size(seats: list[str], capabilities: dict[str, set[str]]) -> int:
+    """Bipartite matching: one distinct person per requested capability seat."""
+    people = {cap: [pid for pid, caps in capabilities.items() if cap in caps] for cap in set(seats)}
+    return len(distinct_matches({i: people[cap] for i, cap in enumerate(seats)}))
 
 
 def counting_policy(policy):

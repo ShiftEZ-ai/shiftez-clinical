@@ -136,6 +136,9 @@ def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, l
         control = settings.locator('.rc-line-setting').filter(has_text='Fill first trainee places')
         control.get_by_role('radio', name='Own value', exact=True).click()
         control.get_by_role('checkbox', name='Fill first trainee places', exact=True).check()
+        counting = settings.locator('.rc-line-setting').filter(has_text='Count first placements')
+        counting.get_by_role('radio', name='Own value', exact=True).click()
+        counting.get_by_role('combobox', name='Count first placements', exact=True).select_option('distinct_trainees')
         settings.get_by_role('button', name='Keep', exact=True).click()
         expect(panel.locator('.rc-lp-settings')).to_contain_text('Fill first trainee places')
         panel.get_by_role('button', name='Keep change', exact=True).click()
@@ -149,6 +152,7 @@ def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, l
         [saved] = [row for proposal in proposals for row in proposal['definition']['rule'].get('lines', [])
                    if row['id'] == first]
         assert saved['settings']['allocation_preference']['first_trainee_places'] is True
+        assert saved['settings']['allocation_preference']['count'] == 'distinct_trainees'
     finally:
         context.close()
 

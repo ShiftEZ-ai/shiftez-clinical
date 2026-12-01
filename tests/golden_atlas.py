@@ -88,6 +88,54 @@ def check_first_place_choices(data, ids, spec):
             assert trainee['supervisor_person_id'] == other
 
 
+def check_distinct_trainee_reach(data, ids, spec):
+    from packages.domain.generation import generate as greedy
+
+    trial = disabled(disabled(disabled(data, ids['spread']), ids['weekly']), ids['prefer_second'])
+    first, second, supervisor = (ids[key] for key in ('one', 'two', 'p0'))
+    trainees = [ids['p2'], ids['p3']]
+    trial['organisation']['week_start'] = 0
+    trial['generation_options']['allocation_order'] = 'tiered'
+    trial['types'][ids['duty_type']]['definition']['requirements'][0].update(minimum=2, maximum=2)
+    for sid in (first, second):
+        shift(trial, sid)['type_snapshot']['definition']['requirements'][0].update(minimum=2, maximum=2)
+        place(trial, sid, [{'person_id': supervisor, 'participation': 'supervisor', 'fixed': True}])
+    line, = policy(trial, ids['order'])['definition']['rule']['lines']
+    line['who'] = {'conditions': [{'field': 'person_ids', 'values': trainees}]}
+    line['settings']['allocation_preference'].update(supervisor_ids=[supervisor], count='distinct_trainees')
+    favorite = policy(trial, ids['prefer_first'])['definition']['scope']
+    favorite.update(weekdays=[], person_ids=trainees[:1])
+    seed = spec['expect']['seed_robustness']['seeds'][0]
+    for result in (greedy(trial, 5, deterministic=True), solve(trial, seed)):
+        candidate = feasible(trial, result)
+        seen = set()
+        for sid in (first, second):
+            [trainee] = [p for p in shift(candidate, sid)['participants'] if p['participation'] == 'trainee']
+            assert trainee['supervisor_person_id'] == supervisor
+            seen.add(trainee['person_id'])
+        assert seen == set(trainees)
+        assert evaluate(candidate)['trainee_places'][0]['filled'] == 2
+
+    named = {'participation': 'trainee', 'supervisor_person_id': supervisor}
+    trial['types'][ids['duty_type']]['definition']['requirements'][0]['maximum'] = 3
+    shift(trial, first)['type_snapshot']['definition']['requirements'][0]['maximum'] = 3
+    place(trial, first, [{'person_id': supervisor, 'participation': 'supervisor'},
+                        *[{'person_id': pid, **named} for pid in trainees]])
+    place(trial, second, [{'person_id': supervisor, 'participation': 'supervisor'},
+                         {'person_id': trainees[0], **named}])
+    # Either trainee can represent the first duty, but only one can use its credit.
+    observed = evaluate(trial)
+    assert observed['valid'] and observed['trainee_places'][0]['filled'] == 2
+    trial['focus_ids'] = [first]
+    assert evaluate(trial)['trainee_places'][0]['filled'] == 1
+    trial['focus_ids'] = [first, second]
+    place(trial, first, [{'person_id': supervisor, 'participation': 'supervisor'},
+                        {'person_id': trainees[0], **named}])
+    assert evaluate(trial)['trainee_places'][0]['filled'] == 1
+    trial['organisation']['week_start'] = 1
+    assert evaluate(trial)['trainee_places'][0]['filled'] == 2
+
+
 @register_check
 def check_fair_share(data, ids, spec):
     expected = spec['expect']

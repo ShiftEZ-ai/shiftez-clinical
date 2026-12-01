@@ -5,7 +5,7 @@ from math import gcd
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from .conditions import trainee_place_placement
+from .conditions import counting_key, trainee_place_placement
 from .time import aware
 
 from packages.contracts.schemas import GENERATION_STAGE_LABELS
@@ -129,10 +129,20 @@ def recorded_trainee_pairs(data, shift):
 
 
 def trainee_place_source(policy):
-    return policy['id'], (policy.get('template_line') or {}).get('id')
+    return policy['id'], (policy.get('template_line') or {}).get('id'), counting_key(policy)
 
 
-def trainee_place_rows(data, shifts, pairings, rules, model=None):
+def allocation_week(data, shift):
+    org = data['organisation']
+    day = aware(shift['start']).astimezone(ZoneInfo(org['timezone'])).date()
+    return day - timedelta(days=(day.weekday() - org['week_start']) % 7)
+
+
+def counts_distinct_trainees(policy):
+    return policy['definition']['rule'].get('count') == 'distinct_trainees'
+
+
+def trainee_place_rows(data, shifts, pairings, rules, model=None, *, reached=None):
     if not any(p['definition']['rule'].get('first_trainee_places') for p in rules):
         return []
     check = data.get('_check_budget', lambda: None)
@@ -147,13 +157,18 @@ def trainee_place_rows(data, shifts, pairings, rules, model=None):
             key = policy['definition']['rule']['session_priority'], sid, supervisor
             ranked_loads[key].append(pair)
             source = trainee_place_source(policy)
-            sources[key].setdefault(source, (policy, []))[1].append(pair)
+            sources[key].setdefault(source, (policy, []))[1].append((pid, pair))
     rows = []
+    reach_groups = defaultdict(dict)
     for (rank, sid, supervisor), pairs in ranked_loads.items():
         check()
-        source_rows = sources[rank, sid, supervisor].values()
+        source_rows = sorted(sources[rank, sid, supervisor].values(),
+                             key=lambda item: (counts_distinct_trainees(item[0]), trainee_place_source(item[0])))
         credit = trainee_place_credit(loads[sid, supervisor], pairs, model)
-        for policy, matching in source_rows:
+        distinct_competition = len(source_rows) > 1 and any(counts_distinct_trainees(p) for p, _ in source_rows)
+        previous = None
+        for policy, members in source_rows:
+            matching = [pair for _, pair in members]
             if len(matching) == len(pairs):
                 filled = credit
             elif model is None:
@@ -163,14 +178,72 @@ def trainee_place_rows(data, shifts, pairings, rules, model=None):
                 model.add(filled <= credit)
                 model.add(sum(matching) >= 1).only_enforce_if(filled)
                 model.add(sum(matching) == 0).only_enforce_if([credit, filled.Not()])
+            if counts_distinct_trainees(policy):
+                available = filled
+                if previous is not None and model is None:
+                    available = filled and not previous
+                elif previous is not None:
+                    available = model.new_bool_var('trainee_reach_cell')
+                    model.add_bool_and([filled, previous.Not()]).only_enforce_if(available)
+                    model.add_bool_or([filled.Not(), previous]).only_enforce_if(available.Not())
+                week = allocation_week(data, shifts[sid])
+                group = trainee_place_source(policy), week
+                reach_groups[group][len(rows)] = (available, members)
+            if distinct_competition:
+                if previous is None:
+                    previous = filled
+                elif model is None:
+                    previous = int(previous or filled)
+                else:
+                    earlier = model.new_bool_var('earlier_trainee_place')
+                    model.add_max_equality(earlier, [previous, filled])
+                    previous = earlier
             rows.append((rank, sid, supervisor, policy, filled))
+    for (source, week), group in reach_groups.items():
+        counts = distinct_trainee_credits(group, check, model, reached, source, week)
+        for index in group:
+            rows[index] = (*rows[index][:4], counts.get(index, 0))
     return rows
+
+
+def distinct_trainee_credits(group, check, model=None, reached=None, source=None, week=None):
+    """Credit each distinct trainee through one filled place, with a maximum matching for the chosen rota."""
+    if model is None:
+        from .validation import distinct_matches
+        matched = distinct_matches({cell: [pid for pid, _ in members] for cell, (available, members) in group.items()
+                                    if available}, check)
+        if reached is not None:
+            reached.update((source, week, pid) for pid in matched)
+        return dict.fromkeys(matched.values(), 1)
+
+    claims_by_trainee, claims_by_cell = defaultdict(list), {}
+    trainee_cover, cell_cover = {}, []
+    for cell, (available, members) in group.items():
+        covers_cell = model.new_bool_var('trainee_reach_cover_cell')
+        cell_cover.append(covers_cell)
+        claims = []
+        for pid, pair in members:
+            check()
+            if pid not in trainee_cover:
+                trainee_cover[pid] = model.new_bool_var('trainee_reach_cover_trainee')
+            claim = model.new_bool_var('trainee_reach_claim')
+            model.add(claim <= pair)
+            model.add(covers_cell + trainee_cover[pid] >= available + pair - 1)
+            claims.append(claim)
+            claims_by_trainee[pid].append(claim)
+        claims_by_cell[cell] = sum(claims)
+        model.add(claims_by_cell[cell] <= available)
+    for claims in claims_by_trainee.values():
+        model.add_at_most_one(claims)
+    # An equally sized vertex cover certifies the count even after the search stops early.
+    model.add(sum(claims_by_cell.values()) == sum(cell_cover) + sum(trainee_cover.values()))
+    return claims_by_cell
 
 
 def first_trainee_place_objectives(rows, allocation_order, model, editable):
     by_cell = defaultdict(list)
     for rank, sid, supervisor, policy, credit in rows:
-        if sid in editable and trainee_place_placement(policy, allocation_order) == 'tier':
+        if (sid in editable or counts_distinct_trainees(policy)) and trainee_place_placement(policy, allocation_order) == 'tier':
             by_cell[rank, sid, supervisor].append(credit)
     credits = defaultdict(list)
     for (rank, _, _), terms in by_cell.items():
@@ -393,12 +466,8 @@ def mandatory_order_groups(data, shifts, focus):
     check = data.get('_check_budget', lambda: None)
     minimum_cover = counting_views(data, [p for p in data['policies']
         if p['definition']['severity'] == 'mandatory' and p['definition']['rule']['kind'] == 'minimum_cover'])
-    zone = ZoneInfo(data['organisation']['timezone'])
-    week_start = data['organisation']['week_start']
-
     def bucket(shift):
-        day = aware(shift['start']).astimezone(zone).date()
-        return day - timedelta(days=(day.weekday() - week_start) % 7), shift['location_id']
+        return allocation_week(data, shift), shift['location_id']
 
     active_buckets = {bucket(s) for s in shifts if s['id'] in focus}
     groups = defaultdict(lambda: defaultdict(list))

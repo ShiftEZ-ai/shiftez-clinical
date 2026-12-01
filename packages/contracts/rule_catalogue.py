@@ -267,7 +267,7 @@ def _line_settings(entry):
         # Only Preferred people offers a lead number. It is never a settings fallback.
         taken.add('lead_priority')
         if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
-            taken.add('first_trainee_places')
+            taken.update(('first_trainee_places', 'count'))
         out[kind] = [f for f in _MODELS[kind].model_fields if f != 'kind' and f not in taken]
         if kind == 'minimum_cover' and entry['id'] != 'companion_cover':
             out[kind] = [f for f in out[kind] if f not in {'when_conditions', 'companion_count'}]
@@ -319,9 +319,13 @@ _V2_ENTRIES['allocation_order'].update(
     description='Which sessions are filled first. Mandatory places are filled in order within each week and place.',
     levels=list(LEVELS))
 _V2_ENTRIES['allocation_order']['numbers']['session_priority'][0]['advisory'] = False
-_V2_ENTRIES['allocation_order']['setting_labels'] = {'first_trainee_places': 'Fill first trainee places'}
+_V2_ENTRIES['allocation_order']['setting_labels'] = {
+    'first_trainee_places': 'Fill first trainee places', 'count': 'Count first placements'}
 _V2_ENTRIES['allocation_order']['setting_help'] = {
-    'first_trainee_places': 'At the same session rank, fill the first trainee place per supervisor before filling a second.'}
+    'first_trainee_places': 'At the same session rank, fill the first trainee place per supervisor before filling a second.',
+    'count': 'With first trainee places on, count places or count each trainee once per line in the configured week.'}
+_V2_ENTRIES['allocation_order']['setting_option_labels'] = {
+    'count': {'places': 'Places', 'distinct_trainees': 'Distinct trainees each week'}}
 _V2_ENTRIES['spread_evenly'] = _entry(
     'spread_evenly', 'staffing', 'Spread evenly',
     'Distribute selected members evenly across supported holders within a bounded period.', None,

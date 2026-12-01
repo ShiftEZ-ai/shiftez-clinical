@@ -3234,6 +3234,7 @@ class AllocationPreference(Schema):
     session_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     lead_priority: int = Field(default=0, ge=0, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value == 0)
     first_trainee_places: bool = Field(default=False, strict=True)
+    count: Literal['places', 'distinct_trainees'] = Field(default='places', exclude_if=lambda value: value == 'places')
     overtime_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     supervisor_relationship: Literal['any', 'mentor'] = 'any'
     supervisor_ids: list[ID] = Field(default_factory=list, max_length=100)
@@ -3248,6 +3249,8 @@ class AllocationPreference(Schema):
     def selected_supervisor_group(self):
         if self.first_trainee_places and not self.session_priority:
             raise ValueError('First trainee places require a session rank')
+        if self.count == 'distinct_trainees' and not self.first_trainee_places:
+            raise ValueError('Counting distinct trainees requires first trainee places')
         if self.balance_by == 'supervisor_group' and not self.supervisor_ids:
             raise ValueError('Select supervisors for grouped exposure balancing')
         return self
