@@ -5,7 +5,8 @@
  *  so it prints as it shows. PDF goes through the browser's print window (vector, searchable text), PNG through the
  *  feedback capture's renderer one page per image at the chosen image quality (never the screen's pixel density), CSV from
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
-import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,WEEKDAYS} from './dom.js';
+import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS} from './dom.js';
+import {ApiError} from './api.js';
 import {dateRange} from './date_picker.js';
 import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
@@ -676,7 +677,8 @@ export function exportDialog(host:ExportHost){
             const first=out.doc.querySelector<HTMLElement>('.export-page');out.doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/(first||out.doc).offsetWidth)));}
           else stage.replaceChildren(el('pre',{class:'export-csv'},out.text||''));
           summary.textContent=out.summary;ready=true;able();
-        }catch(error){if(mine===serial){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));able();}}
+        // A read that failed is an error with Retry (DESIGN.md); the host's own refusal (too many rules) stays its words.
+        }catch(error){if(mine===serial){stage.replaceChildren(error instanceof ApiError?readFailed('the rules',error,()=>void draw()):el('p',{class:'muted export-wait'},(error as Error).message));able();}}
         return;}
       const i=at,x=sets[i],table=s.format==='csv',mine=++serial,chunk=!table&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null;
       const want=JSON.stringify([x.view_id,s.range,x.from,x.to,chunk,table]);
