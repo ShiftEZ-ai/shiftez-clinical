@@ -1,0 +1,90 @@
+name: CI toolchain
+permissions:
+  contents: read
+concurrency:
+  group: ci-toolchain-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    name: Build and verify the CI toolchain
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Build and exercise the locked tools offline
+      run: bash .github/scripts/ci_toolchain.sh
+  publish:
+    name: Publish the locked CI toolchain digest
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Build and exercise the locked tools offline
+      id: build
+      run: bash .github/scripts/ci_toolchain.sh
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Push and verify the CI toolchain
+      id: publish
+      env:
+        LOCK_DIGEST: ${{ steps.build.outputs.lock_digest }}
+      run: |
+        set -euo pipefail
+        [[ "$LOCK_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+        image="ghcr.io/${GITHUB_REPOSITORY,,}-public"
+        tag="ci-${LOCK_DIGEST:0:16}-${GITHUB_SHA:0:12}"
+        docker tag ci-toolchain:verified "$image:$tag"
+        pushed=$(docker push "$image:$tag" | awk -v tag="$tag:" '$1 == tag && $2 == "digest:" { print $3 }')
+        [[ "$pushed" =~ ^sha256:[a-f0-9]{64}$ ]]
+        config=$(docker buildx imagetools inspect --raw "$image@$pushed" | jq -er '.config.digest')
+        test "$config" = "$(docker image inspect --format '{{.Id}}' ci-toolchain:verified)"
+        printf 'image=%s\ndigest=%s\n' "$image" "$pushed" >> "$GITHUB_OUTPUT"
+        printf 'CI toolchain `%s@%s` with lock digest `%s`\n' "$image" "$pushed" "$LOCK_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+    - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+      with:
+        subject-name: ${{ steps.publish.outputs.image }}
+        subject-digest: ${{ steps.publish.outputs.digest }}
+        push-to-registry: true
+        create-storage-record: false
+'on':
+  pull_request:
+    paths: &toolchain-locks
+    - requirements/ci-toolchain.lock.json
+    - requirements/ci-runtimes.json
+    - requirements/build.lock
+    - requirements/test.lock
+    - requirements/postgres.lock
+    - requirements/policy.lock
+    - requirements/hosted-lint.lock
+    - package-lock.json
+  push:
+    branches: [main]
+    paths: *toolchain-locks
