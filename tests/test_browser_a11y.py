@@ -472,6 +472,10 @@ def test_phone_collection_row_target_and_separate_select_all_menu(browser, live_
             expect(row).to_be_checked(checked=not bool(index % 2))
             expect(neighbour).not_to_be_checked()
             expect(page.locator('.dock-panel:visible')).to_have_count(0)
+        # A tap keeps its label pressed (:active, which a label lends its box) for up to 150 ms after the click. Chromium
+        # clicks a checkbox on Space's keyup only while it is pressed, so a Space whose keyup lands as that press ends
+        # does nothing, as for any native control. No person types that fast after a tap: the keys start after it ends.
+        expect(page.locator('#main .dt-check-hit:active')).to_have_count(0)
         row.focus()
         page.keyboard.press('Space')
         expect(row).to_be_checked()
