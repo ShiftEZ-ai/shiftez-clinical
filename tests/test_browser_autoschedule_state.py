@@ -426,6 +426,12 @@ def test_auto_schedule_polls_only_while_a_run_is_going(browser, cp_server, h):
         context.close()
 
 
+def one_pulse(pulse):
+    """A held event stream's whole body: one pulse, then a retry far beyond the test, so the browser's own reconnect after
+    the body ends (real time, not the page clock) brings no second pulse."""
+    return f'retry: 3600000\nevent: pulse\ndata: {json.dumps(pulse)}\n\n'
+
+
 def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(browser, cp_server, h):
     w = h.shift(h.workspace('Close before the run stream reconnects'), people=[])['workspace']
     w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
@@ -452,8 +458,7 @@ def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(b
         pulse = h.get('coordinator', '/api/pulse')
         pulse.update(activity=pulse['activity'] + 1, changes=None)
         with page.expect_request(cp_server + '/api/me'):
-            pending.pop().fulfill(status=200, content_type='text/event-stream',
-                                  body=f'event: pulse\ndata: {json.dumps(pulse)}\n\n')
+            pending.pop().fulfill(status=200, content_type='text/event-stream', body=one_pulse(pulse))
         page.wait_for_function('panel => !panel.isConnected', arg=original)
         expect(panel).to_be_hidden()
         assert not reads, f'Reconnect read jobs for the closed panel: {reads}'
@@ -461,6 +466,45 @@ def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(b
         with page.expect_request(status_url):
             page.clock.fast_forward(30_000)
         assert reads == [status_url], f'Expected only the queued run footer fallback: {reads}'
+    finally:
+        context.close()
+
+
+def test_a_pulse_naming_the_run_updates_the_footer_of_a_closed_auto_schedule_panel(browser, cp_server, h):
+    """Auto-schedule closed: a job pulse naming the run on screen is read at once, so the Schedule footer shows the run
+    finish without its fallback read (the page clock is paused, so no timer can read it instead)."""
+    w = h.shift(h.workspace('Close before the run finishes'), people=[])['workspace']
+    w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])['job']
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    stream = re.compile(r'/api/events\?.*\bjob_id=' + re.escape(job['id']) + r'(?:&|$)')
+    status_url = f"{cp_server}/api/jobs/{job['id']}/status?events=true"
+    pending, reads = [], []
+    try:
+        # The job's EventSource is held: the only pulse it gives is the one delivered below.
+        page.route(stream, lambda route: pending.append(route), times=1)
+        page.clock.install()
+        open_rota(page, w['id'])
+        panel = page.locator('#auto-panel')
+        expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
+        wait_held(page, pending)
+        panel.get_by_role('button', name='Close auto-schedule', exact=True).click()
+        expect(panel).to_be_hidden()
+        strip = page.get_by_role('contentinfo', name='Status').locator('.asl-strip')
+        expect(strip).to_be_visible()
+        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
+        page.clock.pause_at(clock + timedelta(seconds=1))  # the closed panel's 30 s fallback cannot fire from here
+        h.process_jobs()
+        assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'succeeded'
+        page.on('request', lambda r: reads.append(r.url) if '/api/jobs' in r.url else None)
+        pulse = h.get('coordinator', '/api/pulse')
+        pulse.update(changes=[{'scope': 'jobs', 'id': job['id']}])
+        with page.expect_request(status_url):
+            pending.pop().fulfill(status=200, content_type='text/event-stream', body=one_pulse(pulse))
+        expect(strip.get_by_role('status')).to_have_text('Step 5 of 5: Done')
+        expect(panel).to_be_hidden()
+        assert reads[0] == status_url, reads
     finally:
         context.close()
 
