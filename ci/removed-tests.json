@@ -63,6 +63,16 @@
       "reason": "Lines are now grouped by place with the broadest line first and its exceptions under it; that order is asserted by the rule exception tree tests."
     },
     {
+      "node": "tests/test_browser_schedule_export.py::test_a_set_longer_than_one_read_is_not_drawn_and_nothing_is_saved[case-ienhmneajgbjdmamgeihmjjiheifkfpipamfdplkjeekgbalbjbepabinkfijlfc]",
+      "owner": "maintainer",
+      "reason": "Rewritten for reading long sets in pieces: the set is no longer refused. Its save now passes as test_a_set_longer_than_one_read_is_read_in_pieces_and_saved, and its fail-closed assertions (Nothing saved, Not drawn with the reason, the preview reason, Save off, no download) moved to test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved."
+    },
+    {
+      "node": "tests/test_browser_schedule_export.py::test_a_set_longer_than_one_read_is_not_drawn_and_nothing_is_saved[case-phiaamhiigempnhmaljjfmdfdloekamelpliiejfkbmifaofpbpgcgcgmljnlnae]",
+      "owner": "maintainer",
+      "reason": "Rewritten for reading long sets in pieces: the set is no longer refused. Its save now passes as test_a_set_longer_than_one_read_is_read_in_pieces_and_saved, and its fail-closed assertions (Nothing saved, Not drawn with the reason, the preview reason, Save off, no download) moved to test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved."
+    },
+    {
       "node": "tests/test_bulk_rule_lines.py::test_overlapping_personal_lines_have_explicit_end_or_keep_resolutions[case-dlpmiejdobjndppjnhjgoiickgagokiogifbdpbklikebnpplfemclhphgkapnim]",
       "owner": "maintainer",
       "reason": "A group line that outranks a personal line is not a conflict, so bulk add offers no end-or-keep resolution for it; the case remains as the group-None parameter and the keep label is still asserted."

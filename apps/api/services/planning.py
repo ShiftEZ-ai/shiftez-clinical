@@ -1563,7 +1563,7 @@ def adjusted_rule(policy, entry):
 
 def scoped_adjusted_rule(policy, entry):
     """Project a saved line/number adjustment; department rows and other people/dates retain their meaning."""
-    from packages.domain.rule_lines import expand, tier, when
+    from packages.domain.rule_lines import expand, preserve_quota_maximum, tier, when
     definition = copy.deepcopy(policy['definition'])
     rule = definition['rule']
     if rule['kind'] != 'catalogue':
@@ -1580,6 +1580,7 @@ def scoped_adjusted_rule(policy, entry):
                   '_source_identity': identity, '_source_index': line.get('_source_index', n), '_source_tier': tier(line)}
         def add(row, label):
             row = copy.deepcopy(row)
+            preserve_quota_maximum(rule, line, row)
             row['id'] = str(uuid5(NAMESPACE_URL, f"{line['id']}:{entry['id']}:{label}"))
             projected.append(row)
             metadata[row['id']] = copy.deepcopy(source)
