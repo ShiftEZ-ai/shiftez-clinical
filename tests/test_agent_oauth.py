@@ -34,15 +34,26 @@ VERIFIER = "v" * 43
 CHALLENGE = base64.urlsafe_b64encode(sha256(VERIFIER.encode()).digest()).decode().rstrip("=")
 
 
-def enable(h, tmp_path):
+def enable(h, tmp_path, *, department=True):
     config = tmp_path / "agent-clients.json"
     config.write_text(json.dumps([{"client_id": CLIENT_ID, "client_name": "Synthetic agent",
                                    "redirect_uris": ["http://127.0.0.1/callback"]}]), encoding="utf-8")
     h.app.state.settings = replace(h.settings, agent_access_enabled=True, agent_clients_file=str(config))
     h.app.state.agent_clients = agent_clients.registered_clients(config)
     h.app.post(AGENT_PATH)(grant_read)
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Department, h.seed["department_id"]).agent_access_enabled = True
+    if department:
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Department, h.seed["department_id"]).agent_access_enabled = True
+
+
+def set_agent_access(h, role, enabled, status=200):
+    me = h.get(role, "/api/me")
+    org, dept = me["organisation"], me["department"]
+    return h.command(role, "department.settings", {
+        "department_name": dept["name"], "department_revision": dept["revision"],
+        "organisation_name": org["name"], "timezone": org["timezone"], "week_start": org["week_start"],
+        "agent_access_enabled": enabled, "reason": "Synthetic agent configuration",
+    }, dept["id"], org["revision"], status=status)
 
 
 def authorization(h, **changes):
@@ -479,15 +490,9 @@ def test_ending_sessions_in_each_existing_flow_revokes_agent_grants(h, tmp_path,
 def test_only_system_role_can_enable_and_deployment_session_limits_keep_inheritance(h, tmp_path):
     enable(h, tmp_path)
     operator = developer(h)
-    def settings(role, enabled, status=200):
-        me = h.get(role, "/api/me")
-        org, dept = me["organisation"], me["department"]
-        return h.command(role, "department.settings", {"department_name": dept["name"], "department_revision": dept["revision"],
-            "organisation_name": org["name"], "timezone": org["timezone"], "week_start": org["week_start"],
-            "agent_access_enabled": enabled, "reason": "Synthetic agent configuration"}, dept["id"], org["revision"], status=status)
-    settings("admin", False)
-    settings("admin", True, 403)
-    settings(operator, True)
+    set_agent_access(h, "admin", False)
+    set_agent_access(h, "admin", True, 403)
+    set_agent_access(h, operator, True)
     dept = h.get("admin", "/api/me")["department"]
     result = h.command("admin", "department.sessions", {"idle_minutes": None, "max_hours": None,
                        "agent_idle_days": 21, "agent_max_days": 95}, dept["id"], dept["revision"])
@@ -497,6 +502,37 @@ def test_only_system_role_can_enable_and_deployment_session_limits_keep_inherita
     assert kept["sessions"]["agent_idle_days"] == 21
     h.command("admin", "department.sessions", {"idle_minutes": None, "max_hours": None, "agent_idle_days": 100},
               dept["id"], kept["department"]["revision"], status=422)
+
+
+def test_department_defaults_off_and_undo_blocks_agent_tokens(h, tmp_path):
+    enable(h, tmp_path, department=False)
+    assert urlsplit(browser_start(h)).fragment == "agent-consent?error=off"
+    operator = developer(h)
+    changed = set_agent_access(h, operator, True)
+    assert changed["previous"]["agent_access_enabled"] is False
+    issued = tokens_for(h)
+    assert agent(h, issued["access_token"]).status_code == 200
+    identity(h, "pending_agent_staff", ["staff"], h.seed["people"][1])
+    code = code_for(h, h.client("pending_agent_staff"))["code"]
+
+    dept, org = changed["department"], changed["organisation"]
+    undone = h.command(operator, "department.settings", {**changed["previous"], "reason": "Undo"},
+                       dept["id"], org["revision"])
+    assert undone["department"]["agent_access_enabled"] is False
+    assert urlsplit(browser_start(h)).fragment == "agent-consent?error=off"
+    for exchange in (swap_token(h, code=code), swap_token(h, refresh=issued["refresh_token"])):
+        assert exchange.status_code == 400
+        assert exchange.json() == {"error": "invalid_grant"}
+    denied = agent(h, issued["access_token"])
+    assert denied.status_code == 403
+    assert set(denied.json()) == {"error"}
+    assert denied.json()["error"]["code"] == "AGENT_ACCESS_OFF"
+    with transaction(h.app.state.engine) as db:
+        reasons = db.scalars(select(m.AuditEvent.reason).where(
+            m.AuditEvent.department_id == dept["id"], m.AuditEvent.action == "department.settings",
+            m.AuditEvent.actor_id == h.seed["identities"][operator],
+        ).order_by(m.AuditEvent.seq)).all()
+    assert reasons == ["Synthetic agent configuration", "Undo"]
 
 
 @pytest.mark.postgres
