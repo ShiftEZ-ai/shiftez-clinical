@@ -705,7 +705,7 @@ export function exportDialog(host:ExportHost){
     const change=(next:Partial<Print>,redraw=true)=>{const format=next.format&&next.format!==s.format;s={...normalise({...s,...next}),...(paged?{format:next.format||s.format}:{})};if(format){refresh();build();}else sync();if(redraw)void draw();};
     // Groups change the sets; more than the download holds is refused, never cut short.
     const setGroups=(g:Print['groups'])=>{
-      if(g&&g.view_ids.length+(g.everyone_else?1:0)>PRINT_SETS_LIMIT){notify(`At most ${PRINT_SETS_LIMIT} groups in one download.`,'error');build();return;}
+      if(g&&g.view_ids.length+(g.everyone_else?1:0)>PRINT_SETS_LIMIT){notify(`At most ${PRINT_SETS_LIMIT} groups in one download.`,'error');addField=null;build();return;}
       // Only Images for changes the form; a group added, removed or Everyone else repaints the groups in place, so an open
       // Add group list stays open while its choices are made.
       const was=grouped();if(g)keptGroups=g;s=normalise({...s,groups:g});refresh();if(grouped()!==was)build();else{paintGroups();sync();}void draw();};
