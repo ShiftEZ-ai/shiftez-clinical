@@ -575,7 +575,7 @@ export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps
   const key=el('ul',{class:'view-legend','aria-label':legend?.getAttribute('aria-label')||'Key','data-lg-key':keyId},...items,
     own('outside',el('span',{class:'pg-chip outside lg-mark','aria-hidden':'true'}),'Outside this group'),own('away',el('span',{class:'pg-leave-key','aria-hidden':'true'}),'Away'));
   if(legend)legend.replaceWith(key);else panel.append(key);
-  return {...src,title:name,department:src.title,status:'Published',draft:false,filters:[],view:panel,data:null};
+  return {...src,title:name,department:src.title,status:'Published',draft:false,filters:[],view:panel};
 }
 /** A group set's pages, or null when no one is in it: a view's group, or Everyone else (the people in none of `ids`). */
 function groupSources(srcs:ExportSource[],group:string,name:string,ids:string[]):ExportSource[]|null{
