@@ -19,11 +19,13 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   may sit behind an existing admin feature flag, off by default, when the off state is safe.
 - Every finding is an issue first, one per root cause. A review's non-blocking findings share one follow-up issue,
   one checklist line each; a finding gets its own issue when it is High or Blocker or another lead owns it.
-- Every pull request names its issue on a line of its own: "Closes #n", or "Refs #n" for a partial fix. "Part of #n"
-  and "Fixes #n" are refused.
-- Commit messages say what changed and where (no backend change under `fix(web)`). A user-visible change adds one
-  `Changelog:` line to the pull request description. Decisions and the options considered go in the issue or pull
-  request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
+- A pull request's title reads like an item title; it becomes the squash commit on `main`. The body starts with
+  "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
+  own; "Part of #n" and "Fixes #n" are refused. Then `What:` and `Why:` (a sentence or two each), `Test:` (the test
+  added or the check that proves it) and `Changelog:` (one line for users, or `none`). Release notes are built from
+  the `Changelog:` lines.
+- Commit messages say what changed and where (no backend change under `fix(web)`). Decisions and the options
+  considered go in the issue or pull request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
   existing data".
 - Before every commit, read `git status --short`, `git diff --cached --stat` and `git diff --cached`; before opening a
   pull request, read its full diff. Preserve unrelated work. Work in your own git worktree; never delete through a
