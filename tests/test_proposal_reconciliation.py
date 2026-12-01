@@ -1,11 +1,20 @@
 """Proposal retention uses the shared, deadline-bounded infeasibility confirmation."""
 import copy
+import json
+import time
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from ortools.sat.python import cp_model
 
-from packages.domain.proposal_reconciliation import overlay, retain_bundles
+from apps.api.settings import Settings
+from packages.contracts.schemas import TypeDefinition
+from packages.domain import cp_sat, solver_control
+from packages.domain.proposal_reconciliation import comparison, overlay, reconcile, retain_bundles
 from packages.domain.solver_control import SolverControl, TimeLimit
+from packages.domain.validation import evaluate
+from tests.scheduler_departments import department
 
 
 def test_transient_overlay_keeps_promoted_assignment_revision(h):
@@ -58,7 +67,7 @@ def test_retention_confirms_false_presolve_infeasibility(retention, monkeypatch,
 
     monkeypatch.setattr(cp_model.CpSolver, 'solve', solve)
     before = copy.deepcopy(retention)
-    selected, optimal, status = retain_bundles(*retention)
+    selected, optimal, status, _ = retain_bundles(*retention, subset_search_percent=20)
     assert retention == before
     assert status != 'INFEASIBLE'
     assert [presolve for presolve, _ in calls] == (
@@ -85,4 +94,114 @@ def test_retention_deadline_commits_nothing(retention, monkeypatch, phase):
         return original(control, solver, model, tier)
 
     monkeypatch.setattr(SolverControl, 'solve', solve)
-    assert retain_bundles(*retention) == ([], False, 'UNKNOWN')
+    selected, optimal, status, _ = retain_bundles(*retention, subset_search_percent=20)
+    assert (selected, optimal, status) == ([], False, 'UNKNOWN')
+
+
+def test_slow_baseline_leaves_time_for_a_verified_subset(h, monkeypatch):
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+                        people=[])['workspace']
+    current = h.snapshot(workspace)
+    current['generation_options'] = {'diagnostic_seconds': 10}
+    additions = [{'shift_id': shift['id'], 'participant': {
+        'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}}
+        for shift in sorted(current['shifts'], key=lambda shift: shift['start'])]
+    first = additions[0]['participant']
+    current['availability'].append({'id': str(uuid4()), 'kind': 'recorded_leave', **first})
+    before = copy.deepcopy(current)
+    proposal = {'additions': additions, 'removals': []}
+    wall = 0.0
+    allowances = []
+    native = cp_model.CpSolver.solve
+    # Time advances only at the two attempted native solves. No sleep or real-clock threshold.
+    monkeypatch.setattr(solver_control, 'time', SimpleNamespace(monotonic=lambda: wall))
+    monkeypatch.setattr(cp_sat, 'validation_reserve', lambda *args: 1)
+
+    def solve(solver, model, callback=None):
+        nonlocal wall
+        allowance = solver.parameters.max_time_in_seconds
+        allowances.append(allowance)
+        if len(allowances) == 1:
+            wall += allowance - 0.125
+        elif allowance < 4:
+            return cp_model.UNKNOWN
+        else:
+            wall += 0.25
+        return native(solver, model, callback)
+
+    monkeypatch.setattr(cp_model.CpSolver, 'solve', solve)
+    plan = reconcile(current, current, proposal, [0, 1], [], subset_search_percent=40)
+
+    assert allowances == [5, 4.125]
+    assert plan['status'] == 'partial'
+    assert plan['solver_status'] == 'OPTIMAL'
+    assert plan['addition_indexes'] == [1]
+    assert comparison(evaluate(before), evaluate(plan['data']))['no_new_problems']
+    assert not plan['reconciliation_allowance_exhausted']
+    assert plan['retention_phase_timings'] == {
+        'preparation_seconds': 0, 'baseline_seconds': 4.875, 'subset_search_seconds': 0.25}
+    assert current == before
+
+
+def test_department_month_reconciles_conflicting_proposal_with_reserved_search(h, request, monkeypatch):
+    current, info = department(h, 7, people=150, days=28, rules='none', leave_rate=0, clinics=9)
+    current['generation_options'] = {'diagnostic_seconds': 60}
+    definition = TypeDefinition(requirements=[{'minimum': 0, 'maximum': 1}]).model_dump(mode='json')
+    for duty_type in info['types'].values():
+        current['types'][duty_type]['definition'] = definition
+    for shift in current['shifts']:
+        shift['type_snapshot']['definition'] = definition
+    morning_by_day = {}
+    for shift in current['shifts']:
+        if shift['assignment_type_id'] == info['types']['am']:
+            morning_by_day.setdefault(shift['start'][:10], []).append(shift)
+    additions = [{'shift_id': shift['id'], 'participant': {
+        'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}}
+        for shifts in morning_by_day.values() for shift in shifts[:2]]
+    proposal = {'additions': additions, 'removals': []}
+    indexes = list(range(len(additions)))
+    assert len(current['people']) == 150 and len(current['shifts']) == 532
+    assert len(indexes) == 56
+    assert evaluate(current)['valid']
+    assert not evaluate(overlay(current, proposal, indexes, []))['valid']
+    before = copy.deepcopy(current)
+    allowances = []
+    native = SolverControl.solve
+
+    def solve(control, solver, model, tier):
+        allowances.append({'seconds': control.diagnostic_deadline - time.monotonic(),
+                           'deadline_offset_seconds': control.diagnostic_deadline - control.started})
+        return native(control, solver, model, tier)
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    plan = reconcile(current, current, proposal, indexes, [], subset_search_percent=20)
+    timings = plan['retention_phase_timings']
+    evidence = {'people': len(current['people']), 'sessions': len(current['shifts']), 'proposed_edits': len(indexes),
+                'solver_status': plan['solver_status'], 'retained_edits': len(plan['addition_indexes']),
+                'phase_timings': timings, 'solve_allowances': allowances}
+    request.node.user_properties.append(('proposal_reconciliation_performance', json.dumps(evidence)))
+    print('proposal reconciliation performance', evidence)
+
+    baseline, subset = allowances
+    assert subset['deadline_offset_seconds'] - baseline['deadline_offset_seconds'] == pytest.approx(60 * 0.20)
+    assert all(elapsed > 0 for elapsed in timings.values())
+    assert plan['status'] == 'partial'
+    assert plan['solver_status'] in {'FEASIBLE', 'OPTIMAL'}
+    kept = plan['addition_indexes']
+    assert len(kept) == len(morning_by_day)
+    assert len({additions[i]['participant']['start'][:10] for i in kept}) == len(kept)
+    assert plan['validation']['valid'] and evaluate(plan['data'])['valid']
+    assert current == before
+
+
+@pytest.mark.parametrize('value', ['0', '37', '100'])
+def test_proposal_subset_search_setting_reads_and_validates_environment(monkeypatch, value):
+    monkeypatch.setenv('ROTA_PROPOSAL_SUBSET_SEARCH_PERCENT', value)
+    settings = Settings.from_env()
+    assert settings.proposal_subset_search_percent == int(value)
+    if value == '37':
+        settings.check(require_authentication=False)
+    else:
+        with pytest.raises(RuntimeError, match='ROTA_PROPOSAL_SUBSET_SEARCH_PERCENT'):
+            settings.check(require_authentication=False)

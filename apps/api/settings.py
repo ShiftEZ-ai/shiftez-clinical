@@ -167,6 +167,7 @@ class Settings:
     # Local 150-person/526-session comparison completed each phase within 54.2s; rounded up with 25% margin.
     # shortcut: synthetic timing is provisional; re-measure through the app once the Golden department exists on DEV.
     feasibility_second_pass_seconds: int = 70
+    proposal_subset_search_percent: int = 20
     static_cache_seconds: int = 31_536_000
     static_precompressed: bool = True
     session_hours: int = 8  # legacy fallback for existing NULL departments; new departments use explicit 480/24
@@ -281,7 +282,8 @@ class Settings:
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute", "rate_feed_per_hour", "rate_feed_address_per_hour",
                             "bulk_max_items", "bulk_direct_max", "bulk_staged_days", "rate_bulk_preview_per_minute",
-                            "generation_resume_days", "feasibility_second_pass_seconds", "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
+                            "generation_resume_days", "feasibility_second_pass_seconds", "proposal_subset_search_percent",
+                            "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
                             "worker_projection_retry_seconds", "worker_projection_retry_max_seconds",
                             "worker_supersession_interval_seconds", "worker_supersession_workspaces", "worker_supersession_batch_size",
                             "worker_supersession_retry_max_seconds",
@@ -305,6 +307,8 @@ class Settings:
             self.check_sqlite_synchronous()
         if not 1 <= self.feasibility_second_pass_seconds <= 600:
             raise RuntimeError('ROTA_FEASIBILITY_SECOND_PASS_SECONDS must be from 1 to 600')
+        if not 1 <= self.proposal_subset_search_percent <= 99:
+            raise RuntimeError('ROTA_PROPOSAL_SUBSET_SEARCH_PERCENT must be from 1 to 99')
         if not 1 <= self.worker_poll_seconds <= self.worker_idle_max_seconds <= WORKER_IDLE_MAX_SECONDS:
             raise RuntimeError('Worker polling must be positive and leave margin below the container liveness window')
         if not 1 <= self.worker_claim_max_defer_seconds <= 600:

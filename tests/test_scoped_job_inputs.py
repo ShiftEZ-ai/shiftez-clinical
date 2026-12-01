@@ -1,6 +1,7 @@
 """Scoped semantic currency and atomic proposal salvage; concurrency uses explicit barriers."""
 import copy
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Event
 from uuid import uuid4
 
@@ -11,9 +12,11 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import planning, generation_reconciliation
 from apps.worker.main import claim_job, heartbeat_job, finish_job, prepare_deferred_generation
+from packages.contracts.schemas import GenerationOptions
 from packages.domain.input_manifest import manifest
 from packages.domain.validation import evaluate
 from packages.domain.proposal_reconciliation import comparison
+from packages.domain.solver_control import SolverControl
 from packages.domain.generation_scope import selected_session_ids
 from .test_autoschedule_budget_api import budget_h  # noqa: F401  (the CP-SAT harness)
 
@@ -289,7 +292,7 @@ def test_named_input_changes_and_receipt_pages_are_scoped(request, harness_name)
     h.get('staff', path + '/reconciliation', status=403)
 
 
-def test_same_session_independent_additions_salvage_and_undo(h):
+def test_same_session_independent_additions_salvage_and_undo(h, monkeypatch):
     w = h.shift(h.workspace(), people=[])['workspace']
     job, source, original = proposal(h, w)
     shift = source['shifts'][0]
@@ -301,8 +304,22 @@ def test_same_session_independent_additions_salvage_and_undo(h):
             kind='recorded_leave', recorded_by=h.seed['identities']['coordinator'],
             start=__import__('datetime').datetime.fromisoformat(shift['start']),
             end=__import__('datetime').datetime.fromisoformat(shift['end']), private_reason='Private'))
+    split = 37
+    h.app.state.engine.update_execution_options(rota_write_settings=replace(h.settings, proposal_subset_search_percent=split))
+    deadlines = []
+    native = SolverControl.solve
+
+    def solve(control, solver, model, tier):
+        deadlines.append(control.diagnostic_deadline)
+        return native(control, solver, model, tier)
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
     reply = apply(h, w, job)
     receipt = reply['reconciliation']
+    baseline, subset = deadlines
+    options = GenerationOptions.model_validate(source.get('generation_options') or {})
+    assert subset - baseline == pytest.approx(options.diagnostic_seconds * split / 100)
+    assert receipt['solver_status'] in {'FEASIBLE', 'OPTIMAL'}
     assert receipt['addition_indexes'] == [1] and receipt['conflicting_placement_count'] == 1
     assert receipt['conflicting_placements'][0]['person_ids'] == [h.seed['people'][0]]
     assert {p['person_id'] for p in h_assignments(h, w)} == {h.seed['people'][1]}

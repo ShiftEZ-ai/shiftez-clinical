@@ -393,6 +393,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   resources.
 - Compare PR feedback and merge-queue wall time with the engineering standard's targets using the timing
   sample linked under Checks.
+- Proposal reconciliation uses the department's existing diagnostic time. The deployment setting
+  `ROTA_PROPOSAL_SUBSET_SEARCH_PERCENT` in `apps/api/settings.py` reserves part of that time for finding a safe subset.
 - **The one admission rule (fair share):** hosted runners have a shared concurrency ceiling (its measured number is
   in the private project brief). Every launch path (pull-request runs and merge-queue enqueues, which start merge groups) goes
   through one serialised admission decision that counts this repository's in-flight test jobs of all events and

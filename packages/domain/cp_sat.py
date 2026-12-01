@@ -491,7 +491,7 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
     return in_scope, issues_where, kept_finding
 
 
-def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None):
+def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None, *, _for_reconciliation=False):
     started = time.monotonic()
     result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
               'input_fingerprint': snapshot['fingerprint'], 'additions': [], 'removals': [],
@@ -1952,6 +1952,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         control.check()
         _on_model(model)
         return {**result, 'status': 'model_ready', 'optimality_proven': False}
+    placement_model = dict(model=model, choices=choices, pairings=pairings, overtime_choices=overtime_choices,
+                           lead_vars=lead_vars, participants=participants, diagnostic_domains=diagnostic_domains)
+    if _for_reconciliation:
+        # Reconciliation uses these constraints and does its own validation and reporting.
+        return placement_model
     from .score import schedule_score
     # Public scores use the saved rota's context; measure once and reuse the unchanged before score.
     before_data = canonical_order({**snapshot, **snapshot.get('score_context', {}), '_check_budget': control.check})
@@ -1999,13 +2004,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'editable': editable,
         'tolerated': tolerated,
         'gap_before': gap_before,
-        'choices': choices,
         'live_coverage': live_coverage,
         'score_program': score_program,
-        'pairings': pairings,
-        'overtime_choices': overtime_choices,
-        'lead_vars': lead_vars,
-        'participants': participants,
         'by_shift': by_shift,
         'decisions': decisions,
         'counted_shifts': counted_shifts,
@@ -2025,8 +2025,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'context_changed': context_changed,
         'before_score': before_score,
         'scoring': scoring,
-        'model': model,
-        'diagnostic_domains': diagnostic_domains,
+        **placement_model,
         'diagnostic_objectives': diagnostic_objectives,
         'coverage_floor_rows': coverage_floor_rows,
     }

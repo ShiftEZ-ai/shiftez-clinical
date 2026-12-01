@@ -1,12 +1,12 @@
 """Select only frozen proposal bundles; current saved work is never rescheduled."""
 import copy
-import time
 from collections import defaultdict
 
 from ortools.sat.python import cp_model
 from packages.contracts.schemas import GenerationOptions, ParticipantInput
 from .input_manifest import shift_input, manifest
 from .recurrence import inactive, series_candidate_allowed
+from .solver_control import SolverControl, TimeLimit
 from .validation import evaluate
 from .time import aware
 from .feasibility import compare_findings
@@ -58,7 +58,7 @@ def overlay(data, result, additions, removals, *, transient=False):
     return value
 
 
-def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, baseline=None, evaluator=None):
+def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, subset_search_percent, baseline=None, evaluator=None):
     evaluator = evaluator or evaluate
     original = {s['id']: s for s in frozen['shifts']}
     now = {s['id']: s for s in current['shifts']}
@@ -118,11 +118,11 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, bas
     else:
         baseline = evaluator(current) if baseline is None else baseline
         changes = comparison(baseline, checked)
-    optimal, solver_status, allowance_exhausted = True, None, False
+    optimal, solver_status, phase_timings = True, None, {}
     full_conflicts = changes['new_or_worse_findings']
     if full_conflicts or not changes['comparison_complete']:
-        accepted, optimal, solver_status = retain_bundles(current, result, eligible)
-        allowance_exhausted = solver_status == 'UNKNOWN'
+        accepted, optimal, solver_status, phase_timings = retain_bundles(
+            current, result, eligible, subset_search_percent=subset_search_percent)
         ai, ri = indexes(accepted)
         candidate = overlay(current, result, ai, ri)
         checked = evaluator(candidate)
@@ -130,7 +130,7 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, bas
         if not changes['no_new_problems']:
             accepted, ai, ri = [], [], []
             candidate, checked = current, baseline
-            solver_status, optimal = 'UNRESOLVED', False
+            optimal = False
         for sid in sorted(eligible.keys() - set(accepted)):
             bundle = eligible[sid]
             findings = [f for f in full_conflicts if f.get('proven') is not False
@@ -146,34 +146,40 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, bas
         'content_conflict' if any(c['code'] == 'CONTENT_CONFLICT' for c in conflicts) else 'unresolved')
     return {'status': status, 'addition_indexes': sorted(ai), 'removal_indexes': sorted(ri),
             'conflicting_placements': conflicts, 'retention_optimal': optimal,
-            'solver_status': solver_status, 'reconciliation_allowance_exhausted': allowance_exhausted,
+            'solver_status': solver_status, 'reconciliation_allowance_exhausted': solver_status == 'UNKNOWN',
+            'retention_phase_timings': phase_timings,
             'validation': checked, 'data': candidate}
 
 
-def retain_bundles(current, result, bundles):
+def retain_bundles(current, result, bundles, *, subset_search_percent):
     """Reuse CP-SAT constraints, cap each existing deficit, then maximize atomic edit bundles.
 
     The final canonical comparison remains authoritative. A baseline that cannot be
     represented safely or is not proven optimal retains the proposal and commits nothing.
     """
+    control = SolverControl()
+    options = GenerationOptions.model_validate({**(current.get('generation_options') or {}), 'mode': 'rebalance'})
+    deadline = control.started + options.diagnostic_seconds
+    control.deadline = deadline - options.diagnostic_seconds * subset_search_percent / 100
+    try:
+        selected, optimal, status = _retain_bundles(current, result, bundles, control, options, deadline)
+    except TimeLimit:
+        selected, optimal, status = [], False, 'UNKNOWN'
+    measured = control.timings()
+    timings = {phase: measured.get(phase, 0) for phase in ('preparation_seconds', 'baseline_seconds', 'subset_search_seconds')}
+    return selected, optimal, status, timings
+
+
+def _retain_bundles(current, result, bundles, control, options, deadline):
     from .cp_sat import _prepare
-    from .solver_control import SolverControl, TimeLimit
-    options = GenerationOptions.model_validate(current.get('generation_options') or {})
-    started = time.monotonic()
-    seconds = options.diagnostic_seconds
+
     data = copy.deepcopy(current)
-    data['generation_options'] = {**options.model_dump(mode='json'), 'mode': 'rebalance'}
-    options = GenerationOptions.model_validate(data['generation_options'])
+    data['generation_options'] = options.model_dump(mode='json')
     data['generation_session_ids'] = sorted({b['shift_id'] for b in bundles.values()})
     removed = {result['removals'][i]['assignment_id'] for b in bundles.values() for i in b['removal_indexes']}
     for row in data['shifts']:
         row['participants'] = [{**p, 'fixed': True} if p['id'] not in removed else p for p in row['participants']]
-    control = SolverControl()
-    control.deadline = started + seconds
-    try:
-        prepared = _prepare(data, seconds, 1, control, options, False, True)
-    except TimeLimit:
-        return [], False, 'UNKNOWN'
+    prepared = _prepare(data, options.diagnostic_seconds, 1, control, options, False, True, _for_reconciliation=True)
     if 'status' in prepared:
         return [], False, prepared['status']
     model, choices = prepared['model'], prepared['choices']
@@ -181,6 +187,7 @@ def retain_bundles(current, result, bundles):
     desired = {}
     flags = {sid: model.new_bool_var('retain:' + sid) for sid in bundles}
     for key, bundle in bundles.items():
+        control.check()
         sid = bundle['shift_id']
         for i in bundle['removal_indexes']:
             row = result['removals'][i]
@@ -191,6 +198,7 @@ def retain_bundles(current, result, bundles):
     pairing_subjects = {(sid, pid) for sid, pid, _supervisor in prepared['pairings']}
     exact = True
     for pair in base.keys() | desired.keys():
+        control.check()
         represented = prepared['participants'].get(pair)
         frozen_rows = [base.get(pair), desired.get(pair, (None, None))[1]]
         for row in frozen_rows:
@@ -207,6 +215,7 @@ def retain_bundles(current, result, bundles):
             if pair not in pairing_subjects:
                 exact = exact and proposed['supervisor_person_id'] == compiled['supervisor_person_id']
     for pair in set(choices) | set(desired):
+        control.check()
         old = base.get(pair)
         sid, new = desired.get(pair, (None, old))
         flag = flags[sid] if sid is not None else 0
@@ -218,6 +227,7 @@ def retain_bundles(current, result, bundles):
                 before, after = int(bool((old or {}).get(field))), int(bool((new or {}).get(field)))
                 model.add(variables[pair] == before + (after - before) * flag)
     for (sid, pid, supervisor), variable in prepared['pairings'].items():
+        control.check()
         old = base.get((sid, pid)) or {}
         owner, new = desired.get((sid, pid), (None, old))
         flag = flags[owner] if owner is not None else 0
@@ -228,22 +238,33 @@ def retain_bundles(current, result, bundles):
         baseline.add(baseline.get_bool_var_from_proto_index(flag.index) == 0)
     domains = prepared['diagnostic_domains']
     baseline.minimize(sum(baseline.get_int_var_from_proto_index(i) for i in domains))
+
     def solve(value):
         solver = cp_model.CpSolver()
         solver.parameters.num_search_workers = 1
-        solver.parameters.max_time_in_seconds = max(.001, started + seconds - time.monotonic())
+        # The diagnostic limit preserves a native incumbent and bounds its infeasibility confirmation.
+        phase_deadline = control.deadline
+        control.diagnostic_deadline, control.deadline = phase_deadline, None
         try:
             return solver, control.solve(solver, value, 'diagnostics')
-        except TimeLimit:
-            return solver, cp_model.UNKNOWN
+        finally:
+            control.deadline = phase_deadline
+
+    control.deadline -= control.reserve_seconds
+    control.phase('baseline')
     baseline_solver, status = solve(baseline)
     if status != cp_model.OPTIMAL:
         return [], False, baseline_solver.status_name(status)
+    control.phase('preparation')
     for index in domains:
+        control.check()
         # Each source/interval keeps its own deficit ceiling; no cross-person compensation.
         model.add(model.get_int_var_from_proto_index(index) <= baseline_solver.value(baseline.get_int_var_from_proto_index(index)))
     model.maximize(sum(flag * (len(bundles[key]['addition_indexes']) + len(bundles[key]['removal_indexes']))
                        for key, flag in flags.items()))
+    control.check()
+    control.deadline = deadline - control.reserve_seconds
+    control.phase('subset_search')
     solver, status = solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return [], False, solver.status_name(status)
