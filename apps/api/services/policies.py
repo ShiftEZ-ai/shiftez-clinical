@@ -724,7 +724,9 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
             for p, _ in pending), 'RULE_CHECK_REQUIRED', RULE_CHECK_REQUIRED_MESSAGE, 409)
         return context['evidence']
     policies = [p for p, _ in pending]
-    from .rule_effects import CHECK_RECEIPT, affected_workspaces, check_result, checked_effect, no_new_problems, receipt_current
+    from packages.domain.feasibility import repair_evidence_required
+    from .rule_effects import (CHECK_RECEIPT, affected_workspaces, check_result, checked_effect, no_new_problems,
+                               receipt_current, repair_evidence, repair_receipts_disagree)
     source_hashes = {p.id: snapshot_hash(source_records[p.id] if source_records is not None else record(p)) for p in policies}
     checked_hashes = {p.id: snapshot_hash(checked_records[p.id] if checked_records is not None else {**record(p), 'status': 'active'})
                       for p in policies}
@@ -770,6 +772,8 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
             require(all(r['can_decide'] for r in reviews),
                     'RULE_CHECK_UNRESOLVED', 'Wait for running checks and resolve proven conflicts before deciding', 409)
             effects = [e for r in reviews for e in r['effect'] if e['workspace_id'] == workspace.id]
+            require(not any(e.get('repair_evidence') for e in effects), 'RULE_CHECK_REQUIRED',
+                    RULE_CHECK_REQUIRED_MESSAGE, 409, {'workspace_id': workspace.id})
             evidence.append({'workspace_id': workspace.id, 'revision': workspace.revision,
                 'check_job_id': effects[0]['job_id'] if len(effects) == 1 else None,
                 'comparison_complete': False, 'no_new_problems': False,
@@ -791,6 +795,23 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
         proposed_status = result.get('checks', {}).get('proposed', {}).get('status')
         require(blocker != 'RULE_CHECK_FAILED',
                 'RULE_CHECK_FAILED', 'Resolve the configuration or check failure before activation', 409)
+        repair = repair_evidence(result) if compare_problems else None
+        if compare_problems and repair_evidence_required(result.get('checks', {})):
+            require(repair is not None, 'RULE_CHECK_UNRESOLVED',
+                    'A repair needs a proven infeasible baseline and a fully checked improvement before activation',
+                    409, {'workspace_id': workspace.id, 'check_job_id': job.id})
+            replacements = {ident for p in policies for ident in [*(p.definition.get('merged_ids') or ()),
+                                                                 p.definition.get('replaces_id')]}
+            entries = {p.definition['calendar_entry_id'] for p in policies if p.definition.get('calendar_entry_id')}
+            unchecked_calendar_retirement = entries and any(
+                p.id not in replacements and p.definition.get('calendar_entry_id') in entries
+                for p in policies_with_status(db, actor, 'active'))
+            require(not unchecked_calendar_retirement
+                    and all(set(d.replaces_ids) <= replacements for d in decisions),
+                    'RULE_CHECK_REQUIRED', RULE_CHECK_REQUIRED_MESSAGE, 409, {'workspace_id': workspace.id})
+            require(not repair_receipts_disagree(db, job, result), 'RULE_INTRODUCES_CONFLICT',
+                    'Checks disagree on whether these rules can be met; resolve the contradiction before activation',
+                    409, {'workspace_id': workspace.id, 'check_job_id': job.id})
         require(not (compare_problems and result.get('comparison_complete') is not True
                      and any(s.safety_rule(p.definition) for p in policies)), 'RULE_CHECK_UNRESOLVED',
                 'Safety rules require a complete effect check; uncertainty cannot be acknowledged',
@@ -828,8 +849,9 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
                    if line_review and not known_effect and acknowledged else {}),
                 'no_new_problems': no_new, 'comparison_complete': result.get('comparison_complete', False),
                 'unchanged_existing_count': count, 'new_or_worse_count': added,
+                **({'repair_evidence': repair} if repair else {}),
                 **({'unresolved_findings': references, 'severity': 'advisory'} if not resolved and advisory else {}),
-                'summary': effect.get('summary', 'Effect not established') if line_review else f'no new problems; {count} existing unchanged' if no_new else
+                'summary': effect.get('summary', 'Effect not established') if line_review or repair else f'no new problems; {count} existing unchanged' if no_new else
                            f'adds {added} problems' if added and result.get('comparison_complete') is True else 'comparison unresolved'})
         else:
             evidence.append({'workspace_id': workspace.id, 'check_job_id': job.id,
@@ -975,12 +997,13 @@ def deferred_activation_retirements(db, actor, policy, replaces_ids, *, predeces
     return {old['id'] for old in seeded_rows(db, candidates) if weakens_safety_rules([old], after)}
 
 
-def _activation_independence(db, actor, policy, value):
+def _activation_independence(db, actor, policy, value, *, repair=False):
     independent = person_key(db, policy.created_by) != person_key(db, actor.identity_id)
-    if not independent:
+    if not independent and not repair:
         _require_independent_safety_change(activation_weakens_safety(db, actor, policy, value.replaces_ids))
     independence.ensure(db, actor, 'rule.activate', independent,
-                        'Another authorised person must approve this policy', value.reason, policy.id)
+                        'Another authorised person must approve this policy', value.reason, policy.id,
+                        allow_self_approval=not repair)
 
 
 def _activation_stamp(db, actor):
@@ -1065,8 +1088,6 @@ def activate_policies(db, actor, commands, require_checks=False):
             require(policy.status == 'proposed', 'WORKFLOW_STATE', 'Only a proposed policy can be activated', 409)
             pending.append((policy, value.reason))
             decisions.append(value)
-    for (policy, _), value in zip(pending, decisions):
-        _activation_independence(db, actor, policy, value)
     if prepared is not None:
         require([p.id for p, _ in pending] == prepared['policy_ids'], 'STALE_INPUTS',
                 'The policy proposal changed; prepare the activation again', 409)
@@ -1076,6 +1097,9 @@ def activate_policies(db, actor, commands, require_checks=False):
                                       compare_problems=True) if require_checks else [])
         from .rule_effects import affected_workspaces
         impact_workspaces = affected_workspaces(db, actor, [p for p, _ in pending])
+    repair = any(row.get('repair_evidence') for row in evidence)
+    for (policy, _), value in zip(pending, decisions):
+        _activation_independence(db, actor, policy, value, repair=repair)
     # Retire the copies being replaced first, so the impact check never counts a rule twice. `replaced`: the rules
     # retired here that retiring the new rule does not bring back by itself (Undo restores them; grouped rules come
     # back with the retire).

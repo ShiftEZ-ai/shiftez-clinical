@@ -178,6 +178,57 @@ def unchanged_input_issues(checks):
         json.dumps(i, sort_keys=True) for i in proposed['issues'])
 
 
+INFEASIBLE_BASELINE_REPAIR = 'infeasible_baseline_repair'
+
+
+def repair_evidence_required(checks):
+    baseline, proposed = (checks.get(phase, {}) for phase in ('baseline', 'proposed'))
+    return (baseline.get('status') in {'requirements_conflict', 'unknown_time_limit'}
+            and proposed.get('status') != 'requirements_conflict')
+
+
+def _repair_baseline(check):
+    # An unresolved explanation does not undo the separate strict-model proof. Keep it in the
+    # receipt, but compare substantive observations rather than the attempt to name the cause.
+    return {**check, 'diagnostics': [d for d in check.get('diagnostics', []) if not (
+        d.get('code') == 'CONFLICT_EXPLANATION_UNRESOLVED' and d.get('strict_status') == 'INFEASIBLE'
+        and d.get('proven') is False and not d.get('implementation_error'))]}
+
+
+def _repair_evidence(snapshot, baseline, proposed, comparison):
+    from .conditions import active_rules
+    from .rule_lines import weakens_safety_rules
+
+    validation = proposed.get('validation') or {}
+    if (baseline.get('status') != 'requirements_conflict' or baseline.get('solver_status') != 'INFEASIBLE'
+            or proposed.get('status') != 'candidate_feasible' or proposed.get('solver_status') not in {'FEASIBLE', 'OPTIMAL'}
+            or not comparison['no_new_problems'] or validation.get('valid') is not True
+            or validation.get('error_count') != 0 or not isinstance(validation.get('findings'), list)
+            or ('quota_report' in validation and (validation['quota_report'] or {}).get('complete') is not True)
+            or proposed.get('conflict') or proposed.get('diagnostics') or proposed.get('fixed_breaches')
+            or any('fact_id' in binding for binding in snapshot['bindings'])
+            or snapshot['baseline'].get('scheduling_facts') != snapshot['proposed'].get('scheduling_facts')):
+        return None
+    # The saved-rota comparison has already checked diagnostics and candidate pools.
+    saved, candidate = ({'status': check['status'], 'findings': findings, 'diagnostics': [], 'candidate_evidence': []}
+                        for check, findings in ((baseline, baseline['findings']), (proposed, validation['findings'])))
+    if (any(f.get('severity') == 'error' for f in finding_observations(validation)) or not compare_findings(
+            saved, candidate, severities=('error', 'warning'), protect_intervals=False)['no_new_problems']):
+        return None
+    before, after = (active_rules(snapshot[phase]) for phase in ('baseline', 'proposed'))
+    groups = []
+    for rules in (before, after):
+        by_id = defaultdict(list)
+        for rule in rules:
+            by_id[rule['id']].append(rule)
+        groups.append(by_id)
+    changed = [rule for ident, rules in groups[0].items() if rules != groups[1].get(ident) for rule in rules]
+    if changed and weakens_safety_rules(changed, after):
+        return None
+    return {'kind': INFEASIBLE_BASELINE_REPAIR, 'baseline_solver_status': baseline['solver_status'],
+            'proposed_solver_status': proposed['solver_status'], 'safety': 'preserved'}
+
+
 def check(snapshot, *, progress=None, cancelled=None):
     started = time.monotonic()
     results = {}
@@ -226,8 +277,14 @@ def check(snapshot, *, progress=None, cancelled=None):
     baseline, proposed = (results[p]['status'] for p in ('baseline', 'proposed'))
     comparison = RuleCheckComparison(new_or_worse_findings=[], unchanged_existing_count=0,
                                     comparison_complete=False, no_new_problems=False).model_dump()
+    repair = None
     if compare_problems:
-        comparison = compare_findings(results['baseline'], results['proposed'], protect_intervals=False)
+        repair_required = repair_evidence_required(results)
+        baseline_check = results['baseline']
+        if repair_required and baseline_check.get('solver_status') == 'INFEASIBLE':
+            baseline_check = _repair_baseline(baseline_check)
+        comparison = compare_findings(baseline_check, results['proposed'], protect_intervals=False,
+                                      severities=('error', 'warning') if repair_required else ('error',))
         for phase, result in results.items():
             data = snapshot[phase]
             expected = {(shift['id'], pid) for shift in data.get('shifts', [])
@@ -243,6 +300,10 @@ def check(snapshot, *, progress=None, cancelled=None):
             'policies', 'scheduling_facts', 'quota_context', 'fingerprint', 'input_manifest', 'fairness_history'}}
         if not evaluations_complete or non_rules(snapshot['baseline']) != non_rules(snapshot['proposed']):
             comparison.update(comparison_complete=False, no_new_problems=False)
+        if repair_required:
+            repair = _repair_evidence(snapshot, baseline_check, results['proposed'], comparison)
+            if repair is None:
+                comparison.update(comparison_complete=False, no_new_problems=False)
     feasible = proposed == 'candidate_feasible'
     conflict = proposed == 'requirements_conflict'
     protected_conflicts = []
@@ -270,6 +331,7 @@ def check(snapshot, *, progress=None, cancelled=None):
     return {'status': outcome,
         'effect': effect,
         **comparison,
+        **({'repair_evidence': repair} if repair else {}),
         'checks': results, 'bindings': snapshot['bindings'],
         'input_fingerprint': snapshot['fingerprint'], 'compiler_version': COMPILER_VERSION,
         'checked_at': clock_now().isoformat(),

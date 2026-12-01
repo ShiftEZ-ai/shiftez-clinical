@@ -40,6 +40,101 @@ def test_safety_activation_survives_fair_share_read(h):
     assert decision['record']['status'] == 'active'
 
 
+@pytest.mark.parametrize('scenario', ['repair', 'timeout', 'stale', 'contradictory_receipt'])
+def test_reviewed_repair_requires_a_proven_baseline_and_a_current_receipt(h, monkeypatch, scenario):
+    from copy import deepcopy
+    from sqlalchemy import select
+    from packages.domain import feasibility
+    from tests.governance_support import identity
+
+    rule = {'kind': 'max_duties', 'maximum': 0, 'window': 'week'}
+    active = h.policy(rule)
+    w = h.shift(h.workspace('Repair an impossible workload cap'), people=[])['workspace']
+    proposer = identity(h, 'repair_proposer', ['coordinator', 'approver'])
+    h.command('admin', 'self_approval.grant', {'identity_id': proposer, 'actions': ['rule.activate'],
+        'starts_on': '2026-01-01', 'ends_on': '2027-01-01', 'reason': 'Synthetic review permission'})
+    policy = h.command('repair_proposer', 'policy.create', {
+        'name': 'Corrected weekly workload cap', 'owner': 'Test policy owner',
+        'source': 'Synthetic repair evidence', 'starts_on': active['starts_on'],
+        'definition': {'rule': {**rule, 'maximum': 1}, 'replaces_id': active['id']}})['record']
+    use_checked_activation(h)
+    w = h.detail(w)['workspace']
+    before = h.detail(w)['shifts']
+    generate = feasibility.generate
+
+    def generate_with_baseline_result(*args, **kwargs):
+        result = generate(*args, **kwargs)
+        if result['status'] == 'requirements_conflict':
+            assert result['solver_status'] == 'INFEASIBLE'
+            if scenario == 'timeout':
+                return {**result, 'status': 'unknown_time_limit', 'solver_status': 'UNKNOWN', 'diagnostics': []}
+            explanation = {'code': 'CONFLICT_EXPLANATION_UNRESOLVED', 'strict_status': 'INFEASIBLE',
+                           'solver_status': 'UNKNOWN', 'proven': False}
+            return {**result, 'diagnostics': [explanation]}
+        return result
+
+    monkeypatch.setattr(feasibility, 'generate', generate_with_baseline_result)
+    job = h.command('approver', 'job.create', {'workspace_id': w['id'], 'kind': 'feasibility',
+        'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]},
+        revision=w['revision'])['job']
+    assert process_one(h.app.state.engine)
+    result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
+    baseline, candidate = (result['checks'][phase] for phase in ('baseline', 'proposed'))
+    assert baseline['solver_status'] == ('UNKNOWN' if scenario == 'timeout' else 'INFEASIBLE')
+    assert candidate['validation']['valid'] and candidate['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, result
+    payload = {'reason': 'Independent contextual review', 'check_job_ids': [job['id']]}
+
+    if scenario == 'timeout':
+        assert 'repair_evidence' not in result
+        refused = h.command('approver', 'policy.activate', {**payload, 'acknowledge_unresolved': True},
+                            policy['id'], policy['revision'], status=409)
+        assert refused['error']['code'] == 'RULE_CHECK_UNRESOLVED'
+        return
+
+    assert baseline['diagnostics'][0]['proven'] is False
+    proof = {'kind': 'infeasible_baseline_repair', 'safety': 'preserved',
+             'baseline_solver_status': 'INFEASIBLE', 'proposed_solver_status': candidate['solver_status']}
+    assert result['repair_evidence'] == proof
+    if scenario == 'stale':
+        h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+        refused = h.command('approver', 'policy.activate', {**payload, 'acknowledge_unresolved': True},
+                            policy['id'], policy['revision'], status=409)
+        assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
+        return
+    if scenario == 'contradictory_receipt':
+        with transaction(h.app.state.engine, write=True) as db:
+            retained = db.get(m.Job, job['id'])
+            incompatible = deepcopy(retained.result_summary)
+            incompatible['result']['checks']['proposed'].update(status='requirements_conflict', solver_status='INFEASIBLE')
+            db.add(m.Job(department_id=retained.department_id, workspace_id=retained.workspace_id,
+                kind='feasibility', status='succeeded', requested_by=retained.requested_by,
+                input_fingerprint=retained.input_fingerprint, input_snapshot=retained.input_snapshot,
+                read_metadata=retained.read_metadata, result_summary=incompatible))
+        refused = h.command('approver', 'policy.activate', {**payload, 'acknowledge_unresolved': True},
+                            policy['id'], policy['revision'], status=409)
+        assert refused['error']['code'] == 'RULE_INTRODUCES_CONFLICT'
+        return
+    review = h.get('approver', f"/api/policies/{policy['id']}/review")
+    [effect] = review['effect']
+    assert review['can_decide'] and not review['requires_acknowledgement']
+    assert effect['repair_evidence'] == proof and effect['job_id'] == job['id']
+    refused = h.command('approver', 'policy.activate', {**payload, 'check_job_ids': []},
+                        policy['id'], policy['revision'], status=409)
+    assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
+    refused = h.command('repair_proposer', 'policy.activate', payload, policy['id'], policy['revision'], status=403)
+    assert refused['error']['code'] == 'SELF_APPROVAL'
+    decision = h.command('approver', 'policy.activate', payload, policy['id'], policy['revision'])
+    assert decision['record']['status'] == 'active' and not decision['unresolved_acknowledged']
+    [evidence] = decision['context_check_evidence']
+    assert evidence['repair_evidence'] == proof and evidence['check_job_id'] == job['id']
+    with transaction(h.app.state.engine) as db:
+        audit = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == 'policy.activate',
+                                                   m.AuditEvent.target_id == policy['id']))
+        assert audit.detail['context_check_evidence'] == [evidence]
+        assert db.get(m.Policy, active['id']).status == 'retired'
+    assert h.detail(w)['shifts'] == before
+
+
 def test_rule_check_job_list_matches_detail_checked_rules(h):
     workspace = h.shift(h.workspace(), people=[])['workspace']
     policy = h.command('coordinator', 'policy.create', {

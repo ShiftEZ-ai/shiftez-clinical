@@ -4,7 +4,7 @@ from copy import deepcopy
 from datetime import date, timedelta
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import defer, undefer
 
 from apps.api import models as m
@@ -232,6 +232,8 @@ def receipt_current(job, receipt, currency, source_hashes, checked_hashes):
 def checked_effect(result):
     """Observed assignments alone cannot establish a complete rule comparison."""
     effect = result.get('effect') or {'status': 'unresolved'}
+    if repair_evidence(result):
+        return {**effect, 'summary': 'Previous rules proved infeasible; the repair found a valid rota and preserved safety.'}
     if result.get('comparison_complete') is True:
         return effect
     timed_out = any(check.get('status') == 'unknown_time_limit' for check in result.get('checks', {}).values())
@@ -243,6 +245,46 @@ def checked_effect(result):
 def no_new_problems(result):
     return (result.get('comparison_complete') is True and result.get('no_new_problems') is True
             and result.get('new_or_worse_findings') == [])
+
+
+def repair_evidence(result):
+    from packages.domain.feasibility import INFEASIBLE_BASELINE_REPAIR
+
+    evidence = result.get('repair_evidence') or {}
+    if not evidence:
+        return None
+    checks = result.get('checks', {})
+    baseline, proposed = (checks.get(phase, {}) for phase in ('baseline', 'proposed'))
+    proposed_status = proposed.get('solver_status')
+    validation = proposed.get('validation') or {}
+    if (baseline.get('status') == 'requirements_conflict' and baseline.get('solver_status') == 'INFEASIBLE'
+            and proposed.get('status') == 'candidate_feasible' and proposed_status in {'FEASIBLE', 'OPTIMAL'}
+            and result.get('full_feasibility_established') is True and no_new_problems(result)
+            and (result.get('effect') or {}).get('status') == 'ready'
+            and validation.get('valid') is True and validation.get('error_count') == 0
+            and not proposed.get('conflict') and not proposed.get('diagnostics') and not proposed.get('fixed_breaches')
+            and result.get('newly_introduced_contradiction') is False and result.get('protected_assignment_conflicts') == []
+            and evidence == {'kind': INFEASIBLE_BASELINE_REPAIR, 'safety': 'preserved',
+                             'baseline_solver_status': 'INFEASIBLE', 'proposed_solver_status': proposed_status}):
+        return evidence
+    return None
+
+
+def repair_receipts_disagree(db, job, result):
+    """A second result for the identical inputs cannot disprove either side of this repair."""
+    J = m.Job
+    other = J.result_summary['result']
+    checks = other['checks']
+    snapshot = (job.read_metadata or {}).get('input_snapshot') or {}
+    bindings = {row['policy_id']: row for row in result['bindings']}
+    rows = db.execute(select(other['bindings'], J.read_metadata['input_snapshot']['currency_hint']).where(
+        J.id != job.id, J.workspace_id == job.workspace_id, J.department_id == job.department_id,
+        J.kind == 'feasibility', J.status == 'succeeded', J.input_fingerprint == job.input_fingerprint,
+        other['compiler_version'].as_string() == COMPILER_VERSION,
+        or_(checks['baseline']['solver_status'].as_string().in_(('FEASIBLE', 'OPTIMAL')),
+            checks['proposed']['solver_status'].as_string() == 'INFEASIBLE')))
+    return any(hint == snapshot.get('currency_hint') and {row['policy_id']: row for row in (bound or [])} == bindings
+               for bound, hint in rows)
 
 
 def predecessor_rows(db, actor, policies, *, replaces_ids=()):
@@ -395,6 +437,7 @@ def review(db, actor, policy_id, *, decision=None):
     require(policy.status in {'active', 'proposed'}, 'WORKFLOW_STATE', 'Review an active or proposed rule', 409)
     if decision is not None:
         require(policy.status == 'proposed', 'WORKFLOW_STATE', 'Only a proposed policy can be activated', 409)
+    from packages.domain.feasibility import repair_evidence_required
     from .policies import activation_weakens_safety, deferred_activation_retirements
     replaces_ids = decision.replaces_ids if decision is not None else ()
     predecessors = predecessor_rows(db, actor, [policy], replaces_ids=replaces_ids)
@@ -463,18 +506,20 @@ def review(db, actor, policy_id, *, decision=None):
                             if matching else 'not_checked'}
         from .policies import context_check_blocker
         blocker = context_check_blocker(result or {}) if matching and matching.status == 'succeeded' else None
-        if workspace.id in contradictions:
-            blocker = 'RULE_INTRODUCES_CONFLICT'
         completed_result = (result or {}) if matching and matching.status == 'succeeded' else {}
+        repair = repair_evidence(completed_result)
+        if workspace.id in contradictions or repair and repair_receipts_disagree(db, matching, completed_result):
+            blocker = 'RULE_INTRODUCES_CONFLICT'
         complete = completed_result.get('comparison_complete') is True
-        if not blocker and s.safety_rule(policy.definition) and not complete:
+        if not blocker and (s.safety_rule(policy.definition) and not complete
+                            or repair_evidence_required((result or {}).get('checks', {})) and not repair):
             blocker = 'RULE_CHECK_UNRESOLVED'
         effects.append({'workspace_id': workspace.id, 'name': workspace.name, 'revision': workspace.revision,
             'starts_on': str(workspace.starts_on), 'ends_on': str(workspace.ends_on),
             'job_id': matching.id if matching else None, 'started_at': json_value(matching.started_at) if matching else None,
             'created_at': json_value(matching.created_at) if matching else None,
             'comparison_complete': complete,
-            'activation_blocker': blocker, **effect,
+            'activation_blocker': blocker, **effect, **({'repair_evidence': repair} if repair else {}),
             'new_or_worse_count': len(completed_result.get('new_or_worse_findings') or []) if complete else 0,
             'requires_acknowledgement': effect['status'] != 'ready' or not no_new_problems(completed_result),
             'summary': effect.get('summary') or 'Effect not established; an approver may decide with a recorded reason.'})
