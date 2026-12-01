@@ -2485,7 +2485,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const earlyId=workspaceId,earlyData=early(earlyId);
   // The open rota's auto-schedule jobs are asked for with its sessions, not after the page is drawn (one round trip
   // less before the Auto-schedule panel can show its setup or a run in progress); the panel takes this read once.
-  jobsEarly=planner&&needDraft&&earlyId&&permits(CAPABILITY.COORDINATOR)&&!windowFirst(earlyId)&&!(memo&&lastJobs?.id===earlyId&&lastJobs.activity===seenActivity)
+  jobsEarly=planner&&needDraft&&earlyId&&permits(CAPABILITY.COORDINATOR)&&!windowFirst(earlyId)&&!keptPanelJobs(earlyId,!!memo)
     ?{id:earlyId,woke:panelWakes,read:get<Row>('/api/jobs?workspace_id='+encodeURIComponent(earlyId)).then(jobs=>({jobs}),error=>({error}))}:null;
   const savedViews=memo?.views?Promise.resolve(memo.views):fetchViews<PlannerSaved>('planner').catch(()=>[] as SavedView<PlannerSaved>[]);
   const listAhead=!memo&&!workspaceListOffset&&ahead?.id===workspaceId&&ahead.epoch===scheduleEpoch?ahead.list:null;
@@ -7908,6 +7908,14 @@ let jobsEarly:{id:string;read:Promise<{jobs:Row}|{error:unknown}>;woke:number}|n
 const panelPulse=ownedListener('jobs-changed');
 let panelJob='',releasePanelJob:(()=>void)|null=null;
 function watchPanelJob(id:string){if(id===panelJob)return;releasePanelJob?.();panelJob=id;releasePanelJob=id?watchJob(id):null;}
+/** A Schedule refresh still reads the rota. While its panel is closed, the grid and footer can resume a known run
+ *  from its held job list without reading the whole list again. */
+function keptPanelJobs(id:string,reuse:boolean,open=schedulingSettings.open){
+  const kept=lastJobs;
+  if(kept?.id!==id)return null;
+  if(reuse&&kept.activity===seenActivity)return kept;
+  return !open&&panelJob&&(kept.jobs.jobs as Row[]).some(j=>j.id===panelJob&&['queued','running'].includes(j.status))?kept:null;
+}
 /** Re-says whether Run can start when the schedule's selection changes. */
 let autoRunSync:(()=>void)|null=null;
 /** What continuing past a rules conflict costs: the contract's help for If rules conflict after its first sentence
@@ -7922,7 +7930,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // A view change reuses the jobs just read, unless something moved since (a run someone else started): nothing is
   // polled while no run is going (PL-03), so the department's activity says when to read again.
   const prefetched=jobsEarly?.id===w.id?jobsEarly:null;jobsEarly=null;
-  const reused=reuse&&lastJobs?.id===w.id&&lastJobs.activity===seenActivity?lastJobs:null;
+  const reused=keptPanelJobs(w.id,reuse,!target.hidden);
   let reload:(()=>Promise<void>)|undefined;
   const start=async(useInitialRead=false)=>{
   const serial=renderSerial,firstWoke=(useInitialRead?(reused??prefetched)?.woke:undefined)??panelWakes;
@@ -8278,11 +8286,12 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     m.liveRun(id,hooks).finish(job,target.hidden&&job.status==='succeeded'&&r?{gain:scoreDelta(summary.score_before,summary.score_saved??summary.score),
       review:()=>{st().open=true;st().step=3;target.hidden=false;document.querySelector('.auto-button')?.setAttribute('aria-expanded','true');jobsKey='';void load().catch(failed);},
       apply:editable&&changes&&currentGeneration(job,data)?async()=>{await applyJob(job);await refresh();}:null}:null);};
-  // The live stream wakes a watched run at once (polling stays the fallback).
-  panelPulse(e=>{const ids=(e as CustomEvent<string[]|null>).detail;if(alive(panel)&&polling&&st().live&&!document.hidden&&(!ids||ids.includes(st().live)))void load().catch(failed);});
+  // A visible panel reads immediately on a job pulse. The grid and footer use their timer while the panel is closed.
+  panelPulse(e=>{const ids=(e as CustomEvent<string[]|null>).detail;
+    if(!target.hidden&&alive(panel)&&polling&&st().live&&!document.hidden&&(!ids||ids.includes(st().live)))void load().catch(failed);});
   const finishShown=liveFinisher(st(),finishLive);
-  const liveRead=async(id:string):Promise<Row>=>{const status=(await get('/api/jobs/'+id+'/status?events=true')).job as Row,
-    job=DONE_JOB.includes(status.status)?(await get('/api/jobs/'+id)).job as Row:status,list=lastJobs!.jobs;
+  const liveRead=async(id:string,list:Row):Promise<Row>=>{const status=(await get('/api/jobs/'+id+'/status?events=true')).job as Row,
+    job=DONE_JOB.includes(status.status)?(await get('/api/jobs/'+id)).job as Row:status;
     return {...list,jobs:(list.jobs as Row[]).map(j=>j.id===id?job:j)};};
   // Fill everything else after a run that hit rules that cannot all be met: the server continues it from its saved
   // preparation with every break flagged (job.continue → on_conflict 'continue_flagged'); without a checkpoint (expired,
@@ -8308,15 +8317,19 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(!known&&!st().step&&!target.hidden&&!body.querySelector(':scope>.loading'))drawStep();
     // A run shown live is read on its own (its progress) while it goes, not the rota's whole job list every second;
     // the list is read again once it has ended (or when this panel has none yet).
-    const liveId=!firstRead&&st().live&&lastJobs?.id===w.id&&(lastJobs.jobs.jobs as Row[]).some(j=>j.id===st().live)?st().live:'';
-    const response:Row=withEnded(firstRead||(liveId?await liveRead(liveId):await get('/api/jobs?workspace_id='+encodeURIComponent(w.id))));
+    const kept=lastJobs?.id===w.id?lastJobs:null;
+    const following=!firstRead&&st().live&&kept&&(target.hidden||kept.activity===seenActivity)
+      &&(kept.jobs.jobs as Row[]).some(j=>j.id===st().live)?kept:null;
+    const response:Row=withEnded(firstRead||(following?await liveRead(st().live,following.jobs):await get('/api/jobs?workspace_id='+encodeURIComponent(w.id))));
+    // A status reply updates one job. Keep the list's own freshness so reopening can read the rest if it changed.
+    const carried=firstRead&&reused?.jobs===firstRead?reused:following;
     // A Run press still waiting for the server shows its run starting; a reply read meanwhile has no run in it yet and
     // must not draw over it ("No auto-schedule runs"). The press reads the jobs again once the server has answered.
     if(gone()||mine!==loads||applyEpoch!==generationApplyEpoch||st().starting)return;
     // Back on the tab since this read started: it may predate what changed (a run started meanwhile). Read again at once,
     // never drawing it: a stale draw is not harmless (a result shown superseded sends the panel back to its setup).
     if(woke!==panelWakes)return load();
-    lastJobs={id:w.id,jobs:response,activity:seenActivity,woke};markProposal(data);
+    lastJobs={id:w.id,jobs:response,activity:carried?carried.activity:seenActivity,woke};markProposal(data);
     const jobs:Row[]=response.jobs.filter((j:Row)=>j.kind!=='feasibility'),running:Row|undefined=response.jobs.find((j:Row)=>['queued','running'].includes(j.status));
     // PL-03: an idle open panel discovers another coordinator's new run every 30 s; job.create moves no rota pulse.
     // shortcut: idle open panels poll every 30 s; a job-change pulse from the server would remove this poll.
@@ -8327,8 +8340,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const liveRunning:Row|undefined=response.jobs.find((j:Row)=>j.kind==='generation'&&['queued','running'].includes(j.status));
     if(liveRunning&&target.hidden&&closePanel&&st().seen!==liveRunning.id){st().open=true;target.hidden=false;document.querySelector('.auto-button')?.setAttribute('aria-expanded','true');}
     queuedPolls=running?.status==='queued'?queuedPolls+1:0;polling=!!running;
-    // A generation run is shown live on the grid and in the footer, panel open or not. While it searches, the live stream
-    // wakes this read when the worker reports (every second); without the stream it is read every second instead.
+    // The grid and footer follow generation even after the panel closes. The timer owns their fallback reads.
     watchPanelJob(liveRunning?.id||'');
     const searching=liveRunning?.status==='running';
     rearmPoll=()=>{

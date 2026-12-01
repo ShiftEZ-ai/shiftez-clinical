@@ -727,6 +727,11 @@ def review_overtime_offer(browser, live_server, h, redraw_during_review, redraw_
     context, page = themed(browser, live_server, 'coordinator', 390, 'dark')
     approver, review = themed(browser, live_server, 'approver', 390, 'dark')
     try:
+        if redraw_during_approval:
+            # The approval's own push or fallback pulse could otherwise rebuild the whole panel after the write.
+            review.route('**/api/events*', lambda route: None)
+            review.route('**/api/pulse', lambda route: None)
+            review.evaluate("window.dispatchEvent(new Event('offline'))")
         panel = facts_panel(page, person)
         panel.get_by_role('button', name='Add an overtime offer', exact=True).click()
         dialog = page.get_by_role('dialog', name='Add an overtime offer', exact=True)
@@ -769,6 +774,7 @@ def review_overtime_offer(browser, live_server, h, redraw_during_review, redraw_
                     wait_held(review, held[commands])
                     assert held[commands][0].request.post_data_json['kind'] == 'person.overtime.activate'
                     rebuild(original)
+                    rebuilt_tab = rpanel.get_by_role('tab', name='Quotas & offers', exact=True).element_handle()
                     held.release(commands)
         assert approved.value.ok, approved.value.text()
         assert approved.value.json()['fact']['status'] == 'active'
@@ -777,6 +783,8 @@ def review_overtime_offer(browser, live_server, h, redraw_during_review, redraw_
         assert offer['kind'] == 'overtime_offer'
         assert offer['data']['line']['where']['conditions'][0]['values'] == [h.seed['services'][0]]
         expect(rpanel.locator('.ph-section').filter(has_text='Overtime offers')).to_contain_text('Continuity clinic')
+        if redraw_during_approval:
+            assert rebuilt_tab.evaluate('tab => tab.isConnected'), 'A full redraw rescued the approval refresh'
         rpanel.get_by_role('button', name=re.compile('^Undo')).click()
         reason(review, 'Undo the offer', 'Undo')
         expect(rpanel.locator('.ph-section').filter(has_text='Overtime offers')).to_contain_text('No overtime offered.')

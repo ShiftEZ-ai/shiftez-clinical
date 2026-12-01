@@ -1,4 +1,5 @@
 """Late scheduling replies and polling keep the correct rota's setup and result."""
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -425,30 +426,41 @@ def test_auto_schedule_polls_only_while_a_run_is_going(browser, cp_server, h):
         context.close()
 
 
-def test_closing_auto_schedule_cancels_its_pending_poll(browser, cp_server, h):
-    """Closing drops the open panel's timer. The footer still checks a queued run on its slower fallback."""
-    w = h.shift(h.workspace('Close with a queued run'), people=[])['workspace']
+def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(browser, cp_server, h):
+    w = h.shift(h.workspace('Close before the run stream reconnects'), people=[])['workspace']
+    w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                     revision=w['revision'])['job']
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    stream = re.compile(r'/api/events\?.*\bjob_id=' + re.escape(job['id']) + r'(?:&|$)')
     status_url = f"{cp_server}/api/jobs/{job['id']}/status?events=true"
+    pending, reads = [], []
     try:
-        # Isolate the fallback timer from push events, including the reconnect when the job is watched.
-        page.route('**/api/events*', lambda route: None)
+        # Let the browser open the job's EventSource. Deliver its first pulse only after the panel closes.
+        page.route(stream, lambda route: pending.append(route), times=1)
         page.clock.install()
         open_rota(page, w['id'])
         panel = page.locator('#auto-panel')
         expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
+        wait_held(page, pending)
         panel.get_by_role('button', name='Close auto-schedule', exact=True).click()
         expect(panel).to_be_hidden()
-        reads = []
-        page.on('request', lambda r: reads.append(r.url) if r.url == status_url else None)
+        original = panel.element_handle()
+        page.on('request', lambda r: reads.append(r.url) if '/api/jobs' in r.url else None)
 
-        page.clock.fast_forward(10_000)
-        assert not reads, f'Open panel poll fired after close: {reads}'
-        with page.expect_request(status_url):
-            page.clock.fast_forward(20_000)
+        # A reconnect with an advanced activity value and no change list refreshes the Schedule in full.
+        pulse = h.get('coordinator', '/api/pulse')
+        pulse.update(activity=pulse['activity'] + 1, changes=None)
+        with page.expect_request(cp_server + '/api/me'):
+            pending.pop().fulfill(status=200, content_type='text/event-stream',
+                                  body=f'event: pulse\ndata: {json.dumps(pulse)}\n\n')
+        page.wait_for_function('panel => !panel.isConnected', arg=original)
         expect(panel).to_be_hidden()
+        assert not reads, f'Reconnect read jobs for the closed panel: {reads}'
+
+        with page.expect_request(status_url):
+            page.clock.fast_forward(30_000)
+        assert reads == [status_url], f'Expected only the queued run footer fallback: {reads}'
     finally:
         context.close()
 
