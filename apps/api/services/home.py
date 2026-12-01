@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import load_only
 from apps.api import models as m
+from apps.api.auth import department_person
 from apps.api.serialization import record
 from apps.api.snapshots import cheap_fingerprints, inactive_series_shift_ids
 from packages.contracts.schemas import PERMISSIONS
@@ -27,7 +28,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 4
+_HOME_PROJECTION_VERSION = 5
 
 
 def _home_stamp(db, actor, now):
@@ -105,7 +106,8 @@ def rota_strip(db, actor, start, end, limit, offset):
                 check_status=check_job['status'] if check_job else None,
                 check_queued_at=check_job['queued_at'] if check_job else None)
             value = {**value, 'summary': {key: summary[key] for key in (
-                'places_needed', 'places_filled', 'places_open', 'sessions_with_gaps', 'other_gaps', 'issues', 'repair_counts', 'fix_list')}}
+                'session_count', 'places_needed', 'places_filled', 'places_open', 'sessions_with_gaps',
+                'other_gaps', 'issues', 'repair_counts', 'fix_list')}}
         value['fresh'] = bool(checks[row.id]['checked'] and checks[row.id]['fingerprint'] == current_inputs.get(row.id))
         workspaces.append({**{key: getattr(row, key) for key in ('id', 'status', 'starts_on', 'ends_on', 'base_publication_id')},
                            'name': names[row.id],
@@ -349,7 +351,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
     if can("admin", "credentialer"):
         from .people import active_people_on
         people = select(func.count()).select_from(m.Person).where(
-            m.Person.organisation_id == actor.organisation_id, active_people_on(today))
+            department_person(actor.organisation_id, dept), active_people_on(today))
         E = m.Eligibility
         add(55, "no_eligibility", db.scalar(people.where(~m.Person.id.in_(select(E.person_id).where(current(E))))) or 0)
     if can("admin", "coordinator"):
