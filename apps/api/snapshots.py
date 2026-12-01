@@ -1314,7 +1314,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline)
+                                              validity_baseline=validity_baseline, operational=operational)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -1979,6 +1979,7 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
 
 def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_shifts: list[dict] | None = None,
                          data: dict | None = None) -> dict:
+    from .auth import department_person
     result = {"workspace": record(workspace, exclude=("validation", "submitted_fingerprint")),
               "shifts": workspace_shifts(db, workspace.id) if own_shifts is None else own_shifts}
     org = db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)
@@ -2034,7 +2035,8 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result["input_revision"] = org.input_revision
     person_ids = {a["person_id"] for s in result["shifts"] for a in s["participants"]}
     result["people"] = {pid: {"id": pid, "display_name": name} for pid, name in db.execute(
-        select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids)))}
+        select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids),
+            department_person(org.id, workspace.department_id)))}
     # Keep issued evidence on the checked catalogue basis and scoped to this rota.
     from packages.domain.validation import ancestor_ids, place_capacity_inputs
     location_ids = {ident for shift in result['shifts'] for ident in ancestor_ids(data, shift['location_id'])}
