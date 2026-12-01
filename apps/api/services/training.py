@@ -11,7 +11,7 @@ from sqlalchemy.orm import lazyload
 from packages.contracts import schemas as s
 from packages.domain.time import aware, local_midnight
 from apps.api import models as m
-from apps.api.auth import CATALOGUE_READ_ROLES, require_catalogue_read, require_role, person_access
+from apps.api.auth import CATALOGUE_READ_ROLES, department_person, require_catalogue_read, require_role, person_access
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from .common import scoped, expected, bump_inputs, history, history_many, outbox, range_overlaps, local_date_span
@@ -173,7 +173,7 @@ def rotation_person_scope(person_id):
 
 
 def catalogue_scope(db, actor, kind, cls):
-    """Scope trainee-specific catalogue data; keep the people directory shared for rota references."""
+    """Narrow department catalogues further for programme readers."""
     if kind == "rotations" and not actor.permits(*CATALOGUE_READ_ROLES):
         if not actor.permits("staff") or not actor.person_id:
             return false()
@@ -372,15 +372,21 @@ def _rotation_context(db, actor, people, types, services, cohorts, mentors=(), p
     # Keep references alive: SQLAlchemy's identity map otherwise releases unchanged rows between blocks.
     refs = list(preloaded)
     held = {(type(row), row.id) for row in refs}
-    refs.extend(row for cls, ids in ((m.Person, set(people) | set(mentors)), (m.RotationType, types),
+    refs.extend(row for cls, ids in ((m.RotationType, types),
             (m.Service, services), (m.Cohort, cohorts)) if ids
             for row in db.scalars(select(cls).where(cls.id.in_(set(ids) - {ident for kind, ident in held if kind is cls}))))
+    person_ids = set(people) | set(mentors)
+    department_people = dict.fromkeys(person_ids)
+    if person_ids:
+        department_people.update((row.id, row) for row in db.scalars(select(m.Person).where(
+            m.Person.id.in_(person_ids), department_person(actor.organisation_id, actor.department_id))))
     M = m.ProgrammeMembership
     memberships = {}
     for pid, programme, start, end in db.execute(select(M.person_id, M.programme_id, M.starts_on, M.ends_on).where(
             M.department_id == actor.department_id, M.person_id.in_(people)).order_by(M.starts_on)):
         memberships.setdefault((pid, programme), []).append((start, end))
-    return {"references": refs, "memberships": memberships, "taken": _taken(db, actor, people)}
+    return {"references": refs, "department_people": department_people,
+            "memberships": memberships, "taken": _taken(db, actor, people)}
 
 
 def reference_rotation_import(db, actor, payload, *, preview=False):
@@ -457,7 +463,7 @@ def plan(db, actor, command):
     context = _rotation_context(db, actor, value.person_ids, {b.rotation_type_id for b in value.blocks} - {None},
                                 {b.service_id for b in value.blocks} - {None}, {cohort.id})
     for pid in value.person_ids:
-        person_access(db, actor, pid)
+        person_access(db, actor, pid, department_people=context['department_people'])
     for block in value.blocks:
         if block.rotation_type_id:
             scoped(db, m.RotationType, block.rotation_type_id, actor)
@@ -520,22 +526,14 @@ def copy_forward(db, actor, command):
     source_mentors = {row[0].id: row[1] for row in source_rows}
     if not source and value.person_ids:
         known = set(db.scalars(select(m.Person.id).where(
-            m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(value.person_ids))))
+            department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(value.person_ids))))
         require(set(value.person_ids).issubset(known), "NOT_FOUND", "Person not found", 404)
     require(source, "NOTHING_TO_COPY", "No rotations start in that period", 422)
-    context = _rotation_context(db, actor, {r.person_id for r in source}, {r.rotation_type_id for r in source} - {None},
+    context = _rotation_context(db, actor, {r.person_id for r in source} | set(value.person_ids), {r.rotation_type_id for r in source} - {None},
         {r.service_id for r in source} - {None}, {r.cohort_id for r in source} | ({target.id} if target else set()),
         {source_mentors.get(r.id) for r in source} - {None}, preloaded=([target] if target else []))
-    # The context already holds every person with a source rotation.  Only
-    # request a second batch for selected people with no source rows.
-    people = {row.id: row for row in context['references'] if isinstance(row, m.Person)}
-    missing = set(value.person_ids) - people.keys()
-    if missing:
-        people.update({row.id: row for row in db.scalars(select(m.Person).where(
-            m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(missing)))})
-    require(set(value.person_ids).issubset(people), "NOT_FOUND", "Person not found", 404)
     for pid in value.person_ids:
-        person_access(db, actor, pid)
+        person_access(db, actor, pid, department_people=context['department_people'])
     taken = {pid: list(spans) for pid, spans in context["taken"].items()}
     shift = relativedelta(months=value.months)
     # _rotation_context already loaded source and target cohorts and keeps them

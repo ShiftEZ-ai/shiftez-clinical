@@ -1,7 +1,7 @@
 from sqlalchemy import and_, or_, select
 from packages.contracts import schemas as s
 from apps.api import models as m
-from apps.api.auth import _live, current_roles, has_installation_admin, require_role, person_access
+from apps.api.auth import _live, current_roles, department_person, has_installation_admin, require_role, person_access
 from apps.api.errors import require
 from apps.api.serialization import record, generation_defaults_record
 from .common import scoped, expected, history, range_overlaps, bump_inputs
@@ -9,6 +9,7 @@ from .bulk_settings import limits as bulk_limits
 
 
 SWAP_AUTOMATION_ISSUER = "fmuc:swap-automation"
+ROLE_TARGET_IDENTITY_FIELDS = ("id", "display_name", "disabled")
 
 
 def require_sign_in(identity):
@@ -75,18 +76,32 @@ def keep_installation_admin(db, actor, *, binding_id=None, identity_ids=()):
 
 
 def organisation_identities(actor):
-    """Sign-ins an administrator may see and grant: those of this organisation's people, or with no person yet,
-    and never one that already has access in another organisation."""
+    """Exclude sign-ins that belong to another organisation."""
     departments = select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)
     people = select(m.Person.id).where(m.Person.organisation_id == actor.organisation_id)
     return and_(m.Identity.id.not_in(select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id.not_in(departments))),
                 or_(m.Identity.person_id.is_(None), m.Identity.person_id.in_(people)))
 
 
+def department_identities(actor):
+    """An unbound sign-in is selectable by the department that registered it."""
+    bindings = select(m.RoleBinding.id).where(m.RoleBinding.identity_id == m.Identity.id)
+    registered = select(m.AuditEvent.id).where(m.AuditEvent.department_id == actor.department_id,
+        m.AuditEvent.action == "identity.bind", m.AuditEvent.target_id == m.Identity.id).exists()
+    # Older registrations have a receipt but no audit target ID.
+    registration_receipts = select(m.CommandReceipt.result["record"]["id"].as_string()).where(
+        m.CommandReceipt.department_id == actor.department_id, m.CommandReceipt.command_kind == "identity.bind")
+    people = select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id))
+    unlinked = and_(m.Identity.person_id.is_(None), or_(
+        bindings.where(m.RoleBinding.department_id == actor.department_id).exists(),
+        and_(~bindings.exists(), or_(registered, m.Identity.id.in_(registration_receipts)))))
+    return and_(organisation_identities(actor), or_(m.Identity.person_id.in_(people), unlinked))
+
+
 def sign_in_identities(actor, settings):
     """Access and bulk pickers expose the same managed sign-ins, including unbound accounts."""
     from scripts.system_command import MAINTENANCE_ISSUER
-    return and_(organisation_identities(actor),
+    return and_(department_identities(actor),
                 or_(m.Identity.issuer.in_(["local-development", settings.oidc_issuer,
                     select(m.AuthConfiguration.data["issuer"].as_string()).where(
                         m.AuthConfiguration.id == "environment").scalar_subquery()]),
@@ -344,6 +359,8 @@ def access_command(db, actor, command, settings):
         identity = db.scalar(select(m.Identity).where(m.Identity.id == value.identity_id, organisation_identities(actor)))
         require(identity is not None, "NOT_FOUND", "Identity not found", 404)
         require_sign_in(identity)
+        require(db.scalar(select(m.Identity.id).where(m.Identity.id == identity.id, department_identities(actor))),
+                "NOT_FOUND", "Identity not found", 404)
         require(not identity.disabled, "NOT_FOUND", "Identity not found", 404)
         existing = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity.id,
                    m.RoleBinding.department_id == actor.department_id, m.RoleBinding.role == value.role)))
@@ -419,4 +436,25 @@ def access_command(db, actor, command, settings):
                 # Disabling always succeeds here: the app already refuses this identity on every request.
                 require(not enable, "SIGN_IN_SERVICE_UNAVAILABLE", str(exc), 503)
         return {"record": record(row, exclude=("password_hash",))}
+    if command.kind == "identity.link_person":
+        value = s.IdentityPersonLink.model_validate(command.payload)
+        from .accounts import managed
+        row, _ = managed(db, actor, command.target_id, need_account=False)
+        # Your own link decides whose duties, requests and approvals are yours: another admin changes it.
+        require(row.id != actor.identity_id, "OWN_SIGN_IN",
+                "Ask another admin to change the person linked to your own sign-in", 409)
+        expected(row, command.expected_revision)
+        require(row.person_id != value.person_id, "IDENTITY_STATE", "This sign-in is already linked to that person"
+                if value.person_id else "This sign-in has no linked person", 409)
+        if value.person_id:
+            person_access(db, actor, value.person_id)
+            # The person row lock serializes concurrent links of one person, across departments too.
+            db.execute(select(m.Person.id).where(m.Person.id == value.person_id).with_for_update())
+            # Disabled sign-ins count too: enabling one again must never give a person two working sign-ins.
+            require(db.scalar(select(m.Identity.id).where(m.Identity.person_id == value.person_id, m.Identity.id != row.id)
+                              .limit(1)) is None,
+                    "PERSON_LINKED", "This person is already linked to another sign-in. Remove that link first", 409)
+        previous = row.person_id
+        row.person_id, row.revision = value.person_id, row.revision + 1
+        return {"record": record(row, exclude=("password_hash",)), "previous_person_id": previous}
     require(False, "UNKNOWN_COMMAND", "Unknown access command")

@@ -24,6 +24,20 @@ def test_chosen_dates_clip_each_week_chunk(client_modules):
     assert node(client_modules, 'schedule.js', "m.clipDays(['2026-12-01'],null)") == ['2026-12-01']
 
 
+def test_a_long_sessions_read_comes_in_pieces_kept_once(client_modules):
+    pieces, whole, joined = node(client_modules, 'schedule.js',
+        "(()=>{const w=(a,b,ids,people)=>({starts_on:a,ends_on:b,sources:[{id:'v1'}],shifts:ids.map(id=>({id})),"
+        "coverage:ids.map(id=>({shift_id:id})),findings:[],people,locations:{},services:{},summary:{blocking:1}});"
+        "const j=m.joinWindows([w('2026-10-05','2027-01-05',['s1','s2'],{p:{id:'p'}}),w('2027-01-05','2027-02-02',['s2','s3'],{q:{id:'q'}})]);"
+        "return [m.sessionPieces('2026-10-05','2027-02-02',92),m.sessionPieces('2026-10-05','2027-01-05',92),"
+        "[j.starts_on,j.ends_on,j.sources.length,j.shifts.map(s=>s.id),j.coverage.length,Object.keys(j.people),'summary' in j]];})()")
+    # 120 days: 92, then the rest; exactly 92 days is one read.
+    assert pieces == [['2026-10-05', '2027-01-05'], ['2027-01-05', '2027-02-02']]
+    assert whole == [['2026-10-05', '2027-01-05']]
+    # A session across the cut, its coverage and the shared source are kept once; the counts of the pieces are not added.
+    assert joined == ['2026-10-05', '2027-02-02', 1, ['s1', 's2', 's3'], 3, ['p', 'q'], False]
+
+
 def test_every_day_asked_is_accounted_for(client_modules):
     got = node(client_modules, 'schedule_export.js',
                f"(()=>{{const d=m.daysFrom('2026-12-01','2026-12-31'),s=m.shownDays(d,{WEEKDAYS});"
@@ -70,3 +84,33 @@ def test_numbers_widen_past_99_files(client_modules):
                "(()=>{const one={view:'Week',asked:['2026-12-01'],shown:['2026-12-01'],page:1,pages:1,draft:false,ext:'png'},"
                "f=m.bundleFiles(Array(100).fill(one));return [f.names[0],f.names[99],f.contentsName];})()")
     assert out == ['001 Week · 1 Dec 2026 · page 1 of 1.png', '100 Week · 1 Dec 2026 · page 1 of 1.png', '000 Contents.csv']
+
+
+def test_away_days_keep_the_range_and_nothing_else(client_modules):
+    out = node(client_modules, 'schedule_export.js',
+               "(()=>{const a=m.awayMap([{person_id:'p',first:'2026-11-28',last:'2026-12-02'},"
+               "{person_id:'p',first:'2026-12-02',last:'2026-12-03'},"
+               "{person_id:'q',first:'2027-01-01',last:'2027-01-05'}],['2026-12-03','2026-12-01','2026-12-02']);"
+               "return [[...a.keys()],[...a.get('p')],m.awayMap([{person_id:'p',first:'2026-12-01',last:'2026-12-01'}],[]).size];})()")
+    # Outside the days asked nothing is kept; inside, the day alone (a group image says Away, never the type).
+    assert out == [['p'], ['2026-12-01', '2026-12-02', '2026-12-03'], 0]
+
+
+def test_the_saved_toast_names_the_groups_with_no_one(client_modules):
+    out = node(client_modules, 'schedule_export.js',
+               "[m.groupsSaved(1,[]),m.groupsSaved(6,['Team one']),m.groupsSaved(6,['Team one','Team two']),"
+               "m.groupsSaved(6,['Team one','Team two','Team three','Team four'])]")
+    assert out == [{'text': '1 image saved in one file.', 'tone': 'success'},
+                   {'text': '6 images saved. No one in Team one for these days.', 'tone': 'warning'},
+                   {'text': '6 images saved. No one in Team one and Team two for these days.', 'tone': 'warning'},
+                   {'text': '6 images saved. No one in Team one, Team two +2 for these days.', 'tone': 'warning'}]
+
+
+def test_group_files_lead_with_the_group(client_modules):
+    out = node(client_modules, 'schedule_export.js',
+               "(()=>{const d=m.daysFrom('2026-12-07','2026-12-13'),it=[{view:'People',group:'Team one',asked:d,shown:d,page:1,pages:1,draft:false,ext:'png'},"
+               "{view:'People',group:'Everyone else',asked:d,shown:d,page:1,pages:1,draft:false,ext:'png'}];return m.bundleFiles(it);})()")
+    assert out['names'] == ['01 Team one · People · 7–13 Dec 2026 · page 1 of 1.png',
+                            '02 Everyone else · People · 7–13 Dec 2026 · page 1 of 1.png']
+    rows = list(csv.reader(io.StringIO(out['contents'][1:])))
+    assert [r[1:3] for r in rows[1:]] == [['People', 'Team one'], ['People', 'Everyone else']]

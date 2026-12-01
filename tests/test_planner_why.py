@@ -61,6 +61,33 @@ def test_why_rejects_cached_session_findings_outside_partial_scope(h):
     assert result['sessions'][0]['shift_id'] == current
 
 
+def test_why_refreshes_after_linked_context_draft_session_changes(h):
+    person = h.seed['people'][0]
+    rest = h.policy({'kind': 'min_rest', 'hours': 12}, {'person_id': person})
+    earlier = h.workspace('Earlier planning draft', '2026-10-03', '2026-10-04')
+    prior = h.shift(earlier, '2026-10-03T20:00:00+03:00', '2026-10-03T23:00:00+03:00', people=[person])
+    earlier = prior['workspace']
+    later = h.command('coordinator', 'workspace.create', {'name': 'Later planning draft',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'context_draft_id': earlier['id']})['workspace']
+    current = h.shift(later, people=[])
+    later, shift_id = current['workspace'], current['shift_id']
+
+    def explanation():
+        [row] = why(h, later, [shift_id], person_id=person)['sessions'][0]['rows']
+        return row
+
+    before = explanation()
+    assert before['group'] == 'rule'
+    assert any(f['code'] == 'MIN_REST' and f['rule_id'] == rest['id'] for f in before['findings'])
+
+    h.command('coordinator', 'shift.action', {'workspace_id': earlier['id'], 'action': 'cancel',
+        'shift_ids': [prior['shift_id']], 'reason': 'Cancel the earlier session'}, revision=earlier['revision'])
+
+    after = explanation()
+    assert after['group'] == 'free', after
+    assert all(f['code'] != 'MIN_REST' for f in after['findings'])
+
+
 def test_why_does_not_return_fill_options_reason_short(h):
     workspace = h.shift(h.workspace('Why response contract'), people=[h.seed['people'][0]])['workspace']
     shift_id = h.detail(workspace)['shifts'][0]['id']
