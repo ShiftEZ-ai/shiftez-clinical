@@ -30,6 +30,7 @@ from .time import aware, duration_hours, local_midnight, overlaps
 from .conditions import active_rules, counting_key, counting_views, cover_trigger_ids, scope_matches_throughout
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
+from .validation import coverage_boundaries, coverage_boundary_inputs
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread
 from .supervision_levelling import levelled_pairing, session_spread_policies, spread_gap, spread_policy_key
 from packages.contracts.schemas import safety_rule
@@ -1145,11 +1146,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Team lead: a variable only for people allowed to lead throughout the duty. Existing leads are hints
     # (or constants when kept as they are). A fixed usual assignee can gain the flag while keeping the
     # same booking. Without a lead setting the existing flag rides along with the person.
-    lead_terms, lead_vars, lead_demand = {}, {}, set()
+    lead_terms, lead_vars, lead_demand, ordered_lead_duties = {}, {}, set(), set()
     for shift in shifts:
         sid, lead = shift['id'], leadership.summary(data, shift)
         if lead and lead['minimum']:
             lead_demand.add(sid)
+        if lead and any(r.get('selection_order') for r in lead['_requirements']):
+            ordered_lead_duties.add(sid)
         control.check()
         start, end = aware(shift['start']), aware(shift['end'])
         for pid in by_shift[sid]:
@@ -1188,6 +1191,37 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if not leadership.covers_required(data, participants[sid, pid], shift):
                     model.add(lead_terms[sid, pid] == 0).with_name('duty:' + sid)
 
+    @cache
+    def enforce_lead_order(sid, a, b):
+        if sid not in ordered_lead_duties:
+            return {}
+        shift = shift_lookup[sid]
+        lead = leadership.summary(data, shift, a, b)
+        ordered = [r for r in (lead or {}).get('_requirements', ()) if r.get('selection_order')]
+        if not ordered:
+            return {}
+        pool = leadership.eligible_leads(data, shift,
+            (participants[sid, pid] for pid in present_at(shift, a, b, True)), a, b,
+            whole=lead['continuity'] == 'whole_duty')
+        memberships = {}
+        for requirement in ordered:
+            key = leadership._requirement_key(requirement)
+            if sid not in editable:
+                memberships[key] = leadership.selected_people(data, shift, requirement, pool, a, b)
+                continue
+            groups = leadership.candidate_groups(data, shift, requirement, pool, a, b)
+            memberships[key] = set().union(*groups)
+            for pid in sorted(pool - memberships[key]):
+                model.add(lead_terms[sid, pid] == 0).with_name('duty:' + sid)
+            higher_present = 0
+            for group in filter(None, groups):
+                for pid in sorted(group):
+                    model.add(lead_terms[sid, pid] + higher_present <= 1).with_name('duty:' + sid)
+                any_present = model.new_bool_var('higher_lead_group_present')
+                model.add_max_equality(any_present, [higher_present, *(choices[sid, pid] for pid in sorted(group))])
+                higher_present = any_present
+        return memberships
+
     # A concurrent-duty line is one safety obligation over the matching duties.
     # Distinct-person ORs keep a duplicate flag on two duties from counting twice.
     shift_lookup = {s['id']: s for s in shifts}
@@ -1202,10 +1236,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 continue
             req = group['requirement']
             leads_by_person = defaultdict(list)
+            factual_flags = []
             for duty, duty_req in group['duties']:
                 sid = duty['id']
                 if sid not in shift_lookup:
                     continue
+                membership = enforce_lead_order(sid, group['start'], group['end']).get(group['key'])
                 for pid in by_shift.get(sid, ()):
                     term = lead_terms.get((sid, pid), 0)
                     if isinstance(term, int) and term == 0:
@@ -1213,6 +1249,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if not any(lo <= group['start'] and group['end'] <= hi
                                for lo, hi in presence_intervals(participants[sid, pid])):
                         continue
+                    if membership is not None:
+                        factual_flags.append((pid, term))
+                        if pid not in membership:
+                            continue
                     if leadership.matches(data, pid, duty, duty_req, group['start'], group['end']):
                         if req['continuity'] == 'whole_duty' and not leadership.covers_required(data, participants[sid, pid], duty):
                             model.add(term == 0).with_name('duty:' + sid)
@@ -1232,7 +1272,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                code='LEAD_GAP', start=group['start'], end=group['end'],
                                rule_id=(req.get('policy') or {}).get('id'))
             if req['maximum'] is not None:
-                model.add(expression <= req['maximum']).with_name(
+                cap_count = sum(distinct(factual_flags).values()) if req.get('selection_order') else expression
+                model.add(cap_count <= req['maximum']).with_name(
                     'duty:' + min(s['id'] for s, _ in group['duties']))
 
     pairings = {}
@@ -1335,6 +1376,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 for interval in scope_intervals(data, policy['definition']['scope'], None, start, end)
                 for boundary in interval}
 
+    lead_boundaries = coverage_boundary_inputs(data) if ordered_lead_duties else None
     for shift in shifts:
         control.check()
         sid = shift['id']
@@ -1348,6 +1390,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             model.add(staffed <= sum(choices[sid, pid] for pid in by_shift[sid]))
         bounds = {start, end, *(t for lo, hi, _ in leadership.segments(data, shift, start, end) for t in (lo, hi))} | {t for t in authority | peer_bounds if start < t < end}
         bounds.update(rule_boundaries(start, end))
+        if sid in ordered_lead_duties:
+            bounds.update(coverage_boundaries(data, shift, start, end, inputs=lead_boundaries))
         for r in definition['requirements']:
             bounds.update(t for t in (start + timedelta(minutes=r['from_minute']),
                 start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end) if start < t < end)
@@ -1724,6 +1768,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     for trainee in trainees:
                         model.add(sum(pairs_by_trainee[sid, trainee]) == choices[sid, trainee]).only_enforce_if(flag)
             lead = leadership.summary(data, shift, a, b)
+            if sid in ordered_lead_duties:
+                enforce_lead_order(sid, a, b)
             local_requirements = [r for r in (lead or {}).get('_requirements', ())
                                   if r.get('count_scope', 'duty') == 'duty']
             if lead and local_requirements:

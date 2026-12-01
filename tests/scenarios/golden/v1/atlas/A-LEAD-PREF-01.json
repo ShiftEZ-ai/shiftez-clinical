@@ -1,12 +1,13 @@
 {
   "id": "A-LEAD-PREF-01",
   "check": "check_lead_preference",
-  "revision": 2,
+  "revision": 3,
   "title": "Prefer a qualified team lead",
   "intent": "Prefer a lead using the allocation rule's Who and Where conditions.",
   "pressure": "Both people must work and either may lead. Reversing the preference must change only the lead.",
   "covers": {
-    "kind.allocation_preference.lead_priority": ["preferred_lead"]
+    "kind.allocation_preference.lead_priority": ["preferred_lead"],
+    "kind.team_lead_requirement.selection_order": ["required_lead_order"]
   },
   "commands": [
     {
@@ -65,7 +66,11 @@
           "id": "00000000-0000-4000-8000-000000000011",
           "where": {"conditions": [{"field": "assignment_type_ids", "values": ["$type"]}]},
           "who": {"conditions": [{"field": "person_ids", "values": ["$p0", "$p1"]}]},
-          "numbers": {"min": {"value": 1, "level": "mandatory"}, "max": {"value": 1, "level": "mandatory"}}
+          "numbers": {"min": {"value": 1, "level": "mandatory"}, "max": {"value": 1, "level": "mandatory"}},
+          "settings": {"team_lead_requirement": {"selection_order": [
+            {"conditions": [{"field": "person_ids", "values": ["$p0"]}]},
+            {"conditions": [{"field": "person_ids", "values": ["$p0", "$p1"]}]}
+          ]}}
         }]
       }
     },
@@ -102,8 +107,9 @@
     }
   ],
   "expect": {
-    "binding_rules": ["pref"],
+    "binding_rules": ["pref", "lead"],
     "preferred_lead": {"preferred": "p1", "alternate": "p0"},
+    "required_lead_order": {"first": "p0", "fallback": "p1"},
     "score_item": {"label": "lead priority", "weight": 24},
     "score_margin": 0.25,
     "mixed_levels": {"priority": "low", "lead_priority": "medium"},

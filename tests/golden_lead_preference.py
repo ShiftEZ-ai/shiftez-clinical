@@ -3,7 +3,7 @@ import copy
 
 from packages.domain.allocation_score import SCALE, allocation_score_items
 from packages.domain.conditions import active_rules
-from packages.domain.generation import generate as greedy
+from packages.domain.generation import _generate, generate as greedy
 from packages.domain.rule_lines import expand
 from packages.domain.score import schedule_score
 from packages.domain.validation import evaluate
@@ -11,8 +11,61 @@ from tests.golden_checks import feasible, place, register_check, shift, solve
 from tests.scheduler_departments import _id
 
 
+def check_required_lead_order(data, ids, spec):
+    expected = spec['expect']['required_lead_order']
+    first, fallback = ids[expected['first']], ids[expected['fallback']]
+    sid = ids['duty']
+    ordered = copy.deepcopy(data)
+    policy = next(p for p in ordered['policies'] if p['id'] == ids['lead'])
+    [line] = policy['definition']['rule']['lines']
+    groups = line['settings']['team_lead_requirement']['selection_order']
+    assert [group['conditions'][0]['values'] for group in groups] == [[first], [first, fallback]]
+
+    def lead_on(snapshot):
+        return [p['person_id'] for p in shift(snapshot, sid)['participants'] if p.get('team_lead')]
+
+    def check_engines(snapshot, chosen):
+        for proposal in (_generate(snapshot, 5), solve(snapshot, 11)):
+            assert lead_on(feasible(snapshot, proposal)) == [chosen]
+
+    wrong = copy.deepcopy(ordered)
+    place(wrong, sid, [first, {'person_id': fallback, 'team_lead': True}])
+    findings = evaluate(wrong)['findings']
+    assert {f['code'] for f in findings if f['rule_id'] == policy['id'] and f['severity'] == 'error'} == {
+        'LEAD_NOT_QUALIFIED', 'LEAD_GAP'}
+    check_engines(ordered, first)
+
+    only_fallback = copy.deepcopy(ordered)
+    duty = shift(only_fallback, sid)
+    for definition in (duty['type_snapshot']['definition'], only_fallback['types'][ids['type']]['definition']):
+        definition['requirements'][0].update(minimum=1, maximum=1)
+    place(only_fallback, sid, [fallback])
+    check_engines(only_fallback, fallback)
+
+    no_eligible = copy.deepcopy(only_fallback)
+    [row] = next(p for p in no_eligible['policies'] if p['id'] == policy['id'])['definition']['rule']['lines']
+    row['settings']['team_lead_requirement']['selection_order'].pop()
+    place(no_eligible, sid, [{'person_id': fallback, 'fixed': True}])
+
+    # The first group still wins when its only member is protected from lead edits.
+    protected = copy.deepcopy(ordered)
+    place(protected, sid, [{'person_id': first, 'fixed': True}, fallback])
+    for snapshot in (no_eligible, protected):
+        proposal = _generate(snapshot, 5)
+        assert not [p for p in proposal['additions'] if p['participant'].get('team_lead')]
+        for validation in (evaluate(snapshot), proposal['validation']):
+            assert any(f['code'] == 'LEAD_GAP' and f['severity'] == 'error' and f['detail'].get('required') == 1
+                       for f in validation['findings'])
+        solved = solve(snapshot, 11)
+        assert solved['status'] in {'requirements_conflict', 'candidate_with_gaps'}, solved
+
+
 @register_check
 def check_lead_preference(data, ids, spec):
+    check_required_lead_order(data, ids, spec)
+    data = copy.deepcopy(data)
+    lead = next(p for p in data['policies'] if p['id'] == ids['lead'])
+    lead['definition']['rule']['lines'][0]['settings'].pop('team_lead_requirement')
     expected = spec['expect']['preferred_lead']
     preferred, alternate = ids[expected['preferred']], ids[expected['alternate']]
     sid = ids['duty']
@@ -101,5 +154,6 @@ def check_lead_preference(data, ids, spec):
     assert [p['person_id'] for duty in candidate['shifts'] for p in duty['participants'] if p.get('team_lead')] == [
         ids[spec['expect']['concurrent_lead']]]
     assert_margin(candidate, second['id'], sid, alternate)
-    return {'assertions': {'preferred_lead', 'seed_robustness', 'score_item', 'mixed_levels', 'concurrent_lead', 'score_margin'},
-            'bindings': {'pref': bindings}}
+    return {'assertions': {'preferred_lead', 'seed_robustness', 'score_item', 'mixed_levels', 'concurrent_lead',
+                           'score_margin', 'required_lead_order'},
+            'bindings': {'pref': bindings, 'lead': 2}}
