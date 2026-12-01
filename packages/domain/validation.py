@@ -1745,7 +1745,7 @@ def is_open_extra_cover(definition):
 
 
 def weakens_type_staffing(before, after):
-    """Test the binding headcount limits between consecutive elapsed-time boundaries."""
+    """Test the binding staffing limits between consecutive elapsed-time boundaries."""
     from math import inf
     from packages.contracts.schemas import RequirementSegment
 
@@ -1757,22 +1757,44 @@ def weakens_type_staffing(before, after):
         return [(row.get('from_minute', defaults['from_minute'].default),
                  min(row.get('to_minute') or end_of_duty, end_of_duty),
                  0 if open_cover else row.get('minimum', defaults['minimum'].default),
-                 inf if row.get('maximum') is None else row['maximum'])
+                 inf if row.get('maximum') is None else row['maximum'],
+                 row.get('capabilities') or (), row.get('distinct_capability_seats', False))
                 for row in definition.get('requirements') or ()]
 
     def bounds(rows, minute):
-        active = [(floor, cap) for start, end, floor, cap in rows if start <= minute < end]
-        return (max((floor for floor, _ in active), default=0),
-                min((cap for _, cap in active), default=inf))
+        floor, cap = 0, inf
+        skills = {}
+        distinct_groups = []
+        for start, end, minimum, maximum, clauses, distinct in rows:
+            if not start <= minute < end:
+                continue
+            floor, cap = max(floor, minimum), min(cap, maximum)
+            seats = defaultdict(int)
+            for clause in clauses:
+                skill, count = clause['capability_id'], clause['minimum']
+                skills[skill] = max(skills.get(skill, 0), count)
+                if distinct:
+                    seats[skill] += count
+            if seats:
+                distinct_groups.append(seats)
+        return floor, cap, skills, distinct_groups
 
     old, new = spans(before), spans(after)
     if old == new:
         return False
-    for minute in {point for start, end, _, _ in old + new for point in (start, end)}:
-        old_floor, old_cap = bounds(old, minute)
-        new_floor, new_cap = bounds(new, minute)
+    for minute in {point for start, end, *_ in old + new for point in (start, end)}:
+        old_floor, old_cap, old_skills, old_groups = bounds(old, minute)
+        new_floor, new_cap, new_skills, new_groups = bounds(new, minute)
         if new_floor < old_floor or new_cap > old_cap:
             return True
+        if any(new_skills.get(skill, 0) < count for skill, count in old_skills.items()):
+            return True
+        # Keep each simultaneous match together when comparing seats in overlapping segments.
+        for required in old_groups:
+            total = sum(required.values())
+            if not any(sum(min(available.get(skill, 0), count) for skill, count in required.items()) == total
+                       for available in new_groups):
+                return True
     return False
 
 

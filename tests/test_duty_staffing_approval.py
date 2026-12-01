@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.contracts.schemas import TypeDefinition
 from packages.domain.time import aware
 from packages.domain.validation import weakens_type_staffing
 from .clock_support import freeze_clock
@@ -50,8 +51,47 @@ def test_effective_duty_staffing_bounds(before, after, weakens):
     assert (before, after) == original
 
 
-def duty_type(h, name='Staffing review duty'):
-    return h.configure(CATALOGUE, {'name': name, 'starts_on': '2020-01-01', 'definition': definition()})['record']
+def skilled_definition(*clauses, distinct=False, **segment):
+    return definition(capabilities=[{'capability_id': skill, 'minimum': count} for skill, count in clauses],
+                      distinct_capability_seats=distinct, **segment)
+
+
+capability_edits = pytest.mark.parametrize(('before', 'after', 'weakens'), [
+    pytest.param(skilled_definition(('first', 1)), skilled_definition(), True, id='remove-clause'),
+    pytest.param(skilled_definition(('first', 2)), skilled_definition(('first', 1)), True, id='lower-minimum'),
+    pytest.param(skilled_definition(('first', 1)), skilled_definition(('second', 1)), True, id='swap-skill'),
+    pytest.param(skilled_definition(('first', 1), ('second', 1), distinct=True),
+                 skilled_definition(('first', 1), ('second', 1)), True, id='distinct-seats-off'),
+    pytest.param(skilled_definition(('first', 1)), skilled_definition(('first', 2)), False, id='raise-minimum'),
+    pytest.param(skilled_definition(('first', 1)), skilled_definition(('first', 1), ('second', 1)), False,
+                 id='add-clause'),
+    pytest.param(skilled_definition(('first', 2), ('second', 1), distinct=True),
+                 skilled_definition(('first', 1), ('second', 2), distinct=True), True, id='mixed-edit'),
+])
+
+
+@capability_edits
+def test_effective_capability_bounds(before, after, weakens):
+    original = deepcopy((before, after))
+    assert weakens_type_staffing(before, after) is weakens
+    assert (before, after) == original
+
+
+def test_distinct_seat_totals_keep_their_skills_across_overlapping_segments():
+    whole_duty = skilled_definition(('first', 1), ('second', 1), ('third', 1))['requirements']
+
+    def seats(*skills):
+        return {'requirements': whole_duty + skilled_definition(
+            *((skill, 1) for skill in skills), distinct=True, from_minute=60, to_minute=180)['requirements']}
+
+    before = seats('first', 'second')
+    assert weakens_type_staffing(before, seats('first', 'third'))
+    assert not weakens_type_staffing(before, seats('first', 'second', 'third'))
+
+
+def duty_type(h, name='Staffing review duty', **fields):
+    return h.configure(CATALOGUE, {
+        'name': name, 'starts_on': '2020-01-01', 'definition': definition(), **fields})['record']
 
 
 def edit(duty, minimum=1, maximum=5, **fields):
@@ -105,6 +145,38 @@ def test_tightening_applies_and_a_mixed_reduction_waits_as_one_version(h):
             ('catalogue.update', h.seed['identities']['admin'], REASON),
             ('rule.propose', h.seed['identities']['admin'], REASON),
             ('policy.activate', h.seed['identities']['approver'], 'Independent staffing review')}
+
+
+@capability_edits
+def test_capability_edits_use_staffing_approval_and_audit(h, before, after, weakens):
+    capability_ids = {'first': h.seed['capability'], 'second': h.seed['supervisor_capability']}
+    before, after = deepcopy((before, after))
+    for candidate in (before, after):
+        for requirement in candidate['requirements']:
+            for clause in requirement['capabilities']:
+                clause['capability_id'] = capability_ids[clause['capability_id']]
+
+    duty = duty_type(h, definition=before)
+    expected = TypeDefinition.model_validate(after).model_dump(mode='json')
+    saved = save(h, duty, edit(duty, definition=after))
+    proposed = h.get('approver', PENDING)['proposals']
+    if weakens:
+        shown, = proposed
+        proposal = saved['staffing_proposal']
+        assert shown['proposal'] == proposal and proposal['source_revision'] == duty['revision']
+        assert shown['proposed']['definition'] == expected
+        assert saved['record'] == shown['current'] == current(h, duty) == duty
+        activated = decide(h, proposal)['record']
+        assert h.get('approver', PENDING)['proposals'] == []
+    else:
+        assert proposed == [] and 'staffing_proposal' not in saved
+        activated = saved['record']
+        with transaction(h.app.state.engine) as db:
+            audit = db.scalars(select(m.AuditEvent).where(
+                m.AuditEvent.target_id == duty['id'], m.AuditEvent.action == 'catalogue.update')).one()
+            assert (audit.actor_id, audit.reason) == (h.seed['identities']['admin'], REASON)
+    assert activated['definition'] == expected and activated['revision'] == duty['revision'] + 1
+    assert current(h, duty) == activated
 
 
 def test_grant_and_second_sign_in_do_not_authorise_own_staffing_reduction(h, monkeypatch):
