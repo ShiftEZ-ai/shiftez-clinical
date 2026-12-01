@@ -22,8 +22,9 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=()):
     value = projection(workspace, result)
     must = [c for c in value['causes'] if c['level'] == 'must']
     blocked = value['summary']['submit_blocked']
-    refresh = blocked and changed_rules and any(
-        row.get('rule_id') in changed_rules for cause in must if not cause['acknowledgement']
+    refresh = blocked and any(
+        row.get('rule_id') in changed_rules or (row.get('detail') or {}).get('refresh_baseline')
+        for cause in must if not cause['acknowledgement']
         for row in cause['evidence'])
     require(not blocked, 'VALIDATION_FAILED',
             'A department rule changed since this draft was created. Refresh the draft baseline to review the change.'

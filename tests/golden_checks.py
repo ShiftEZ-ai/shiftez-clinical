@@ -448,6 +448,12 @@ def check_weekly_limit(data, ids, spec):
         place(missing_minimum, session, [second])
     assert any(row.get('rule_id') == rid and row['code'] == expected['validator']['missing'] and row['person_id'] == first
                for row in finding_observations(evaluate(missing_minimum)))
+    adjusted_maximum = copy.deepcopy(missing_minimum)
+    place(adjusted_maximum, sid, [second])
+    findings = [row for row in finding_observations(evaluate(adjusted_maximum))
+                if row.get('rule_id') == rid and row['person_id'] == second]
+    assert [(row['code'], row['detail']['actual'], row['detail']['amount']) for row in findings] == [
+        (expected['validator']['adjusted_limit'], 3, 2)]
 
     shortfalls = quota_shortfalls(prepare_assignment_trials(data))
     assert not any(rid in row['rule_ids'] for row in shortfalls), shortfalls
@@ -469,7 +475,8 @@ def check_weekly_limit(data, ids, spec):
     broad_only = copy.deepcopy(data)
     for policy in broad_only['policies']:
         if policy['id'] == rid:
-            policy['definition']['rule']['lines'] = policy['definition']['rule']['lines'][:1]
+            lines = policy['definition']['rule']['lines']
+            policy['definition']['rule']['lines'] = [line for n, line in enumerate(lines) if line.get('_source_index', n) == 0]
     sessions = [ids[f's{index}'] for index in range(len(expected['assignment']))]
     bound = set()
     for seed in expected['seed_robustness']['seeds']:
@@ -686,6 +693,40 @@ def check_protected_transition(data, ids, spec):
         check(lambda source: solve(source, seed))
     return {'assertions': {'movable', 'safe', 'unset', 'no_conflict', 'two_counterparts', 'validator', 'seed_robustness'},
             'bindings': {'transition': len(errors)}}
+
+
+@register_check
+def check_lead_count_conflict(data, ids, spec):
+    expected = spec['expect']
+    outcome = expected['conflict']
+    data = {**data, 'generation_options': {**data['generation_options'], **spec['inputs']['generation_options']}}
+    check = evaluate(data)
+    [conflict] = [f for f in check['findings'] if f['code'].startswith('LEAD')]
+    assert (conflict['code'], conflict['severity'], conflict['shift_id']) == (outcome['code'], 'error', None)
+    assert conflict['detail']['refresh_baseline'] is True
+    [bounds] = conflict['detail']['bounds']
+    assert not check['valid']
+    assert {slot: bound['line_id'] for slot, bound in bounds.items()} == outcome['lines']
+    assert {slot: bound['value'] for slot, bound in bounds.items()} == outcome['values']
+    assert set(conflict['detail']['affected_shift_ids']) == {ids[k] for k in outcome['duties']}
+
+    from packages.domain.generation import generate as greedy
+    for result in [greedy(data, 5), *(solve(data, seed) for seed in expected['seed_robustness']['seeds'])]:
+        assert result['solver_status'] == outcome['status']
+        assert not result['additions'] and not result['removals']
+        assert result['conflict']['causes'][0]['message'] == conflict['message']
+
+    # Removing either incompatible bound restores a solvable range.
+    bindings = {}
+    for slot in ('minimum', 'maximum'):
+        modified = copy.deepcopy(data)
+        [overlay] = [p for p in modified['policies'] if p.get('_lead_count_sources')]
+        [line] = overlay['definition']['rule']['lines']
+        del line['numbers']['min' if slot == 'minimum' else 'max']
+        result = solve(modified, expected['seed_robustness']['seeds'][0])
+        assert result['status'] == 'candidate_feasible', result
+        bindings[slot] = 1
+    return {'assertions': {'conflict', 'seed_robustness'}, 'bindings': bindings}
 
 
 def check_scenario(data, ids, spec):
