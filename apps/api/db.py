@@ -8,15 +8,18 @@ SQLite: BEGIN IMMEDIATE is a tested local-development analogue, not production.
 """
 from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass
 from functools import cache
 import logging
 import os
 from pathlib import Path
 from threading import Lock, get_native_id
 import time
+from typing import Callable
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, load_only, with_loader_criteria
+from packages.contracts import schemas as s
 from .errors import Problem
 from .settings import Settings
 
@@ -24,10 +27,15 @@ from .settings import Settings
 WRITE_LOCK_KEY = 704391602
 log = logging.getLogger("rota.db")
 
-# Set by the HTTP middleware for the lifetime of one request.  SQLAlchemy's
-# event hooks run in the same context as sync FastAPI handlers, so this keeps
-# DB time out of request handlers and never carries SQL text or parameters.
-request_db_time_ms: ContextVar[dict | None] = ContextVar("request_db_time_ms", default=None)
+@dataclass
+class RequestDatabase:
+    after_response: Callable[..., None]
+    ms: float = 0.0
+    writing: bool = False
+
+
+# The HTTP middleware and its SQL hooks share request state across sync handlers.
+request_database: ContextVar[RequestDatabase | None] = ContextVar("request_database", default=None)
 _lock_diagnostic_guard = Lock()
 _lock_diagnostic_last_at = None
 _lock_diagnostic_suppressed = 0
@@ -602,8 +610,12 @@ def stamp_snapshot_input_statement(execution):
 
 class DatabaseWriteTimeout(Problem):
     def __init__(self):
-        super().__init__(503, "COMMAND_WRITE_TIMEOUT",
-                         "The system is busy, so this change was not saved. Try again.")
+        super().__init__(503, s.COMMAND_WRITE_TIMEOUT, s.DATABASE_TIMEOUT_MESSAGES[s.COMMAND_WRITE_TIMEOUT])
+
+
+class DatabaseReadTimeout(Problem):
+    def __init__(self):
+        super().__init__(503, s.DATABASE_READ_TIMEOUT, s.DATABASE_TIMEOUT_MESSAGES[s.DATABASE_READ_TIMEOUT])
 
 
 class DatabaseWriteDeferred(Exception):
@@ -791,9 +803,9 @@ def make_engine(url: str, *, settings: Settings | None = None):
     @event.listens_for(engine, "after_cursor_execute")
     def slow_statement(connection, cursor, statement, parameters, context, executemany):
         elapsed = (time.monotonic() - getattr(context, "_rota_started", time.monotonic())) * 1000
-        metrics = request_db_time_ms.get()
-        if metrics is not None:
-            metrics["ms"] += elapsed
+        request_db = request_database.get()
+        if request_db is not None:
+            request_db.ms += elapsed
         if state := connection.info.get("rota_write"):
             write_elapsed = (time.monotonic() - state["statement_started"]) * 1000
             if write_elapsed >= 250:
@@ -876,8 +888,12 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
              "lock_deadline": started + settings.command_write_budget_ms / 1000}
     phase = "pool"
     session = Session(engine, expire_on_commit=False)
-    if request_db_time_ms.get() is not None:
+    request_db = request_database.get()
+    if request_db is not None:
         session.info['_request_workspace_criteria'] = {}
+        # A rate-limit counter does not turn a query into a user write.
+        if write and 'rate_limit_scope' not in state["context"]:
+            request_db.writing = True
     if deadline is not None:
         session.info['_check_budget'] = lambda: _remaining(deadline)
     try:
@@ -917,7 +933,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                         session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
             state["serializing"] = False
             if serialize:
-                if request_db_time_ms.get() is not None:
+                if request_db is not None:
                     # Application writes to these rows hold this lock until transaction end.
                     session.info['_request_parents'] = {}
                     session.info['_request_authority'] = {}

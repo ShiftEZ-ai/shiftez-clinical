@@ -1,16 +1,18 @@
 """Query/work budgets are deterministic on native, traced and shared CI runners."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Barrier, Event
 import weakref
 
+from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import delete, event, select
 from sqlalchemy.orm import defer
 
 from apps.api import main, models as m, snapshots
+from apps.api.auth import digest
 from apps.api.db import transaction
-from apps.api.services import rota_summary as service
+from apps.api.services import availability, rota_summary as service
 from tests.test_backend_scale import measure, scale_department
 from tests.test_fix_list_performance import backend
 from tests.clock_support import freeze_clock
@@ -185,12 +187,86 @@ def test_home_and_requests_use_durable_department_reads_after_process_cache_rese
     request_client = h.client('coordinator')
     first_requests = request_client.get('/api/requests/all')
     assert first_requests.status_code == 200
-    from apps.api.services import availability
     original = availability.list_all
     monkeypatch.setattr(availability, 'list_all',
                         lambda *_args, **_kwargs: pytest.fail('durable Requests miss rebuilt the page'))
     assert request_client.get('/api/requests/all').json() == first_requests.json()
     monkeypatch.setattr(availability, 'list_all', original)
+
+
+@pytest.mark.postgres
+def test_cached_requests_check_out_one_connection_at_a_time_and_record_activity(pg, monkeypatch):
+    start = datetime(2026, 10, 15, tzinfo=timezone.utc)
+    clock = [start]
+    freeze_clock(monkeypatch, lambda: clock[0])
+    pg.workspace()
+    engine = pg.app.state.engine
+    with transaction(engine, write=True) as db:
+        department = db.get(m.Department, pg.seed['department_id'])
+        department.session_idle_minutes, department.session_max_hours = 5, 1
+        department.session_idle_unlimited = department.session_max_unlimited = False
+    staff = pg.client('staff')
+    token_hash = digest(staff.cookies['rota_session'])
+    arrived = start + timedelta(minutes=2)
+    clock[0] = arrived
+
+    active = peak = bodies = 0
+    writes, builds = [], []
+    list_all = availability.list_all
+
+    def checkout(*_args):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+
+    def checkin(*_args):
+        nonlocal active
+        active -= 1
+
+    def observe_sql(_conn, _cursor, statement, *_args):
+        for prefix, kind in [('UPDATE sessions SET', 'activity'), ('INSERT INTO workspace_read_projections', 'cache')]:
+            if statement.startswith(prefix):
+                writes.append((kind, bodies))
+
+    def build(*args, **kwargs):
+        builds.append(1)
+        return list_all(*args, **kwargs)
+
+    async def observe_response(scope, receive, send):
+        async def record_body(message):
+            nonlocal bodies
+            await send(message)
+            if message['type'] == 'http.response.body' and not message.get('more_body'):
+                bodies += 1
+                clock[0] = arrived + timedelta(seconds=10)
+        await pg.app(scope, receive, record_body)
+
+    monkeypatch.setattr(availability, 'list_all', build)
+    event.listen(engine, 'checkout', checkout)
+    event.listen(engine, 'checkin', checkin)
+    event.listen(engine, 'before_cursor_execute', observe_sql)
+    client = TestClient(observe_response, base_url=pg.settings.public_origin)
+    client.cookies.update(staff.cookies)
+    try:
+        miss = client.get('/api/requests/all')
+        hit = client.get('/api/requests/all')
+    finally:
+        client.close()
+        event.remove(engine, 'before_cursor_execute', observe_sql)
+        event.remove(engine, 'checkin', checkin)
+        event.remove(engine, 'checkout', checkout)
+
+    assert miss.status_code == hit.status_code == 200
+    assert miss.json() == hit.json()
+    assert builds == [1]
+    assert (active, peak, bodies) == (0, 1, 2)
+    assert writes == [('activity', 1), ('cache', 1)]
+    with transaction(engine) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == token_hash))
+        assert session.last_active_at == arrived
+        assert session.expires_at == arrived + timedelta(minutes=5)
+    clock[0] = start + timedelta(minutes=6)
+    assert staff.get('/api/pulse').status_code == 200  # past the original idle deadline
 
 
 def test_causes_summary_does_not_require_shift_rows(h):

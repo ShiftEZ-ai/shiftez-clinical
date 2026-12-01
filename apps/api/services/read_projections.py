@@ -1,10 +1,12 @@
 """Durable read work, stored best-effort; authoritative command checks never consume it."""
 import logging
 from contextlib import closing
+from copy import deepcopy
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from sqlalchemy import select, text
-from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
+from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
+from apps.api.db import request_database
 from apps.api.settings import Settings, quota_policy_limit
 from apps.api.workspace_baselines import workspace_generation_defaults
 from packages.domain.input_manifest import digest, toolchain
@@ -92,7 +94,18 @@ def _store(db, audience, kind, values, stamps, seen):
             db.info['read_projection_store_skipped'] = True
             log.warning('read_projection_store_skipped', extra={'error_code': type(exc).__name__})
         return
+    request_db = request_database.get()
+    if request_db is not None:
+        # The response path can still decorate the values returned by cached().
+        request_db.after_response(_store_postgres, engine, audience, kind, deepcopy(values),
+                                  {wid: stamps[wid] for wid in values}, seen, deferred=True)
+    else:
+        _store_postgres(engine, audience, kind, values, stamps, seen)
+
+
+def _store_postgres(engine, audience, kind, values, stamps, seen, *, deferred=False):
     from sqlalchemy.dialects.postgresql import insert
+    C = m.WorkspaceReadProjection
     key = (C.audience == audience, C.kind == kind)
     try:
         with engine.begin() as connection:
@@ -113,8 +126,10 @@ def _store(db, audience, kind, values, stamps, seen):
                 connection.execute(insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
                     'value': values[wid], 'stamp': stamps[wid]} for wid in new]).on_conflict_do_nothing(
                     index_elements=['workspace_id', 'audience', 'kind']))
-    except (OperationalError, PoolTimeout) as exc:
-        # Disposable: the next read recomputes. Never fail or delay the response for a cache write.
+    except SQLAlchemyError as exc:
+        # Disposable: the next read recomputes.
+        if not deferred and not isinstance(exc, (OperationalError, PoolTimeout)):
+            raise
         log.warning('read_projection_store_skipped', extra={'error_code': type(exc).__name__})
 
 

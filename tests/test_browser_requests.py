@@ -12,6 +12,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.contracts import schemas as s
 from .governance_support import add_department_people, identity, swap_automation
 from .test_staff_wishes import department_settings
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, filter_by, toolbar, close_popover, route_fetch, choose  # noqa: F401
@@ -58,6 +59,26 @@ def new_request(page, kind):
 
 def no_horizontal_scroll(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+
+
+def test_busy_requests_list_shows_read_words_and_retries(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'staff')
+    code = s.DATABASE_READ_TIMEOUT
+    words = s.DATABASE_TIMEOUT_MESSAGES[code]
+    url = re.compile(r'/api/requests/all(?:\?|$)')
+    try:
+        page.route(url, lambda route: route.fulfill(status=503, json={'error': {'code': code, 'message': words}}))
+        navigate(page, 'requests', alert=True)
+        alert = page.locator('#main .read-failed')
+        expect(alert).to_contain_text(f'Couldn’t load Requests. {words}')
+        expect(alert.get_by_role('button', name='Report this problem')).to_have_count(0)
+        expect(alert).not_to_contain_text('saved')
+        page.unroute(url)
+        alert.get_by_role('button', name='Retry', exact=True).click()
+        expect(page.get_by_role('heading', name='No requests yet', exact=True)).to_be_visible()
+        expect(alert).to_have_count(0)
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, PHONE])

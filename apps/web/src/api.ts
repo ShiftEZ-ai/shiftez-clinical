@@ -8,12 +8,13 @@ import {recordError,recordRequest,clearFeedbackContext} from './feedback_context
 export class ApiError extends Error {
   constructor(public code:string,message:string,public status:number,public details?:unknown){super(message);}
 }
+const readBusy=(code?:string)=>code==='RULE_CATALOGUE_BUSY'||code==='DATABASE_READ_TIMEOUT';
 /** The signed-in account changed while a request was in flight: its result is discarded silently. */
 /** The result no longer applies: the account changed, or the page that asked was left (`leavePage`). Callers ignore it. */
 /** An error that is not the person's to fix, so it offers "Report this problem": a server fault (5xx, an unreadable
  *  answer), a lost connection (not being offline, nor a result discarded on purpose), or a programming bug. Validation,
  *  refusals (4xx) and the messages forms throw for the person are not. */
-export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&e.code!=='RULE_CATALOGUE_BUSY'||e.code==='UNEXPECTED_RESPONSE'
+export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&!readBusy(e.code)||e.code==='UNEXPECTED_RESPONSE'
   ||e.status===0&&!['NETWORK_OFFLINE','PAGE_LEFT','SESSION_CHANGED'].includes(e.code)
   :e instanceof TypeError||e instanceof ReferenceError||e instanceof RangeError||e instanceof SyntaxError;
 export const sessionChanged=(e:unknown)=>e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.code==='PAGE_LEFT');
@@ -115,10 +116,9 @@ async function sent<T>(path:string, options:RequestOptions, renewed:boolean, ans
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();
-  // A busy rule catalogue (503 RULE_CATALOGUE_BUSY) is a failed read with Retry, never data; it says nothing of the
-  // server's health.
-  const catalogueBusy=response.status===503&&payload?.error?.code==='RULE_CATALOGUE_BUSY';
-  answered(catalogueBusy?null:[502,504].includes(response.status)||response.status===503);
+  // Busy reads show the server's explanation and Retry without changing the overall connection status.
+  const busyRead=response.status===503&&readBusy(payload?.error?.code);
+  answered(busyRead?null:[502,503,504].includes(response.status));
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
   const unreadable=!parsed&&response.ok&&path==='/api/commands';
   if(!response.ok||unreadable) {

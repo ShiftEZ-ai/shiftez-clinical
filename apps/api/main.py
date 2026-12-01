@@ -44,7 +44,8 @@ from . import oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, keep_alive, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
-from .db import DatabaseWriteTimeout, allow_long_idle, make_engine, transaction, retry_write, liveness_write, request_db_time_ms
+from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
+                 liveness_write, make_engine, request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
@@ -260,12 +261,19 @@ def create_app(settings: Settings | None = None, engine=None):
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
         request.state.refresh_correlation_id = refresh_correlation or None
-        db_metrics = {"ms": 0.0}
-        db_time_token = request_db_time_ms.set(db_metrics)
+        after_response = BackgroundTasks()
+        request.state.database = db_work = RequestDatabase(after_response.add_task)
+        db_token = request_database.set(db_work)
         started = time.monotonic()
         limiter = current_default_thread_limiter()
         # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
         path = next((route.path for route in app.routes if route.matches(request.scope)[0] == Match.FULL), "unmatched")
+        # These commands can time out in a read-only preflight before they enter the writer.
+        db_work.writing = request.method == "POST" and path in {
+            '/api/commands', '/api/account-onboarding/apply', '/api/admin/branding/images', '/api/feedback',
+            '/api/score-imports', '/api/score-imports/{import_id}/sources', '/api/system/monitor-events',
+            '/api/bulk/staged/{staged_id}/reopen',
+        }
         log.info("http_request_started", extra={"method": request.method, "path": path, "correlation_id": correlation,
                  **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
                  "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
@@ -285,10 +293,10 @@ def create_app(settings: Settings | None = None, engine=None):
             try:
                 # Idle timeout: API requests count as activity; background checks (live stream, pulse) do not.
                 if token and foreground:
-                    try:
+                    if db_work.writing:
                         await run_in_threadpool(keep_alive, engine, token, settings)
-                    except Exception as exc:
-                        log.warning('session_liveness_write_skipped', extra={'error_code': type(exc).__name__})
+                    else:
+                        after_response.add_task(keep_alive, engine, token, settings, moment=m.now())
                 response = await call_next(request)
             except ClientDisconnect:
                 client_aborted = True
@@ -320,7 +328,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # account probing (OWASP information exposure).
         if (getattr(request.state, "session_authenticated", False) and request.url.path.startswith("/api/")
                 and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
-            response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_metrics['ms']:.1f}"
+            response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
         response.headers.update({"X-Correlation-ID": correlation, "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
@@ -336,17 +344,22 @@ def create_app(settings: Settings | None = None, engine=None):
         fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status,
                   "duration_ms": round((time.monotonic() - started) * 1000, 2), "correlation_id": correlation,
                   "response_bytes": response_bytes if response_bytes is not None else int(response.headers.get("content-length", 0) or 0),
-                  "db_time_ms": round(db_metrics["ms"], 2)}
+                  "db_time_ms": round(db_work.ms, 2)}
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
-        request_db_time_ms.reset(db_time_token)
+        request_database.reset(db_token)
+        if after_response.tasks:
+            # call_next's response runs this list serially after forwarding the final body.
+            response.background = after_response
         return response
 
     @app.exception_handler(Problem)
     async def problem_handler(request, exc):
+        if isinstance(exc, DatabaseWriteTimeout) and not request.state.database.writing:
+            exc = DatabaseReadTimeout()
         request.state.error_code = exc.code
         if exc.status >= 500:
             log.error("problem", exc_info=exc, extra={"correlation_id": request.state.correlation_id, "error_code": exc.code})

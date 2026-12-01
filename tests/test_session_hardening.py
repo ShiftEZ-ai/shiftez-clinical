@@ -413,6 +413,23 @@ def test_stale_keep_alive_cannot_overwrite_a_concurrent_policy_transition(pg, mo
         assert session.revision == revision + 1 and not session.expiry_unlimited
 
 
+def test_an_older_deferred_activity_mark_cannot_shorten_a_session(h, monkeypatch):
+    from apps.api.auth import keep_alive
+
+    start = freeze_clock(monkeypatch)
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    staff = h.client('staff')
+    engine = h.app.state.engine
+    token = staff.cookies['rota_session']
+    latest = start + timedelta(minutes=3)
+    keep_alive(engine, token, h.settings, moment=latest)
+    keep_alive(engine, token, h.settings, moment=start + timedelta(minutes=1))
+    with transaction(engine) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(token)))
+        assert aware(session.last_active_at) == latest
+        assert aware(session.expires_at) == latest + timedelta(minutes=5)
+
+
 def test_unlimited_flags_are_explicit_and_retained_numbers_stay_validated():
     from pydantic import ValidationError
     from packages.contracts.schemas import SessionSettingsInput

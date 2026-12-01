@@ -18,6 +18,7 @@ from sqlalchemy.exc import OperationalError
 from apps.api import db
 from apps.api.main import create_app
 from apps.api.settings import Settings
+from packages.contracts import schemas as s
 from .conftest import TEST_PASSWORD
 
 
@@ -32,6 +33,31 @@ def bounded(pg,monkeypatch):
     monkeypatch.setattr(db,"_lock_diagnostic_suppressed",0)
     yield settings,engine
     engine.dispose()
+
+
+@pytest.mark.postgres
+def test_session_table_lock_reports_the_request_kind(pg, bounded):
+    settings, engine = bounded
+    client = TestClient(create_app(settings, engine), base_url=settings.public_origin)
+    try:
+        client.cookies.update(pg.client("coordinator").cookies)
+        client.headers.update({"origin": settings.public_origin, "x-csrf-token": client.cookies["rota_csrf"]})
+        with engine.begin() as holder:
+            holder.exec_driver_sql("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE")
+            read = client.get("/api/requests/all")
+            question = client.post("/api/time/resolve", json={"locals": ["2026-10-04T08:00"]})
+            command = client.post("/api/commands", headers={"idempotency-key": str(uuid.uuid4())},
+                                  json={"kind": "notification.ack_all", "payload": {}})
+            # Refreshing a score check enters the writer even though the route uses GET.
+            refresh = client.get(f"/api/score-imports/{uuid.uuid4()}/check")
+        for response, code in [(read, s.DATABASE_READ_TIMEOUT), (question, s.DATABASE_READ_TIMEOUT),
+                               (command, s.COMMAND_WRITE_TIMEOUT), (refresh, s.COMMAND_WRITE_TIMEOUT)]:
+            assert response.status_code == 503, response.text
+            reply = response.json()
+            assert reply["error"] == {"code": code, "message": s.DATABASE_TIMEOUT_MESSAGES[code], "details": None}
+            assert reply["correlation_id"] == response.headers["x-correlation-id"]
+    finally:
+        client.close()
 
 
 @pytest.fixture

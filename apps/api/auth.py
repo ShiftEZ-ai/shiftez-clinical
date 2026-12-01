@@ -412,15 +412,18 @@ def prepare_session_reads(db):
     db.connection().execute(_session_activity_lookup("")).close()
 
 
-def keep_alive(engine, token: str | None, settings) -> None:
+def keep_alive(engine, token: str | None, settings, *, moment: datetime | None = None) -> None:
     """Record foreground activity at most once a minute. Never revive ended sessions or overwrite a policy change."""
     if not token:
         return
     try:
-        moment = now()
+        moment = now() if moment is None else moment
         with engine.begin() as conn:
             row = conn.execute(_session_activity_lookup(digest(token))).first()
             if row is None:
+                return
+            # A later foreground request may have finished first.
+            if row.last_active_at is not None and aware(row.last_active_at) > moment:
                 return
             idle, hours = session_limits(row, settings)
             if not session_active(row, moment, (idle, hours)):
