@@ -32,17 +32,12 @@ export function recordRoute(route:string){
   if(routes.at(-1)?.split('?')[0]===route.split('?')[0])routes.pop();
   routes.push(route);if(routes.length>FEEDBACK_LIMITS.recent_routes+1)routes.shift();
 }
+export const recordCurrentRoute=()=>recordRoute(location.hash.length>1?location.hash:'#home');
 export const recentRoutes=():string[]=>[...routes];
 export function clearFeedbackContext(){errors.length=0;requests.length=0;routes.length=0;}
 
 if(typeof window!=='undefined'){
-  const visit=()=>recordRoute(location.hash.length>1?location.hash:'#home');
-  window.addEventListener('hashchange',visit);visit();
-  // In-app navigation rewrites the address with history.replaceState, which fires no hashchange: follow it here.
-  for(const m of ['pushState','replaceState'] as const){
-    const original=history[m].bind(history);
-    history[m]=(...args:Parameters<History['replaceState']>)=>{original(...args);visit();};
-  }
+  window.addEventListener('hashchange',recordCurrentRoute);recordCurrentRoute();
   window.addEventListener('error',e=>recordError(e.message||e.error,'uncaught error'));
   window.addEventListener('unhandledrejection',e=>{const r=e.reason as {code?:string}|undefined;if(r?.code!=='PAGE_LEFT'&&r?.code!=='SESSION_CHANGED')recordError(e.reason,'unhandled rejection');});
   // console.error keeps working as before; it is only also remembered.

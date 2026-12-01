@@ -66,7 +66,7 @@ def test_every_sign_out_control_takes_the_one_path_and_it_forgets_first():
     body = re.search(r'async function signOut\(tellTabs=true\)\{(.*?)\n\}\n', src, re.S).group(1)
     wait = body.index('logout()')
     for forget in ('forgetSession()', 'signedOut()', 'clearPrefs()', 'forgetPhoneContinue()', 'clearTableViews()',
-                   'forgetRecent()', 'forgetPanelWidths()', 'forgetDeviceMemory()', 'history.replaceState(', 'root.replaceChildren('):
+                   'forgetRecent()', 'forgetPanelWidths()', 'forgetDeviceMemory()', 'writeAddress(', 'root.replaceChildren('):
         assert -1 < body.index(forget) < wait, f'{forget} runs before the server is asked'
     assert body.index('if(answer.ended){await showLogin()') > wait  # sign-in only after the server's word
     for control in re.findall(r"'Sign out'[^\n]{0,120}", src):
