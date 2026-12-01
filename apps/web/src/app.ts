@@ -77,7 +77,7 @@ import {timesOfDayPage,timesOfDay} from './times_of_day.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure} from './planner_totals.js';
 import {mayDecide} from './independence.js';
 import {routingPage,reviewPanel,approvalDialog,decidesStep,notDecider,SWAP_KIND_WORDS} from './governance.js';
-import {requestsPage} from './requests.js';
+import {requestsPage,requestsWaiting} from './requests.js';
 import {leaveAllowanceSettings} from './leave_balances.js';
 import {personProfilePanels,personSections,personTabs,profileSection,profileRow,type ProfileParts} from './person_profile.js';
 import {bulkImpactDialog,comparePanel,scheduleView} from './planner_tools.js';
@@ -1955,7 +1955,7 @@ async function drawPage(live=false){
     // offer Reload to update (the update bar stays too). A connection failure is not the bundle's fault.
     const update=updateAfter(!(e instanceof ApiError&&e.status===0));
     if(update==='reload')return;
-    pageFailed=true;if(keep)main.replaceChildren(body);body.inert=false;const failed=readFailed(failedPageName(),e,update==='ask'?undefined:retryRefresh);
+    pageFailed=true;if(keep)main.replaceChildren(body);body.inert=false;const failed=readFailed(failedPageName(),e,update==='ask'?undefined:retryRefresh,undefined,view==='requests'?requestsWaiting():undefined);
     if(update==='ask'&&!refused(e))failed.firstChild!.after(' ',button('Reload to update',()=>{if(!reloadFor(serverBuild))reloadToUpdate();},'primary small'));
     body.replaceChildren(failed,
     // A rota that fails to load must not trap the planner: every rota is one step away.

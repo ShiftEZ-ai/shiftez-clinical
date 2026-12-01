@@ -590,24 +590,28 @@ export const refused=(e:unknown)=>e instanceof ApiError&&e.status===403;
  *  (DESIGN.md › Interaction contract). */
 const STATUS_PHRASE=/^(bad request|unauthori[sz]ed|forbidden|not found|method not allowed|request time-?out|conflict|gone|too many requests|(internal )?server error|not implemented|bad gateway|service (temporarily )?unavailable|gateway time-?out)\.?$/i;
 export const errorWords=(e:unknown)=>{const m=e instanceof Error?e.message.trim():'';return /\s/.test(m)&&!STATUS_PHRASE.test(m)?m:'';};
+/** A busy reply (the server's write timeout, or any 503) to a read: nothing was lost, so a read never repeats the
+ *  server's "not saved" words, which stay true for commands. */
+const busyReply=(e:unknown)=>e instanceof ApiError&&(e.status===503||e.code==='COMMAND_WRITE_TIMEOUT');
+const BUSY_READ='The system is busy; try again in a moment.';
 /** DL-045: the words for a read that failed, "Couldn’t load <name>." and the error's own words (errorWords): `name` is
  *  the area's own name ("the score review", "rotas"), never "data" or "this section". The only place these words are
  *  written (tests/test_web_read_errors.py); a toast for a failed read says them too. */
-export const couldntLoad=(name:string,e?:unknown)=>{const said=errorWords(e);return `Couldn’t load ${name}.${said?' '+said:''}`;};
+export const couldntLoad=(name:string,e?:unknown)=>{const said=busyReply(e)?BUSY_READ:errorWords(e);return `Couldn’t load ${name}.${said?' '+said:''}`;};
 /** The one note for a read that failed (maintenance): a refusal says ROLE_REFUSED (info, no Retry); a read that timed out
- *  (api.ts READ_TIMEOUT) says only "Didn’t load in 1:00." in the warning tone; any other failure says couldntLoad(name,
- *  e) in the error tone, then `after` (what that leaves, "The list is grouped by family."). Both with Retry inside the
- *  message, said as they happen. `what`: the area's name for its Retry when several can show at once ("Retry loading
+ *  (api.ts READ_TIMEOUT) says only "Didn’t load in 1:00." in the warning tone; a busy reply says couldntLoad(name, e) in
+ *  the warning tone too (nothing was lost); any other failure says couldntLoad(name, e) in the error tone; then `after`
+ *  (what that leaves, "The list is grouped by family."). All with Retry inside the message, said as they happen. `what`: the area's name for its Retry when several can show at once ("Retry loading
  *  rotas"). Never empty(): "none yet" is only what an answered read says. */
 export const readFailed=(name:string,e:unknown,retry?:()=>void,what?:string,after?:string)=>
   failedNote(couldntLoad(name,e)+(after?' '+after:''),e,retry,what);
 /** The same note for a check that failed rather than a read ("Couldn’t check who can take this duty."): `failed` is the
- *  whole sentence in the same voice; a refusal and a timeout read as for readFailed. */
+ *  whole sentence in the same voice; a refusal, a timeout and a busy reply read as for readFailed. */
 export const failedNote=(failed:string,e:unknown,retry?:()=>void,what?:string)=>{
   if(refused(e))return note(ROLE_REFUSED,'info');
-  const late=e instanceof ApiError&&e.code==='READ_TIMEOUT',message=late?(e as Error).message:failed;
-  const n=note(message,late?'warning':'error',e);n.classList.add('read-failed');
-  if(late)say(message);  // the error tone is an alert already
+  const late=e instanceof ApiError&&e.code==='READ_TIMEOUT',message=late?(e as Error).message:failed,calm=late||busyReply(e);
+  const n=note(message,calm?'warning':'error',e);n.classList.add('read-failed');
+  if(calm)say(message);  // the error tone is an alert already
   if(retry)n.firstChild!.after(' ',button('Retry',()=>{const host=n.parentElement;retrying(retry)();if(host)focusWhenLoaded(host,n);},'secondary small',what?{'aria-label':`Retry loading ${what}`}:{}));
   return n;
 };

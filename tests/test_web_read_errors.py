@@ -67,3 +67,18 @@ assert.equal(d.couldntLoad('the rotas'),'Couldn’t load the rotas.');
 assert.equal(d.couldntLoad('the rotas','Service unavailable'),'Couldn’t load the rotas.');""")
     done = subprocess.run(['node', '--input-type=module', '-e', source], capture_output=True, text=True, timeout=15)
     assert done.returncode == 0, done.stderr
+
+
+def test_a_busy_reply_to_a_read_never_says_not_saved(client_modules):
+    """A read answered busy (the server's write timeout, or any 503) says the system is busy, never the server's "this
+    change was not saved", which is a command's; other server sentences still follow as they are."""
+    source = (f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+              f"const a=await import({json.dumps((client_modules / 'api.js').as_uri())});"
+              """const w=(code,message,status)=>d.couldntLoad('Requests',new a.ApiError(code,message,status));
+console.log(JSON.stringify([w('COMMAND_WRITE_TIMEOUT','The system is busy, so this change was not saved. Try again.',503),
+  w('DATABASE_UNAVAILABLE','The database is unavailable, so nothing was saved.',503),
+  w('INTERNAL_ERROR','The service had a problem. Try again in a moment.',500)]));""")
+    done = subprocess.run(['node', '--input-type=module', '-e', source], capture_output=True, text=True, timeout=15)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == ['Couldn’t load Requests. The system is busy; try again in a moment.'] * 2 + [
+        'Couldn’t load Requests. The service had a problem. Try again in a moment.']
