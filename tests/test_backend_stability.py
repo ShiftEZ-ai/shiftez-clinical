@@ -1,26 +1,34 @@
 """Demo blockers: prepared activation, idle workers and resolved offered-overtime audiences."""
+import asyncio
 import json
+import re
 import subprocess
 import sys
 import time
 import tracemalloc
 from contextlib import closing
+from contextvars import ContextVar
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, insert, select
+from sqlalchemy import delete, event, insert, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from apps.api import models as m
+from apps.api import models as m, snapshots
 from apps.api.auth import authenticate
 from apps.api.db import DatabaseWriteDeferred, retry_write, transaction
 from apps.api.services import policies, rule_effects, read_projection_warming
 from apps.process_memory import release_memory
 from apps.worker import main as worker, score_check
 from packages.contracts import schemas as s
+from packages.domain.generation import ALGORITHM_VERSION
 from tests.conftest import Harness
+from tests.test_backend_scale import scale_department
 from tests.test_draft_edit_scale import department_draft
 from tests.test_fix_list_performance import backend
 from tests.test_rule_templates import propose
@@ -123,10 +131,11 @@ def memory_budget_draft(pg):
     return workspace
 
 
-def measure_peak_memory(operation):
+def measure_peak_memory(operation, *, reset_rss=False):
     release_memory()
     if sys.platform.startswith('linux'):
-        # The child has its own high-water mark from exec, so no kernel reset is needed.
+        if reset_rss:
+            assert _start_peak_rss() is not None, 'Cannot reset the process RSS peak for the open measurement'
         baseline = _rss_kib('VmHWM')
         result = operation()
         peak = _rss_kib('VmHWM')
@@ -139,6 +148,60 @@ def measure_peak_memory(operation):
     finally:
         tracemalloc.stop()
     return result, {'peak_python_allocation_bytes': peak}
+
+
+def measure_saved_draft_open(h, inputs):
+    workspace_id = inputs['workspace_id']
+    request_builds = ContextVar('request_builds')
+    build_snapshot = snapshots._domain_snapshot
+
+    def counted_snapshot(db, workspace, *args, **kwargs):
+        started = time.perf_counter()
+        result = build_snapshot(db, workspace, *args, **kwargs)
+        if workspace.id == workspace_id:
+            request_builds.get().append((started, time.perf_counter()))
+        return result
+
+    async def open_pair():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=h.app), base_url=h.settings.public_origin,
+                                     cookies=inputs['cookies']) as client:
+            async def read(path):
+                builds = []
+                token = request_builds.set(builds)
+                try:
+                    started = time.perf_counter()
+                    response = await client.get(path)
+                    return response, (time.perf_counter() - started) * 1000, builds
+                finally:
+                    request_builds.reset(token)
+
+            started = time.perf_counter()
+            detail, jobs = await asyncio.gather(read(f'/api/workspaces/{workspace_id}?view=schedule'),
+                                               read(f'/api/jobs?workspace_id={workspace_id}'))
+            return detail, jobs, (time.perf_counter() - started) * 1000
+
+    with patch.object(snapshots, '_domain_snapshot', counted_snapshot):
+        ((detail, detail_ms, detail_builds), (jobs, jobs_ms, jobs_builds), open_ms), metrics = measure_peak_memory(
+            lambda: asyncio.run(open_pair()), reset_rss=True)
+    if 'baseline_peak_rss_bytes' in metrics:
+        metrics['peak_rss_bytes'] = metrics['baseline_peak_rss_bytes'] + metrics['peak_rss_growth_bytes']
+    metrics.update(detail_ms=detail_ms, jobs_ms=jobs_ms, open_ms=open_ms,
+                   detail_snapshot_rebuilds=len(detail_builds), jobs_snapshot_rebuilds=len(jobs_builds),
+                   overlapping_snapshot_builds=any(d0 < j1 and j0 < d1
+                                                   for d0, d1 in detail_builds for j0, j1 in jobs_builds),
+                   detail_status=detail.status_code, jobs_status=jobs.status_code)
+    if detail.status_code == jobs.status_code == 200:
+        payload = detail.json()
+        saved = payload['workspace']
+        applied = next((row for row in jobs.json()['jobs'] if row['id'] == inputs['job_id']), {})
+        result = applied.get('result') or {}
+        metrics.update(workspace_matches=saved['id'] == workspace_id and saved['revision'] == inputs['revision'],
+                       sessions=len(payload['shifts']), assignments=sum(len(row['participants']) for row in payload['shifts']),
+                       validation_current=saved['validation_current'], validation_valid=saved['validation']['valid'],
+                       fingerprint_matches=payload['current_fingerprint'] == inputs['fingerprint'],
+                       job_status=applied.get('status'), proposal_input_stale=applied.get('result_stale'),
+                       retained_evidence=result.get('candidate_evidence_count'))
+    return metrics
 
 
 def measure_draft_operation():
@@ -154,6 +217,8 @@ def measure_draft_operation():
                 assert detail['workspace']['id'] == workspace_id
                 assert len(detail['shifts']) == DRAFT_SESSIONS
                 assert sum(len(shift['participants']) for shift in detail['shifts']) == 2 * DRAFT_SESSIONS
+        elif inputs['operation'] == 'open_after_apply':
+            metrics = measure_saved_draft_open(h, inputs)
         else:
             assert inputs['operation'] == 'validate'
             processed, metrics = measure_peak_memory(lambda: worker.process_one(h.app.state.engine))
@@ -163,7 +228,7 @@ def measure_draft_operation():
     print(json.dumps(metrics))
 
 
-def assert_draft_memory_budget(h, request, operation, *, budget_mib, **inputs):
+def draft_memory_measurement(h, operation, **inputs):
     # Pass the disposable database URL and session cookies only through stdin.
     if operation == 'read':
         inputs['cookies'] = dict(h.client('coordinator').cookies)
@@ -171,7 +236,11 @@ def assert_draft_memory_budget(h, request, operation, *, budget_mib, **inputs):
                                input=json.dumps(dict(inputs, database_url=h.settings.database_url, operation=operation)),
                                capture_output=True, timeout=120)
     assert completed.returncode == 0, f'{operation} memory measurement exited {completed.returncode}'
-    metrics = json.loads(completed.stdout.splitlines()[-1])
+    return json.loads(completed.stdout.splitlines()[-1])
+
+
+def assert_draft_memory_budget(h, request, operation, *, budget_mib, **inputs):
+    metrics = draft_memory_measurement(h, operation, **inputs)
     field = 'peak_rss_growth_bytes' if sys.platform.startswith('linux') else 'peak_python_allocation_bytes'
     budget_bytes = budget_mib * 1024 * 1024
     request.node.user_properties.extend([*metrics.items(), ('memory_budget_bytes', budget_bytes)])
@@ -181,6 +250,53 @@ def assert_draft_memory_budget(h, request, operation, *, budget_mib, **inputs):
 @pytest.mark.postgres
 def test_department_draft_read_peak_memory(pg, memory_budget_draft, request):
     assert_draft_memory_budget(pg, request, 'read', budget_mib=128, workspace_id=memory_budget_draft['id'])
+
+
+@pytest.mark.postgres
+def test_cold_department_draft_open_after_apply(pg, request, capsys):
+    workspace, data, additions, _ = scale_department(pg, assigned=False)
+    workspace_id, sessions = workspace['id'], len(data['focus_ids'])
+    assert sessions >= 500 and len(data['people']) >= 150
+    evidence = [{'shift_id': row['shift_id'], 'person_id': row['participant']['person_id'], 'exclusions': []}
+                for row in additions]
+    job = pg.command('coordinator', 'job.create', {'workspace_id': workspace_id, 'kind': 'generation'},
+                     revision=workspace['revision'])['job']
+    engine = pg.app.state.engine
+    with transaction(engine, write=True) as db:
+        claim = worker.claim_job(db, kinds=('generation',))
+        assert claim['id'] == job['id']
+    worker.prepare_deferred_generation(engine, claim, pg.settings)
+    # Use the worker's evidence storage with a deterministic candidate so solver time stays outside the probe.
+    with transaction(engine, write=True) as db:
+        assert worker.finish_job(db, claim, {'status': 'candidate_feasible', 'algorithm_version': ALGORITHM_VERSION,
+            'input_fingerprint': claim['input']['fingerprint'], 'additions': additions, 'removals': [],
+            'candidate_evidence': evidence}, None)
+    applied = pg.command('coordinator', 'generation.apply', {'workspace_id': workspace_id, 'job_id': job['id'],
+        'reason': 'Apply synthetic department proposal'}, revision=workspace['revision'])
+    assert applied['reconciliation']['status'] == 'applied' and applied['validation']['valid']
+    with transaction(engine, write=True) as db:
+        db.execute(delete(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.workspace_id == workspace_id))
+
+    loading = Path(__file__).resolve().parents[1] / 'apps/web/src/loading.ts'
+    deadline_ms = int(re.search(r'\bREAD_TIMEOUT\s*=\s*([0-9_]+)\s*;', loading.read_text(encoding='utf-8'))[1])
+    budget_bytes = pg.settings.memory_reclaim_threshold_mb * 1024 * 1024
+    metrics = draft_memory_measurement(pg, 'open_after_apply', cookies=dict(pg.client('coordinator').cookies),
+        workspace_id=workspace_id, revision=applied['workspace']['revision'], job_id=job['id'],
+        fingerprint=applied['validation']['fingerprint'])
+    metrics.update(read_deadline_ms=deadline_ms, memory_growth_budget_bytes=budget_bytes)
+    with capsys.disabled():
+        print('cold_department_draft_open_after_apply', json.dumps(metrics, sort_keys=True))
+    request.node.user_properties.extend(metrics.items())
+    assert metrics['open_ms'] < deadline_ms, metrics
+    growth = metrics['peak_rss_growth_bytes'] if sys.platform.startswith('linux') else metrics['peak_python_allocation_bytes']
+    assert 0 <= growth <= budget_bytes, metrics
+    assert metrics['detail_status'] == metrics['jobs_status'] == 200, metrics
+    assert metrics['workspace_matches'] and metrics['sessions'] == sessions and metrics['assignments'] == len(additions)
+    assert metrics['validation_valid'] and metrics['validation_current'] and metrics['fingerprint_matches']
+    assert metrics['job_status'] == 'applied' and metrics['proposal_input_stale'] is True
+    assert metrics['retained_evidence'] == len(evidence)
+    for path in (f'/api/workspaces/{workspace_id}?view=schedule', f'/api/jobs?workspace_id={workspace_id}'):
+        assert pg.client('staff').get(path).status_code == 403
 
 
 @pytest.mark.postgres
