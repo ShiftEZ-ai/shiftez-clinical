@@ -38,7 +38,7 @@ def changes(h, workspace):
 
 
 def test_proposal_lists_only_all_away_sessions_keeps_cover_lines_unticked_and_closes_only_on_apply(h):
-    one, two, three = h.seed['people'][:3]
+    one, two, three = h.seed['people']
     leave_display(h, 'type')
     cover = h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope={'service_ids': [h.seed['services'][1]]})
     # The retired flag is set on one series: it must still close nothing by itself.
@@ -55,7 +55,7 @@ def test_proposal_lists_only_all_away_sessions_keeps_cover_lines_unticked_and_cl
     assert len(before) == 3 and not any(row['cancelled'] for row in before)
 
     proposal = h.get('coordinator', url)
-    by_day = {row['start'][:10]: row for row in proposal['sessions']}
+    by_day = {row['start'].split('T')[0]: row for row in proposal['sessions']}
     assert set(by_day) == {'2026-10-05', '2026-10-06'}  # Wednesday keeps one usual person
     monday, tuesday = by_day['2026-10-05'], by_day['2026-10-06']
     assert monday['selected'] and monday['required_by'] == []
