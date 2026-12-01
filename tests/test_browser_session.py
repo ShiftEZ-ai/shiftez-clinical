@@ -7,7 +7,7 @@ from apps.api.auth import digest
 from apps.api.models import Session
 from packages.domain.time import now
 from .conftest import TEST_PASSWORD
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_app  # noqa: F401
 
 pytestmark = pytest.mark.browser
 SUBMIT = 'Submit for review\u2026'
@@ -60,6 +60,57 @@ def test_expired_session_keeps_open_form(browser, live_server, h, scheme):
         dialog.get_by_role('button', name='Submit for review', exact=True).click()
         expect(dialog).to_have_count(0, timeout=15000)
         assert h.detail(w)['workspace']['status'] == 'submitted'
+    finally:
+        context.close()
+
+
+def test_two_tabs_share_renewal_and_keep_a_pending_read_and_edit(browser, live_server, h):
+    w = h.shift(h.workspace('Renewal keeps this form'))['workspace']
+    h.lifecycle(w, 'validate')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        other = open_app(context, live_server)
+        expect(other.get_by_role('button', name='Account menu', exact=False)).to_be_visible(timeout=20000)
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        page.get_by_role('button', name=SUBMIT, exact=True).click()
+        note = page.get_by_role('dialog', name=f"Submit {w['name']} for review", exact=True).get_by_label(NOTE, exact=True)
+        note.fill('Keep this note during renewal')
+        reads, renewals = [], []
+
+        def read(route):
+            reads.append(route)
+            if len(reads) > 1:
+                route.continue_()
+
+        page.route('**/api/about?renewal', read)
+        with page.expect_request('**/api/about?renewal'):
+            page.evaluate("""async()=>{const api=await window.importBundle('api.js');
+              window.renewalRead=api.request('/api/about?renewal');}""")
+
+        def rotate(route):
+            renewals.append(route)
+            if len(renewals) > 1:
+                route.continue_()
+
+        context.route('**/auth/refresh', rotate)
+        page.evaluate("localStorage.setItem('rota.rotated','1')")
+        start = """async()=>{const api=await window.importBundle('api.js');window.renewal=api.rotateIfDue();}"""
+        with other.expect_request('**/auth/refresh'):
+            other.evaluate(start)
+        page.evaluate(start)
+        page.wait_for_function("async()=> (await navigator.locks.query()).pending.some(l=>l.name==='rota.session-renewal')")
+        renewals[0].continue_()
+        page.evaluate("window.renewal")
+        other.evaluate("window.renewal")
+        assert len(renewals) == 1
+        assert int(other.evaluate("localStorage.getItem('rota.rotated')")) > 1
+
+        reads[0].fulfill(status=401, json={'error': {'code': 'SESSION_EXPIRED', 'message': 'Sign in again'}})
+        assert page.evaluate("async()=>Boolean((await window.renewalRead).release)")
+        assert len(reads) == 2
+        expect(page.get_by_role('dialog', name='Sign in')).to_have_count(0)
+        expect(note).to_have_value('Keep this note during renewal')
+        assert h.detail(w)['workspace']['status'] == 'draft'
     finally:
         context.close()
 

@@ -784,9 +784,11 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         raise
 
 
-def rotate_session(db, actor, settings):
+def rotate_session(db, actor, settings, *, presented_token):
     """Replace both bearer secrets without extending the original authentication lifetime."""
-    session = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update())
+    # The presented token must still be current after waiting for a competing rotation.
+    session = db.scalar(_session_lookup(digest(presented_token)).where(Session.id == actor.session_id)
+                        .with_for_update().execution_options(populate_existing=True))
     require(session is not None and session.identity_id == actor.identity_id and
             session_active(session, now(), session_limits(db.get(Department, session.department_id), settings)),
             "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)

@@ -13,9 +13,7 @@ APP = Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts'
 SETUP = ("globalThis.document={cookie:''};globalThis.window=globalThis;const timers=[];const realSet=setTimeout;"
          "globalThis.setTimeout=(f,ms)=>{if(ms===m.SIGN_OUT_TIMEOUT_MS){timers.push(f);return 0;}return realSet(f,ms);};"
          "const sent=[];let answer=null;"
-         "let renew=200;const tick=()=>new Promise(r=>realSet(r,0));"
          "globalThis.fetch=(p,o)=>{const h=new Headers(o.headers),tag=h.get('If-None-Match');sent.push({p,method:o.method||'GET',tag,csrf:h.get('X-CSRF-Token')});"
-         "if(p==='/auth/refresh'){if(!renew)return new Promise(()=>{});if(renew===200)document.cookie='rota_csrf=fresh';return Promise.resolve(new Response('{}',{status:renew}));}"
          "if(p!=='/auth/logout')return Promise.resolve(new Response(JSON.stringify({x:1}),{status:200,headers:{ETag:'\"v1\"'}}));"
          "return new Promise((ok,fail)=>{answer=ok;o.signal?.addEventListener('abort',()=>fail(new DOMException('aborted','AbortError')));});};")
 
@@ -81,21 +79,33 @@ STALE = "document.cookie='rota_csrf=stale';const csrf=()=>sent.filter(s=>s.p==='
 CSRF = "new Response(JSON.stringify({error:{code:'CSRF_FAILED',message:'x'}}),{status:403})"
 
 
+def test_sign_out_waits_for_renewal_and_uses_the_current_csrf_token(client_modules):
+    got = run(client_modules, STALE + """
+      let release;
+      Object.defineProperty(globalThis,'navigator',{value:{locks:{request:(name,options,run)=>new Promise(ok=>{
+        release=()=>ok(run());})}}});
+      const p=m.logout(),before=csrf();
+      document.cookie='rota_csrf=fresh';release();
+      answer(new Response('{}',{status:200}));
+      return {before,r:await p,csrf:csrf()};
+    """)
+    assert got == {'before': [], 'r': {'ended': True}, 'csrf': ['fresh']}
+
+
 def test_a_stale_csrf_token_is_renewed_and_the_sign_out_sent_again(client_modules):
-    got = run(client_modules, STALE + f"const p=m.logout();answer({CSRF});await tick();await tick();"
-                              "answer(new Response('{}',{status:200}));return {r:await p,csrf:csrf()};")
-    assert got == {'r': {'ended': True}, 'csrf': ['stale', 'fresh']}
-
-
-def test_a_failed_renewal_says_not_signed_out_and_try_again_renews_first(client_modules):
-    got = run(client_modules, STALE + f"renew=401;const p=m.logout();answer({CSRF});const first=await p;"
-                              f"renew=200;const q=m.logout();answer({CSRF});await tick();await tick();"
-                              "answer(new Response('{}',{status:200}));"
-                              "return {first,second:await q,csrf:csrf(),renewals:sent.filter(s=>s.p==='/auth/refresh').length};")
-    assert got == {'first': {'ended': False}, 'second': {'ended': True}, 'csrf': ['stale', 'stale', 'fresh'], 'renewals': 2}
+    """The next sign-out is a fresh click after renewal. The refused sign-out sends just once."""
+    got = run(client_modules, STALE + f"const p=m.logout();answer({CSRF});const first=await p,after=csrf();"
+                              "document.cookie='rota_csrf=fresh';"
+                              "const q=m.logout();answer(new Response('{}',{status:200}));"
+                              "return {first,after,second:await q,csrf:csrf(),renewals:sent.filter(s=>s.p==='/auth/refresh').length};")
+    assert got == {'first': {'ended': False}, 'after': ['stale'], 'second': {'ended': True},
+                   'csrf': ['stale', 'fresh'], 'renewals': 0}
 
 
 def test_the_time_limit_covers_a_renewal_that_never_answers(client_modules):
-    got = run(client_modules, STALE + f"renew=0;const p=m.logout();answer({CSRF});await tick();timers.shift()();"
-                              "return {r:await p,signingOut:m.signingOutNow()};")
-    assert got == {'r': {'ended': False}, 'signingOut': False}
+    got = run(client_modules, STALE + """
+      Object.defineProperty(globalThis,'navigator',{value:{locks:{request:()=>new Promise(()=>{})}}});
+      const p=m.logout();timers.shift()();
+      return {r:await p,signingOut:m.signingOutNow(),csrf:csrf()};
+    """)
+    assert got == {'r': {'ended': False}, 'signingOut': False, 'csrf': []}

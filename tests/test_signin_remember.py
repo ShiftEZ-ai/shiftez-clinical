@@ -50,7 +50,7 @@ def test_remembered_session_honors_setting_across_idle_rotation_and_policy_chang
     with transaction(h.app.state.engine, write=True) as db:
         actor = auth.authenticate(db, result["token"], settings=h.settings)
         auth.reconcile_session_limits(db, actor.department_id, (5, 1), (1, 1))
-        rotated = auth.rotate_session(db, actor, h.settings)
+        rotated = auth.rotate_session(db, actor, h.settings, presented_token=result["token"])
         session = db.get(m.Session, result["session_id"])
         assert auth.aware(rotated["cookie_expires_at"]) == deadline
         assert auth.aware(session.expires_at) == deadline
@@ -75,7 +75,7 @@ def test_existing_idle_capped_remembered_session_keeps_its_earlier_deadline(h, m
     with transaction(h.app.state.engine, write=True) as db:
         actor = auth.authenticate(db, result["token"], settings=h.settings)
         auth.reconcile_session_limits(db, actor.department_id, (10, 8), (None, None))
-        rotated = auth.rotate_session(db, actor, h.settings)
+        rotated = auth.rotate_session(db, actor, h.settings, presented_token=result["token"])
         assert auth.aware(rotated["cookie_expires_at"]) == deadline
         assert auth.aware(db.get(m.Session, result["session_id"]).expires_at) == deadline
     moment[0] = deadline
