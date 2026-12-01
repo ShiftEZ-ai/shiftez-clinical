@@ -10,7 +10,7 @@ from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .governance_support import identity, swap_automation, transition
+from .governance_support import add_department_people, identity, swap_automation, transition
 from .test_staff_swaps import ordered_clock
 from .test_backend_scale import measure
 
@@ -185,7 +185,7 @@ def department_requests_page(request, scale_harness):
         with transaction(h.app.state.engine, write=True) as db:
             org = h.seed["organisation_id"]
             made = [m.Person(organisation_id=org, display_name=f"Scale person {n}") for n in range(150 - len(people))]
-            db.add_all(made); db.flush()
+            add_department_people(h, db, made)
             everyone = people + [p.id for p in made]
             creator = h.seed["identities"]["coordinator"]
             start = datetime(2023, 1, 1, tzinfo=timezone.utc)

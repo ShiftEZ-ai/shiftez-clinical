@@ -5,6 +5,24 @@ import json
 import pytest
 
 from apps.api.services.staff_import import COLUMNS, parse, split, template_csv
+from tests.governance_support import second_department
+
+
+def test_staff_import_matches_only_department_people(h):
+    second_department(h)
+    person = h.configure('people', {'display_name': 'Synthetic separate import subject', 'staff_number': 'TEST42',
+                                    'short_code': 'R42', 'rota_aliases': ['Synthetic separate alias']},
+                         role='separate-admin')['record']
+    for fields in ({'display_name': person['display_name']},
+                   {'display_name': 'Synthetic sheet name', 'staff_number': person['staff_number']},
+                   {'display_name': 'Synthetic sheet name', 'short_code': person['short_code']},
+                   {'display_name': person['rota_aliases'][0]}):
+        sheet = csv_of(row(**fields))
+        outside = preview(h, sheet)
+        inside = preview(h, sheet, role='separate-admin')
+        assert outside['rows'][0]['person']['action'] == 'new'
+        assert outside['rows'][0]['person']['id'] is None
+        assert inside['rows'][0]['person']['id'] == person['id']
 
 HEAD = ",".join(COLUMNS)
 

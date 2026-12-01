@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Date, DateTime, String, and_, case, false, func, literal, or_, select, union_all
 
 from apps.api import models as m
-from apps.api.auth import CATALOGUE_READ_ROLES, require_catalogue_read, require_role
+from apps.api.auth import CATALOGUE_READ_ROLES, department_person, require_catalogue_read, require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
@@ -21,7 +21,6 @@ from packages.domain.time import aware, local_midnight
 from packages.domain.validation import ancestor_ids, index_person_rows
 from .common import CATALOGUES
 from .independence import today
-from .people import department_affiliation
 from .staff_import import match_key, match_people
 
 MAX_CANDIDATES = s.BULK_LIMITS["resolve_candidates"]
@@ -62,14 +61,17 @@ def _private_columns(actor, collection):
     # Requests hide draft rota identifiers from everyone outside the planning team.
     from .contacts import LEGACY_FIELDS
     # Contact values and their role-dependent predicates belong to the shared person/contact reader.
-    return set(PRIVATE) | ({'details'} if collection == 'requests' else set()) | (LEGACY_FIELDS if collection == 'people' else set()) | (
+    private = set(PRIVATE) | ({'details'} if collection == 'requests' else set()) | (LEGACY_FIELDS if collection == 'people' else set()) | (
         {"workspace_id"} if collection == "requests" and not actor.permits("coordinator", "approver") else set())
+    if collection == "identities" and not actor.permits("admin"):
+        from .access import ROLE_TARGET_IDENTITY_FIELDS
+        # Keep the staff link for name matching and the revision for selection tokens.
+        private.update(set(m.Identity.__table__.columns.keys()) - {*ROLE_TARGET_IDENTITY_FIELDS, "person_id", "revision"})
+    return private
 
 
 def _people_query(actor):
-    # A person in another department of the organisation must not appear in pasted-name diagnostics.
-    return select(m.Person).where(m.Person.organisation_id == actor.organisation_id,
-                                  department_affiliation(actor.department_id))
+    return select(m.Person).where(department_person(actor.organisation_id, actor.department_id))
 
 
 def collection_readers(collection):

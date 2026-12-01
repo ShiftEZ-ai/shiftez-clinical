@@ -8,7 +8,7 @@ from apps.api.auth import Actor
 from apps.api.db import transaction
 from apps.api.services.catalogue import write_catalogue
 from packages.contracts import schemas as s
-from tests.governance_support import identity
+from tests.governance_support import identity, second_department
 
 
 def test_partial_people_update_preserves_omissions_and_undo_restores_preimage(pg):
@@ -96,6 +96,70 @@ def test_catalogue_ownership_does_not_admit_other_department_people(h):
         h.get('admin', f'/api/people/{person}/{area}{query}', status=404)
     for area in ('swaps', 'wishes'):
         h.get('admin', f'/api/{area}?person_id={person}', status=404)
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_people_reads_and_edits_follow_department(request, database):
+    h = request.getfixturevalue(database)
+    second_department(h)
+    local = h.seed['people'][0]
+    person = h.configure('people', {'display_name': 'Synthetic separate person'}, role='separate-admin')['record']
+    remote = person['id']
+    for role, included, excluded in (('admin', local, remote), ('staff', local, remote),
+                                      ('separate-admin', remote, local), ('separate-staff', remote, local)):
+        listed = {row['id'] for row in h.get(role, '/api/directory')['people']}
+        assert included in listed and excluded not in listed
+        assert h.get(role, f'/api/people/{excluded}/card', status=404)['error']['code'] == 'NOT_FOUND'
+        for person_id in listed:
+            assert h.get(role, f'/api/people/{person_id}/card')['person']['id'] == person_id
+    for role, included, excluded in (('admin', local, remote), ('separate-admin', remote, local)):
+        listed = {row['id'] for row in h.get(role, '/api/catalogues?include=people&people_scope=department')['people']}
+        assert included in listed and excluded not in listed
+        response = h.client(role).get('/api/search/references', params={
+            'collection': 'people', 'kind': 'people', 'q': person['display_name']})
+        assert response.status_code == 200, response.text
+        assert {row['id'] for row in response.json()['items']} == ({remote} if included == remote else set())
+    for role in ('staff', 'separate-staff'):
+        h.get(role, '/api/catalogues?include=people', status=403)
+        response = h.client(role).get('/api/search/references', params={
+            'collection': 'people', 'kind': 'people', 'q': person['display_name']})
+        assert response.status_code == 403, response.text
+    for value in ({'display_name': 'Synthetic revised name'}, {'display_name': person['display_name'], 'active': False}):
+        assert h.configure('people', value, remote, person['revision'], status=404)['error']['code'] == 'NOT_FOUND'
+        assert h.configure('people', value, remote, person['revision'], role='staff', status=403)['error']['code'] == 'FORBIDDEN'
+        person = h.configure('people', value, remote, person['revision'], role='separate-admin')['record']
+    assert not person['active']
+    assert h.get('separate-admin', f'/api/people/{remote}/card')['person']['id'] == remote
+
+
+def test_people_counts_and_bulk_rows_use_the_department_directory(h):
+    second_department(h)
+    staff_label = s.ROLE_LABELS['staff']
+    for index in range(4, 7):
+        h.configure('people', {'display_name': f'{staff_label} {index:02}(test)'}, role='separate-admin')
+    local = h.configure('people', {'display_name': f'{staff_label} 07(test)'})['record']['id']
+    expected = {*h.seed['people'], local}
+    directory = h.get('staff', '/api/directory')['people']
+    assert {row['id'] for row in directory} == expected
+    assert h.get('admin', '/api/catalogues?include=people&people_scope=department&counts_only=true')['counts']['people'] == len(directory)
+    setup = h.get('admin', '/api/catalogues?include=people&include=eligibilities&people_scope=department')
+    assert {row['id'] for row in setup['people'] if row['active']} == expected
+    assert {row['id'] for row in setup['people'] if not row['current_category_ids']} == {local}
+    assert {row['person_id'] for row in setup['eligibilities']} == expected - {local}
+    assert h.get('admin', '/api/people/summary') == {
+        'active_people': len(directory), 'people_without_current_rank': 1}
+    attention = {item['key']: item['count'] for item in h.get('admin', '/api/home')['attention']}
+    assert attention['no_eligibility'] == attention['no_rank'] == 1
+
+    query = {'selection': {'collection': 'people'}, 'columns': ['active']}
+    response = h.client('admin').post('/api/bulk/rows', json=query)
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert page['total'] == len(directory)
+    assert {row['id'] for row in page['rows']} == expected
+    assert all(row['active'] is True for row in page['rows'])
+    denied = h.client('staff').post('/api/bulk/rows', json=query)
+    assert denied.status_code == 403, denied.text
 
 
 def test_night_named_duty_does_not_invent_a_department_night_definition(h):

@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES
 from tests.test_performance_budget import python_budget
-from .governance_support import identity
+from .governance_support import add_department_people, identity
 
 
 def test_home_strip_projects_large_workspace_and_pages(h):
@@ -151,8 +151,7 @@ def test_jobs_list_pages_without_loading_proposals(h):
 def test_warm_projected_catalogue_cpu_budget(h):
     with transaction(h.app.state.engine, write=True) as db:
         people = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Person {i}') for i in range(150)]
-        db.add_all(people)
-        db.flush()
+        add_department_people(h, db, people)
         db.add_all(m.Membership(department_id=h.seed['department_id'], person_id=p.id,
             category_id=h.seed['category'], starts_on=date(2020, 1, 1)) for p in people)
     client = h.client('coordinator')

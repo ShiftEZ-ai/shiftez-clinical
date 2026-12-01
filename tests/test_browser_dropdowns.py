@@ -3,12 +3,12 @@ name), a multiple choice shows the chips that fit then "+N", the shared picker k
 in a dialog sizes its columns to their content. Checked on key screens for several roles, desktop and phone, light
 and dark."""
 import re
-from datetime import date
 
 import pytest
 from playwright.sync_api import expect
 
 from apps.api import models as m
+from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from .test_browser import browser, live_server, sign_in, navigate, open_rule  # noqa: F401
 from .test_rule_templates import propose, activate
@@ -97,11 +97,8 @@ def test_shared_picker_in_a_line_grid_summary_search_clear_keyboard_and_scale(br
     ranks = make_ranks(h)
     person = h.configure('people', {'display_name': LONG_NAME})['record']['id']
     with transaction(h.app.state.engine, write=True) as db:  # department scale: 150 people to choose from
-        people = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Scale person {n:03d}') for n in range(150)]
-        db.add_all(people)
-        db.flush()
-        db.add_all(m.Membership(department_id=h.seed['department_id'], person_id=p.id,
-            category_id=h.seed['category'], starts_on=date(2020, 1, 1)) for p in people)
+        add_department_people(h, db, (m.Person(organisation_id=h.seed["organisation_id"],
+            display_name=f"Scale person {n:03d}") for n in range(150)))
     lines_rule(h, ranks, person)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:

@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard v1.29.8. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard v1.29.27. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -19,11 +19,13 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   may sit behind an existing admin feature flag, off by default, when the off state is safe.
 - Every finding is an issue first, one per root cause. A review's non-blocking findings share one follow-up issue,
   one checklist line each; a finding gets its own issue when it is High or Blocker or another lead owns it.
-- Every pull request names its issue on a line of its own: "Closes #n", or "Refs #n" for a partial fix. "Part of #n"
-  and "Fixes #n" are refused.
-- Commit messages say what changed and where (no backend change under `fix(web)`). A user-visible change adds one
-  `Changelog:` line to the pull request description. Decisions and the options considered go in the issue or pull
-  request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
+- A pull request's title reads like an item title; it becomes the squash commit on `main`. The body starts with
+  "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
+  own; "Part of #n" and "Fixes #n" are refused. Then `What:` and `Why:` (a sentence or two each), `Test:` (the test
+  added or the check that proves it) and `Changelog:` (one line for users, or `none`). Release notes are built from
+  the `Changelog:` lines.
+- Commit messages say what changed and where (no backend change under `fix(web)`). Decisions and the options
+  considered go in the issue or pull request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
   existing data".
 - Before every commit, read `git status --short`, `git diff --cached --stat` and `git diff --cached`; before opening a
   pull request, read its full diff. Preserve unrelated work. Work in your own git worktree; never delete through a
@@ -117,7 +119,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   re-parameterise away a failing assertion.
 - A fixed bug in rule resolution, rule checking or auto-scheduling that a small rota reproduces adds or extends a
   golden scenario (`tests/scenarios/golden/v1/`: manifest, scenarios, known gaps, seeded through public API commands)
-  with its expected outcome and check, in the same pull request. When the pack cannot state it (no binding rule,
+  with its expected outcome and check, in the same pull request; `scripts/golden_scenarios.py` seeds the pack and
+  `tests/golden_checks.py` holds its acceptance checks. When the pack cannot state it (no binding rule,
   outside the CP-SAT path), the pull request says so and the regression test sits with the code it fixes.
   It is the one rule-and-scheduling scenario pack: extend it, never start a second. Department-scale fixtures stay in
   `tests/scheduler_departments.py`.
@@ -128,7 +131,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   its issue, set the release-blocker flag honestly and expire within seven days. An ordinary pull request never
   edits `tests/quarantine.json`. A pull request that fixes a quarantined test appends its node id to
   `tests/quarantine-retired.json`, which is append-only, so the quarantine only shrinks. Only baseline rows are retired
-  that way. Retire an unstable row by changing the quarantine registry. New failures block.
+  that way. Retire an unstable row by changing the quarantine registry. The verdict honours a newly listed
+  unstable flake once Working Policy verifies its recovery evidence, and only when the quarantine registry is the
+  sole change against the target base. For the merge queue, the comparison covers the exact combined tree.
+  New failures block.
 - A timing or performance test is never re-run blind: read its recent merge-group history first. If it failed in 3
   or more of the last 10 groups, or misses its budget at its best measurement, it is a real miss: route it to its
   owner and keep it listed.
@@ -163,12 +169,15 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 
 ## Environments
 - **ci**: per change, on the runner; synthetic data only.
-- **dev**: deploys every green build of `main` automatically through the dev admission gate. Synthetic data and
-  test accounts (names ending "(test)"), recreated by the seed or the import, so dev takes no backups: a failed
-  migration there means a reseed.
+- **dev**: deploys every green build of `main` automatically through the dev admission gate. Test accounts have
+  names ending "(test)". Migrations follow the non-production migration rule in § Deploys. A pseudonymised
+  department copy may sit in a dedicated install (below).
 - **staging**: deploys every release-candidate tag automatically once its CI gate and image build are green, with
-  no per-candidate approval. The owner's testing and the speed gates run there with separate synthetic data,
-  identities and keys. Staging takes an automatic backup before any destructive migration.
+  no per-candidate approval. The owner's testing and the speed gates run there with separate identities and keys.
+  Migrations follow the non-production migration rule in § Deploys. A pseudonymised department copy may sit in a
+  dedicated install (below).
+- **Pseudonymised department copy**: two dedicated installs, one for dev and one for staging, each its own
+  organisation, built by the Servers Lead. The copy never goes into the shared dev or staging organisation.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
   only. The production administrator account is created by the owner.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
@@ -231,18 +240,19 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Deployment commands live in the private runbook.
 - **Dev admission gate.** The dev receiver deploys the newest green `main` commit with a scanned public image,
   with no per-build approval. Before startup it verifies the digest and its `image.yml` provenance offline, pinning
-  the signer workflow and `refs/heads/main`, and runs a destructive migration only when the reviewed-destructive
-  list names it. A failed health check rolls back to the last good digest. The operator record holds the commit,
-  digest, time and health result.
+  the signer workflow and `refs/heads/main`. It holds the deploy only when a destructive migration above dev's
+  current schema revision is missing from the reviewed-destructive list (the non-production migration rule
+  below). A failed health check rolls back to the last good digest. The operator record holds the commit, digest,
+  time and health result.
 - **Staging deploy gate.** After the candidate image is published and attested and its commit passes the required
   CI gate, the tag build publishes a prerelease with `handoff.json`, reusing an empty draft for the same tag
   on a full rerun. The staging receiver polls Releases. It uses the record for discovery and waits until the
   named tag build attempt and CI gate both read completed with success. It verifies the exact public image
   digest and its provenance against the signer workflow and tag ref.
-  It takes a verified backup when the candidate runs a migration on the reviewed-destructive list. It holds one
-  lock across deployment, health and smoke checks, and any rollback. A failed check triggers automatic rollback to
-  the last good digest. Candidates deploy with no per-candidate approval. The staging deploy record captures the
-  commit, digest, verdict, health and smoke results. Booked windows apply only to production deploys.
+  It applies the non-production migration rule below. It holds one lock across deployment, health and smoke
+  checks, and any rollback. A failed check triggers automatic rollback to the last good digest. Candidates deploy
+  with no per-candidate approval. The staging deploy record captures the commit, digest, verdict, health and smoke
+  results. Booked windows apply only to production deploys.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
   recorded decision. Thereafter, each passing deploy records an audit row.
 - **Production deploy gate.** Use exactly the digest staging qualified for the same commit. The Delivery Lead
@@ -258,24 +268,43 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   matching GitHub deployment when that integration is available. Keep private operational evidence in the
   append-only deploy audit and reference it from the board deploy item.
 - A migration on the reviewed-destructive list runs only with explicit confirmation naming its revision.
-  On non-production, the Delivery Lead confirms by adding the revision and its file digest to the list. Staging
-  runs it after a verified backup; dev reseeds instead. Only the owner confirms on production.
+  On non-production, the Delivery Lead confirms by adding the revision and its file digest to the list. Only the
+  owner confirms on production.
   A new entry needs the Master Lead's decision. Approval for a production deploy and approval for destructive
   real-data work are separate decisions under the project rules.
+- **Non-production migration rule.** Dev and staging deploys are gated on image provenance and the
+  reviewed-destructive list only, with no per-deploy approval and no backup. The list check covers only the
+  destructive migrations above the environment's current schema revision; revisions it has already applied never
+  hold a deploy. A dedicated install holding the pseudonymised department copy follows the Non-production data row in
+  § Deviations before a destructive migration.
 - Before redeploying during a diagnosis, save the API and worker logs. Redeployment replaces the containers.
 
 ## Backup and restore
 
+- Production targets: recovery point 5 minutes (continuous log archiving off the host, a log switch at least every
+  60 s), recovery time 1 hour from the decision to restore until health checks answer on the restored data.
+- Physical backups: a full backup weekly and a differential daily, kept by time so point-in-time recovery reaches at
+  least 14 days back.
 - Use `scripts/backup_job.py` for scheduled logical backups. It validates the archive inventory and checksum before
-  rotating archives and their manifests. Retention follows the backup job's daily, weekly and recent-archive
-  settings. Verify a fresh backup before each production deploy.
-- Once per quarter, run `python -m scripts.restore_drill` with an approved empty scratch database. Review the
-  migration head and table/count report. Record the date, result and evidence reference here without private
-  backup details.
+  rotating archives and their manifests. Keep its settings (7 daily, 4 weekly, every archive of the last 7 days).
+  Verify a fresh backup before each production deploy and keep it for 30 days after that release goes live. An
+  archive that can hold production data follows this retention.
+- Off-host copies: a deleted or overwritten backup stays recoverable for 7 days, write-once where it costs nothing
+  extra; backups are encrypted at rest. Deploy evidence without personal data is kept 400 days, append-only.
+- Alert the operator route on a failed backup job, log archiving over 5 minutes behind, no differential in 26 hours,
+  no full backup in 8 days, or a failed restore check. Delivery receives each alert on the production readiness item.
+- Before the first production deploy, run one point-in-time restore and one logical restore into an empty scratch
+  database, each within the recovery time, and record both below. Then, once per quarter, run
+  `python -m scripts.restore_drill` with an approved empty scratch database. Review the migration head and
+  table/count report. Record the date, result and evidence reference here without private backup details.
+- A new paid service or a larger paid plan for any of this is the owner's decision.
 
-| Quarterly production restore | Date | Result and evidence |
+| Restore record | Date | Result and evidence |
 | --- | --- | --- |
-| First recorded drill | Pending | See the production backup and restore deviation. |
+| Synthetic point-in-time restore after a forced loss of the database host | 2026-11-30 | Passed: recovery time 225 s, recovery point 8 s (issue 1198, Delivery receipt). |
+| Synthetic logical restore drill | 2026-11-30 | Passed in 21 s (issue 1198). |
+| Point-in-time and logical restore on the production receiving target | Pending | Before the first production deploy. |
+| First quarterly production drill | Pending | See the production backup and restore deviation. |
 
 ## Deviations
 
@@ -287,6 +316,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 | Non-production data | Dev and staging may hold the pseudonymised department copy, each in its own install (owner decision, 30 Nov 2026; § Environments). It is personal data: before a destructive migration on an install holding it, take a verified backup (§ Deploys) or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | Backup and drill tools exist. Production scheduling and a completed quarterly production drill await evidence. | 2026-12-01 |
 | Nightly full suite | The hosted schedule starts suites only when capacity allows. Separate nightly quarantine reporting is tracked in issue 1003. | 2026-12-01 |
+| Review verdict after the required checks | Independent reviews read the change before it is pushed, and the publisher arms auto-merge with that verdict, while GitHub still blocks the merge until every required check passes. The review does not yet confirm the check and code-scanning results at the reviewed head; issue 2354 moves it after them once v0.1.1 ships. | 2026-12-09 |
 | First-attempt CI | The exception in Test policy remains until issue 1473 removes it. | 2026-12-01 |
 | CI job limits | Browser and ci-gate keep their limits while artifact download stalls in issue 856 and the install budget in issue 1458 remain open. The image job keeps its limit pending more runs of the new scanner, including a tag push. Include release-branch pushes once they run. | 2026-12-01 |
 | PR feedback and merge-queue duration | The hosted timing sample exceeds the feedback and full-suite targets. | 2026-12-01 |

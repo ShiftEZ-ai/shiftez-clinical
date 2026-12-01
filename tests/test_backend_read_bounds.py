@@ -153,7 +153,11 @@ def test_people_reads_use_one_person_query(read_department, coordinator_read_cli
         assert response.json() == {'active_people': len(ids), 'people_without_current_rank': 0}
     else:
         assert {person['id'] for person in response.json()['people']} == set(ids)
-    assert (len(statements), len(loaded)) == (1, len(ids) if person_rows else 0)
+    # The catalogue and directory also check legacy contact affiliation once for the entire result.
+    legacy_contact_reads = [statement for statement in statements if ' from departments ' in ' '.join(statement.lower().split())]
+    assert len(legacy_contact_reads) == int(not path.endswith('/summary'))
+    assert len(statements) - len(legacy_contact_reads) == 1
+    assert len(loaded) == (len(ids) if person_rows else 0)
 
 
 def test_rule_reach_reads_only_period_facts_and_live_rules(read_department, coordinator_read_client):

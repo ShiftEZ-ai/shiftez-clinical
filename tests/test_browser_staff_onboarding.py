@@ -60,6 +60,7 @@ def open_panel(page):
 ])
 def test_preview_create_download_once_then_resend(users_file, browser, live_server, h, viewport, scheme, dismiss):  # noqa: F811
     person_ids = staff(h, 3, shared_name=True)
+    unranked = h.configure('people', {'display_name': 'Synthetic unranked staff'})['record']['id']
     first, second = "onboard.staff1", "onboard.staff2"
     recipients = {person_ids[0]: first, person_ids[1]: second}
     labels = {f"{STAFF} ({username})": username for username in recipients.values()}
@@ -74,6 +75,7 @@ def test_preview_create_download_once_then_resend(users_file, browser, live_serv
             held.hold(pulse)
         page.emulate_media(color_scheme=scheme)
         panel = open_panel(page)
+        expect(panel.locator(f'[data-row="{unranked}"]')).to_have_count(0)
         for person_id in recipients:
             panel.locator(f'[data-row="{person_id}"]').get_by_role("checkbox", name=f"Select {STAFF}", exact=True).check()
         bulk(panel).get_by_role("button", name="Preview", exact=True).click()
