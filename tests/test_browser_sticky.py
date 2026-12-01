@@ -123,9 +123,23 @@ def test_the_guard_finds_a_gap_a_cover_and_a_lost_header(browser):
         context.close()
 
 
-# The person scrolls a planner scroller: the input it comes with (a wheel), then where it takes it. Only input, another
-# view, the next draw or the client's own scroll ends the put-back of a redraw; a script setting scrollTop is none of them.
-PERSON_SCROLLS = "(g, top) => { g.dispatchEvent(new WheelEvent('wheel', {bubbles: true})); g.scrollTop = top; return g.scrollTop; }"
+# The put-back of a redraw has landed (or none is in force): a scroll from here on is newer than it, with or without an
+# input event. Before it lands, any scroll of the grid is put back (app.ts plannerScroll).
+PUT_BACK_DONE = "() => !document.querySelector('#main[data-placing-scroll]')"
+# Arms the next redraw: at the first animation frame after it swaps the grid in (before its put-back can land), the grid's
+# content moves up out of its range and back in one script turn, so no box changes size. The clamp's scroll event comes at
+# the next rendering update, after the range is back. Resolves to the clamped place.
+CLAMP_AFTER_REDRAW = """() => { window.clampedAfterRedraw = new Promise(done => {
+  const old = document.querySelector('.planner-main .wk-scroller');
+  new MutationObserver((_, seen) => {
+    const g = document.querySelector('.planner-main .wk-scroller');
+    if (!g || g === old) return;
+    seen.disconnect();
+    requestAnimationFrame(() => { const grid = g.firstElementChild;
+      grid.style.setProperty('margin-top', `-${g.scrollHeight}px`);
+      const top = g.scrollTop;  // laid out now: clamped
+      grid.style.removeProperty('margin-top'); done(top); });
+  }).observe(document.querySelector('#main'), {childList: true, subtree: true}); }); }"""
 # Every input that ends a put-back (app.ts plannerScroll), heard from here on, for a timeout's report.
 HEAR_INPUT = """() => { window.inputsHeard = [];
   for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart'])
@@ -164,8 +178,9 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         page.set_viewport_size({'width': 1440, 'height': 600})
         grid = page.locator('.planner-main .wk-scroller')
         page.evaluate(HEAR_INPUT)
+        page.wait_for_function(PUT_BACK_DONE)
         # The scroll position as the browser holds it (it may be fractional): compared within a pixel's rounding.
-        at = grid.evaluate(f'g => ({PERSON_SCROLLS})(g, Math.floor((g.scrollHeight - g.clientHeight) / 2))')
+        at = grid.evaluate('g => { g.scrollTop = Math.floor((g.scrollHeight - g.clientHeight) / 2); return g.scrollTop; }')
         assert at > 40, 'the grid scrolls itself'
         old = grid.element_handle()
         page.get_by_role('searchbox').first.fill('Extended')
@@ -191,20 +206,6 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         })""")
         assert clamped == 0, 'the collapsed grid clamps its scroll'
         put_back(page, at)
-        # The grid's content moves up out of its range and back within one script turn, its box 1px taller: the clamp's
-        # scroll event comes at the next rendering update, after the range is back, and its size change after that. The
-        # grid is put back: a position never ends the put-back (read then, the clamp looked like a page scroll and ended
-        # it at the top, on main code at the size run and on the first attempt at the scroll event). A negative margin,
-        # not a transform: a scroller's range counts its content where layout put it, before any transform.
-        clamped = page.locator('.planner-main .wk-scroller').evaluate("""g => {
-          const grid = g.firstElementChild;
-          grid.style.setProperty('margin-top', `-${g.scrollHeight}px`);
-          const top = g.scrollTop;  // laid out now: clamped
-          grid.style.removeProperty('margin-top'); grid.style.setProperty('padding-bottom', '1px');
-          return top; }""")
-        assert clamped == 0, 'the grid moved up clamps its scroll'
-        put_back(page, at)
-        page.locator('.planner-main .wk-scroller').evaluate("g => g.firstElementChild.style.removeProperty('padding-bottom')")
         # The grid's own room grows (the page around it laid out later) while what it holds, the boxes around it and every
         # scrollbar keep their size (its layout clips it), clamping its scroll short of the place, and is then given back:
         # the scroll is put back (the scroller's own size is watched, not only what it holds).
@@ -218,6 +219,14 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         })""")
         assert roomy < at - 1, 'the roomier grid clamps its scroll'
         put_back(page, at)
+        # The next redraw (the search cleared) is being put back, as a slow fitting would leave it: its content moves up out
+        # of its range and back between two frames, changing no size. The grid is put back, whenever the clamp's scroll
+        # event arrives (read by position at a size run, or at that event, the clamp looked like a page scroll and ended
+        # the put-back with the grid at the top: this test's failures in the merge queue).
+        page.evaluate(CLAMP_AFTER_REDRAW)
+        page.get_by_role('searchbox').first.fill('')
+        assert page.evaluate('window.clampedAfterRedraw') == 0, 'the grid moved up clamps its scroll'
+        put_back(page, at)
         # Another rota is another view: it starts at the top.
         old = page.locator('.planner-main .wk-scroller').element_handle()
         open_rota(page, other['id'])
@@ -230,8 +239,9 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
 
 
 def test_the_grid_keeps_the_latest_scroll_around_a_redraw(browser, live_server, h):
-    """The scroll put back is never older than the last one the person made: a scroll made while a redraw loads is the one
-    kept, and a size change after a redraw does not undo a scroll made since (the person's input ends the put-back)."""
+    """The scroll put back is never older than the last one made: a scroll made while a redraw loads is the one kept,
+    and a size change after a redraw does not undo a scroll made since (the page's own scrolls fire no input event).
+    Leaving the Schedule and coming back to the same view does not bring an earlier visit's place back."""
     w = busy_draft(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -239,25 +249,47 @@ def test_the_grid_keeps_the_latest_scroll_around_a_redraw(browser, live_server, 
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         page.set_viewport_size({'width': 1440, 'height': 600})
+        page.wait_for_function(PUT_BACK_DONE)
         # Scrolled as a redraw starts (the page drops its loaded mark then), before the redrawn grid is swapped in.
         page.evaluate("""() => { window.scrolledAt = new Promise(done => new MutationObserver((_, seen) => {
           const main = document.querySelector('#main'), g = document.querySelector('.planner-main .wk-scroller');
           if (main.hasAttribute('data-loaded-view')) return;
           seen.disconnect(); window.scrolledGrid = g;
-          done((PERSON_SCROLLS)(g, Math.floor((g.scrollHeight - g.clientHeight) / 2)));
-        }).observe(document.querySelector('#main'), {attributes: true, attributeFilter: ['data-loaded-view']})); }""".replace('PERSON_SCROLLS', PERSON_SCROLLS))
+          g.scrollTop = Math.floor((g.scrollHeight - g.clientHeight) / 2); done(g.scrollTop);
+        }).observe(document.querySelector('#main'), {attributes: true, attributeFilter: ['data-loaded-view']})); }""")
         page.get_by_role('searchbox').first.fill('Extended')
         at = page.evaluate('window.scrolledAt')
         assert at > 40, 'the grid scrolls itself'
         page.wait_for_function('() => !window.scrolledGrid.isConnected')
         page.wait_for_function("at => Math.abs((document.querySelector('.planner-main .wk-scroller')?.scrollTop ?? -9) - at) <= 1", arg=at)
-        # A scroll made after the redraw, then a size change (the window; a panel opening does the same to the grid).
-        moved = page.locator('.planner-main .wk-scroller').evaluate(f'g => ({PERSON_SCROLLS})(g, 10)')
+        # A scroll made after the redraw's put-back has landed, then a size change (the window; a panel opening does the
+        # same to the grid).
+        page.wait_for_function(PUT_BACK_DONE)
+        moved = page.locator('.planner-main .wk-scroller').evaluate('g => { g.scrollTop = 10; return g.scrollTop; }')
         page.set_viewport_size({'width': 1300, 'height': 600})
         top = page.evaluate("""() => new Promise(done => {
           const frames = n => n ? requestAnimationFrame(() => frames(n - 1)) : done(document.querySelector('.planner-main .wk-scroller').scrollTop);
           frames(6); })""")
         assert abs(top - moved) <= 1, 'a size change put an older scroll back'
+        # A redraw puts that place back (a put-back in force), then the person leaves the Schedule and comes back to the
+        # same view: a redraw after they scroll keeps their new place, never the earlier visit's.
+        old = page.locator('.planner-main .wk-scroller').element_handle()
+        page.get_by_role('searchbox').first.fill('')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function("at => Math.abs((document.querySelector('.planner-main .wk-scroller')?.scrollTop ?? -9) - at) <= 1", arg=moved)
+        shown = page.evaluate("() => [location.hash.slice(1), document.querySelector('#schedule-view').dataset.viewKey]")
+        navigate(page, 'rules')
+        navigate(page, shown[0])
+        assert page.evaluate("() => document.querySelector('#schedule-view').dataset.viewKey") == shown[1], 'the same view again'
+        page.wait_for_function(PUT_BACK_DONE)
+        mine = page.locator('.planner-main .wk-scroller').evaluate('g => { g.scrollTop = 30; return g.scrollTop; }')
+        assert abs(mine - moved) > 1, 'a new place, not the one before leaving'
+        old = page.locator('.planner-main .wk-scroller').element_handle()
+        page.get_by_role('searchbox').first.fill('Extended')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        top = page.locator('.planner-main .wk-scroller').evaluate('g => g.scrollTop')
+        assert abs(top - mine) <= 1, f'the place before leaving was put back over the new one: {top}'
     finally:
         context.close()
 

@@ -1836,6 +1836,7 @@ async function drawPage(live=false){
   // A planner redraw (view, filter, live update, save) keeps the shell and the current grid on screen until the new
   // one is ready: no "Loading…" flash, and the grid keeps its scroll position. Other pages rebuild the shell.
   const keep=view==='schedule'&&!schedSubPage()&&!changedPage&&!!document.querySelector('.topbar .planner-bar')&&!!document.querySelector('#main .planner-main');
+  if(!keep)plannerPutBack.end();  // the grid is not kept: its put-back must not outlive it (leaving the Schedule and back)
   // Configuration: switching sections keeps the old section on screen (inert) until the new one is ready, instead of a
   // blank "Loading…". shortcut: Configuration only; pages that query their own DOM while loading would see the stale copy.
   // SW3-A-23: the Fix list too: a background refresh keeps the list on screen (inert) instead of the page skeleton.
@@ -4786,31 +4787,43 @@ function myLeave():Promise<Span[]>{
  *  swaps the view in (not when it starts: a scroll made while it loads is the one kept); the result puts it back when
  *  the redrawn view is the same one (rota, saved view, layout and layer: its viewKey), so another rota or view starts
  *  at the top. The list's table keeps its own (table_view). */
-// The put-back in force: the view it is for and where it aims each scroller.
-let scrollKept:{view:string,kept:number[][]}|null=null;
+// The put-back in force: the view it is for, where it aims each scroller, where it last left each, and whether it landed.
+let scrollKept:{view:string,kept:number[][],left:number[][],landed:boolean}|null=null;
+// Still where the put-back left it, or as near as its content now allows (a collapsed grid clamps its scroll): nothing else moved it.
+const scrollHeld=(n:HTMLElement,p:number[])=>[[n.scrollTop,p[0],n.scrollHeight-n.clientHeight],[n.scrollLeft,p[1],n.scrollWidth-n.clientWidth]]
+  .every(([now,was,max])=>Math.abs(now-was)<=1||Math.abs(now)<Math.abs(was)&&Math.abs(now)>=max-1);
 function plannerScroll(){
   const at=()=>[...document.querySelectorAll<HTMLElement>('#main .planner-main,#main .planner-main .wk-scroller')];
-  const key=()=>document.querySelector<HTMLElement>('#schedule-view')?.dataset.viewKey,view=key(),was=scrollKept?.view===view?scrollKept.kept:null;
-  // A put-back still in force is the latest place chosen (whatever moves a scroller on purpose ends it): its aim is kept,
-  // not where the scroller stands now (a grid still fitting is clamped short of it).
-  const kept=at().map((n,i)=>was?.[i]??[n.scrollTop,n.scrollLeft]);
+  const key=()=>document.querySelector<HTMLElement>('#schedule-view')?.dataset.viewKey,view=key(),was=scrollKept?.view===view?scrollKept:null;
+  // A put-back that has not landed is the latest place chosen (whatever moves a scroller on purpose ends it): its aim is
+  // kept, not where the scroller stands (a grid still fitting is clamped short of it). Once landed, a scroller keeps the
+  // aim only while it stands where the put-back left it, or clamped short of that: any other move is newer.
+  const kept=at().map((n,i)=>{const k=was?.kept[i],l=was?.left[i];return was&&k&&(!was.landed||l&&scrollHeld(n,l))?k:[n.scrollTop,n.scrollLeft];});
   plannerPutBack.end();  // the previous draw's put-back must not fight this one
-  const put=()=>at().forEach((n,i)=>{const k=kept[i];if(k){n.scrollTop=k[0];n.scrollLeft=k[1];}});
+  const left:number[][]=[],put=()=>at().forEach((n,i)=>{const k=kept[i];if(k){n.scrollTop=k[0];n.scrollLeft=k[1];left[i]=[n.scrollTop,n.scrollLeft];}});
   return ()=>{if(!view||key()!==view)return;put();
     // The grid's fitting (observeSize: pill names, toolbar rows) changes its height after the draw, however many frames
-    // later a loaded machine takes, which clamps the scroll just put back: each size change of what scrolls puts it back
-    // again. It ends only on a reason to, never on where a scroller stands: the person's input (here; keys with nothing
-    // focused scroll too), another view (below), the next draw (above) or the client's own scroll (dom.ts
-    // scrollPlannerTo). A position cannot tell a clamp from a scroll: a clamp's scroll event comes a rendering update
-    // later, after its range may be back, so reading it ended the grid's put-back at the top.
+    // later a loaded machine takes, which clamps the scroll just put back: until the put-back lands, each size change and
+    // each scroll (a clamp whose content shrank and grew back between two frames changes no size) puts it back, whatever
+    // the scroller's position says: a clamp's scroll event comes a rendering update later, after its range may be back,
+    // so a position cannot tell it from a scroll. It lands once a frame passes after a size run with no further one (the
+    // fitting is done); from then on a scroller that moved, other than clamped short of its place, ends it, with or
+    // without an input event (a screen reader, find in page). The person's input (here; keys with nothing focused scroll
+    // too), another view, the next draw or the client's own scroll (dom.ts scrollPlannerTo) end it at any time.
+    // #main[data-placing-scroll]: not landed yet.
+    const state={view,kept,left,landed:false},host=document.querySelector('#main');
     const off=new AbortController(),signal=off.signal,end=()=>plannerPutBack.end();
-    for(const n of at())for(const e of ['wheel','pointerdown','keydown','touchstart'])n.addEventListener(e,end,{passive:true,signal});
+    for(const n of at()){for(const e of ['wheel','pointerdown','keydown','touchstart'])n.addEventListener(e,end,{passive:true,signal});
+      n.addEventListener('scroll',()=>{if(!state.landed)put();},{passive:true,signal});}
     document.body.addEventListener('keydown',e=>{if(e.target===document.body)end();},{passive:true,signal});
+    let runs=0;const settle=()=>{const ran=++runs;requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(runs===ran&&!signal.aborted){state.landed=true;host?.removeAttribute('data-placing-scroll');}}));};
     // A scroller's range is its content's size and its own: each is watched, so room given to the grid (the page around
     // it laid out later) that clamps it is put back too.
-    const stops=at().flatMap(n=>[n,...n.children]).map(c=>observeSize(c,()=>{if(key()===view)put();else end();}));
-    scrollKept={view,kept};
-    plannerPutBack.end=()=>{off.abort();stops.forEach(s=>s());scrollKept=null;plannerPutBack.end=()=>{};};};
+    const stops=at().flatMap(n=>[n,...n.children]).map(c=>observeSize(c,()=>{
+      if(key()!==view||state.landed&&!at().every((n,i)=>!left[i]||scrollHeld(n,left[i])))return end();put();settle();}));
+    host?.setAttribute('data-placing-scroll','');settle();scrollKept=state;
+    plannerPutBack.end=()=>{off.abort();stops.forEach(s=>s());host?.removeAttribute('data-placing-scroll');scrollKept=null;plannerPutBack.end=()=>{};};};
 }
 // A published session (the published layer) opens read-only; set by the Schedule for the sessions it draws.
 let readOnlySession:(s:Row)=>void=()=>{};

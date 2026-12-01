@@ -853,8 +853,9 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
   place();ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
   return {place,dispose};
 }
-/** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force). It ends
- *  only on a reason to: the person's input, another view, the next draw, or the client's own scroll of the planner. */
+/** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force): ended by
+ *  the person's input, another view, the next draw, the client's own scroll of the planner, or, once it has landed, any
+ *  other move. */
 export const plannerPutBack={end:()=>{}};
 /** The client's own scroll of anything in the Schedule's planner (a session or cell brought into view): the put-back ends
  *  first, or the next size change would put the older place back. Every such scroll goes through here. */
