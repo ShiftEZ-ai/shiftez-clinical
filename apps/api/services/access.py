@@ -9,6 +9,7 @@ from .bulk_settings import limits as bulk_limits
 
 
 SWAP_AUTOMATION_ISSUER = "fmuc:swap-automation"
+ROLE_TARGET_IDENTITY_FIELDS = ("id", "display_name", "disabled")
 
 
 def require_sign_in(identity):

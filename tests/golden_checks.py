@@ -167,6 +167,33 @@ def check_cover(data, ids, spec):
 
 
 @register_check
+def check_skill_seat_order(data, ids, spec):
+    from packages.domain.generation import generate as greedy
+
+    expected = spec['expect']
+    early, late = (ids[key] for key in expected['duties'])
+    first, qualified = sorted(ids[key] for key in expected['people'])
+    assert not shift(data, early)['participants']
+    # Give the skill to the later ID regardless of which IDs the API allocates.
+    [grant] = [row for row in data['grants'] if row['id'] == ids['skill_grant']]
+    grant['person_id'] = qualified
+
+    reversed_order = copy.deepcopy(data)
+    place(reversed_order, late, [first])
+    breaches = finding(reversed_order, expected['validator'], late, None, ids['order'])
+    assert breaches
+
+    result = greedy(data, 5, deterministic=True)
+    assert 'required_cover_repair' not in result, result
+    results = [result, *(solve(data, seed) for seed in expected['seed_robustness']['seeds'])]
+    for result in results:
+        candidate = feasible(data, result)
+        assert [p['person_id'] for p in shift(candidate, early)['participants']] == [qualified]
+        assert len(shift(candidate, late)['participants']) == 1
+    return {'assertions': {'validator', 'seed_robustness'}, 'bindings': {'order': len(breaches)}}
+
+
+@register_check
 def check_published_eligibility(data, ids, spec):
     from packages.domain.rota_summary import rota_summary
 

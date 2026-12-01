@@ -1205,6 +1205,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 and qualified(data, pid, shift, definition, a, b)
                 and not rotation_blocks(data, pid, a, b) and not restriction_blocks(data, pid, shift, a, b)
                 and not any(overlaps(a, b, aware(r['start']), aware(r['end'])) for r in person_rows(data, 'availability', pid))]
+        single_seat = any(row.get('maximum') == 1 for row in definition['requirements'])
         for _seat in range(100):
             if interrupted():
                 timed_out = True
@@ -1241,8 +1242,13 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 settings[pid] = allocation_settings(data, shift, pid, history=history[pid])
             if timed_out:
                 break
-            ordered = sorted(pool, key=lambda x: (-quota_need.get(x, 0),
-                             -settings[x][0] - pattern_priority(x, shift), hours[x], x))
+            # A full-duty assignment can use the only seat before its required skills are covered.
+            skill_gaps = {(f['detail']['capability_id'], aware(f['start']), aware(f['end']))
+                          for f in coverage_needed if single_seat and f['code'] == 'CAPABILITY_GAP'
+                          and f['severity'] == 'error' and f['shift_id'] == shift['id']}
+            ordered = sorted(pool, key=lambda x: (
+                not all(skill in capabilities_for(data, x, shift, lo, hi) for skill, lo, hi in skill_gaps),
+                -quota_need.get(x, 0), -settings[x][0] - pattern_priority(x, shift), hours[x], x))
             # A session still short of its team lead fills a seat with someone who may lead first.
             lead = leadership.summary(data, shift)
             if lead and needs_leads(shift):
