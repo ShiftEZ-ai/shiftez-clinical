@@ -241,7 +241,7 @@ def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, 
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server, h, view, scheme):
     """Each stage the engine searched, in its order, with the contract's name and stop words; Best proven only for a
-    proven stage; no worker count."""
+    proven stage; no worker count; a run that placed nothing lists no stage."""
     w = h.shift(h.workspace(f"Stage receipt {view['width']} {scheme}"), people=[])['workspace']
     stage = {'value': 0, 'stopped_without_improvement': False}
     _stored(h, w, _stopped('time_limit', workers=8, objectives=[
@@ -260,6 +260,20 @@ def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server
         expect(rows.nth(1)).not_to_contain_text('Best proven')
         expect(receipt).not_to_contain_text('worker')
         expect(receipt.locator('.badge').first).to_have_text(re.compile('^(OPTIMAL|FEASIBLE|INFEASIBLE|UNKNOWN)$'))
+        # Issue 2469: a run that placed nothing measured no stage, so no score row and no "A better one may exist".
+        _stored(h, w, lambda snapshot: {'status': 'requirements_conflict', 'solver_status': 'INFEASIBLE', 'on_conflict': 'report',
+            'stop_reason': 'conflict', 'search_stop': {'reason': 'conflict', 'search_seconds': 3, 'detail': ''},
+            'summary': {'open_places_count': 1, 'sessions_affected': 1}, 'objectives': [
+                {**stage, 'tier': 1, 'name': 'weighted', 'value': None, 'proven_optimal': False, 'search_status': 'NOT_RUN'}]})
+        page.reload()
+        open_scheduling(page)
+        open_rota(page, w['id'])
+        expect(receipt).to_have_count(1)
+        expect(receipt).to_contain_text('INFEASIBLE')
+        expect(receipt).to_contain_text('no score: nothing placed')
+        expect(receipt.locator('.stage-receipt')).to_have_count(0)
+        expect(receipt).not_to_contain_text('Schedule score')
+        expect(receipt).not_to_contain_text('A better one may exist')
     finally:
         context.close()
 

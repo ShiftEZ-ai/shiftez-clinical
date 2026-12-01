@@ -4,7 +4,7 @@ import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
 import {command,applyWrote} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
-import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS} from './generated.js';
+import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type GenerationOutcome as Outcome} from './generated.js';
 import {shownScore,scoreDelta} from './score.js';
 import {currency} from './planning_context.js';
 import type {Row} from './types.js';
@@ -98,16 +98,23 @@ function stageStop(row:Row,last:boolean,run:string):string{
   if(last&&RUN_STOPS.has(run))return words[run];
   return ['FEASIBLE','UNKNOWN'].includes(String(row.search_status))?words.time_limit:'';
 }
-/** Each priority stage in the order the engine searched it (result.objectives), with the proof it recorded: "Best proven"
- *  only for a stage proven optimal, else "A better one may exist". No worker count: it is an engine detail. */
+/** A stage's proof, from the CP-SAT status the engine recorded on its row (issue 2469): "Best proven" only for a proven
+ *  stage, "A better one may exist" only where its search found a schedule (OPTIMAL within a shortlist is no proof); an
+ *  INFEASIBLE, UNKNOWN or not-run stage claims neither. */
+const FOUND=new Set<Outcome['status']>(['OPTIMAL','FEASIBLE']);
+const stageProof=(row:Row)=>row.proven_optimal===true?badge('Best proven','ok','',{icon:'check'})
+  :FOUND.has(row.search_status)?badge('A better one may exist','warn','',{icon:'clock'}):'';
+/** Each priority stage in the order the engine searched it (result.objectives), with the proof it recorded (stageProof).
+ *  A stage with no value had no schedule to measure (nothing was found), so it has no row. No worker count: it is an
+ *  engine detail. */
 export function stageReceipt(r:Row):HTMLElement|null{
-  const rows=Array.isArray(r.objectives)?r.objectives as Row[]:[];
+  const rows=Array.isArray(r.objectives)?(r.objectives as Row[]).filter(x=>x.value!=null):[];
   if(!rows.length)return null;
   const run=String(r.search_stop?.reason||''),last=rows.map(x=>x.search_status!=='NOT_RUN').lastIndexOf(true);
   return el('ol',{class:'stage-receipt',role:'list'},...rows.map((row,i)=>{const stop=stageStop(row,i===last,run);
     return el('li',{},el('span',{class:'stage-n','aria-hidden':'true'},String(i+1)),
       el('span',{class:'stage-name'},stageName(String(row.name||'')),stop?el('small',{},stop):''),
-      row.proven_optimal===true?badge('Best proven','ok','',{icon:'check'}):badge('A better one may exist','warn','',{icon:'clock'}));}));
+      stageProof(row));}));
 }
 
 /** D16 "Relax for this rota" reviewed:
