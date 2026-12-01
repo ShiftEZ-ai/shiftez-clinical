@@ -78,6 +78,27 @@ def test_bulk_administrative_reads_match_list_endpoint_grants(h, collection, act
         assert selected == {row["id"] for row in listed[key]}
 
 
+def test_bulk_identity_samples_and_rows_keep_sign_in_details_admin_only(h):
+    target = h.seed["identities"]["staff"]
+    selection = {"collection": "identities", "include_ids": [target]}
+    for role in ("operator", "admin"):
+        client = h.client(role)
+        resolved = client.post("/api/bulk/resolve", json=selection)
+        page = client.post("/api/bulk/rows", json={"selection": selection})
+        assert resolved.status_code == page.status_code == 200
+        sample, rows = resolved.json()["sample"], page.json()["rows"]
+        assert sample == rows and [row["id"] for row in rows] == [target]
+        if role == "operator":
+            assert set(rows[0]) == {"id", "display_name", "disabled", "person_id", "revision", "status"}
+        else:
+            assert {"issuer", "subject", "last_sign_in_at"} <= rows[0].keys()
+
+    client = h.client("operator")
+    assert client.post("/api/bulk/rows", json={"selection": selection, "columns": ["last_sign_in_at"]}).status_code == 422
+    assert client.post("/api/bulk/resolve", json={"collection": "identities", "where": {
+        "filters": {"subject": "staff"}}}).status_code == 422
+
+
 @pytest.mark.parametrize("actor", ["admin", "operator", "auditor", "staff"])
 def test_feedback_bulk_selection_matches_own_or_all_list_scope(h, actor):
     own = submit(h, actor, message="Synthetic own report", screenshot=screenshot())["id"]

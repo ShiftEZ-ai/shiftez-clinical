@@ -17,6 +17,8 @@ from packages.domain.worker_contract import OUTBOX_STATES
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160)]
+# A short code for dense grids and print (people, ranks, duty types, services, locations): A-Z and 0-9, up to 6; '' = none.
+ShortCode = Annotated[str, StringConstraints(max_length=6, pattern=r'^[A-Z0-9]{0,6}$')]
 Email = Annotated[str, StringConstraints(pattern=r"^[^@\s\"]+@[^@\s\"]+\.[^@\s\"]+$", max_length=254)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 # A tag's length, and how many one person carries: the person form checks them under its field (generated.ts).
@@ -26,7 +28,7 @@ Clock = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0
 # The one list of roles: the server, the database check and the generated frontend types all read it.
 RoleName = Literal["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator",
                    "installation_admin"]
-ROLE_NAMES: tuple[str, ...] = get_args(RoleName)
+ROLE_NAMES: tuple[RoleName, ...] = get_args(RoleName)
 TEAM_READER_ROLES: tuple[RoleName, ...] = ("admin", "coordinator", "approver", "programme_lead", "auditor")
 SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
@@ -205,7 +207,7 @@ for _family in ('membership', 'eligibility', 'programme_membership'):
 # intentionally backed by the same map the server uses for command enforcement. Keep the command permission
 # registry unchanged: `/api/me.permissions` is an action list, while this UI map also carries role-shaped gates.
 PERMISSION_NAMES: tuple[str, ...] = tuple(PERMISSIONS)
-ROLE_GRANT_PERMISSIONS = {
+ROLE_GRANT_PERMISSIONS: dict[RoleName, str] = {
     role: ("access.installation_admin" if role == INSTALLATION_ADMIN_ROLE else
            "access.system_roles" if role in EXPLICIT_ROLES else "role.grant")
     for role in ROLE_NAMES
@@ -243,6 +245,7 @@ REQUEST_SORT_FIELDS: tuple[str, ...] = get_args(RequestSortField)
 MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
+SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
 # The one list of decisions a self-approval permission may cover (see apps/api/services/independence.py).
 IndependentAction = Literal["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"]
@@ -1161,12 +1164,13 @@ class ServiceInput(NamedInput):
     mode: Literal['unspecified', 'physical', 'virtual'] = Field(default='unspecified', json_schema_extra={"bulk": True})
     calendar_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     colour: Colour = Field(default='', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 class CategoryInput(NamedInput):
     sort_order: int = Field(default=1000, ge=0, le=100000, strict=True, json_schema_extra={"bulk": True})
     colour: Colour = Field(default='', json_schema_extra={"bulk": True})
-    short_code: str = Field(default='', max_length=6, pattern=r'^[A-Z0-9]{0,6}$', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 # What a tag can label (a catalogue name each).
@@ -1973,7 +1977,7 @@ class PersonInput(Schema):
     pager: str = Field(default="", max_length=40, json_schema_extra={"bulk": True})
     directory_section: str = Field(default="", max_length=160, json_schema_extra={"bulk": True, "property": True})
     directory_order: int = Field(default=1000, ge=0, le=100000, json_schema_extra={"bulk": True})
-    short_code: str = Field(default="", max_length=6, pattern=r"^[A-Z0-9]{0,6}$", json_schema_extra={"bulk": True, "property": True})
+    short_code: ShortCode = Field(default="", json_schema_extra={"bulk": True, "property": True})
     rota_name: str = Field(default='', max_length=160)
     rota_aliases: list[Name] = Field(default_factory=list, max_length=30)
     tags: list[Tag] = Field(default_factory=list, max_length=TAG_LIMITS["per_person"], json_schema_extra={"bulk": True})
@@ -2552,6 +2556,7 @@ class LocationInput(EffectiveInput):
     parent_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     calendar_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     capacity: int = Field(default=1, ge=1, le=1000, json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 class MembershipBulkInput(Schema):
@@ -2837,7 +2842,7 @@ class TypeDefinition(Schema):
 
 
 class AssignmentTypeInput(NamedInput):
-    short_code: str = Field(default='', max_length=6, pattern=r'^[A-Z0-9]{0,6}$', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
     definition: TypeDefinition = Field(json_schema_extra={"bulk": True})
 
 
@@ -5578,16 +5583,27 @@ class WorkspaceUndoInput(Decision):
     undo_of: ID | None = None
 
 
-class ApprovalNote(Schema):
-    """An independent approval needs no invented reason; retain the legacy reason input."""
+class ApprovalText(Schema):
     note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
     reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ''
 
     @model_validator(mode='after')
+    def one_approval_text(self):
+        if self.note is not None and self.reason and self.reason != self.note:
+            raise ValueError('Supply one approval note')
+        return self
+
+    @property
+    def recorded_reason(self) -> str:
+        return self.reason or self.note or ''
+
+
+class ApprovalNote(ApprovalText):
+    """An independent approval needs no invented reason; retain the legacy reason input."""
+
+    @model_validator(mode='after')
     def approval_note(self):
         if self.note is not None:
-            if self.reason and self.reason != self.note:
-                raise ValueError('Supply one approval note')
             self.reason = self.note
         self.note = self.reason or None
         return self
@@ -6718,6 +6734,12 @@ class IdentityInput(Schema):
     issuer: str = Field(min_length=3, max_length=500)
     subject: str = Field(min_length=1, max_length=255)
     display_name: Name
+    person_id: ID | None = None
+    reason: Reason
+
+
+class IdentityPersonLink(Schema):
+    """Link an existing sign-in to a person of the organisation, change the link, or remove it (no person)."""
     person_id: ID | None = None
     reason: Reason
 
@@ -9477,7 +9499,7 @@ class RotaItemDecision(Schema):
         return self
 
 
-class ReviewDecisionInput(ApprovalNote):
+class ReviewDecisionInput(ApprovalText):
     delegation_id: ID | None = None
     decisions: list[RotaItemDecision] = Field(default_factory=list)
     rejected_review_item_ids: list[str] = Field(default_factory=list)
@@ -9863,6 +9885,22 @@ class TimelineViewSettings(Schema):
 PRINT_IMAGE_DPI = {96: "Screen", 150: "Medium", 200: "High", 300: "Print"}
 PRINT_IMAGE_DPI_DEFAULT = 200
 PRINT_WRAP_DEFAULT = True
+# Sets (view × date range × group) in one export download; a group bundle's groups and Everyone else stay within it.
+PRINT_SETS_LIMIT = 24
+
+
+class PrintGroups(Schema):
+    """People images by group: saved Schedule view ids in filing order, and one more set of everyone in none of them."""
+    view_ids: list[ID] = Field(default_factory=list, max_length=PRINT_SETS_LIMIT)
+    everyone_else: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def valid_print_groups(self):
+        if len(self.view_ids) != len(set(self.view_ids)):
+            raise ValueError("Each group view once")
+        if len(self.view_ids) + int(self.everyone_else) > PRINT_SETS_LIMIT:
+            raise ValueError(f"At most {PRINT_SETS_LIMIT} groups, Everyone else included")
+        return self
 
 
 class PrintSettings(Schema):
@@ -9884,6 +9922,7 @@ class PrintSettings(Schema):
     # Optional additions keep legacy preset JSON unchanged; renderers apply the generated defaults.
     image_dpi: Literal[tuple(PRINT_IMAGE_DPI)] | None = Field(default=None, exclude_if=lambda value: value is None)
     wrap: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
+    groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -9891,6 +9930,8 @@ class PrintSettings(Schema):
             raise ValueError("A scale percentage is required only for custom scale")
         if len(self.include) != len(set(self.include)):
             raise ValueError("Each print inclusion once")
+        if self.groups is not None and self.format != "png":
+            raise ValueError("Groups are only for the image format")
         return self
 
 
@@ -10001,6 +10042,8 @@ class TableViewInput(Schema):
 class TableViewDefaultInput(Schema):
     table_key: ViewTableKey
     scope: ViewScope = "personal"
+    # A person keeps one default per screen size; the department's is the same on every screen.
+    screen: Literal["desktop", "phone"] = "desktop"
     view_id: ID | None = None
     clear: bool = False
 
@@ -10008,6 +10051,8 @@ class TableViewDefaultInput(Schema):
     def valid_choice(self):
         if self.clear and self.view_id is not None:
             raise ValueError("Clearing a default cannot select a view")
+        if self.scope == "department" and self.screen == "phone":
+            raise ValueError("The department default is the same on every screen")
         if not self.clear and "view_id" not in self.model_fields_set:
             raise ValueError("Select a saved view or null for the built-in default")
         return self
@@ -10018,6 +10063,9 @@ class TableViewDefaults(Schema):
     department_set: bool = False
     personal_view_id: ID | None = None
     personal_set: bool = False
+    # The viewer's own default on a phone (personal_* is the desktop one).
+    phone_view_id: ID | None = None
+    phone_set: bool = False
 
 
 class PlannerViewInput(Schema):

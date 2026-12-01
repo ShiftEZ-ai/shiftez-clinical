@@ -226,7 +226,8 @@ def render():
     content += "export const SYSTEM_ROLES = " + json.dumps(s.SYSTEM_ROLES) + " as const;\n"
     content += "export const EXPLICIT_ROLES = " + json.dumps(sorted(s.EXPLICIT_ROLES)) + " as const;\n"
     content += "export const INSTALLATION_ADMIN_ROLE = " + json.dumps(s.INSTALLATION_ADMIN_ROLE) + " as const;\n"
-    content += "export const ROLE_GRANT_PERMISSIONS = " + json.dumps(s.ROLE_GRANT_PERMISSIONS) + " as const;\n"
+    content += ("export const ROLE_GRANT_PERMISSIONS = " + json.dumps(s.ROLE_GRANT_PERMISSIONS)
+                + " as const satisfies Record<(typeof ROLE_NAMES)[number], keyof typeof PERMISSIONS>;\n")
     content += "export const ROLE_LABELS = " + json.dumps(s.ROLE_LABELS) + " as const;\n"
     content += "export const PERMISSIONS = " + json.dumps(s.PERMISSIONS) + " as const;\n"
     content += "export const CAPABILITIES = " + json.dumps(s.CAPABILITIES) + " as const;\n"
@@ -286,6 +287,7 @@ def render():
     content += "export type BulkCollection = keyof typeof BULK_COLLECTIONS;\n"
     content += "export const EVENT_HORIZON_MAX_DAYS = " + str(s.EVENT_HORIZON_MAX_DAYS) + " as const;\n"
     content += "export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = " + str(s.EVENT_OCCURRENCE_RANGE_MAX_DAYS) + " as const;\n"
+    content += "export const SCHEDULE_SESSIONS_MAX_DAYS = " + str(s.SCHEDULE_SESSIONS_MAX_DAYS) + " as const;\n"
     # The condition fields a tag may stand in, and the kind of its members each reads (packages/domain/conditions.py).
     from packages.domain.conditions import TAG_FIELDS
     content += "export const TAG_FIELDS: Readonly<Record<string, string>> = " + json.dumps(TAG_FIELDS, sort_keys=True) + ";\n"
@@ -300,7 +302,7 @@ def render():
                  'LABEL_PART_DEFINITIONS', 'LABEL_SEPARATORS', 'LABEL_HONORIFIC_MODES', 'HONORIFIC_DEFAULTS',
                  'NAME_PARTICLE_DEFAULTS', 'NAME_LABEL_DEFAULTS', 'PERSON_PROPERTY_DEFINITIONS', 'REFERENCE_ROTATION_FILE_LIMIT',
                  'PERSON_PROPERTY_ALIASES', 'FAIRNESS_METRIC_LABELS',
-                 'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT',
+                 'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT', 'PRINT_SETS_LIMIT',
                  'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ENDED_REASON = " + json.dumps(s.ENDED_REASON) + ";\n"

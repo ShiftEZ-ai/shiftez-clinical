@@ -7,12 +7,13 @@ import json
 import time
 from collections import defaultdict
 from bisect import bisect_left
+from math import isfinite
 
 from packages.contracts.schemas import RuleCheckComparison
 from .cp_sat import generate
 from .solver_rules import COMPILER_VERSION
 from .validation import evaluate, finding_observations
-from .finding_identity import finding_index, finding_substance, recited_findings
+from .finding_identity import finding_index, finding_key, finding_substance, recited_findings
 from .generation import citation_finding_key
 
 
@@ -38,30 +39,46 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
     detail.pop('derived_findings', None)
     aggregate = (aggregate_coverage and semantic.get('code') == 'SCOPED_COVERAGE_GAP'
                  and not detail.get('affected_shift_ids'))
-    if aggregate:
-        # A scoped generation may move an already-authorised unfilled place to a
-        # different session. Compare that bounded deficit as one rule budget;
-        # required/available measures still reject a larger or deeper shortfall.
-        semantic.pop('shift_id', None)
-        semantic.pop('start', None)
-        semantic.pop('end', None)
     measures = []
+    missing_measure = False
+
+    def add_measure(values, required, available, direction):
+        nonlocal missing_measure
+        limit, actual = values[required], values[available]
+        if (limit is None or actual is None or type(limit) is float and not isfinite(limit)
+                or type(actual) is float and not isfinite(actual)):
+            missing_measure = True
+            return False
+        # Structured evidence such as per-supervisor counts stays in the finding key.
+        if type(limit) not in (int, float) or type(actual) not in (int, float):
+            return False
+        measures.append((direction * limit, direction * actual))
+        del values[required], values[available]
+        return True
+
     if semantic.get('code') in {'QUOTA_BELOW_MINIMUM', 'QUOTA_ABOVE_MAXIMUM'} and {'amount', 'actual'} <= detail.keys():
         direction = 1 if semantic['code'] == 'QUOTA_BELOW_MINIMUM' else -1
-        measures.append((direction * detail.pop('amount'), direction * detail.pop('actual')))
-        detail.pop('difference', None)
+        if add_measure(detail, 'amount', 'actual', direction):
+            detail.pop('difference', None)
     for values in (semantic, detail):
         for required, available, direction in (('required', 'available', 1), ('required', 'available_upper_bound', 1),
                                               ('required_hours', 'actual_hours', 1), ('maximum', 'scheduled', -1),
                                               ('maximum', 'actual', -1), ('capacity', 'scheduled_sessions', -1),
                                               ('trainees', 'qualified_supervisors', 1)):
             if required in values and available in values:
-                measures.append((direction * values.pop(required), direction * values.pop(available)))
+                add_measure(values, required, available, direction)
                 break
+    if aggregate and not missing_measure:
+        # A scoped generation may move an already-authorised unfilled place to a
+        # different session. Compare that bounded deficit as one rule budget;
+        # required/available measures still reject a larger or deeper shortfall.
+        semantic.pop('shift_id', None)
+        semantic.pop('start', None)
+        semantic.pop('end', None)
     if 'detail' in semantic:
         semantic['detail'] = detail or None
     interval = None
-    if (measures and not aggregate and semantic.get('code') in {
+    if (measures and not aggregate and not missing_measure and semantic.get('code') in {
             'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'LEAD_GAP',
             'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT', 'SUPERVISION_GAP', 'SUPERVISOR_CAPACITY',
             'SUPERVISOR_SCOPED_CAPACITY'} and semantic.get('start') and semantic.get('end')):
@@ -71,7 +88,7 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
             semantic.pop('start')
             semantic.pop('end')
     key = citation_finding_key(semantic) if citation_sensitive else json.dumps(semantic, sort_keys=True)
-    return key, measures, interval
+    return key, measures, interval, missing_measure
 
 
 def compare_findings(baseline, proposed, *, severities=('error',), aggregate_coverage=False,
@@ -90,11 +107,17 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
         for finding, is_finding in [*((f, True) for f in findings),
                                     *((d, False) for d in check.get('diagnostics', []))]:
             substance = finding_substance(finding) if is_finding else finding
-            key, measures, interval = _comparison_parts(substance, aggregate_coverage=aggregate_coverage)
-            if is_finding and protect_intervals and (interval or aggregate_coverage):
+            key, measures, interval, missing_measure = _comparison_parts(substance, aggregate_coverage=aggregate_coverage)
+            if missing_measure:
+                complete = False
+                # Keep incomplete evidence visible without matching any baseline observation.
+                key = object()
+                if is_finding:
+                    indexed.pop(finding_key(finding), None)
+            elif is_finding and protect_intervals and (interval or aggregate_coverage):
                 # Normalize measures/windows, but keep every fixed-rule constraint and its multiplicity.
-                constraint, _, _ = _comparison_parts(finding, aggregate_coverage=aggregate_coverage,
-                                                     citation_sensitive=True)
+                constraint, _, _, _ = _comparison_parts(finding, aggregate_coverage=aggregate_coverage,
+                                                        citation_sensitive=True)
                 key = (key, constraint)
             rows.append((finding, key, measures, interval))
             if interval:

@@ -78,6 +78,19 @@ export function periodFor(view:SchedRange,anchor:string,weekStart:number,days=7)
 export const clipDays=(days:string[],span:readonly [string,string]|null)=>span?days.filter(d=>d>=span[0]&&d<=span[1]):days;
 /** Pages per week or month: the first day of each week or month holding one of `days`, in order. */
 export const chunkStarts=(days:string[],chunk:'week'|'month',weekStart:number)=>[...new Set(days.map(d=>chunk==='week'?weekOf(d,weekStart):d.slice(0,8)+'01'))];
+/** [start, end) cut into pieces of at most `max` days, in order: one read of the published sessions each. */
+export const sessionPieces=(start:string,end:string,max:number)=>{const out:[string,string][]=[];
+  for(let a=start;a<end;a=addDays(a,max))out.push([a,[addDays(a,max),end].sort()[0]]);return out;};
+/** Windows read in pieces (sessionPieces) as one: a session across a cut, its checks and its sources kept once. The
+ *  pieces' counts are left out: a session across a cut would count twice, and they feed the footer, not the drawing. */
+export function joinWindows(parts:ScheduleWindow[]):ScheduleWindow{
+  const once=<T,>(rows:T[],key:(r:T)=>string)=>[...new Map(rows.map(r=>[key(r),r] as const)).values()],json=(r:unknown)=>JSON.stringify(r);
+  return {starts_on:parts[0].starts_on,ends_on:parts.at(-1)!.ends_on,timezone:parts[0].timezone,
+    sources:once(parts.flatMap(p=>p.sources),r=>String(r.id)),shifts:once(parts.flatMap(p=>p.shifts),r=>String(r.id)),
+    coverage:once(parts.flatMap(p=>p.coverage),json),findings:once(parts.flatMap(p=>p.findings),json),events:once(parts.flatMap(p=>p.events),r=>r.id),
+    people:Object.assign({},...parts.map(p=>p.people)),colleague_people:Object.assign({},...parts.map(p=>p.colleague_people)),locations:Object.assign({},...parts.map(p=>p.locations)),
+    services:Object.assign({},...parts.map(p=>p.services)),date_set_markers:Object.assign({},...parts.map(p=>p.date_set_markers))};
+}
 /** The anchor one period earlier (-1) or later (+1). */
 export function stepAnchor(view:SchedRange,anchor:string,dir:number,days=7){
   if(view==='year')return `${Number(anchor.slice(0,4))+dir}-${anchor.slice(5)}`.replace(/-02-29$/,'-02-28');

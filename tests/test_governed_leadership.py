@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from apps.api import models as m
 from apps.api.db import transaction
@@ -205,18 +206,18 @@ def test_conversion_discovery_tracks_only_unowned_legacy_sources(h):
 
 
 @pytest.mark.parametrize('conflict', ['primary_key', 'department_type'])
-def test_sqlite_replace_cannot_rewrite_approved_ownership(h, conflict):
-    if h.app.state.engine.dialect.name != 'sqlite':
-        pytest.skip('SQLite conflict replacement semantics')
+def test_conflict_cannot_rewrite_approved_ownership(h, conflict):
     from apps.api.services.leadership import conversion_plan
     typ = legacy_type(h)
     with transaction(h.app.state.engine) as db:
         plan = conversion_plan(db, SimpleNamespace(department_id=typ['department_id']), '2026-10-04')
     activate(h, proposal(h, plan['lines'], legacy_lead_conversion=plan['legacy_lead_conversion']))
+    sqlite = h.app.state.engine.dialect.name == 'sqlite'
     with transaction(h.app.state.engine) as db:
         table = m.TypeLeadOwnership.__table__
         original = dict(db.execute(select(table)).mappings().one())
-        assert db.connection().exec_driver_sql('PRAGMA recursive_triggers').scalar_one() == 0
+        if sqlite:
+            assert db.connection().exec_driver_sql('PRAGMA recursive_triggers').scalar_one() == 0
     changed = {**original, 'source_lead_hash': 'c' * 64}
     if conflict == 'primary_key':
         other = h.configure('assignment_types', {'name': 'Other provenance source',
@@ -228,9 +229,16 @@ def test_sqlite_replace_cannot_rewrite_approved_ownership(h, conflict):
         changed.update(assignment_type_id=other['id'], source_history_id=history_id, source_type_revision=other['revision'])
     else:
         changed['id'] = str(uuid.uuid4())
+    if sqlite:
+        statement = table.insert().prefix_with('OR REPLACE').values(**changed)
+    else:
+        attempt = pg_insert(table).values(**changed)
+        conflict_columns = ('id',) if conflict == 'primary_key' else ('department_id', 'assignment_type_id')
+        statement = attempt.on_conflict_do_update(
+            index_elements=conflict_columns, set_={column: attempt.excluded[column] for column in changed})
     with pytest.raises(DBAPIError, match='invalid leadership provenance'):
         with transaction(h.app.state.engine, write=True) as db:
-            db.execute(table.insert().prefix_with('OR REPLACE').values(**changed))
+            db.execute(statement)
     with transaction(h.app.state.engine) as db:
         assert dict(db.execute(select(table)).mappings().one()) == original
 
@@ -317,6 +325,55 @@ def test_optional_and_null_only_leadership_and_conflicting_safety_lines(h):
     assert leadership.summary(data,shift)['minimum']==2
     assert leadership.summary(data,shift)['maximum']==1
     assert errors(data)
+    [conflict] = errors(data)
+    assert conflict['code'] == leadership.LEAD_COUNT_CONFLICT
+    assert conflict['shift_id'] is None
+    assert not conflict['detail']['refresh_baseline']
+    [bounds] = conflict['detail']['bounds']
+    assert {slot: bound['line_id'] for slot, bound in bounds.items()} == {
+        'minimum': policy['definition']['rule']['lines'][0]['id'],
+        'maximum': policy['definition']['rule']['lines'][1]['id']}
+    for engine in (generate, greedy):
+        outcome = engine(data, 10)
+        assert outcome['solver_status'] == 'INFEASIBLE'
+        assert not outcome['additions'] and not outcome['removals']
+        assert outcome['conflict']['causes'][0]['message'] == conflict['message']
+
+
+@pytest.mark.parametrize('captured,live', [(1, 2), (2, 1)])
+def test_draft_lead_count_conflict_offers_current_line_and_refresh(h, captured, live):
+    typ = h.configure('assignment_types', {'name': 'Leadership revision duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0, 'maximum': 3}]}})['record']
+    old_line = line(typ['id'], minimum=captured, maximum=captured)
+    old = activate(h, proposal(h, [old_line]))
+    draft = h.workspace()
+    first = h.shift(draft, typ=typ['id'], people=[])
+    second = h.shift(first['workspace'], typ=typ['id'], people=[],
+                     start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+    draft = second['workspace']
+    new_line = line(typ['id'], minimum=live, maximum=live)
+    current = activate(h, proposal(h, [new_line], expected_policy_id=old['id'], expected_revision=old['revision']))
+    reply = h.lifecycle(draft, 'validate')
+    [conflict] = [f for f in reply['validation']['findings'] if f['code'].startswith('LEAD')]
+    assert (conflict['code'], conflict['rule_id'], conflict['shift_id']) == (
+        leadership.LEAD_COUNT_CONFLICT, current['id'], None)
+    assert set(conflict['detail']['affected_shift_ids']) == {first['shift_id'], second['shift_id']}
+    [bounds] = conflict['detail']['bounds']
+    assert (bounds['minimum']['value'], bounds['maximum']['value']) == (2, 1)
+    assert {b['line_id'] for b in bounds.values()} == {old_line['id'], new_line['id']}
+    assert conflict['detail']['refresh_baseline'] is True
+    [cause] = [c for c in reply['fix_list']['causes']
+               if any(f['code'] == leadership.LEAD_COUNT_CONFLICT for f in c['evidence'])]
+    assert cause['checks'] == 1 and not cause['acknowledgeable']
+    assert cause['action']['kind'] == 'open_line'
+    assert {(r['rule_id'], r['line_id']) for r in cause['action']['scope']['rule_lines']} == {
+        (current['id'], new_line['id'])}
+    refused = h.lifecycle(draft, 'submit', status=422)
+    assert refused['error']['code'] == 'VALIDATION_FAILED'
+    assert refused['error']['details']['refresh_baseline'] is True
+    refreshed = h.refresh_draft_baseline(draft)
+    findings = h.lifecycle(refreshed, 'validate')['validation']['findings']
+    assert not any(f['code'] == leadership.LEAD_COUNT_CONFLICT for f in findings)
 
 
 def test_leadership_dates_clock_cutover_and_strict_qualification(h):
