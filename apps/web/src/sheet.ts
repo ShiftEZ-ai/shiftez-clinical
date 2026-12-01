@@ -482,7 +482,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
       defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key)},
-      asOf:day=>{asOf=day;void load();},afterChange:load,
+      asOf:day=>{asOf=day;void load();return true;},afterChange:load,
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.

@@ -16,6 +16,20 @@ pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
 
 
+def people_renders(page):
+    """People pages drawn since this document loaded: app.ts renderPage measures each one ('render:people')."""
+    return page.evaluate("() => performance.getEntriesByType('measure').filter(e => e.name === 'render:people').length")
+
+
+def remembered_dated_view(h, page):
+    """A saved People view on 1 January 2021, chosen on this device (so the list remembers it): its name."""
+    h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'On 1 January 2021',
+                                                   'definition': {'as_of': '2021-01-01'}})
+    navigate(page, 'people')
+    toolbar(page.locator('#main'), 'Saved views').get_by_role('menuitemradio', name=re.compile('^On 1 January 2021')).click()
+    return 'On 1 January 2021'
+
+
 def bar(page):
     return page.get_by_role('toolbar', name='Bulk actions')
 
@@ -1002,16 +1016,107 @@ def test_a_saved_view_keeps_its_as_of_day_after_a_reload(browser, live_server, h
             expect(page.locator('#main .loading.page-sk[aria-busy="true"]')).to_be_attached()
             expect(page.locator('#main')).not_to_have_attribute('data-loaded-view', 'people')
             expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter'))).to_have_count(0)
-            # The page this render draws into: a second draw (the old one for the view's day) replaces it.
-            drawn = page.locator('#main').element_handle()
             held.release(views)
         expect_loaded(page, 'people')
         main = page.locator('#main')
         expect(main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Sep 2026'))).to_be_visible()
-        assert drawn.evaluate('node => node.isConnected'), 'People drew twice after the reload: its first page was replaced'
+        # One People page after the reload: the old code drew it at once and again for the view's day.
+        assert people_renders(page) == 1, 'People drew more than once after the reload'
         pop = toolbar(main, 'Filter')
         expect(pop).to_contain_text(re.compile('1 Sep 2026'))
         expect(pop.locator('.dt-as-of input')).to_have_value(re.compile('1 Sep 2026'))
+    finally:
+        context.close()
+
+
+def test_a_filtered_link_opens_people_on_its_own_day_with_a_dated_view_remembered(browser, live_server, h):
+    """Issue 2414: Home's "without a rank" opens People filtered, for today, whatever named view the list remembers. On
+    the first People visit after a reload the page read ranks on the remembered view's day while the list (its view
+    cleared by the link) showed today: the rows, the Filter and the list now use one day."""
+    ranked = h.configure('people', {'display_name': 'Fictional Ranked Since 2022'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': ranked['id'], 'category_id': h.seed['category'],
+                                                   'starts_on': '2022-01-01'})
+    h.configure('people', {'display_name': 'Fictional Never Ranked'})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        remembered_dated_view(h, page)
+        expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
+        navigate(page, 'home')
+        page.reload()
+        expect_loaded(page, 'home')
+        page.locator('.home-needs-list li', has_text=re.compile('without a rank')).get_by_role('button', name='Show').click()
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
+        expect(main.locator('tr', has_text='Fictional Never Ranked')).to_have_count(1)
+        # No rank on the remembered view's day, a rank today: not among today's people without a rank.
+        expect(main.locator('tr', has_text='Fictional Ranked Since 2022')).to_have_count(0)
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        pop = toolbar(main, 'Filter')
+        expect(pop.locator('.dt-as-of input')).not_to_have_value(re.compile('1 Jan 2021'))
+    finally:
+        context.close()
+
+
+def test_a_default_view_unlike_the_remembered_one_draws_people_once(browser, live_server, h):
+    """Issue 2414: a list remembering a dated named view whose chosen default is another view opens on the default. The
+    page waited for the remembered view's day, then the default redrew the whole page; it now waits for the view the list
+    opens on, and draws once."""
+    everyone = h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'Everyone today',
+                                                              'definition': {}})['view']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        remembered_dated_view(h, page)
+        expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
+        h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
+                                                            'view_id': everyone['id'], 'clear': False})
+        page.reload()
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
+        expect(main.get_by_role('button', name=re.compile(r'^Saved views: Everyone today'))).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        assert people_renders(page) == 1, 'People drew more than once after the reload'
+    finally:
+        context.close()
+
+
+def test_where_is_everyone_with_a_dated_view_draws_after_a_reload(browser, live_server, h):
+    """Issue 2414: on a phone People is the pinned Where is everyone, with its own state. Remembering a dated named view,
+    it stayed on its loading skeleton after a reload (the page compared the desktop list's day and drew nothing); the
+    page now reads the pinned list's day and draws once."""
+    # phone_notice: the phone scope on (without it the harness continues every page as on a desktop).
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE, phone_notice=True)
+    try:
+        remembered_dated_view(h, page)
+        expect_loaded(page, 'people')
+        assert page.evaluate("""() => Object.keys(localStorage).some(k => k.endsWith('people.where-is-everyone')
+            && JSON.parse(localStorage.getItem(k)).viewId)"""), 'the pinned Where is everyone does not remember the view'
+        page.reload()
+        expect_loaded(page, 'people')
+        body = page.locator('#main .dt-body')
+        expect(body).to_have_attribute('aria-busy', 'false')
+        expect(body).not_to_be_empty()
+        assert people_renders(page) == 1, 'People drew more than once after the reload'
+    finally:
+        context.close()
+
+
+def test_saved_views_that_do_not_load_cost_people_one_wait(browser, live_server, h):
+    """Issue 2414: when the saved views do not load, People draws for today after that one read, says so, and its list
+    does not ask (and wait) again."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        remembered_dated_view(h, page)
+        expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
+        views, asked = re.compile(r'/api/table-views\?table=people'), []
+        page.route(views, lambda route: (asked.append(route.request.url),
+                                         route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}})))
+        page.reload()
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
+        expect(main.get_by_text('Couldn’t load saved views.')).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        assert len(asked) == 1, asked
+        assert people_renders(page) == 1, 'People drew more than once after the reload'
     finally:
         context.close()
 

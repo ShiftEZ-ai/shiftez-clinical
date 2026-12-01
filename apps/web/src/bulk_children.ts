@@ -1,7 +1,7 @@
 import {el,icon,menu,opens,menuItem,button,empty,note,plural,departmentToday,departmentDateTime} from './dom.js';
 import {sessionChanged,onSessionReset} from './api.js';
 import {skeleton} from './loading.js';
-import {dataTable,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOf,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
+import {dataTable,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
 import type {SearchOptions} from './search.js';
 import {registry,canRead,knownName,nounOf,resolveSelection,bulkRows,bulkContext,keepSelection,LAST_DAY,type SelectionValue} from './bulk.js';
 import {showDay,shiftDay} from './date_picker.js';
@@ -144,7 +144,7 @@ export async function relatedPage(target:HTMLElement,child:string){
       collection:child,parent:()=>parentSelection(p!),controls:[chip],serverPaged:true,serverTotal:()=>total,serverFilters:['status'],
       // A record is named by its first two properties ("Staff 01(test) · Continuity clinic").
       rowLabel:r=>columns.slice(0,2).map(c=>c.text?.(r)).filter(Boolean).join(' · ')||String(r.id),
-      asOf:spec!.dated?d=>{day=d===departmentToday()?'':d;want=PAGE;void load();}:undefined,
+      asOf:spec!.dated?d=>{day=d===departmentToday()?'':d;want=PAGE;void load();return true;}:undefined,
       onSearch:(text,options)=>{q=text;so=options;want=PAGE;return load();},
       onFilter:f=>{const next=f.status||[],c=tableServerConditions('related-'+child),t=c?JSON.stringify(c):'';
         if(next.join()!==states.join()||t!==tree){states=[...next];tree=t;want=PAGE;void load();}},
