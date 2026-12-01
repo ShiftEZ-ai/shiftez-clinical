@@ -28,12 +28,12 @@ def pytest_collection_modifyitems(config, items):
     mark_expected = not config.pluginmanager.hasplugin("hosted_ci")
     for item in items:
         if item.get_closest_marker("cpu_budget"):
-            item.user_properties.append(("fmuc_budget", "cpu_budget"))
+            item.user_properties.append(("rota_budget", "cpu_budget"))
         base, _, _ = item.nodeid.partition("[")
         node = canonical_node(item.nodeid) if base in parameterized else item.nodeid
         entry = registry.get(node)
         if entry:
-            item.user_properties.append(("fmuc_quarantine", json.dumps(entry, sort_keys=True)))
+            item.user_properties.append(("rota_quarantine", json.dumps(entry, sort_keys=True)))
         if entry and mark_expected:
             reason = f"{QUARANTINE_XFAIL_PREFIX}{entry['owner']}, expires {entry['expires']}): {entry['reason']}"
             # Do not add the legacy quarantine marker: existing selectors would deselect the test.

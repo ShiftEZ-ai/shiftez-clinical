@@ -12,6 +12,7 @@ from xml.sax.saxutils import quoteattr
 import pytest
 
 from ci.quarantine_registry import utc_today
+from scripts.system_command import LEGACY_PREFIX
 from tests.quarantine import entries
 
 
@@ -42,6 +43,17 @@ def wrapper(tmp_path, monkeypatch, classified_script):
     event.write_text(json.dumps({"repository": {"default_branch": "dev"}}), encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     return module
+
+
+def test_browser_scratch_reads_legacy_setting_and_prefers_neutral(wrapper, monkeypatch, tmp_path):
+    monkeypatch.delenv("ROTA_BROWSER_SCRATCH_ROOT", raising=False)
+    monkeypatch.setenv(f"{LEGACY_PREFIX.upper()}_BROWSER_SCRATCH_ROOT", "relative")
+    with pytest.raises(ValueError, match="must be an absolute directory"):
+        wrapper.run([])
+
+    monkeypatch.setenv("ROTA_BROWSER_SCRATCH_ROOT", str(tmp_path))
+    with pytest.raises(ValueError, match="requires one explicit"):
+        wrapper.run([])
 
 
 def junit(path, outcome="", properties=""):
@@ -146,7 +158,14 @@ def test_retry_missing_skipped_or_bad_exit_fails(wrapper, monkeypatch, tmp_path,
         assert outcome in report.read_text()
 
 
-@pytest.mark.parametrize("job,properties", [("cpu-budget", ""), ("solver-cap", ""), ("unit", '<properties><property name="fmuc_no_retry" value="cpu_budget"/></properties>')])
+NO_RETRY_PROPERTY = '<properties><property name="rota_no_retry" value="cpu_budget"/></properties>'
+
+
+@pytest.mark.parametrize("job,properties", [
+    ("cpu-budget", ""), ("solver-cap", ""),
+    # Keep the existing parameter identity for the test census.
+    pytest.param("unit", NO_RETRY_PROPERTY, id="unit-" + NO_RETRY_PROPERTY.replace("rota_", f"{LEGACY_PREFIX}_")),
+])
 def test_cpu_budgets_never_retry(wrapper, monkeypatch, tmp_path, job, properties):
     report = tmp_path / "junit-unit.xml"
     monkeypatch.delenv("CI_CASE_MANIFEST", raising=False)
@@ -236,7 +255,7 @@ def test_blocking():
     result = subprocess.run([*command, "-k", "not blocking", "--junitxml=quarantined.xml"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "QUARANTINED" in result.stdout and "xpassed" in result.stdout
-    properties = wrapper.case_properties(tmp_path / "quarantined.xml", "fmuc_quarantine")
+    properties = wrapper.case_properties(tmp_path / "quarantined.xml", "rota_quarantine")
     assert set(properties) == {row["nodeid"] for row in rows}
     result = subprocess.run([*command, "-k", "blocking"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 1, result.stdout + result.stderr
@@ -255,7 +274,7 @@ def test_summary_reports_flaky_and_quarantine_for_upload(wrapper, monkeypatch, t
     row = entry()
     report = shard / "junit-unit.xml"
     junit(report, '<skipped/>',
-          '<properties><property name="fmuc_quarantine" value=' + quoteattr(json.dumps(row)) + '/></properties>')
+          '<properties><property name="rota_quarantine" value=' + quoteattr(json.dumps(row)) + '/></properties>')
     previous = shard / "junit-unit-retry.xml"
     previous.write_text('<testsuite><testcase name="old attempt"/></testsuite>', encoding="utf-8")
     wrapper.summary(shard)
@@ -274,6 +293,11 @@ def test_summary_reports_flaky_and_quarantine_for_upload(wrapper, monkeypatch, t
     wrapper.durations(shard)
     assert emitted == [report]
 
+    report.write_text(report.read_text(encoding="utf-8").replace(
+        "rota_quarantine", f"{LEGACY_PREFIX}_quarantine"), encoding="utf-8")
+    wrapper.summary(shard)
+    assert json.loads((shard / "shard.json").read_text())["quarantined"] == [{**row, "outcome": "skipped"}]
+
 
 def test_retry_cannot_clear_a_cpu_failure_in_a_mixed_shard(wrapper, monkeypatch, tmp_path):
     report = tmp_path / "junit-unit.xml"
@@ -285,7 +309,7 @@ def test_retry_cannot_clear_a_cpu_failure_in_a_mixed_shard(wrapper, monkeypatch,
         report.write_text(
             '<testsuite><testcase classname="tests.test_sample" name="test_retry"><failure/></testcase>'
             '<testcase classname="tests.test_sample" name="test_cpu"><properties>'
-            '<property name="fmuc_budget" value="cpu_budget"/></properties><failure/></testcase></testsuite>',
+            '<property name="rota_budget" value="cpu_budget"/></properties><failure/></testcase></testsuite>',
             encoding="utf-8")
         return 1
 
@@ -336,7 +360,7 @@ def test_cpu():
     assert failures == expected
     if include_cpu:
         assert (tmp_path / "cpu").read_text() == "1"
-        assert wrapper.case_properties(report, "fmuc_budget") == {"tests/test_sample.py::test_cpu": "cpu_budget"}
+        assert wrapper.case_properties(report, "rota_budget") == {"tests/test_sample.py::test_cpu": "cpu_budget"}
 
 
 def test_expired_quarantine_does_not_abort_unrelated_pytest_sessions(tmp_path):
@@ -399,7 +423,7 @@ def test_flaky():
     report = root / "junit-unit.xml"
     node = reviewed[0]["nodeid"]
     assert wrapper.cases([report])[node]["outcome"] == "skipped"
-    assert json.loads(wrapper.case_properties(report, "fmuc_quarantine")[node]) == reviewed[0]
+    assert json.loads(wrapper.case_properties(report, "rota_quarantine")[node]) == reviewed[0]
     assert sorted(path.name for path in root.glob("junit-unit*")) == ["junit-unit.xml"]
 
 

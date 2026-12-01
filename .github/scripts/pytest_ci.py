@@ -11,6 +11,10 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.system_command import LEGACY_PREFIX
+
 
 def case_node(case):
     parts = case.get("classname", "").split(".")
@@ -85,7 +89,7 @@ def scratch_snapshot(directory, phase, report):
 
 
 def run(args):
-    parent = os.getenv("FMUC_BROWSER_SCRATCH_ROOT")
+    parent = os.getenv("ROTA_BROWSER_SCRATCH_ROOT") or os.getenv(f"{LEGACY_PREFIX.upper()}_BROWSER_SCRATCH_ROOT")
     if not parent:
         return run_tests(args)
     if not Path(parent).is_absolute():
@@ -153,7 +157,7 @@ def summary(directory):
     text += "".join(f"| `{node.replace('|', '&#124;')}` | {row['seconds']:.3f} |\n" for node, row in slowest)
     quarantined = []
     for report in reports:
-        properties = case_properties(report, "fmuc_quarantine")
+        properties = case_properties(report, f"{LEGACY_PREFIX}_quarantine") | case_properties(report, "rota_quarantine")
         if properties:
             outcomes = cases([report])
             quarantined.extend({**json.loads(entry), "outcome": outcomes[node]["outcome"]}

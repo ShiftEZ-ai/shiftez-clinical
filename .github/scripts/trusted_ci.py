@@ -23,7 +23,8 @@ import make_known_failures as maker
 from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, decode_registry, utc_today
 
 TRUSTED = Path(__file__).resolve().parents[2]
-PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", "tests/test_browser_schedule_smoke.py"}
+PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", "tests/test_browser_schedule_smoke.py",
+            "tests/test_legacy_prefix_guard.py"}
 TOP_LEVEL_TEST = policy.re.compile(r"tests/test_[\w-]+\.py")
 
 

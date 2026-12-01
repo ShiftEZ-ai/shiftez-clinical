@@ -51,7 +51,7 @@ def test_exact_stamped_artifact_is_shared_and_worker_mutations_stay_private(chec
     cache = tmp_path / 'cache'
     first = client.prepare(cache, checkout)
     assert client.prepare(cache, checkout) == first
-    monkeypatch.setenv('FMUC_CLIENT_MODULES', str(first))
+    monkeypatch.setenv('ROTA_CLIENT_MODULES', str(first))
     assert client.shared_modules(checkout) == first
     worker = tmp_path / 'worker'
     shutil.copytree(first, worker)

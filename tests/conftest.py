@@ -68,9 +68,9 @@ def public_oidc_dns(monkeypatch):
 @pytest.fixture(scope="session")
 def client_modules(tmp_path_factory):
     """CI shares a source-bound build; consumers only read it in fresh Node processes."""
-    from scripts.compiled_client import prepare, shared_modules
+    from scripts.compiled_client import CLIENT_MODULES_ENV, prepare, shared_modules
     root = Path(__file__).resolve().parents[1]
-    if os.environ.get('FMUC_CLIENT_MODULES'):
+    if os.environ.get(CLIENT_MODULES_ENV):
         return shared_modules(root)
     return prepare(tmp_path_factory.mktemp('compiled-client'), root)
 

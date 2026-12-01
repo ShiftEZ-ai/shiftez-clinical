@@ -6,7 +6,7 @@ import sys
 
 
 MIRRORS = Path("/etc/apt/apt-mirrors.txt")
-APT_SETTINGS = "/etc/apt/apt.conf.d/99-fmuc-browser"
+APT_SETTINGS = "/etc/apt/apt.conf.d/99-rota-browser"
 
 
 def configure_hosted_apt():
