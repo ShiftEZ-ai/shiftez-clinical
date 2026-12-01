@@ -6,9 +6,11 @@ import pytest
 from sqlalchemy import event
 
 from apps.api import commands, snapshots
-from apps.api.services import planning_preparation
+from apps.api.services import planning, planning_preparation
 from packages.contracts import schemas as s
 from packages.domain import validation
+from tests.clock_support import freeze_clock
+from tests.test_be18_command_latency import worker_up
 from tests.test_backend_reads_scale import read_department
 from tests.test_backend_scale import post
 
@@ -98,3 +100,53 @@ def test_session_save_reuse_budget(scale_harness, monkeypatch, record_property, 
     assert rows <= 2 * len(detail['shifts']) + 4, rows
     assert scopes == 1, scopes
     assert decodes[0] >= 4 and decodes[1] == 0, decodes
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_worker_removal_reuses_the_department_preimage(scale_harness, monkeypatch, record_property, backend):
+    freeze_clock(monkeypatch)
+    h = scale_harness(backend)
+    workspace = read_department(h)
+    detail = h.detail(workspace)
+    shift = next(row for row in detail['shifts'] if len(row['participants']) == 3)
+    payload = {key: shift[key] for key in s.ShiftInput.model_fields}
+    payload.update(workspace_id=workspace['id'], shift_id=shift['id'], participants=[
+        {key: person[key] for key in s.ParticipantInput.model_fields if key in person}
+        for person in shift['participants'][:-1]])
+
+    acquisitions = []
+    fingerprints = []
+    shift_records = snapshots.shift_records
+    admission = planning.admit_assignment_change
+
+    def count_rows(*args, **kwargs):
+        projected = shift_records(*args, **kwargs)
+        if own_count := sum(row['workspace_id'] == workspace['id'] for row in projected):
+            acquisitions.append(own_count)
+        return projected
+
+    def compare_admission(db, *args, **kwargs):
+        result, data = admission(db, *args, **kwargs)
+        measured_reads = len(acquisitions)
+        # Compare on the same saved rows, clock and revisions with the original full acquisition.
+        overlay = db.info.pop('_prepared_shift_edit', None)
+        try:
+            reference, fresh = admission(db, *args, **{**kwargs, 'edit_sources': None})
+        finally:
+            if overlay is not None:
+                db.info['_prepared_shift_edit'] = overlay
+            del acquisitions[measured_reads:]
+        assert result == reference
+        assert data['shifts'] == fresh['shifts']
+        assert data['input_manifest'] == fresh['input_manifest']
+        fingerprints.append(fresh['fingerprint'])
+        return result, data
+
+    worker_up(h)
+    monkeypatch.setattr(snapshots, 'shift_records', count_rows)
+    monkeypatch.setattr(planning, 'admit_assignment_change', compare_admission)
+    saved = post(h, 'shift.update', payload, revision=workspace['revision'])
+    assert saved['validation']['scope'] == 'command_changes'
+    assert fingerprints == [saved['delta']['current_fingerprint']]
+    record_property('worker_removal_own_session_acquisitions', acquisitions)
+    assert acquisitions == [len(detail['shifts']), 1]
