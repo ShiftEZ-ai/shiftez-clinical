@@ -322,7 +322,7 @@ const views=new Map<string,View>();
 export type SavedView<D>={id:string;revision:number;name:string;definition:D;scope?:'personal'|'department';can_edit?:boolean};
 // Saved views are read once per list and account: a page redraw (after any save) does not ask again; a saved-view
 // change (table_view.*) or another account reads afresh.
-const viewCache=new Map<string,{session:number;views:Promise<unknown[]>}>();
+const viewCache=new Map<string,{session:number;views:Promise<unknown[]>;got?:unknown[]}>();
 /** Each list's default choices (personal → department → built-in), as last read or set (an Undo included). */
 const viewDefaults=new Map<string,TableViewDefaults>();
 // A read that started before a default was set must not bring the older choice back.
@@ -334,7 +334,22 @@ export const fetchViews=<D>(key:string):Promise<SavedView<D>[]>=>{
   const hit=viewCache.get(key);if(hit&&hit.session===sessionKey())return hit.views as Promise<SavedView<D>[]>;
   // An app-wide read (not the page's): leaving the page must not abort it, or the next visit asks again.
   const turn=defaultsSet,views=background<{views:SavedView<D>[];defaults?:TableViewDefaults}>('/api/table-views?table='+encodeURIComponent(key)).then(r=>{if(turn===defaultsSet)viewDefaults.set(key,r.defaults||{});return r.views;});
-  viewCache.set(key,{session:sessionKey(),views});views.catch(()=>viewCache.delete(key));return views;};
+  const entry:{session:number;views:Promise<unknown[]>;got?:unknown[]}={session:sessionKey(),views};viewCache.set(key,entry);
+  views.then(r=>{entry.got=r;},()=>viewCache.delete(key));return views;};
+/** A list's saved views once this session's read of them is in (a list drawn after that takes its named view at once). */
+const viewsIn=(key:string)=>{const hit=viewCache.get(key);return hit?.session===sessionKey()?hit.got as Saved[]|undefined:undefined;};
+/** The named view a list remembers on this device and has not read yet in this memory (a reload); '' for none. */
+const unreadView=(id:string)=>{const v=views.get(id);return v?(v.hydrated?'':v.viewId):stored(id).viewId||'';};
+/** tableAsOf for a page that reads a list's rows for its day (TableSpec.asOf) before drawing it. When the list remembers
+ *  a named view not read yet (a reload), the day that view brings back, once the views are in: the page then reads and
+ *  draws once (issue 2414), as dataTable takes the same view before its first draw. At once otherwise. After a failed
+ *  read, the day the list has; the list then waits for its own read (dataTable). */
+export async function tableAsOfReady(id:string):Promise<string>{
+  if(!unreadView(id)||pendingAsOf.has(id))return tableAsOf(id);
+  await fetchViews(id).catch(()=>undefined);
+  const named=pendingAsOf.has(id)?undefined:viewsIn(id)?.find(x=>x.id===unreadView(id));
+  return named?named.definition.as_of||'':tableAsOf(id);
+}
 /** The view a list opens with: the personal default for this screen size, else the department's; `null` is the
  *  built-in view and `undefined` no default chosen (the list keeps what this browser remembers). Read once views are fetched. */
 export function defaultView<D>(key:string,saved:SavedView<D>[]):SavedView<D>|null|undefined{
@@ -1607,15 +1622,23 @@ export function dataTable<T>(spec:TableSpec<T>){
   }
   // Defaults restore adaptive layout; a named view keeps its explicit saved layout.
   function apply(d:Definition,id:string,reset=false,preset=''){v.preset=preset;const newDay=(d.as_of||'')!==(v.as_of||'');if(newDay)setAsOf(d.as_of||'');Object.assign(v,{layout:d.layout,hidden:[...d.hidden],filters:JSON.parse(JSON.stringify(d.filters)),conditions:d.conditions?JSON.parse(JSON.stringify(d.conditions)):null,group:d.group,sort:d.sort,then_sort:[...(d.then_sort||[])],timeline:d.timeline?{...d.timeline}:null,q:d.q,search_options:normalSearch(d.search_options),then:d.then||'',wrap:[...(d.wrap||[])],order:[...(d.order||[])],widths:d.widths?{...d.widths}:id||reset?{}:{...v.widths},group_sort:[...(d.group_sort||[])],page:0,viewId:id,chosen:!!id});save(stateId,v);if(bar.search)bar.search.value=v.q;if(!(newDay&&spec.asOf))draw();}  // a list that reads its rows for the day draws once they are read
-  tableDraws.set(root,draw);tableRoots.add(new WeakRef(root));draw();
-  // Saved views come from the server; the table works at once and picks them up when they arrive.
+  tableDraws.set(root,draw);tableRoots.add(new WeakRef(root));
+  // A list that remembers a named view not read yet in this memory (a reload) draws once, with that view's search and
+  // day (issue 2414): drawn first and again on the views' arrival, a dated view redrew the whole page under a click.
+  // Views already in are taken now; otherwise the list shows it is loading until they arrive (or fail). The rows the
+  // page read are for the search it had (reportedSearch), so a server-searched list asks for the view's search.
+  const dayAtLoad=v.as_of;let waiting=own&&!!v.viewId&&!v.hydrated;const ready=waiting?viewsIn(spec.id):undefined;
+  if(ready){waiting=false;v.hydrated=true;reportedSearch=searchKey();const named=ready.find(x=>x.id===v.viewId);
+    if(!named)v.viewId='';else{if(!v.q&&!normalSearch(v.search_options)){v.q=named.definition.q||'';v.search_options=normalSearch(named.definition.search_options);}
+      if(!givenDay)v.as_of=named.definition.as_of||'';if(bar.search)bar.search.value=v.q;}}
+  if(waiting){reportedSearch=searchKey();bar.root.inert=true;body.setAttribute('aria-busy','true');body.replaceChildren(skeleton('lines'));}else draw();
+  // Saved views come from the server; a list with no named view to take works at once and picks them up when they arrive.
   // The rows do not depend on them: only the toolbar updates, unless the remembered view no longer exists (then the
   // table redraws with its defaults). Redrawing every row here replaced what the person was reading or about to click.
   // A named view keeps the search it was saved with (the person chose to save it); a typed search alone is never kept.
   // The view state is shared by every table of this list: an earlier render (replaced before the views arrived) may have
   // taken the search already, so this table compares with the search it last reported, not with an empty `v.q`.
-  const dayAtLoad=v.as_of;
-  if(own)void fetchViews<Definition>(spec.id).then(r=>{saved=r;
+  if(own)void fetchViews<Definition>(spec.id).then(r=>{saved=r;const was=waiting;if(was){waiting=false;bar.root.inert=false;}
     // Opened from elsewhere already filtered (a preset or a day): that is what the person asked to see.
     const open=openingView(spec.id,saved);
     if(open!==undefined&&!preset&&!givenDay&&(open?.id||'')!==v.viewId){v.hydrated=true;apply(open?open.definition:defaultDefinition(),open?.id||'');return;}
@@ -1624,13 +1647,15 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(v.viewId&&!named){v.viewId='';draw();return;}
     const first=!!named&&!v.hydrated,typing=bar.searchPending();v.hydrated=true;
     // The view's search comes back as saved, its options with it (both or neither: options alone would change a search typed since).
-    if(first&&!typing&&!v.q&&!normalSearch(v.search_options)){v.q=named!.definition.q||'';v.search_options=normalSearch(named!.definition.search_options);}
+    if(first&&!typing&&!v.q&&!normalSearch(v.search_options)){v.q=named!.definition.q||'';v.search_options=normalSearch(named!.definition.search_options);if(bar.search)bar.search.value=v.q;}
     // The saved view's As of day comes back with it on its first read (a reload); a day changed since stays.
     // …unless the day was changed while the views were on their way (that newer choice stays). A list that reads its
     // rows for the day (spec.asOf) redraws once they are read: drawn now, the day would show over the previous day's rows.
     if(first&&!givenDay&&v.as_of===dayAtLoad&&(named!.definition.as_of||'')!==(v.as_of||'')){setAsOf(named!.definition.as_of||'');if(!spec.asOf)draw();return;}
     // The toolbar already owns the pending input's redraw.
-    if(!typing&&searchKey()!==reportedSearch){if(bar.search)bar.search.value=v.q;draw();}else bar.sync();}).catch(()=>undefined);
+    if(was||!typing&&searchKey()!==reportedSearch){if(bar.search)bar.search.value=v.q;draw();}else bar.sync();})
+    // No views (a failed read): the list draws as this device remembers it.
+    .catch(()=>{if(!waiting)return;waiting=false;bar.root.inert=false;draw();});
   /** `parts` lets another toolbar (the planner's) offer this table's Group and Sort. */
   /** Every row's id in the order drawn, over all pages (not just the rows on screen), and one row's place in it. */
   const ids=()=>drawnOrder().map(x=>spec.rowId(x.r));

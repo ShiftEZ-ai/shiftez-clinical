@@ -991,21 +991,24 @@ def test_a_saved_view_keeps_its_as_of_day_after_a_reload(browser, live_server, h
         expect(dialog).not_to_be_visible()
         saved = h.get('coordinator', '/api/table-views?table=people')['views']
         assert next(v for v in saved if v['name'] == 'On 1 September')['definition']['as_of'] == '2026-09-01'
-        # People draws at once with its defaults and takes the saved view when the views arrive; a view with a day then
-        # draws the page again for that day (table_view.ts). Held here, that first draw is certain: its Filter count of 1
-        # is the default Active filter, so the count alone never said the day was back (issue 2414).
+        # A list remembering a named view draws once, for that view's day: until the views arrive People shows its loading
+        # state, never a usable page that the dated draw would then replace under a click (issue 2414). The reload lands
+        # on People. A Filter count was no proof the day was back: "1" also matched "1 Sep" in the dated label.
         views = re.compile(r'/api/table-views\?table=people')
         with holding(page) as held:
             held.hold(views)
             page.reload()
-            navigate(page, 'people')
             wait_held(page, held[views])
-            expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter'))).to_contain_text('1')
-            expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter: as of'))).to_have_count(0)
+            expect(page.locator('#main .loading.page-sk[aria-busy="true"]')).to_be_attached()
+            expect(page.locator('#main')).not_to_have_attribute('data-loaded-view', 'people')
+            expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter'))).to_have_count(0)
+            # The page this render draws into: a second draw (the old one for the view's day) replaces it.
+            drawn = page.locator('#main').element_handle()
             held.release(views)
-        # The page drawn for the view's day: a loaded People whose Filter names that day.
-        main = page.locator('#main[data-loaded-view="people"]')
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
         expect(main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Sep 2026'))).to_be_visible()
+        assert drawn.evaluate('node => node.isConnected'), 'People drew twice after the reload: its first page was replaced'
         pop = toolbar(main, 'Filter')
         expect(pop).to_contain_text(re.compile('1 Sep 2026'))
         expect(pop.locator('.dt-as-of input')).to_have_value(re.compile('1 Sep 2026'))

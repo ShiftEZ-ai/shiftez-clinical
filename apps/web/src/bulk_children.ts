@@ -1,7 +1,7 @@
 import {el,icon,menu,opens,menuItem,button,empty,note,plural,departmentToday,departmentDateTime} from './dom.js';
 import {sessionChanged,onSessionReset} from './api.js';
 import {skeleton} from './loading.js';
-import {dataTable,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOf,openAsOf,tableServerConditions,type Column} from './table_view.js';
+import {dataTable,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOf,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
 import type {SearchOptions} from './search.js';
 import {registry,canRead,knownName,nounOf,resolveSelection,bulkRows,bulkContext,keepSelection,LAST_DAY,type SelectionValue} from './bulk.js';
 import {showDay,shiftDay} from './date_picker.js';
@@ -156,7 +156,8 @@ export async function relatedPage(target:HTMLElement,child:string){
   // by the server from the first page.
   states=tableFiltered('related-'+child)?tableFilters('related-'+child).status||[]:firstStates;
   // A list visited before keeps its As of day and search in the shared View: the rows read here start from the same ones.
-  day=spec.dated?tableAsOf('related-'+child):'';q=tableSearch('related-'+child).trim();so=tableSearchOptions('related-'+child);
+  // A remembered named view's day first (a reload): the list then reads and draws once, for it.
+  day=spec.dated?await tableAsOfReady('related-'+child):'';q=tableSearch('related-'+child).trim();so=tableSearchOptions('related-'+child);
   onScreen={child,target,load};
   await load();
 }

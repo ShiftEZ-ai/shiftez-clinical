@@ -2,7 +2,7 @@ import {el,icon,button,desktopNotice,withIcon,armed,field,area,select,check,mult
 import type {Catalogues} from './types.js';
 import {lastDayIncluded} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
-import {dataTable,useSheetLayout,tableAsOf,type Column} from './table_view.js';
+import {dataTable,useSheetLayout,tableAsOf,tableAsOfReady,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
 import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
@@ -461,7 +461,8 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],read=0,total=0;
   async function load(){
     const n=++read,key=editorType;host.replaceChildren(skeleton('table',`Loading ${REGISTRY[key].label.toLowerCase()}…`));
-    try{await ctx.ready();const r=await sheetRows(key,asOf||departmentToday());if(n!==read)return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
+    // A remembered named view's day first (a reload): the list then draws once, for it.
+    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read)return;const r=await sheetRows(key,asOf||departmentToday());if(n!==read)return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
     catch(e){if(n!==read||sessionChanged(e))return;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));}
   }
   function draw(){
