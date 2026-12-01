@@ -1,10 +1,10 @@
 {
   "id": "A-SKILL-SEAT-ORDER-01",
   "check": "check_skill_seat_order",
-  "revision": 2,
+  "revision": 3,
   "title": "One skilled seat before a later place",
-  "intent": "Fill the earlier skilled seat capped by a staffing rule before allocating the later place.",
-  "pressure": "Two equally ranked people can take the earlier duty, but only the second person by ID has its required skill.",
+  "intent": "Fill the earlier skilled seat before allocating the later place, even when the cap and skill apply in different windows.",
+  "pressure": "A staffing rule caps the first half of the earlier duty at one person. Two equally ranked people can take the whole duty, and only the second by ID has the skill needed in its second half.",
   "covers": {
     "kind.allocation_preference.session_priority": ["validator", "seed_robustness"],
     "kind.maximum_participants.maximum": ["validator"]
@@ -38,7 +38,8 @@
      "payload": {"name": "Skill seat rota", "starts_on": "2027-01-04", "ends_on": "2027-01-08"}},
     {"key": "early_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "assignment_types", "value": {"name": "Single skilled seat duty", "starts_on": "2027-01-01",
-      "definition": {"requirements": [{"minimum": 1, "capabilities": [{"capability_id": "$skill", "minimum": 1}]}]}}, "reason": "Synthetic scenario"}},
+      "definition": {"requirements": [{"minimum": 1, "to_minute": 120},
+        {"minimum": 1, "from_minute": 120, "capabilities": [{"capability_id": "$skill", "minimum": 1}]}]}}, "reason": "Synthetic scenario"}},
     {"key": "late_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "assignment_types", "value": {"name": "Later open seat duty", "starts_on": "2027-01-01",
       "definition": {"requirements": [{"minimum": 0, "target": 1, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
@@ -60,6 +61,7 @@
     {"key": "cap", "role": "coordinator", "kind": "rule.propose",
      "payload": {"catalogue_id": "people_per_session", "catalogue_version": 2, "reason": "Synthetic scenario", "lines": [
        {"id": "00000000-0000-4000-8000-000000009293", "starts_on": "2027-01-01",
+        "start_time": "08:00", "end_time": "10:00",
         "where": {"conditions": [{"field": "assignment_type_ids", "values": ["$early_type"]}]},
         "numbers": {"max": {"value": 1, "level": "mandatory"}}}
      ]}},

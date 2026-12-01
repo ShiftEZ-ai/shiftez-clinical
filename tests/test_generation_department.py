@@ -56,8 +56,8 @@ def test_greedy_skill_seat_order_with_team_lead(h, maximum):
     assert [p['person_id'] for p in booked if p.get('team_lead')] == [booked[0]['person_id']]
 
 
-@pytest.mark.parametrize('unfilled', ['gap', 'open'])
-def test_greedy_overtime_order_prefers_mandatory_skill_gaps_only(h, monkeypatch, unfilled):
+@pytest.mark.parametrize('unfilled', ['gap', pytest.param('open', id='empty-open-extra-cover-warning')])
+def test_greedy_overtime_order_respects_extra_cover_skill_gap_severity(h, monkeypatch, unfilled):
     first, qualified = sorted(h.seed['people'][:2])
     skill = h.seed['capability']
     h.policy({'kind': 'allocation_overtime'}, severity='advisory')
@@ -81,9 +81,30 @@ def test_greedy_overtime_order_prefers_mandatory_skill_gaps_only(h, monkeypatch,
     assert tried == ([qualified] if unfilled == 'gap' else [first, qualified])
 
 
-@pytest.mark.parametrize('cap_source', ['definition', 'rule'])
-@pytest.mark.parametrize('inside_cap', [True, False], ids=['inside-cap', 'outside-cap'])
-def test_greedy_skill_preference_respects_partial_cap_window(h, cap_source, inside_cap):
+def test_greedy_one_seat_overtime_prefers_the_skilled_lead(h):
+    first, leader = sorted(h.seed['people'][:2])
+    skill, lead_skill = h.seed['capability'], h.seed['supervisor_capability']
+    h.policy({'kind': 'allocation_overtime'}, severity='advisory')
+    h.policy({'kind': 'allocation_preference', 'priority': 0, 'overtime_priority': 8},
+             {'person_id': first}, 'advisory')
+    data = _skill_seat_snapshot(h, (first, leader), {lead_skill: {leader}}, [
+        {'minimum': 1, 'maximum': 1, 'capabilities': [{'capability_id': skill, 'minimum': 1}]}],
+        extra_cover=True, extra_cover_unfilled='gap', lead={'minimum': 1, 'capability_ids': [lead_skill]})
+
+    result = _generate(data, 5)
+    assert result['status'] == 'candidate_feasible', result
+    [booked] = [row['participant'] for row in result['additions']]
+    assert booked['person_id'] == leader and booked['team_lead'] and booked['overtime']
+
+
+@pytest.mark.parametrize('cap_source,inside_cap,retained_presence', [
+    pytest.param('definition', True, False, id='definition-skill-inside-cap'),
+    pytest.param('definition', False, False, id='definition-skill-outside-cap'),
+    pytest.param('rule', True, False, id='rule-skill-inside-cap'),
+    pytest.param('rule', False, False, id='rule-skill-outside-cap'),
+    pytest.param('rule', False, True, id='rule-cap-empty-with-later-presence'),
+])
+def test_greedy_partial_cap_prefers_skill_for_the_whole_booking(h, cap_source, inside_cap, retained_presence):
     first, qualified = sorted(h.seed['people'][:2])
     skill = h.seed['capability']
     early, late = {'minimum': 1, 'to_minute': 120}, {'minimum': 1, 'from_minute': 120}
@@ -92,12 +113,21 @@ def test_greedy_skill_preference_respects_partial_cap_window(h, cap_source, insi
     else:
         h.policy({'kind': 'maximum_participants', 'maximum': 1}, {'start_time': '08:00', 'end_time': '10:00'})
     (early if inside_cap else late)['capabilities'] = [{'capability_id': skill, 'minimum': 1}]
-    data = _skill_seat_snapshot(h, (first, qualified), {skill: {qualified}}, [early, late])
+    retained = h.seed['people'][2]
+    people = (first, qualified, retained) if retained_presence else (first, qualified)
+    data = _skill_seat_snapshot(h, people, {skill: {qualified}}, [early, late])
+    if retained_presence:
+        [shift] = data['shifts']
+        shift['participants'].append({'id': str(uuid.uuid4()), 'shift_id': shift['id'], 'person_id': retained,
+            'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': False,
+            'fixed': True, 'revision': 1,
+            'segments': [{'start': '2026-10-04T10:00:00+03:00', 'end': shift['end']}]})
 
     result = _generate(data, 5)
-    assert [row['participant']['person_id'] for row in result['additions']] == [qualified if inside_cap else first]
-    assert result['status'] == ('candidate_feasible' if inside_cap else 'candidate_with_gaps'), result
-    assert any(f['code'] == 'CAPABILITY_GAP' for f in finding_observations(result['validation'])) is not inside_cap
+    assert [row['participant']['person_id'] for row in result['additions']] == [qualified]
+    assert result['status'] == 'candidate_feasible', result
+    assert not any(f['code'] == 'CAPABILITY_GAP' for f in finding_observations(result['validation']))
+    assert not result['removals']
 
 
 def test_repair_reassigns_unpaired_trainee_with_valid_supervisor(h):
