@@ -42,7 +42,8 @@ def _key_supports(key, algorithm):
                  and all(isinstance(operation, str) for operation in key["key_ops"]) and "verify" in key["key_ops"]))
 
 
-MAX_REMOTE_JSON_BYTES = 5000
+# Leave room for a maximum-size ID token alongside the other tokens or a set of signing certificates.
+_OIDC_JSON_BYTES = 128 * 1024
 _REMOTE_JSON_SECONDS = 10
 _PUBLIC_FETCHES = ThreadPoolExecutor(max_workers=16, thread_name_prefix="public-json")
 _NAT64 = ip_network("64:ff9b::/96")
@@ -84,7 +85,7 @@ def _parse_public_endpoint(url, allowed_hosts=None, *, hostname_only=False):
     require(allowed_port and valid_host and not any(ch.isspace() or ord(ch) < 32 for ch in url) and chr(92) not in url
             and parsed.scheme == "https" and (allowed_hosts is None or host in allowed_hosts)
             and parsed.username is None and parsed.password is None and not parsed.fragment,
-            "OIDC_ENDPOINT_REJECTED", "The endpoint is outside the allowed public HTTPS hosts", 503)
+            "OIDC_ENDPOINT_REJECTED", "The endpoint is outside the public HTTPS host allowlist", 503)
     return parsed
 
 
@@ -119,26 +120,28 @@ def _remaining(deadline):
     return seconds
 
 
-def _fetch_public_json(parsed, method, url, deadline, kwargs):
+def _fetch_public_json(parsed, method, url, deadline, max_bytes, strict_representation, kwargs):
     addresses = _resolve_public(parsed)
     target = httpx.URL(url)
     headers = httpx.Headers(kwargs.pop("headers", {}))
     headers["Host"] = target.netloc.decode("ascii")
-    headers["Accept-Encoding"] = "identity"
+    if strict_representation:
+        headers["Accept-Encoding"] = "identity"
     with httpx.Client(follow_redirects=False, trust_env=False) as client:
         for index, address in enumerate(addresses):
             try:
                 with client.stream(method.upper(), target.copy_with(host=address), headers=headers,
                                    extensions={"sni_hostname": parsed.hostname}, timeout=_remaining(deadline), **kwargs) as response:
                     response.raise_for_status()
-                    content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-                    require(response.status_code == 200 and (content_type == "application/json" or content_type.endswith("+json"))
-                            and response.headers.get("content-encoding", "identity").lower() == "identity",
-                            "OIDC_ENDPOINT_REJECTED", "The endpoint must return an uncompressed JSON document", 503)
+                    if strict_representation:
+                        content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                        require(response.status_code == 200 and (content_type == "application/json" or content_type.endswith("+json"))
+                                and response.headers.get("content-encoding", "identity").lower() == "identity",
+                                "OIDC_ENDPOINT_REJECTED", "The endpoint must return an uncompressed JSON document", 503)
                     value = bytearray()
                     for chunk in response.iter_bytes(chunk_size=1024):
                         _remaining(deadline)
-                        require(len(value) + len(chunk) <= MAX_REMOTE_JSON_BYTES,
+                        require(len(value) + len(chunk) <= max_bytes,
                                 "OIDC_ENDPOINT_REJECTED", "The endpoint returned too much data", 503)
                         value.extend(chunk)
                     _remaining(deadline)
@@ -148,10 +151,10 @@ def _fetch_public_json(parsed, method, url, deadline, kwargs):
                     raise
 
 
-def public_json(method, url, *, allowed_hosts=None, hostname_only=False, **kwargs):
+def public_json(method, url, *, max_bytes, allowed_hosts=None, hostname_only=False, strict_representation=True, **kwargs):
     parsed = _parse_public_endpoint(url, allowed_hosts, hostname_only=hostname_only)
     deadline = time.monotonic() + _REMOTE_JSON_SECONDS
-    call = _PUBLIC_FETCHES.submit(_fetch_public_json, parsed, method, url, deadline, kwargs)
+    call = _PUBLIC_FETCHES.submit(_fetch_public_json, parsed, method, url, deadline, max_bytes, strict_representation, kwargs)
     try:
         return call.result(timeout=_remaining(deadline))
     except TimeoutError:
@@ -160,7 +163,8 @@ def public_json(method, url, *, allowed_hosts=None, hostname_only=False, **kwarg
 
 
 def _request_json(settings, method, url, **kwargs):
-    value, _ = public_json(method, url, allowed_hosts=_oidc_hosts(settings), hostname_only=True, **kwargs)
+    value, _ = public_json(method, url, max_bytes=_OIDC_JSON_BYTES, allowed_hosts=_oidc_hosts(settings),
+                           hostname_only=True, strict_representation=False, **kwargs)
     return value
 
 

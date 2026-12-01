@@ -19,6 +19,7 @@ from packages.domain.time import aware
 
 
 _URI_LIMIT = 2048
+MAX_METADATA_BYTES = 5000
 _METADATA_TTL_SECONDS = 3600
 
 
@@ -150,7 +151,8 @@ def resolve_client(app, client_id, peer):
         enforce(engine, "agent-metadata-" + scope, (subject,), getattr(settings, "rate_agent_metadata_" + scope + "_per_minute"),
                 60, "Too many agent metadata requests")
     try:
-        document, cache_control = oidc.public_json("get", client_id, allowed_hosts=allowed or None)
+        document, cache_control = oidc.public_json("get", client_id, max_bytes=MAX_METADATA_BYTES,
+                                                   allowed_hosts=allowed or None)
     except (Problem, httpx.HTTPError, ValueError):
         raise _invalid_document() from None
     return _validate_document(client_id, document, _metadata_expiry(cache_control, m.now()))

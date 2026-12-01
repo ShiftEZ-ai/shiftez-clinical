@@ -166,6 +166,22 @@ def test_consent_is_first_session_bound_and_always_has_an_explicit_decision(h, t
     assert "state" not in code_for(h)
 
 
+def test_oauth_ignores_extension_parameters_and_defaults_the_offline_only_scope(h, tmp_path):
+    enable(h, tmp_path)
+    code = code_for(h, scope="offline_access", login_hint="synthetic")["code"]
+    minted = swap_token(h, code=code, extension_field="synthetic")
+    assert minted.status_code == 200 and minted.json()["scope"] == EMPLOYEE_READ
+
+
+def test_an_unrecognised_token_cannot_spend_the_clients_refresh_budget(h, tmp_path, monkeypatch):
+    freeze_clock(monkeypatch)
+    enable(h, tmp_path)
+    refresh = tokens_for(h)["refresh_token"]
+    h.app.state.settings = replace(h.app.state.settings, rate_agent_token_client_per_minute=2)
+    assert swap_token(h, refresh="x" * 43).json()["error"] == "invalid_grant"
+    assert swap_token(h, refresh=refresh).status_code == 200
+
+
 @pytest.mark.parametrize(("change", "error"), [
     ({"code_challenge": ""}, "invalid_request"),
     ({"code_challenge_method": "plain"}, "invalid_request"),
@@ -553,7 +569,7 @@ def test_public_json_rejects_special_use_addresses_before_http(monkeypatch, addr
     dns_addresses(monkeypatch, [address])
     monkeypatch.setattr(oidc.httpx, "Client", lambda **_: pytest.fail("An unsafe address reached HTTP"))
     with pytest.raises(Problem, match="public network addresses"):
-        oidc.public_json("get", CLIENT_ID)
+        oidc.public_json("get", CLIENT_ID, max_bytes=agent_clients.MAX_METADATA_BYTES)
 
 
 @pytest.mark.parametrize(("status", "mime", "body"), [
@@ -573,7 +589,7 @@ def test_public_json_rejects_redirects_wrong_mime_and_oversize(monkeypatch, stat
 
     monkeypatch.setattr(oidc.httpx, "Client", lambda **options: client(transport=httpx.MockTransport(wire), **options))
     with pytest.raises((Problem, httpx.HTTPStatusError)):
-        oidc.public_json("get", CLIENT_ID)
+        oidc.public_json("get", CLIENT_ID, max_bytes=agent_clients.MAX_METADATA_BYTES)
     assert len(requests) == 1 and requests[0].headers["host"] == "agent.example.test"
 
 

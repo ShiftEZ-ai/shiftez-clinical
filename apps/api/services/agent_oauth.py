@@ -52,15 +52,17 @@ def requested_resource(value):
 def _parameters(items, limits):
     values = {}
     for key, value in items:
-        if key in values or key not in limits or len(value) > limits[key] or "\x00" in value:
+        if key not in limits:
+            continue
+        if key in values or len(value) > limits[key] or "\x00" in value:
             return None
         values[key] = value
     return values
 
 
 def _scopes(value):
-    scopes = set(value.split()) - {"offline_access"} if value else {EMPLOYEE_READ}
-    return tuple(scope for scope in SCOPES if scope in scopes) if scopes and scopes <= set(SCOPES) else ()
+    scopes = (set((value or "").split()) - {"offline_access"}) or {EMPLOYEE_READ}
+    return tuple(scope for scope in SCOPES if scope in scopes) if scopes <= set(SCOPES) else ()
 
 
 def _oauth_error(code, status=400, *, retry=None):
@@ -138,8 +140,11 @@ def _exchange(app, values, correlation_id):
     with transaction(engine) as db:
         identity = db.scalar(select(m.AgentGrant.identity_id).join(m.AgentToken, (m.AgentToken.grant_id == m.AgentGrant.id)
                              & (m.AgentToken.organisation_id == m.AgentGrant.organisation_id)).where(
-            m.AgentToken.token_hash == digest(token), m.AgentGrant.client_id == client_id))
-    _limit(app, "token", (("client", client_id), ("identity", identity)))
+            m.AgentToken.token_hash == digest(token), m.AgentToken.kind == kind,
+            m.AgentToken.used_at.is_(None), m.AgentToken.expires_at > m.now(),
+            m.AgentGrant.client_id == client_id, m.AgentGrant.resource == resource, m.AgentGrant.revoked_at.is_(None)))
+    if identity is not None:
+        _limit(app, "token", (("client", client_id), ("identity", identity)))
     with transaction(engine, write=True, serialize=False) as db:
         response = agent_tokens.exchange(db, token, kind, client_id, resource, values.get("redirect_uri"),
                                          values.get("code_verifier"), settings, correlation_id=correlation_id)
@@ -272,7 +277,7 @@ def register(app, actor_for, peer_key):
                     return _oauth_error("invalid_request")
                 body.extend(chunk)
             try:
-                values = _parameters(parse_qsl(body.decode("utf-8"), keep_blank_values=True, max_num_fields=len(_TOKEN_LIMITS),
+                values = _parameters(parse_qsl(body.decode("utf-8"), keep_blank_values=True,
                                                strict_parsing=True, errors="strict"), _TOKEN_LIMITS)
             except ValueError:
                 return _oauth_error("invalid_request")
