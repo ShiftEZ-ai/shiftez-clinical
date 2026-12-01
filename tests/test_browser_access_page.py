@@ -17,6 +17,28 @@ def staff_identity(h):
     return next(i for i in h.get('admin', '/api/access')['identities'] if i['id'] == staff_id)
 
 
+@pytest.mark.parametrize('role', ['operator', 'admin'])
+def test_access_people_shows_only_the_sign_in_details_the_role_reads(browser, live_server, h, role):
+    target = staff_identity(h)
+    context, page = sign_in(browser, live_server, role)
+    try:
+        navigate(page, 'access/people')
+        main = page.locator('#main')
+        search = main.get_by_role('searchbox', name='Search people with access', exact=True)
+        expect(search).to_have_attribute('placeholder', 'Name' if role == 'operator' else 'Name or sign-in')
+        search.fill(target['display_name'])
+        expect(main.get_by_role('cell', name=target['display_name'], exact=True)).to_be_visible()
+        for label in ('Signs in with', 'Last sign-in'):
+            expect(main.get_by_role('columnheader', name=label, exact=True)).to_have_count(int(role == 'admin'))
+        if role == 'operator':
+            row = main.get_by_role('row').filter(has_text=target['display_name'])
+            expect(row.get_by_role('cell', name='Enabled', exact=True)).to_be_visible()
+            row.get_by_role('button', name=f"More actions for {target['display_name']}", exact=True).click()
+            expect(page.get_by_role('menuitem', name='Give a role', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_give_a_role_offers_only_new_roles_and_its_message_undoes_it(browser, live_server, h, width, scheme):
     target = staff_identity(h)
@@ -53,6 +75,35 @@ def test_give_a_role_offers_only_new_roles_and_its_message_undoes_it(browser, li
         expect(page.locator('.toast', has_text='Undone')).to_be_visible()
         expect(row.locator('.role-chip', has_text='Credentialer')).to_have_count(0)
         assert 'credentialer' not in held()
+    finally:
+        context.close()
+
+
+def test_link_a_sign_in_to_a_person_and_its_message_undoes_it(browser, live_server, h):
+    target = identity(h, 'unlinked_access_staff', ['staff'])
+    name = 'Fictional unlinked_access_staff'
+    _, person, _ = h.seed['people']
+
+    def linked():
+        return next(i for i in h.get('admin', '/api/access')['identities'] if i['id'] == target)['person_id']
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        navigate(page, 'access/people')
+        page.get_by_role('button', name=re.compile('^More actions for ' + name)).first.click()
+        page.get_by_role('menuitem', name='Link to a person', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Link a person to ' + name)
+        dialog.get_by_label('Their staff profile', exact=True).select_option(person)
+        dialog.get_by_label('Reason', exact=True).fill('Fictional invitation without a staff profile')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog).to_have_count(0)
+        toast = page.locator('.toast', has_text='Person linked')
+        expect(toast).to_be_visible()
+        assert linked() == person
+        toast.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.locator('.toast', has_text='Undone')).to_be_visible()
+        assert linked() is None
+        page.get_by_role('button', name=re.compile('^More actions for ' + name)).first.click()
+        expect(page.get_by_role('menuitem', name='Link to a person', exact=True)).to_be_visible()
     finally:
         context.close()
 

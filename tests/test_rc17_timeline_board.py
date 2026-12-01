@@ -12,7 +12,7 @@ from apps.api.serialization import record
 from apps.api.services import timeline, training
 from packages.domain.time import aware
 from packages.domain.validation import rotation_leave_findings
-from tests.governance_support import identity
+from tests.governance_support import add_department_people, identity
 from tests.test_timeline_data import START, END, actor_for, timeline_records
 from tests.test_timeline_layers import stored_publication
 
@@ -62,11 +62,7 @@ def test_trainees_filter_uses_requested_window_before_paging_and_preserves_membe
 def test_programme_only_external_trainee_appears_without_rank_or_department_identity(board_h):
     h = board_h
     ids = timeline_records(h)
-    with transaction(h.app.state.engine, write=True) as db:
-        person = m.Person(organisation_id=h.seed["organisation_id"], display_name="Synthetic external trainee")
-        db.add(person)
-        db.flush()
-        person_id = person.id
+    person_id = h.configure("people", {"display_name": "Synthetic external trainee"})["record"]["id"]
     h.configure("programme_memberships", {"person_id": person_id, "programme_id": ids["programme"],
         "starts_on": START.isoformat(), "ends_on": END.isoformat(),
         "external": True, "home_programme": "Synthetic home programme"})
@@ -181,7 +177,7 @@ def test_timeline_note_summary_has_constant_queries_and_ci_aware_budget(h):
         dep = h.seed["department_id"]
         db.get(m.Programme, ids["programme"]).owner_identity_id = lead_id
         people = [m.Person(organisation_id=h.seed["organisation_id"], display_name=f"Synthetic trainee {n}") for n in range(150)]
-        db.add_all(people); db.flush()
+        add_department_people(h, db, people)
         person_ids = [person.id for person in people]
         db.add_all(m.ProgrammeMembership(department_id=dep, person_id=pid, programme_id=ids["programme"],
             starts_on=START, ends_on=END) for pid in person_ids)
