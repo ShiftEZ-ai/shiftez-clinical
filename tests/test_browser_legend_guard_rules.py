@@ -59,8 +59,25 @@ def test_the_rules_list_keys_every_mark_its_lines_draw(browser, live_server, h):
         expect(main.locator('li.rt-ln')).to_have_count(5)
         # Staff 01 is of the demo rank: the minimum (Everyone) and the target (the rank line) come from broader lines.
         expect(main.locator('li.rt-ln').filter(has_text='Staff 01(test)').locator('.rc-inh')).to_have_count(2)
-        expect(main.locator('.rt > .view-legend')).to_be_visible()  # after the table it explains
+        key = main.locator('.rt > .view-legend')
+        expect(key).to_be_visible()  # after the table it explains
         assert_legend_matches(page, root='#main', expect_marks=['numbers', *LINE_MARKS])
+        assert key.evaluate("k => k.dataset.lgWidth === String(k.clientWidth)"), 'A fitted key names the width it fitted to'
+        # The key narrows inside the guard's own read, so the read starts before the key can refit: it must wait for the
+        # refit (the old guard measured the unfitted key, overflowing with no "+N") and then check the "+N" list.
+        page.evaluate("""() => {
+            const select = Document.prototype.querySelector;
+            document.querySelector = function (selector) {
+                if (selector === '#main') {
+                    delete document.querySelector;
+                    select.call(this, '.rt > .view-legend').style.setProperty('width', '240px');
+                }
+                return select.call(this, selector);
+            };
+        }""")
+        assert_legend_matches(page, root='#main', expect_marks=['numbers', *LINE_MARKS])
+        expect(key.locator(':scope > .lg-more')).to_have_count(1)
+        key.evaluate("k => k.style.removeProperty('width')")
         no_footer_key(page)
         # Closed again, its lines' marks go and so do their entries.
         toggle.click()
@@ -148,7 +165,7 @@ def test_the_planner_rules_panel_keys_each_rule_state(browser, live_server, h):
             assert fallback
             held.release(explanations)
         assert_legend_matches(page, root='.rk-panel', expect_marks=['issue:error', 'issue:warning', 'state:met'])
-        expect(panel).to_have_attribute('aria-busy', 'false')
+        assert panel.get_attribute('aria-busy') is None
         expect(key).not_to_have_attribute('data-lg-key', fallback)
         expect(key).to_contain_text('Must fix')
         # Folded again, only the rules with issues are drawn: the key follows.
@@ -184,7 +201,8 @@ def test_legend_guard_reads_the_committed_view_after_replacement(browser):
                     // Commit after the initial lookup and before any subsequent browser call can inspect the key.
                     queueMicrotask(() => {
                         view.replaceChildren(next.content);
-                        view.setAttribute('aria-busy', 'false');
+                        view.removeAttribute('aria-busy');
+                        for (const key of view.querySelectorAll('.view-legend')) key.dataset.lgWidth = key.clientWidth;
                     });
                 }
                 return found;

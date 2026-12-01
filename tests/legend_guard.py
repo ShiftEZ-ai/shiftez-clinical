@@ -75,15 +75,19 @@ _ROW = """k => {
 _SHOWN = """n => (n.checkVisibility ? n.checkVisibility({checkVisibilityCSS: true}) : true)
   && !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length)"""
 _BUSY = '[aria-busy="true"]'
+# A key refits its "+N" in a frame after its width changes (dom.ts legend, loading.ts observeSize): until then the width
+# it was fitted to (data-lg-width) is not its width now.
+_DUE = "k => k.dataset.lgWidth !== String(k.clientWidth)"
 _KEY = ".view-legend:not([hidden])"
 
-_COLLECT = """([root, marks, busy, keySelector], shown, snapshotRow) => {
+_COLLECT = """([root, marks, busy, keySelector], shown, snapshotRow, due) => {
   const r = document.querySelector(root);
-  if (!r || r.closest(busy)) return null;
+  if (!r || r.closest(busy) || [...r.querySelectorAll(busy)].some(shown)) return null;
   // A key's own swatches, and cards or popovers opened over the view, are not the view's marks (the view may be a panel).
   const away = n => { const a = n.closest('.view-legend, [role=tooltip], .hovercard, [popover], dialog, .tl-card'); return !!a && a !== r && r.contains(a); };
   const stamped = [...r.querySelectorAll('[data-lg]')].filter(n => shown(n) && !away(n)).flatMap(n => n.getAttribute('data-lg').split(' ').filter(Boolean));
   const keys = [...r.querySelectorAll(keySelector)].filter(shown);
+  if (keys.some(due)) return null;
   const entries = keys.flatMap(k => [...k.querySelectorAll('li[data-lg-entry]')].map(n => n.getAttribute('data-lg-entry')));
   const bare = [...r.querySelectorAll(marks)].filter(n => shown(n) && !away(n) && !n.closest('[data-lg], [data-lg-self]'))
     .map(n => n.outerHTML.slice(0, 160));
@@ -109,17 +113,17 @@ _COLLECT = """([root, marks, busy, keySelector], shown, snapshotRow) => {
 _FRAME = "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
 
 
-_FIND_ROW = """([selector, index, busy], shown, snapshotRow) => {
+_FIND_ROW = """([selector, index, busy], shown, snapshotRow, due) => {
   const keys = [...document.querySelectorAll(selector)].filter(shown);
   if (index === null && keys.length > 1) return {count: keys.length};
   const key = keys.at(index ?? 0);
-  return !key || key.closest(busy) ? null : {row: snapshotRow(key)};
+  return !key || key.closest(busy) || due(key) ? null : {row: snapshotRow(key)};
 }"""
 
 
 def _snapshot(page: Page, read: str, args):
-    # Wait for the page to commit and copy the DOM state in that same browser call.
-    handle = page.wait_for_function(f"args => ({read})(args, {_SHOWN}, {_ROW})", arg=args)
+    # Wait for the page to commit (nothing busy, every key fitted to its width) and copy the DOM state in that same call.
+    handle = page.wait_for_function(f"args => ({read})(args, {_SHOWN}, {_ROW}, {_DUE})", arg=args)
     try:
         return handle.json_value()
     finally:

@@ -418,6 +418,8 @@ export function legend(label='Legend'){
       return next.querySelector<HTMLElement>(':scope>.lg-more>button');};};
   const fit=()=>{
     width=root.hidden||!root.isConnected?0:root.clientWidth;
+    // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
+    root.dataset.lgWidth=String(width);
     if(!width)return;
     root.querySelector(':scope>.lg-more')?.remove();
     const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
