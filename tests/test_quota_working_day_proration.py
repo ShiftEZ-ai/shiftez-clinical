@@ -115,6 +115,16 @@ def test_eligible_days_use_line_filters_and_count_each_date_once(working_data):
     assert row['display'] == '0 of 3 (prorated: 1 of 2 eligible duty days)'
 
 
+def test_session_horizon_uses_the_selected_proration_weekdays(working_data):
+    data, pid = working_data
+    data['workspace']['starts_on'] = '2026-10-01'
+    add_quota(data, pid, proration_basis='countable_session_days', proration_weekdays=[3])
+    _, row = checked_row(data)
+    assert row['amount'] == 6
+    assert 'planned_days' not in row['proration']
+    assert row['proration']['working_days'] == row['proration']['full_working_days'] == 1
+
+
 def test_session_basis_counts_distinct_matching_days_and_the_effective_overlap(working_data):
     data, pid = working_data
     current = data['shifts'][0]

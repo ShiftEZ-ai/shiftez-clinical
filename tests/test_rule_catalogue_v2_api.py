@@ -89,7 +89,8 @@ def test_workload_line_proration_settings_validate_and_survive_readback(h):
     for value in ([], [0, 0], [7], [True], ['1']):
         response = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={
             'catalogue_version': 2, 'lines': [{**line, 'settings': {'block_quota': {'proration_weekdays': value}}}]})
-        assert response.status_code == 422, response.text
+        assert response.status_code == 200, response.text
+        assert any('proration_weekdays' in issue['field'] for issue in response.json()['issues'])
     saved = h.command('coordinator', 'rule.propose', {
         'catalogue_id': 'workload_limit', 'catalogue_version': 2,
         'lines': [{**line, 'settings': {'block_quota': {'proration_weekdays': [3, 0],
@@ -105,6 +106,13 @@ def test_workload_line_proration_settings_validate_and_survive_readback(h):
                          saved['id'], saved['revision'])['record']
     assert declined['status'] == 'retired'
     assert declined['definition']['rule']['lines'] == [stored]
+    history = h.get('auditor', '/api/rules/catalogue/workload_limit/history?version=2')['policies']
+    record = next(row for row in history if row['id'] == saved['id'])
+    assert record['definition']['rule']['lines'] == [stored]
+    restored = h.command('coordinator', 'policy.restore_proposal', {'reason': 'Undo the withdrawal'},
+                         declined['id'], declined['revision'])['record']
+    assert restored['status'] == 'proposed'
+    assert restored['definition']['rule']['lines'] == [stored]
 
 
 def test_history_can_read_effective_converted_sources_without_renaming_evidence(h):

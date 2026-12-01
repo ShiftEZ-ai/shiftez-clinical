@@ -353,7 +353,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     day_policy = full['definition']['rule']
     participation = day_policy['participation']
     weekend_shape = [rule.get('weekend_start'), rule.get('weekend_days')] if rule['metric'] == 'weekends' else None
-    key = ('proration_sessions', first, last, json.dumps([
+    key = ('proration_sessions', eligible, first, last, json.dumps([
         session_scope, policy.get('starts_on'), policy.get('ends_on'), bool(policy.get('_live_zero')), weekend_shape,
         {f: day_policy[f] for f in ('metric', 'assignment_type_ids', 'participation', 'overtime')}],
         sort_keys=True))
@@ -394,6 +394,10 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
             day = start.astimezone(zone).date()
             if not first <= day < last or not can_count(selector, None, shift):
                 continue
+            if eligible:
+                # Two duties at the same time can have different issued qualifications and fixed assignees.
+                days[day][shift['id']] = shift
+                continue
             supervision = effective_type_definition(data, shift).get('supervision') if participation else None
             role = supervision_scope(supervision) if supervision else None
             if role:
@@ -410,10 +414,10 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     days, trainee_ranks, supervisor_capabilities, span_start, span_end = cache[key]
     if working is not None:
         days = {day: sessions for day, sessions in days.items() if day in working}
-    personal = dated(full, starts_on=rule['starts_on'], ends_on=rule['ends_on'])
-    scope = personal['definition']['scope']
     if eligible:
         # Availability must never remove a day from the denominator. Qualification is dated at the duty.
+        personal = dated(full, starts_on=rule['starts_on'], ends_on=rule['ends_on'])
+        scope = personal['definition']['scope']
         person_key = ('eligible_duty_days', key, pid, json.dumps(scope, sort_keys=True), rule['starts_on'],
                       rule['ends_on'], frozenset(working) if working is not None else None)
         if person_key not in cache:
@@ -432,6 +436,8 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
         if not trainee_possible and not supervisor_possible:
             return 0, len(days)
 
+    personal = dated(full, starts_on=rule['starts_on'], ends_on=rule['ends_on'])
+    scope = personal['definition']['scope']
     person_key = ('proration_person_session_days', key, pid, json.dumps(scope, sort_keys=True), present)
     if person_key in cache:
         return len(cache[person_key]), len(days)
@@ -476,8 +482,9 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     return len(cache[person_key]), len(days)
 
 
-def planned_quota_days(data, first, last, cache):
-    key = ('quota_planned_days', first, last)
+def planned_quota_days(data, first, last, cache, working=None):
+    days = tuple(sorted(working)) if working is not None else None
+    key = ('quota_planned_days', first, last, days)
     if key not in cache:
         w = data['workspace']
         intervals = [(w['starts_on'], w['ends_on']), *data['quota_context'].get('planned_publication_intervals', ())]
@@ -486,7 +493,8 @@ def planned_quota_days(data, first, last, cache):
             start = max(cursor, start)
             end = min(last, end)
             if start < end:
-                planned += (end - start).days
+                planned += ((end - start).days if days is None else
+                            bisect_left(days, end) - bisect_left(days, start))
                 cursor = end
         cache[key] = planned
     return cache[key]
@@ -525,7 +533,8 @@ def window_proration(data, policy, pid, amount, cache, budget):
         return prorated_window(amount, days, full_days, first, last, calendar_id, basis, weekdays=weekdays)
     if basis == 'countable_session_days':
         days, full_days = countable_session_days(data, policy, pid, present, lo, hi, cache, budget, working=working)
-        planned, nominal = planned_quota_days(data, lo, hi, cache), (hi - lo).days
+        planned = planned_quota_days(data, lo, hi, cache, working)
+        nominal = (hi - lo).days if working is None else len(working)
         horizon = (planned, nominal) if planned < nominal else None
         if horizon and not full_days:
             raise ValueError('No matching sessions are planned in the loaded part of this workload window')
