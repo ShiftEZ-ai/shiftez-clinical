@@ -2,6 +2,7 @@
 import contextlib
 import copy
 from fnmatch import fnmatchcase
+import hashlib
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import subprocess
 import types
 import unittest
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 HELPERS = Path(__file__).resolve().parents[1] / ".github/scripts"
 if not HELPERS.is_dir():
@@ -22,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 import working_policy as policy
 import trusted_verdict as verifier
 import node_census
+import quarantine_evidence as history
 import known_skips
 import canary_evidence as canaries
 import re
@@ -35,6 +38,129 @@ import pytest
 
 def git_bash():
     return 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
+
+
+class QuarantineEvidenceTests(unittest.TestCase):
+    REPO = "example/repo"
+    BASE = "a" * 40
+    HEAD = "b" * 40
+    SHA = "c" * 40
+    TREE = "d" * 40
+    RAW_NODE = "tests/test_sample.py::test_sample[synthetic case]"
+    NODE = history.canonical_node(RAW_NODE)
+    FILE = RAW_NODE.split("::", 1)[0]
+
+    def add_run(self, run_id, outcome, *, legacy=False, retry=None, head=HEAD, sha=SHA, tree=TREE,
+                base=BASE, event="pull_request", repo_id=policy.REPOSITORY, workflow=history.github.WORKFLOW,
+                expired=False, raw_node=RAW_NODE):
+        branch = "gh-readonly-queue/main/pr-1-branch" if event == "merge_group" else "feature"
+        run_metadata = {"id": int(run_id), "head_sha": head, "head_branch": branch, "path": workflow,
+                        "repository": {"id": repo_id}, "head_repository": {"id": repo_id}, "status": "completed",
+                        "event": event, "created_at": "2026-11-28T09:00:00Z" if legacy else "2026-11-28T12:00:00Z"}
+        plan = {"schema": 1, "sha": sha, "base_sha": base, "tree": tree, "replicas": [1], "smoke": False,
+                "suites": {"unit": {"shards": [{"files": [self.FILE]}]}, "browser": {"shards": []}}}
+        self.parents[sha] = [sha, base, head] if event == "pull_request" else [sha, base]
+        self.trees[sha] = tree
+        shard = {}
+
+        def report(name, status):
+            testcase = ET.Element("testcase", classname="tests.test_sample", name=raw_node.split("::", 1)[1])
+            for tag in {"failed": ("failure",), "skipped": ("skipped",)}.get(status, ()):
+                ET.SubElement(testcase, tag)
+            stem = name.removesuffix(".xml")
+            sides = {name: ET.tostring(testcase), stem + ".selection.json": json.dumps([raw_node]).encode(),
+                     stem + ".deselected.json": b"[]"}
+            shard.update(sides)
+            return {"file": name, "exit_code": int(status == "failed"),
+                    "sha256": {path: hashlib.sha256(data).hexdigest() for path, data in sides.items()}}
+
+        first = report("junit.xml", outcome)
+        if retry:
+            first["retry"] = report("junit-retry.xml", retry)
+        shard["shard-receipt.json"] = json.dumps({
+            "schema": 1, "sha": sha, "tree": tree, "run_id": run_id, "run_attempt": "1",
+            "plan_sha256": history.digest(plan), "suite": "unit", "shard": 1, "replica": 1, "reports": [first],
+        }).encode()
+        archive_metadata = {"id": int(run_id), "repository_id": repo_id, "head_repository_id": repo_id,
+                            "head_sha": head, "head_branch": branch}
+        names = ("ci-plan-1", "ci-test-1-unit-1-1")
+        rows = [{"name": name, "id": int(run_id) * 10 + index,
+                 "expired": expired and index == 1, "workflow_run": archive_metadata}
+                for index, name in enumerate(names)]
+        self.responses[f"runs/{run_id}"] = json.dumps(run_metadata).encode()
+        self.responses[f"runs/{run_id}/artifacts?per_page=100&page=1"] = json.dumps({"artifacts": rows}).encode()
+        for row, files in zip(rows, ({"shard-plan.json": json.dumps(plan).encode()},
+                                      {"reports/" + name: data for name, data in shard.items()}), strict=True):
+            output = io.BytesIO()
+            with ZipFile(output, "w") as archive:
+                for name, data in files.items():
+                    archive.writestr(name, data)
+            self.responses[f"artifacts/{row['id']}/zip"] = output.getvalue()
+
+    def setUp(self):
+        self.responses, self.parents, self.trees = {}, {}, {}
+        def github_get(repository, resource):
+            self.assertEqual(repository, self.REPO)
+            if resource not in self.responses:
+                raise subprocess.CalledProcessError(1, "gh api")
+            return self.responses[resource]
+
+        def git(command, *args):
+            if command == "rev-list":
+                return " ".join(self.parents[args[-1]]).encode()
+            if command == "rev-parse":
+                return self.trees[args[-1].removesuffix("^{tree}")].encode()
+            if command in {"merge-base", "diff"}:
+                return b""
+            raise AssertionError((command, args))
+
+        self.enterContext(patch.object(history.github, "github_get", side_effect=github_get))
+        self.enterContext(patch.object(policy, "git", side_effect=git))
+
+    def test_two_first_attempt_runs_must_show_a_fail_and_pass(self):
+        self.add_run("123", "failed")
+        self.add_run("124", "passed")
+        history.require_recovery(self.REPO, self.NODE, ["123", "124"])
+
+    def test_legacy_retry_can_supply_both_observations_as_one_cited_run(self):
+        self.add_run("123", "failed", legacy=True, retry="passed")
+        self.add_run("124", "failed")
+        history.require_recovery(self.REPO, self.NODE, ["123", "124"])
+
+    def test_distinct_queue_heads_may_share_one_merge_group_base(self):
+        self.add_run("123", "failed", event="merge_group", head=self.SHA)
+        self.add_run("124", "passed", event="merge_group", head="e" * 40, sha="e" * 40, tree="f" * 40)
+        history.require_recovery(self.REPO, self.NODE, ["123", "124"])
+        self.add_run("124", "passed", event="merge_group", head="e" * 40, sha="e" * 40, base="f" * 40)
+        with self.assertRaisesRegex(ValueError, "tested different sources"):
+            history.require_recovery(self.REPO, self.NODE, ["123", "124"])
+
+    def test_citations_with_only_passes_or_only_failures_refuse(self):
+        for outcome in ("passed", "failed"):
+            with self.subTest(outcome=outcome):
+                self.add_run("123", outcome)
+                self.add_run("124", outcome)
+                with self.assertRaisesRegex(ValueError, "need a failure and a pass in distinct CI runs"):
+                    history.require_recovery(self.REPO, self.NODE, ["123", "124"])
+
+    def test_invalid_citations_refuse_even_after_a_proven_failure_and_pass(self):
+        self.add_run("123", "failed")
+        self.add_run("124", "passed")
+        with self.assertRaisesRegex(ValueError, "CI run 125 .*unreadable"):
+            history.require_recovery(self.REPO, self.NODE, ["123", "124", "125"])
+        for overrides, message in (
+            ({"head": "e" * 40, "sha": "f" * 40}, "tested different sources"),
+            ({"tree": "e" * 40, "sha": "f" * 40}, "tested different sources"),
+            ({"repo_id": 1}, "this repository and workflow"),
+            ({"workflow": ".github/workflows/other.yml"}, "this repository and workflow"),
+            ({"expired": True}, "artifact expired"),
+            ({"raw_node": self.RAW_NODE.replace("synthetic", "other")}, "exact node"),
+            ({"retry": "passed"}, "Unexpected retry evidence"),
+        ):
+            with self.subTest(overrides=overrides):
+                self.add_run("125", "failed", **overrides)
+                with self.assertRaisesRegex(ValueError, message):
+                    history.require_recovery(self.REPO, self.NODE, ["123", "124", "125"])
 
 
 class PolicyTests(unittest.TestCase):
@@ -343,7 +469,7 @@ def pytest_runtest_makereport(item, call):
         base, head, candidate, source = (c * 40 for c in "abcd")
         data = {"number": 1, "pull_request": {"base": {"ref": branch, "sha": base, "repo": {"id": policy.REPOSITORY}},
                  "head": {"ref": "feature", "sha": head, "repo": {"id": policy.REPOSITORY}}, "merge_commit_sha": candidate}}
-        data["repository"] = {"default_branch": default}
+        data["repository"] = {"default_branch": default, "full_name": "example/repo"}
         data["pull_request"]["merge_commit_sha"] = None
         data["merge_group"] = {"base_ref": "refs/heads/" + branch, "base_sha": base, "head_sha": head}
         report = {}
@@ -716,7 +842,7 @@ def pytest_runtest_makereport(item, call):
              "added": "2026-11-19", "expires": "2026-12-10", "issue": 7, "milestone": "v0.2.0", "blocker": False}
     FLAKE = {"nodeid": "tests/test_b.py::test_b", "reason": "unstable: recovered on retry", "owner": "maintainers",
              "added": "2026-11-19", "expires": "2026-12-19", "issue": 9, "milestone": "v0.2.0", "blocker": False,
-             "recovered_runs": ["44575823857"]}
+             "recovered_runs": ["123", "124"]}
 
     def known_lists(self, *nodes):
         return {"schema": 2, "tree": "a" * 40, "unstable": [],
@@ -739,8 +865,13 @@ def pytest_runtest_makereport(item, call):
                   "issue": 7, "expires_on": "2026-12-01"}
         known_before = {"schema": 2, "tree": "a" * 40, "fails": [], "unstable": [source]}
         known_after = {**known_before, "unstable": []}
-        moved = {**self.MOVED, "reason": "unstable: recovered", "expires": "2026-12-01"}
-        self.quarantine_case([], [moved], known_before, known_after)
+        moved = {**self.MOVED, "reason": "unstable: recovered", "expires": "2026-12-01",
+                 "recovered_runs": self.FLAKE["recovered_runs"]}
+        with patch.object(history, "require_recovery") as verify:
+            self.quarantine_case([], [moved], known_before, known_after)
+        verify.assert_called_once_with("example/repo", node, moved["recovered_runs"])
+        self.assert_quarantine_refused("flake evidence needs at least two distinct CI run IDs: " + node,
+                                       [{**moved, "recovered_runs": []}], known_before, known_after)
         self.assert_quarantine_refused("moved entries may not expire later than their " + policy.KNOWN + " entry: " + node,
                                        [{**moved, "expires": "2026-12-02"}], known_before, known_after)
 
@@ -770,10 +901,12 @@ def pytest_runtest_makereport(item, call):
                                        [self.MOVED], original, original)
 
     def test_quarantine_accepts_a_recovered_flake_with_runs_issue_and_short_expiry(self):
-        self.quarantine_case([], [self.FLAKE])
+        with patch.object(history, "require_recovery") as verify:
+            self.quarantine_case([], [self.FLAKE])
+        verify.assert_called_once_with("example/repo", self.FLAKE["nodeid"], self.FLAKE["recovered_runs"])
         node = self.FLAKE["nodeid"]
         without_runs = {key: value for key, value in self.FLAKE.items() if key != "recovered_runs"}
-        runs = "flake additions need the run ids where they recovered: " + node
+        runs = "flake evidence needs at least two distinct CI run IDs: " + node
         cases = (
             ({**self.FLAKE, "expires": "2026-12-20"}, "additions need an expiry at most 30 days after added: " + node),
             ({**self.FLAKE, "expires": "2026-11-18"}, "additions need an expiry at most 30 days after added: " + node),
@@ -781,6 +914,9 @@ def pytest_runtest_makereport(item, call):
             ({**self.FLAKE, "recovered_runs": ["latest"]}, runs),
             ({**self.FLAKE, "recovered_runs": ["\u0661\u0662\u0663"]}, runs),
             ({**self.FLAKE, "recovered_runs": "123"}, runs),
+            ({**self.FLAKE, "recovered_runs": ["123"]}, runs),
+            ({**self.FLAKE, "recovered_runs": ["123", "123"]}, runs),
+            ({**self.FLAKE, "recovered_runs": ["123", "0123"]}, runs),
             (without_runs, runs),
             ({**self.FLAKE, "reason": "baseline: new failure"}, "may only add entries moved from"),
             ({**self.FLAKE, "reason": "no class prefix"}, "additions need a reason that starts with its class: " + node),
@@ -793,7 +929,35 @@ def pytest_runtest_makereport(item, call):
         for entry, message in cases:
             with self.subTest(message=message, entry=entry):
                 self.assert_quarantine_refused(message, [entry])
-        self.assert_quarantine_refused("entries need one unique nodeid each", [self.FLAKE, self.FLAKE])
+        with patch.object(history, "require_recovery"):
+            self.assert_quarantine_refused("entries need one unique nodeid each", [self.FLAKE, self.FLAKE])
+
+    def test_standalone_findings_leave_history_to_required_checks(self):
+        workflow = "example/repo/.github/workflows/working-policy.yml@refs/heads/feature"
+        with patch.dict(os.environ, {"GITHUB_WORKFLOW_REF": workflow}), patch.object(history, "require_recovery") as verify:
+            self.quarantine_case([], [self.FLAKE])
+        verify.assert_not_called()
+
+    def test_unchanged_quarantine_is_not_recited(self):
+        old = {**self.FLAKE, "recovered_runs": ["123"]}
+        with patch.object(history, "require_recovery") as verify:
+            self.quarantine_case([old], [old])
+        verify.assert_not_called()
+
+    def test_product_quarantine_needs_the_cause_issue_blocker_and_seven_day_expiry(self):
+        node = self.FLAKE["nodeid"]
+        entry = {**self.FLAKE, "reason": "product: intermittent assertion", "expires": "2026-11-26", "blocker": True}
+        with patch.object(history, "require_recovery") as verify:
+            self.quarantine_case([], [entry])
+        verify.assert_called_once_with("example/repo", node, entry["recovered_runs"])
+        for values, message in (
+            ({"expires": "2026-11-27"}, "product causes need an expiry at most 7 days after added: "),
+            ({"issue": 0}, "additions need an issue number of at least 1: "),
+            ({"blocker": None}, "additions need a true or false blocker flag: "),
+            ({"recovered_runs": []}, "flake evidence needs at least two distinct CI run IDs: "),
+        ):
+            with self.subTest(values=values):
+                self.assert_quarantine_refused(message + node, [{**entry, **values}])
 
     def retired_case(self, before, after, *, registry_before=None, registry_after=None):
         registry = [self.MOVED, self.FLAKE] if registry_before is None else registry_before
@@ -825,12 +989,15 @@ def pytest_runtest_makereport(item, call):
     def test_guard_refuses_readding_a_still_retired_node(self):
         node = self.QUARANTINE_NODE
         flake = {**self.FLAKE, "nodeid": node, "blocker": True}
+        verify = self.enterContext(patch.object(history, "require_recovery"))
         # Base retired, candidate list emptied: the check must read the BASE list.
         files = {policy.QUARANTINE: ([], [flake]), policy.QUARANTINE_RETIRED: ([node], [])}
         with self.assertRaisesRegex(ValueError, "may not re-add a retired entry: " + re.escape(node)):
             self.run_guard(policy.QUARANTINE, files=files)
+        verify.assert_not_called()
         files[policy.QUARANTINE_RETIRED] = ([], [])
         report = self.run_guard(policy.QUARANTINE, files=files)
+        verify.assert_called_once_with("example/repo", node, flake["recovered_runs"])
         self.assertEqual([row["path"] for row in report["tier1"]], [policy.QUARANTINE])
 
     def test_guard_refuses_a_retired_entry_edit(self):

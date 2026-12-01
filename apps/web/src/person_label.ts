@@ -68,6 +68,9 @@ export function labelPart(person:Row|undefined,part:LabelPart,honorific:PersonLa
 /** The label the page shows people with now (the Schedule registers its view's), for keys that explain codes. */
 let current:()=>PersonLabel=()=>source.label();
 export const useLabel=(next:()=>PersonLabel)=>{current=next;};
+/** The label without the parts the contract shows only with contact visibility (LABEL_PART_DEFINITIONS `requires`): a
+ *  line that names a person, such as a duty's supervisor, is not a contact card. */
+export const withoutContact=(label:PersonLabel=current()):PersonLabel=>({...label,parts:label.parts.filter(p=>{const d=LABEL_PART_DEFINITIONS[p];return !('requires' in d&&d.requires==='contact_visibility');})});
 /** No name part is shown (only codes, numbers, ranks or pagers): keys list who each code is. */
 export const namesHidden=()=>!current().parts.some(p=>p==='short'||p==='full');
 /** "Dr L. Haddad · R4": the parts that have a value, in order. Nothing to show falls back to the code, then the name. */
@@ -80,14 +83,15 @@ export function personLabel(person:Row|undefined,label:PersonLabel,facts:Facts=s
 export const displayName=(person:Row|undefined,label=current())=>person?personLabel(person,label):fullNameOf(person);
 /** The names of one view (a grid, a printed page): each person's label, except that people whose labels say the same
  *  words in this view expand their short part, first to given and family name, then to the full name where that still
- *  clashes. Everyone else keeps the label; the tip and accessible name keep the full name as before. */
-export function distinctNames(people:Iterable<Row|undefined>,label:PersonLabel=current()):(person:Row|undefined)=>string{
+ *  clashes. Everyone else keeps the label; the tip and accessible name keep the full name as before. `by` is the label
+ *  the clashes are read in (default `label`), so two names drawn with different labels can expand alike. */
+export function distinctNames(people:Iterable<Row|undefined>,label:PersonLabel=current(),by:PersonLabel=label):(person:Row|undefined)=>string{
   const expand=new Map<string,number>(),unique=new Map<string,Row>();
   for(const p of people)if(p)unique.set(p.id,p);
   let left=[...unique.values()];
-  for(let level=0;level<2&&left.length>1&&label.parts.includes('short');level++){
+  for(let level=0;level<2&&left.length>1&&by.parts.includes('short');level++){
     const said=new Map<string,Row[]>();
-    for(const p of left){const t=personLabel(p,label,undefined,level);said.set(t,[...(said.get(t)||[]),p]);}
+    for(const p of left){const t=personLabel(p,by,undefined,level);said.set(t,[...(said.get(t)||[]),p]);}
     left=[...said.values()].filter(g=>g.length>1).flat();
     for(const p of left)expand.set(p.id,level+1);
   }

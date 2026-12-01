@@ -6,6 +6,25 @@ import uuid
 from packages.domain.generation import generate
 
 
+def test_greedy_one_seat_prefers_the_person_with_the_required_skill(h):
+    from packages.domain.generation import _generate
+
+    first, qualified = sorted(h.seed['people'][:2])
+    skill = h.seed['capability']
+    duty = h.configure('assignment_types', {'name': 'Single skilled seat', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1,
+            'capabilities': [{'capability_id': skill, 'minimum': 1}]}]}})['record']
+    w = h.shift(h.workspace(), typ=duty['id'], people=[])['workspace']
+    data = h.snapshot(w)
+    data['people'] = {pid: data['people'][pid] for pid in (first, qualified)}
+    data['grants'] = [row for row in data['grants']
+                      if row['capability_id'] != skill or row['person_id'] == qualified]
+
+    result = _generate(data, 5)
+    assert result['status'] == 'candidate_feasible', result
+    assert [row['participant']['person_id'] for row in result['additions']] == [qualified]
+
+
 def test_repair_reassigns_unpaired_trainee_with_valid_supervisor(h):
     trainee, supervisor = h.seed['people'][:2]
     h.command('coordinator', 'membership.create', {'person_id': trainee,
