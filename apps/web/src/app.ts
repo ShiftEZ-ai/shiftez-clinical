@@ -3768,6 +3768,12 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix}:Awaited<R
     // SW-21 (A5): the Fix list's could-improve count and, once nothing must be fixed (A7), the score, from the same summary.
     s.could?item('Could improve',String(s.could)):'',s.score!=null&&!s.must?item('Score',String(s.score)):''));  // SW3-A-25: the server's one-decimal score, as the footer
   form.append(...submittedFacts(data,mode!=='submit'));
+  // Every closed session of the rota, with its reason: a close takes a session out of every check, so whoever decides
+  // reads each one here before approving (issue 2474).
+  const closedRows=data.shifts.filter(x=>x.cancelled&&!x.context).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
+  if(closedRows.length)form.append(el('section',{class:'span-2','aria-label':'Closed sessions'},el('h3',{},`Closed sessions (${closedRows.length})`),
+    table(['Date','Place','Reason'],closedRows.map(x=>[`${formatDay(x.start,zone())} · ${formatTime(x.start,zone())}–${formatTime(x.end,zone())}`,
+      name('locations',x.location_id),x.cancellation_reason||'Reason not recorded']))));
   // Every rota adjustment (D16) is reviewed once with the rota, its justification quoted; the approver decides each.
   const items=reviewItemsOf(fix,data,data.workspace),reviewHooks={...hooks,personName:(id:string)=>name('people',id)};
   // maintenance/maintenance (P2-BE): with scheduling groups, the review reads in one section per group, each with its fill and state.

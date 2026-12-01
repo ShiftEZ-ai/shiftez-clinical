@@ -106,6 +106,31 @@ def test_closing_a_still_required_pooled_session_leaves_the_mandatory_cover_shor
     assert gaps and all(f['severity'] == 'error' and f.get('shift_id') != proposed['shift_id'] for f in gaps)
 
 
+def closed_and_submitted(h):
+    """A draft whose two proposed sessions are closed through the proposal, plus one staffed session, submitted."""
+    one, two, three = h.seed['people']
+    templates = [series(h, 'Synthetic Monday list', 0, [one], 0), series(h, 'Synthetic Tuesday list', 1, [two], 1)]
+    away_all_week(h, one)
+    away_all_week(h, two)
+    w = h.workspace()
+    for row in templates:
+        w = materialise(h, row, w)
+    w = h.shift(w, '2026-10-08T08:00:00+03:00', '2026-10-08T12:00:00+03:00', people=[three])['workspace']
+    ids = [row['shift_id'] for row in h.get('coordinator', f"/api/workspaces/{w['id']}/closure-proposal")['sessions']]
+    assert len(ids) == 2
+    w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'action': 'cancel', 'reason': REASON,
+        'shift_ids': ids}, revision=w['revision'])['workspace']
+    return h.lifecycle(w, 'submit')['workspace'], ids
+
+
+def test_the_approver_reads_every_closed_session_with_its_reason(h):
+    w, ids = closed_and_submitted(h)
+    read = h.get('approver', '/api/workspaces/' + w['id'])
+    assert read['workspace']['status'] == 'submitted'
+    closed = {row['id']: row['cancellation_reason'] for row in read['shifts'] if row['cancelled']}
+    assert closed == dict.fromkeys(ids, REASON)
+
+
 def test_proposal_period_is_clamped_to_the_draft_and_must_end_after_it_starts(h):
     w = h.workspace()
     url = f"/api/workspaces/{w['id']}/closure-proposal"

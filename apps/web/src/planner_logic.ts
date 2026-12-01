@@ -99,13 +99,16 @@ export const absentFrom=(s:Row,findings:readonly object[],me?:string|null)=>{
   for(const r of (s.absence_reports||[]) as Row[])out.add(String(r.person_id));
   return out;};
 /** Why a usual person is away, as this reader may see it: "On rotation", the leave type the server disclosed
- *  (`leave`, as the department's leave display allows), or "Away". One wording for the rota and Close sessions. */
-export const awayReason=(r:Row)=>((r.codes as string[]|undefined)||[r.code]).includes('EXTERNAL_ROTATION')?'On rotation':r.leave?.type?String(r.leave.type):'Away';
-/** Why a session is closed, in words ("Closed: every usual assignee is away · Dr A (On rotation)"); '' when open. */
+ *  (`leave`, as the department's leave display allows), or "Away". One wording for the rota and Close sessions.
+ *  Capitalised only where it starts a line or label; `inLine` (after a name or a separator) keeps it lower case. */
+export const awayReason=(r:Row,inLine=false)=>{
+  const words=((r.codes as string[]|undefined)||[r.code]).includes('EXTERNAL_ROTATION')?'On rotation':r.leave?.type?String(r.leave.type):'Away';
+  return inLine?words.charAt(0).toLowerCase()+words.slice(1):words;};
+/** Why a session is closed, in words ("Closed: every usual assignee is away · Dr A (on rotation)"); '' when open. */
 export function closureText(s:Row,name:(id:string)=>string):string{
   if(s.cancelled)return s.cancellation_reason||'Closed';
   if(!s.closed)return '';
-  const away=((s.usual_assignee_unavailability||[]) as Row[]).map(r=>`${name(r.person_id)} (${awayReason(r)})`);
+  const away=((s.usual_assignee_unavailability||[]) as Row[]).map(r=>`${name(r.person_id)} (${awayReason(r,true)})`);
   return 'Closed: every usual assignee is away'+(away.length?' · '+away.join(', '):'');
 }
 /** Whether a session of this duty type needs a clinic: the server's rule (planning.py SERVICE_REQUIRED, a staffed duty),

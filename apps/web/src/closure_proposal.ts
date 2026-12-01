@@ -42,13 +42,16 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
       const chosen=rows.filter(r=>ticked.has(r.shift_id)),kept=chosen.filter(required);
       if(!rows.length)return 'No session in this period has every usual person away.';
       let words=`${plural(rows.length,'session has','sessions have')} every usual person away. ${chosen.length===1?'1 is':chosen.length+' are'} ticked. Nothing closes until you confirm.`;
-      if(kept.length){
-        const lines=[...new Set(kept.flatMap(r=>r.required_by.map(l=>l.name)))].join(', ');
-        // A pooled line still counts the clinic's other open sessions; a closed session leaves a per-session line's check.
-        const silent=kept.filter(r=>!r.required_by.some(l=>l.pooled)).length;
-        words+=` ${kept.length} still required: closing ${kept.length===1?'it':'them'} leaves ${lines} short`+(silent?`. The check will not list ${silent===1?'a closed session':plural(silent,'closed session')}, so this is the only warning.`:', and the check will list it as must-fix.');
-      }
+      if(kept.length)words+=` ${kept.length} still required`+consequence(kept,':');
       return words;
+    }
+    // What closing a still-required session means (Design, 13:06Z), said in the summary and the confirm: a pooled line
+    // still counts the clinic's other open sessions; a per-session line leaves every check with its session.
+    function consequence(kept:Proposed[],lead:string){
+      const pooled=kept.filter(r=>r.required_by.some(l=>l.pooled)),silent=kept.length-pooled.length;
+      const lines=[...new Set(pooled.flatMap(r=>r.required_by.filter(l=>l.pooled).map(l=>l.name)))].join(', ');
+      return (pooled.length?`${lead} closing it leaves ${lines} short, and the check will list it as must-fix.`:'.')
+        +(silent?' Closing it takes the session out of every check, so nothing else will warn about this cover.':'');
     }
     function drawFoot(){
       const n=ticked.size,kept=rows.filter(r=>ticked.has(r.shift_id)&&required(r)).length;
@@ -59,7 +62,8 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
       },'primary');
       // An empty reason is said on its field (inlineCheck) and holds the primary.
       disabledWhy(go,!n?'Tick at least one session.':reason.input.validationMessage?'Give a reason.':'');
-      armed(go,`Confirm close ${n}?`+(kept?` ${kept===1?'1 is':kept+' are'} still required.`:''));
+      const keptRows=rows.filter(r=>ticked.has(r.shift_id)&&required(r));
+      armed(go,`Confirm close ${n}?`+(kept?` ${kept===1?'1 is':kept+' are'} still required`+consequence(keptRows,':'):''));
       actions.replaceChildren(go);
     }
     function draw(){
@@ -74,7 +78,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
       // One stacked cell per session (its time, clinic and duty, usual people and any cover line): two columns at every width.
       const cell=(r:Proposed)=>el('div',{},el('strong',{},`${formatDay(r.start,zone)} · ${formatTime(r.start,zone)}–${formatTime(r.end,zone)}`),
         el('div',{class:'muted'},[...r.service_ids.map(id=>named('services',id)),named('assignment_types',r.assignment_type_id)].join(' · ')),
-        ...r.away.map(a=>el('div',{},`${person(String(a.person_id))} — ${awayReason(a)}`)),
+        ...r.away.map(a=>el('div',{},`${person(String(a.person_id))} — ${awayReason(a,true)}`)),
         ...r.required_by.map(l=>el('div',{},badge(`Still required · ${lineWords(l)}`,'warn'))));
       const group=(title:string,items:Proposed[],all?:HTMLInputElement)=>{
         const boxes=items.map(box);

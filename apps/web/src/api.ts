@@ -2,6 +2,7 @@ import type {WorkspaceData} from './types.js';
 import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput} from './generated.js';
 import {WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
 import {plainFindings,refusalText} from './findings.js';
+import {plural} from './dom.js';
 import {track,setRetryAfresh,readTimeout,timedOutWords} from './loading.js';
 import {recordError,recordRequest,clearFeedbackContext} from './feedback_context.js';
 
@@ -407,7 +408,7 @@ export const APPLY_CONFIRMED={reconciliation:{status:'applied'},confirmed:true} 
  *  claims neither (rota_lifecycle.ts reads the rota again). */
 export const deleteWasRecoverable=(reply:unknown)=>reply!=null&&(reply as {deleted?:unknown}).deleted!==true;
 const UNDO:Record<string,(payload:any,result:any)=>Undo>={
-  'shift.create':draftEdit('Session added'),'shift.update':draftEdit('Session saved'),'shift.action':(p,x)=>draftEdit(p?.action==='cancel'?`${p.shift_ids.length} session${p.shift_ids.length===1?'':'s'} closed`:'Sessions updated')(p,x),
+  'shift.create':draftEdit('Session added'),'shift.update':draftEdit('Session saved'),'shift.action':(p,x)=>draftEdit(p?.action==='cancel'?plural(p.shift_ids.length,'session')+' closed':p?.action==='reopen'?plural(p.shift_ids.length,'session')+' reopened':'Sessions updated')(p,x),
   'shift.copy':draftEdit('Sessions copied'),'issues.resolve':draftEdit('Issues resolved'),'draft.swap':draftEdit('Assignments exchanged'),
   // A retained or refused proposal offers no Undo (it would undo the edit before).
   'generation.apply':(p,x)=>applyWrote(x)?draftEdit('Suggestions applied to the draft')(p,x):{said:'',undo:[]},

@@ -8,15 +8,17 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server  # noqa: F401
+from .test_browser import browser, live_server, navigate  # noqa: F401
 from .test_browser_schedule import at, show, sign_in
-from .test_closure_proposal import away_all_week, leave_display, series
+from .test_closure_proposal import REASON, away_all_week, closed_and_submitted, leave_display, series
 from .test_series_reconciliation import materialise
 
 pytestmark = pytest.mark.browser
 
 TITLE = 'Close sessions whose usual people are away'
 PHONE = {'width': 390, 'height': 844}
+# A per-session cover line: the close takes the session out of every check (Design, 13:06Z).
+SILENT = 'Closing it takes the session out of every check, so nothing else will warn about this cover.'
 
 
 def draft_with_proposals(h):
@@ -56,7 +58,7 @@ def test_close_sessions_review_by_keyboard(browser, live_server, h):
         expect(panel.locator('.bulk-tile.ok')).to_contain_text('2')
         expect(panel.locator('.bulk-tile.warn')).to_contain_text('1')
         expect(panel).to_contain_text(f"Still required · {cover['name']}: at least 1 person")
-        assert '— Away' not in panel.inner_text()  # the department shows the leave type to planners
+        assert '— away' not in panel.inner_text()  # the department shows the leave type to planners
 
         # Select all covers the two Ready rows only.
         everyone = panel.get_by_label('Select all 2 ready sessions', exact=True)
@@ -70,7 +72,7 @@ def test_close_sessions_review_by_keyboard(browser, live_server, h):
 
         # Ticking a still-required row is allowed; its consequence is said before the confirm.
         kept.press('Space')
-        expect(status).to_contain_text(f"1 still required: closing it leaves {cover['name']} short")
+        expect(status).to_contain_text('1 still required. ' + SILENT)
         primary = panel.get_by_role('button', name=re.compile(r'^Close 3 sessions · 1 still required'))
         expect(primary).to_be_enabled()
 
@@ -84,7 +86,7 @@ def test_close_sessions_review_by_keyboard(browser, live_server, h):
         expect(primary).to_be_enabled()
 
         primary.press('Enter')
-        expect(panel.locator('.armed-label')).to_have_text('Confirm close 3? 1 is still required.')
+        expect(panel.locator('.armed-label')).to_have_text('Confirm close 3? 1 is still required. ' + SILENT)
         panel.locator('button.armed').press('Enter')
         toast = page.locator('.toast').filter(has_text='3 sessions closed')
         expect(toast).to_be_visible()
@@ -99,7 +101,7 @@ def test_close_sessions_review_by_keyboard(browser, live_server, h):
         leave_display(h, 'none')
         _, panel = open_panel(page)
         expect(panel.get_by_role('status')).to_contain_text('3 sessions have every usual person away')
-        expect(panel).to_contain_text('— Away')
+        expect(panel).to_contain_text('— away')
         panel.get_by_role('button', name='Close panel', exact=True).press('Enter')
         expect(panel).to_have_count(0)
 
@@ -124,5 +126,20 @@ def test_close_sessions_review_on_a_phone(browser, live_server, h):
         expect(panel.locator('table').first.locator('thead th')).to_have_count(2)
         expect(panel.locator('.bulk-foot')).to_be_in_viewport()
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+    finally:
+        context.close()
+
+
+def test_the_approver_sees_every_closed_session_with_its_reason_before_approving(browser, live_server, h):
+    w, ids = closed_and_submitted(h)
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 1000})
+    try:
+        navigate(page, 'schedule?approve=' + w['id'])
+        form = page.get_by_role('dialog', name='Approve rota', exact=True)
+        closed = form.get_by_role('region', name='Closed sessions', exact=True)
+        expect(closed.get_by_role('heading')).to_have_text(f'Closed sessions ({len(ids)})')
+        expect(closed.locator('tbody tr')).to_have_count(len(ids))
+        for row in closed.locator('tbody tr').all():
+            expect(row).to_contain_text(REASON)
     finally:
         context.close()
