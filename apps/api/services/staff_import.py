@@ -351,7 +351,8 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
                  "rank": rank, "programme": programme, "clinics": granted["clinics"], "skills": granted["skills"]}
         out.append(entry)
         # An unchanged code already belongs to the matched person and needs no reservation check.
-        if "short_code" in changes and "short_code" not in errors:
+        # Only the people part writes short codes, so only its appliers see organisation-wide reservations.
+        if "short_code" in changes and "short_code" not in errors and actor.permits(*PEOPLE_ROLES):
             short_code_rows.append((short, entry))
     taken = catalogue.reserved_person_short_codes(db, actor.organisation_id, {code for code, _ in short_code_rows})
     for code, entry in short_code_rows:

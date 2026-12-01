@@ -5,7 +5,7 @@ import json
 import pytest
 
 from apps.api.services.staff_import import COLUMNS, parse, split, template_csv
-from tests.governance_support import second_department
+from tests.governance_support import identity, second_department
 
 
 def test_staff_import_matches_only_department_people(h):
@@ -28,7 +28,7 @@ def test_staff_import_matches_only_department_people(h):
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_import_preview_flags_short_code_held_in_another_department(request, database):
     h = request.getfixturevalue(database)
-    second_department(h)
+    identity(h, 'separate-credentialer', ['credentialer'], department=second_department(h))
     holder = h.configure('people', {'display_name': 'Synthetic code holder', 'short_code': 'HELD42',
                                     'staff_number': 'HOLDER42', 'rota_aliases': ['Synthetic holder alias']})['record']
     sheet = csv_of(row(display_name='Synthetic valid row', short_code='FREE42'),
@@ -46,6 +46,8 @@ def test_import_preview_flags_short_code_held_in_another_department(request, dat
         for private in (h.seed['department_id'], holder['id'], holder['display_name'], holder['staff_number'],
                         holder['rota_aliases'][0]):
             assert private not in payload
+    # A credentialer cannot write short codes, so the reservation stays out of their review.
+    assert 'short_code' not in h.get('separate-credentialer', '/api/staff-imports/' + batch['id'])['rows'][1]['errors']
 
     before = import_business_state(h)
     refused = h.command('separate-admin', 'staff_import.apply', {'reason': 'Synthetic short code conflict'},
