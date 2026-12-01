@@ -1846,9 +1846,26 @@ def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, explici
     return bool(named)
 
 
+def _same_admission_sessions(old, current, focus, saved_shift_id):
+    if old.keys() != focus or {row['id'] for row in current} != focus:
+        return False
+    for row in current:
+        prior = old[row['id']]
+        if row is prior:
+            continue
+        # write_shift advances the saved row's revision even for a participant-only edit.
+        if (row['id'] == saved_shift_id and isinstance(revision := prior.get('revision'), int)
+                and row.get('revision') == revision + 1):
+            prior = {**prior, 'revision': row['revision']}
+        if ({key: value for key, value in prior.items() if key != 'participants'}
+                != {key: value for key, value in row.items() if key != 'participants'}):
+            return False
+    return True
+
+
 def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_inputs=None,
                             override_reason=None, message=None, staffing_gaps_only=False, evaluated=None,
-                            edit_sources=None):
+                            edit_sources=None, saved_shift_id=None):
     if code is None and actor is None:
         # Keep the pure comparison helper's historical four-argument form for domain tests.
         db, actor, workspace, before, code = None, None, actor, workspace, before
@@ -1898,8 +1915,14 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
     baseline = with_series_state({**data, 'shifts': before['shifts'] + open_places +
         [row for row in data['shifts'] if row['id'] not in focus]})
     def compare():
-        before_check = evaluate_assignments(baseline, scope, explain_findings=False)
-        after_check = checked if checked is not None else evaluate_assignments(data, scope, explain_findings=False)
+        before_data, after_data = baseline, data
+        if checked is None and _same_admission_sessions(old, current, focus, saved_shift_id):
+            # Share only immutable scope and date lookups inside this comparison.
+            matches = {'_policy_applies_cache': {}, '_policy_applies_people': True, '_scope_interval_cache': {},
+                       '_allocation_match_cache': {}, '_person_dates_cache': {}, '_workload_matches_cache': {}}
+            before_data, after_data = {**baseline, **matches}, {**data, **matches}
+        before_check = evaluate_assignments(before_data, scope, explain_findings=False)
+        after_check = checked if checked is not None else evaluate_assignments(after_data, scope, explain_findings=False)
         return compare_checks(before_check, after_check), after_check
     preparation = db.info.get('_planning_preparation') if db is not None else None
     computed = compare() if evaluated is not None else command_compute(db, 'edit_admission', data, compare,
@@ -2018,7 +2041,7 @@ def save_shift(db, actor, command, update=False):
     if 'bulk' not in db.info and update:
         admission = admit_assignment_change(db, actor, workspace, before, 'EDIT_INVALID',
             shared_inputs=inputs.get('shared_inputs'), override_reason=value.override_reason, message=refusal,
-            edit_sources=edit_sources)
+            edit_sources=edit_sources, saved_shift_id=row.id)
     reason = value.override_reason.strip() if value.override_reason is not None else None
     result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
                      shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,

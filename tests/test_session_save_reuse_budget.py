@@ -1,15 +1,19 @@
 """A checked session save reuses preparation work without changing its validation scope."""
 import pickle
 import sys
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import event
 
 from apps.api import commands, snapshots
+from apps.api.errors import Problem
 from apps.api.services import planning, planning_preparation
 from packages.contracts import schemas as s
-from packages.domain import validation
+from packages.domain import validation, validation_scope
+from packages.domain.time import aware
 from tests.clock_support import freeze_clock
+from tests.scheduler_departments import department
 from tests.test_be18_command_latency import worker_up
 from tests.test_backend_reads_scale import read_department
 from tests.test_backend_scale import post
@@ -116,8 +120,14 @@ def test_worker_removal_reuses_the_department_preimage(scale_harness, monkeypatc
 
     acquisitions = []
     fingerprints = []
+    admission_caches = []
     shift_records = snapshots.shift_records
     admission = planning.admit_assignment_change
+    evaluate_assignments = validation_scope.evaluate_assignments
+
+    def capture_cache(data, *args, **kwargs):
+        admission_caches.append(data.get('_policy_applies_cache'))
+        return evaluate_assignments(data, *args, **kwargs)
 
     def count_rows(*args, **kwargs):
         projected = shift_records(*args, **kwargs)
@@ -145,8 +155,91 @@ def test_worker_removal_reuses_the_department_preimage(scale_harness, monkeypatc
     worker_up(h)
     monkeypatch.setattr(snapshots, 'shift_records', count_rows)
     monkeypatch.setattr(planning, 'admit_assignment_change', compare_admission)
+    monkeypatch.setattr(validation_scope, 'evaluate_assignments', capture_cache)
     saved = post(h, 'shift.update', payload, revision=workspace['revision'])
     assert saved['validation']['scope'] == 'command_changes'
     assert fingerprints == [saved['delta']['current_fingerprint']]
     record_property('worker_removal_own_session_acquisitions', acquisitions)
     assert acquisitions == [len(detail['shifts']), 1]
+    actual_before, actual_after, fresh_before, fresh_after = admission_caches
+    assert actual_before is not None and actual_before is actual_after
+    assert fresh_before is not None and fresh_before is fresh_after and fresh_before is not actual_before
+
+
+def test_department_admission_match_cache_parity(h, monkeypatch):
+    data, info = department(h, 51, people=150, days=28, clinics=9, leave_rate=0)
+    ordinary = next(row for row in data['shifts'] if row['assignment_type_id'] == info['types']['am'])
+    supervised = next(row for row in data['shifts'] if row['assignment_type_id'] == info['types']['pm'])
+    first, second, third = h.seed['people']
+    trainee = min(info['trainees'])
+
+    def participant(row, pid, **fields):
+        return {'id': pid, 'person_id': pid, 'start': row['start'], 'end': row['end'],
+                'participation': 'staff', 'overtime': False, **fields}
+
+    initial = participant(ordinary, first)
+    replacement = participant(ordinary, second)
+    pair = [participant(supervised, pid, participation='supervisor') for pid in (second, third)]
+    learner = participant(supervised, trainee, participation='trainee', supervisor_person_id=second)
+    data['availability'].append({'id': 'edit-test-unavailable', 'person_id': third, 'kind': 'recorded_leave',
+        'start': ordinary['start'], 'end': ordinary['end']})
+
+    passes = []
+    evaluate = validation_scope.evaluate_assignments
+
+    def capture(snapshot, *args, **kwargs):
+        result = evaluate(snapshot, *args, **kwargs)
+        passes.append((snapshot, result))
+        return result
+
+    def compare(row, prior, current, *, reason=None, share=True, **changes):
+        before = {'shifts': [dict(other, participants=prior) if other is row else other for other in data['shifts']]}
+        after = {**data, 'shifts': [dict(other, participants=current, **changes) if other is row else other
+                                   for other in data['shifts']]}
+
+        def run():
+            passes.clear()
+            try:
+                result = planning.admit_assignment_change(None, None, None, before, 'EDIT_INVALID',
+                    evaluated=(None, after), override_reason=reason)[0]
+            except Problem as failure:
+                result = (failure.status, failure.code, failure.message, failure.details)
+            assert len(passes) == 2
+            return result, list(passes)
+
+        actual, [(before_input, before_check), (after_input, after_check)] = run()
+        for key in ('_policy_applies_cache', '_allocation_match_cache', '_scope_interval_cache',
+                    '_person_dates_cache', '_workload_matches_cache'):
+            if share:
+                assert before_input[key] is after_input[key]
+            else:
+                assert key not in before_input and key not in after_input
+        with monkeypatch.context() as no_sharing:
+            no_sharing.setattr(planning, '_same_admission_sessions', lambda *args: False)
+            expected, [(_, uncached_before), (_, uncached_after)] = run()
+        assert (actual, before_check, after_check) == (expected, uncached_before, uncached_after)
+        return actual
+
+    monkeypatch.setattr(validation_scope, 'evaluate_assignments', capture)
+    assert isinstance(compare(ordinary, [initial], []), dict)  # Remove
+    assert isinstance(compare(ordinary, [], [initial]), dict)  # Assign
+    assert isinstance(compare(ordinary, [initial], [replacement]), dict)  # Replace
+    assert isinstance(compare(supervised, [*pair, learner],
+                              [*pair, {**learner, 'supervisor_person_id': third}]), dict)
+    unavailable = participant(ordinary, third)
+    assert compare(ordinary, [], [unavailable])[1] == 'PERSON_UNAVAILABLE'
+    assert isinstance(compare(ordinary, [], [unavailable], reason='Confirm the recorded conflict'), dict)
+    compare(ordinary, [initial], [], share=False, start=(aware(ordinary['start']) + timedelta(minutes=30)).isoformat())
+
+
+def test_admission_cache_guard_requires_every_focus_row():
+    before = {'duty': {'id': 'duty', 'revision': 1, 'participants': []}}
+    edited = {**before['duty'], 'revision': 2, 'participants': [{'person_id': 'person'}]}
+
+    assert planning._same_admission_sessions(before, [edited], {'duty'}, 'duty')
+    assert not planning._same_admission_sessions(before, [edited], {'duty'}, None)
+    assert not planning._same_admission_sessions(before, [{**edited, 'revision': 3}], {'duty'}, 'duty')
+    assert not planning._same_admission_sessions(before, [{**edited, 'locked': True}], {'duty'}, 'duty')
+    assert not planning._same_admission_sessions(before, [], set(), 'duty')
+    assert not planning._same_admission_sessions(before, [], {'duty'}, 'duty')
+    assert not planning._same_admission_sessions({}, [edited], {'duty'}, 'duty')
