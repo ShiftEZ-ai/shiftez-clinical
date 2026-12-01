@@ -8236,7 +8236,15 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   }
   if(sk.parentNode===target)sk.replaceWith(panel);else target.append(panel);
   if(panel.isConnected)trackStatusFooter(document.querySelector<HTMLElement>('.app-footer'));
-  let timer:number|undefined;
+  let timer:number|undefined,rearmPoll:(()=>void)|undefined;
+  let hidden=target.hidden;
+  const closeWatch=new MutationObserver(()=>{
+    if(!alive(panel)){closeWatch.disconnect();return;}
+    if(hidden===target.hidden)return;
+    hidden=target.hidden;
+    if(hidden)rearmPoll?.();
+  });
+  closeWatch.observe(target,{attributes:true,attributeFilter:['hidden']});
   let jobsKey='',loads=0,wasRunning='',queuedPolls=0,polling=false,known=!!st().step;
   let cancelRun:{job:Row;row:HTMLElement;spacer:HTMLElement}|undefined;
   // A refresh that failed keeps the result on screen under one line, Retry inside; Apply waits for a fresh read (G-46).
@@ -8310,14 +8318,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(woke!==panelWakes)return load();
     lastJobs={id:w.id,jobs:response,activity:seenActivity,woke};markProposal(data);
     const jobs:Row[]=response.jobs.filter((j:Row)=>j.kind!=='feasibility'),running:Row|undefined=response.jobs.find((j:Row)=>['queued','running'].includes(j.status));
-    // Polled only while a run is queued or running (PL-03): every 3 s while it is watched, every 30 s while the panel is
-    // closed or the tab hidden (so a finish is still said), a queued run backing off 3 → 10 → 30 s (restarted by your own
-    // Stop or Add time on it: their outcome is read within 3 s, not after a 30 s wait). A rota with no run
-    // going is read every 30 s only while its panel is open and the tab shown: another coordinator's new run does not
-    // move the live pulse (job.create changes no rota revision), so an idle open panel would never see it.
+    // PL-03: an idle open panel discovers another coordinator's new run every 30 s; job.create moves no rota pulse.
     // shortcut: idle open panels poll every 30 s; a job-change pulse from the server would remove this poll.
-    // A run going opens the panel (before its poll is timed: an opened panel is watched).
-    // Once per run: closing the panel while it runs keeps it closed (then polled every 30 s).
     // D76: a check queued or running is the footer's working item (with Cancel), never this panel's.
     const check:Row|undefined=editable?response.jobs.find((j:Row)=>j.kind==='validation'&&['queued','running'].includes(j.status)):undefined;
     if(check)autoCheck(data,check);
@@ -8329,8 +8331,17 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     // wakes this read when the worker reports (every second); without the stream it is read every second instead.
     watchPanelJob(liveRunning?.id||'');
     const searching=liveRunning?.status==='running';
-    const watched=(!target.hidden||searching)&&!document.hidden,delay=!running?(watched?30000:0):!watched?30000:running.status==='queued'?[3000,10000,30000][Math.min(queuedPolls,3)-1]:searching&&Date.now()-streamSeen>=45_000?1000:3000;
-    if(delay)timer=window.setTimeout(()=>{if(alive(panel))void load().catch(failed);},delay);
+    rearmPoll=()=>{
+      window.clearTimeout(timer);
+      // Closing ends the panel's polling immediately. An active generation still needs a fallback for the grid and
+      // footer, so they see it finish even if the live stream misses the update.
+      if(target.hidden&&!liveRunning)return;
+      const watched=(!target.hidden||searching)&&!document.hidden;
+      const delay=!running?(watched?30000:0):!watched?30000:running.status==='queued'
+        ?[3000,10000,30000][Math.min(queuedPolls,3)-1]:searching&&Date.now()-streamSeen>=45_000?1000:3000;
+      if(delay)timer=window.setTimeout(()=>{if(alive(panel))void load().catch(failed);},delay);
+    };
+    rearmPoll();
     const compiler=response.generation_capability?.algorithm;
     const nextKey=JSON.stringify([jobs,running,compiler]);
     // A run that finishes while you work elsewhere (panel closed, another tab) says so once.
