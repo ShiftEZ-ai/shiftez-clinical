@@ -288,8 +288,9 @@ def predicate(db, actor, collection, q, options, *, as_of=None, columns=None, pe
     day = as_of or today(db, actor.department_id)
     kinds = set(meta['reference_kinds']) | ({collection} if collection in s.SEARCH_ENTITY_KINDS else set())
     found = matching_entities(db, actor, kinds, q, options) if found is None and (options.scope != 'self' or options.reference) else (found or {})
+    from .bulk_selection import _read_column
     own = cls.id.in_(found.get(collection, set())) if options.reference else text_predicate(
-        columns if columns is not None else [getattr(cls, key) for key in meta['text_fields']], q, options)
+        columns if columns is not None else [_read_column(cls, key, actor) for key in meta['text_fields']], q, options)
     related = _related(cls, collection, actor, found, day)
     if people:
         from .bulk_selection import _people_query

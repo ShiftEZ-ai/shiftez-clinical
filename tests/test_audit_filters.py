@@ -116,16 +116,62 @@ def test_withdrawn_absence_audit_uses_a_fixed_reason_and_is_masked(h):
     from .test_published_changes import issued
     pub, shifts = issued(h)
     request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
-        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Private withdrawal explanation'})['record']
-    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Private withdrawal explanation'},
-              target=request['id'], revision=request['revision'])
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
+    note = 'Private withdrawal explanation'
+    withdrawn = h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': note},
+                          target=request['id'], revision=request['revision'])['record']
     with transaction(h.app.state.engine) as db:
         event = db.scalar(select(m.AuditEvent).where(m.AuditEvent.target_id == request['id'],
             m.AuditEvent.action == 'request.decide'))
         assert event.reason == 'Absence withdrawn'
+        assert db.get(m.RequestRecord, request['id']).decision_reason == withdrawn['decision_reason'] == event.reason
     event = next(event for event in h.get('auditor', '/api/audit?people=false')['events']
                  if event['target_id'] == request['id'] and event['action'] == 'request.decide')
     assert event['reason'] == ''
+    undone = h.command('staff', 'request.undo', {'reason': 'Undo synthetic withdrawal'},
+                       target=request['id'], revision=withdrawn['revision'])['record']
+    assert undone['status'] == 'submitted' and undone['decision_reason'] is None
+
+
+def test_legacy_absence_withdrawal_text_is_private_in_request_and_bulk_reads(h):
+    from .test_published_changes import issued
+    pub, shifts = issued(h)
+    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
+    request_id = request['id']
+    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Synthetic withdrawal'},
+              target=request_id, revision=request['revision'])
+    note = 'legacy withdrawal sentinel'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.RequestRecord, request_id).decision_reason = note
+
+    def bulk_rows(role, **where):
+        query = {'selection': {'collection': 'requests', **({'where': where} if where else {})},
+                 'columns': ['decision_reason']}
+        response = h.client(role).get('/api/bulk/rows', params={'query': json.dumps(query)})
+        assert response.status_code == (403 if role == 'auditor' else 200), response.text
+        assert (note in response.text) == (role == 'staff')
+        return response.json()
+
+    for role, reason in [('staff', note), ('approver', None)]:
+        listed = h.get(role, '/api/requests?status=withdrawn')['requests']
+        unified = h.get(role, '/api/requests/all?status=withdrawn')['items']
+        panel = h.get(role, f'/api/requests/all?id={request_id}')
+        rows = bulk_rows(role)['rows']
+        for records in (listed, unified, [panel['item']], rows):
+            assert next(row for row in records if row['id'] == request_id)['decision_reason'] == reason
+        assert (note in json.dumps(panel)) == (role == 'staff')
+        assert bulk_rows(role, q=note, search_options={'scope': 'self'})['count'] == int(role == 'staff')
+        assert bulk_rows(role, filters={'decision_reason': [note]})['count'] == int(role == 'staff')
+
+    h.get('auditor', '/api/requests?status=withdrawn', status=403)
+    assert h.get('auditor', '/api/requests/all?status=withdrawn')['items'] == []
+    h.get('auditor', f'/api/requests/all?id={request_id}', status=404)
+    bulk_rows('auditor')
+    bulk_rows('auditor', q=note, search_options={'scope': 'self'})
+    assert events(h, 'people=false&q=' + quote_plus(note)) == []
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, request_id).decision_reason == note
 
 
 def test_filters_by_action_group_person_text_and_dates(h):

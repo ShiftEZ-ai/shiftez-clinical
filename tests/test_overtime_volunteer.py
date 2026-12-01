@@ -733,13 +733,15 @@ def test_staff_can_withdraw_until_submission_and_undo_restores_previous_state(da
     row = offer(h)["record"]
     if approved:
         row = decide(h, row)["record"]
+    prior_reason, prior_decided_at = row["decision_reason"], row["decided_at"]
     withdraw_key = str(uuid.uuid4())
-    withdraw_payload = {"decision": "withdraw", "reason": REASON}
+    withdraw_payload = {"decision": "withdraw", "reason": "Private overtime withdrawal wording"}
     withdrawn = h.command("staff", "request.decide", withdraw_payload, row["id"], row["revision"], key=withdraw_key)
     assert h.command("staff", "request.decide", withdraw_payload, row["id"], row["revision"], key=withdraw_key) == withdrawn
     assert h.get("staff", "/api/commands/" + withdraw_key)["result"] == withdrawn
     row = withdrawn["record"]
     assert row["status"] == "withdrawn" and facts(h) == []
+    assert row["decision_reason"] == "Request withdrawn"
     undo_key = str(uuid.uuid4())
     undo_payload = {"reason": "Undo synthetic overtime withdrawal"}
     undone = h.command("staff", "request.undo", undo_payload, row["id"], row["revision"], key=undo_key)
@@ -747,6 +749,7 @@ def test_staff_can_withdraw_until_submission_and_undo_restores_previous_state(da
     assert h.get("staff", "/api/commands/" + undo_key)["result"] == undone
     row = undone["record"]
     assert row["status"] == ("approved" if approved else "submitted")
+    assert (row["decision_reason"], row["decided_at"]) == (prior_reason, prior_decided_at)
     assert len(facts(h)) == int(approved)
     workspace = h.shift(h.workspace(), people=[h.seed["people"][1]])["workspace"]
     h.lifecycle(workspace, "submit")

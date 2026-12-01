@@ -61,7 +61,11 @@ def _source_record(row, actor, db):
         from .wishes import wish_record
         return wish_record(row, actor)
     exclude = PRIVATE | {'validation'} if isinstance(row, m.Workspace) and 'session_creation' in db.info.get('bulk', {}) else PRIVATE
-    return record(row, exclude=exclude)
+    result = record(row, exclude=exclude)
+    if isinstance(row, m.RequestRecord):
+        from .availability import request_decision_reason
+        result['decision_reason'] = request_decision_reason(actor, row)
+    return result
 
 
 def _target(db, actor, cls, target, kind=None, payload=None, *, include_withdrawn=False):
@@ -1400,9 +1404,12 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
             irreversible_count += not bool(inverses)
         override_reason = command.payload.get("override_reason")
         override_reason = override_reason.strip() if isinstance(override_reason, str) else ""
+        audit_reason = override_reason if len(override_reason) >= 3 else value["reason"]
+        if command.kind == "request.decide" and command.payload.get("decision") == "withdraw":
+            audit_reason = reply["record"]["decision_reason"]
         db.add(audit_envelope(db, command, reply, m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
             action=event_action(command.kind, reply), target_id=command.target_id or after.get("id"),
-            reason=override_reason if len(override_reason) >= 3 else value["reason"],
+            reason=audit_reason,
             detail={"batch_id": batch_id, "receipt_id": db.info.get("receipt_id"),
             **subject_detail(db, command.kind, reply, department_id=actor.department_id),
                     **({"context_check_evidence": reply["context_check_evidence"]} if reply.get("context_check_evidence") else {}),

@@ -1204,6 +1204,31 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
         context.close()
 
 
+@pytest.mark.parametrize('role', ['staff', 'approver'])
+def test_request_panel_keeps_legacy_withdrawal_wording_with_the_reporter(browser, live_server, h, role):
+    from .test_published_changes import issued
+    publication, shifts = issued(h)
+    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': publication,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
+    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Synthetic withdrawal'},
+              request['id'], request['revision'])
+    note = 'Private withdrawal panel wording'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.RequestRecord, request['id']).decision_reason = note
+    context, page = sign_in(browser, live_server, role)
+    try:
+        navigate(page, f"requests?open={request['id']}")
+        panel = page.locator('.request-panel')
+        expect(panel.locator('.request-facts')).to_be_visible()
+        if role == 'staff':
+            expect(panel.get_by_text(note, exact=True)).to_be_visible()
+        else:
+            expect(panel).not_to_contain_text(note)
+            expect(panel.get_by_text('Decision reason', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
 
 def test_a_swap_grouped_under_both_people_keeps_its_action_in_each_group(browser, live_server, h):
     """grouped by Person, an accepted swap is drawn under each of its two people; each copy has its own

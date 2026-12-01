@@ -46,12 +46,15 @@ def _value(value):
     return value.model_dump(mode="json", exclude_none=True, exclude_unset=True) if hasattr(value, "model_dump") else value
 
 
-def _read_column(cls, name):
+def _read_column(cls, name, actor):
+    if cls is m.RequestRecord and name == "decision_reason":
+        from .availability import request_decision_reason
+        return request_decision_reason(actor, cls)
     return cls.attachment_mentor_id.label(name) if cls is m.Rotation and name == "mentor_id" else getattr(cls, name)
 
 
-def _read_columns(cls, excluded):
-    columns = [_read_column(cls, c.key) for c in cls.__mapper__.column_attrs if c.key not in excluded]
+def _read_columns(cls, excluded, actor):
+    columns = [_read_column(cls, c.key, actor) for c in cls.__mapper__.column_attrs if c.key not in excluded]
     if cls in {m.RoleBinding, m.Notification}:
         columns.append(m.Identity.person_id)
     return columns
@@ -662,7 +665,7 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
             day = day or today(db, actor.department_id)
             query = query.where(_status_column(cls, day, db.get(m.Organisation, actor.organisation_id).timezone).in_(values))
         elif field in cls.__table__.columns and field not in private:
-            column = _read_column(cls, field)
+            column = _read_column(cls, field, actor)
             if cls is m.Person and field == 'active':
                 from .people import active_people_on
                 column = active_people_on(day or today(db, actor.department_id))
@@ -752,7 +755,7 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
     if selection.get("exclude_ids") and collection not in {"policy_lines", "issues"}:
         query = query.where(cls.id.not_in(selection["exclude_ids"]))
     day = day or today(db, actor.department_id)
-    columns = _read_columns(cls, private | {"status"})
+    columns = _read_columns(cls, private | {"status"}, actor)
     columns.append(_status_column(cls, day, db.get(m.Organisation, actor.organisation_id).timezone).label("status"))
     source = list(db.execute(query.with_only_columns(*columns).order_by(cls.id).limit(MAX_CANDIDATES + 1)).mappings())
     require(len(source) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
@@ -1006,7 +1009,7 @@ def _resolve_simple_parent_count(db, actor, selection):
     day = date.fromisoformat(day_value) if day_value else today(db, actor.department_id)
     if collection == "policy_lines" and parent_field == "person_id":
         query = _base_query(db, actor, collection)
-        columns = _read_columns(cls, _private_columns(actor, collection) | {"status"})
+        columns = _read_columns(cls, _private_columns(actor, collection) | {"status"}, actor)
         columns.append(_status_column(cls, day, org.timezone).label("status"))
         source = list(db.execute(query.with_only_columns(*columns).order_by(cls.id).limit(MAX_CANDIDATES + 1)).mappings())
         require(len(source) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
@@ -1028,7 +1031,7 @@ def _resolve_simple_parent_count(db, actor, selection):
         sample_ids = [row["id"] for row in matched[:s.BULK_LIMITS["sample_rows"]]]
         sample = []
         if sample_ids:
-            columns = _read_columns(cls, _private_columns(actor, collection) | {"status"})
+            columns = _read_columns(cls, _private_columns(actor, collection) | {"status"}, actor)
             columns.append(_status_column(cls, day, org.timezone).label("status"))
             source = db.execute(query.where(cls.id.in_(sample_ids)).with_only_columns(*columns)
                 .order_by(cls.id)).mappings()
@@ -1044,7 +1047,7 @@ def _resolve_simple_parent_count(db, actor, selection):
         sample_ids = [row[0] for row in refs[:s.BULK_LIMITS["sample_rows"]]]
         sample = []
         if sample_ids:
-            columns = _read_columns(cls, _private_columns(actor, collection) | {"status"})
+            columns = _read_columns(cls, _private_columns(actor, collection) | {"status"}, actor)
             columns.append(_status_column(cls, day, org.timezone).label("status"))
             source = db.execute(query.where(cls.id.in_(sample_ids)).with_only_columns(*columns).order_by(cls.id)).mappings()
             sample = _project_records(db, actor, collection, source)
@@ -1267,7 +1270,7 @@ def _load_page(db, actor, collection, refs, day):
     if not ids:
         return []
     private = _private_columns(actor, collection)
-    columns = _read_columns(cls, private | {"status"})
+    columns = _read_columns(cls, private | {"status"}, actor)
     query = _base_query(db, actor, collection).where(cls.id.in_(ids)).with_only_columns(*columns,
         _status_column(cls, day, db.get(m.Organisation, actor.organisation_id).timezone).label("status"))
     found = {_row_ref(row, collection): row for row in _project_records(db, actor, collection, db.execute(query).mappings())}

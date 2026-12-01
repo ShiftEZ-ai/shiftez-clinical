@@ -306,10 +306,12 @@ def test_withdrawal_undo_refuses_at_leave_start(h, monkeypatch):
     row = request_leave(h, start=start.isoformat(), end=(start + timedelta(hours=1)).isoformat())['record']
     approved = decide(h, row)['record']
     withdrawn = decide(h, approved, 'withdraw', 'staff')['record']
+    assert withdrawn['decision_reason'] == 'Request withdrawn'
     reason = {'reason': 'Restore approved leave'}
 
     restored = h.command('staff', 'request.undo', reason, withdrawn['id'], withdrawn['revision'])['record']
     assert restored['status'] == 'approved'
+    assert (restored['decision_reason'], restored['decided_at']) == (approved['decision_reason'], approved['decided_at'])
     assert balances(h, row)[0]['used_days'] > 0
 
     withdrawn = decide(h, restored, 'withdraw', 'staff')['record']

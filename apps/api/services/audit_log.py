@@ -15,6 +15,9 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 
+ABSENCE_WITHDRAWAL_REASON = 'Absence withdrawn'
+
+
 def read_scope(actor):
     """Apply rule privacy before audit paging, folding, search and export counts."""
     if can_read_rules(actor):
@@ -62,14 +65,14 @@ def absence_audit_mask(event):
         return or_(and_(event.action == 'request.create', or_(
                     event.reason == 'Absence reported', event.detail['absence_category'].as_string().is_not(None),
                     and_(fields.like('%"assignment_id"%'), fields.like('%"publication_id"%')))),
-                   and_(event.action == 'request.decide', event.reason == 'Absence withdrawn'))
+                   and_(event.action == 'request.decide', event.reason == ABSENCE_WITHDRAWAL_REASON))
     if isinstance(event, dict):
         detail = event.get('detail') or {}
         fields = set(detail.get('payload_fields') or ())
         masked = ((event.get('action') == 'request.create' and
                    (event.get('reason') == 'Absence reported' or detail.get('absence_category') is not None or
                     {'assignment_id', 'publication_id'} <= fields)) or
-                  (event.get('action') == 'request.decide' and event.get('reason') == 'Absence withdrawn'))
+                  (event.get('action') == 'request.decide' and event.get('reason') == ABSENCE_WITHDRAWAL_REASON))
         return {**event, 'reason': ''} if masked else event
     return event
 
