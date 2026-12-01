@@ -6613,6 +6613,7 @@ export const PATTERN_WISH_KINDS = ["max_days_in_row", "min_days_off_together", "
 export const MAX_WISH_POINTS = 2147483647;
 export const MAX_SCORE_INPUT = 1000000;
 export const SCORE_CHECK_LIMITS = {"files": 20, "file_bytes": 10485760, "total_file_bytes": 20971520, "upload_body_bytes": 29360128, "assignments": 50000, "cells": 250000} as const;
+export const TIME_RESOLVE_BATCH_MAX = 1000;
 export const WEB_KEPT_READS = {"max_chars": 24000000, "max_paths": 160, "fresh_ms": 5000} as const;
 export const AI_PROVIDER_KINDS = ["openai_compatible", "gemini", "anthropic", "azure"] as const;
 export const AI_REASONING_VALUES = ["none", "low", "medium", "high"] as const;

@@ -6,7 +6,7 @@ import {dataTable,useSheetLayout,tableAsOf,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
 import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
-import {pasteDialog,readValue,type AddRows} from './sheet_paste.js';
+import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
 import {bulkContext,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
 import {runBulk,openChange,switchesOff,type BulkBody} from './bulk_change.js';
@@ -521,16 +521,20 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
    *  one audit entry; a person is named as the server's name matcher reads people. */
   function adding(key:string):AddRows|undefined{
     const a=addFields(key);if(!a)return undefined;
-    return {fields:a.fields,named:a.named,
+    const leaveFile=key==='availability'&&roleOk(['coordinator'])?{types:(catalogues().leave_types||[])
+      .filter(t=>t.active!==false).map(t=>({id:t.id,name:String(t.name),short_code:String(t.short_code||'')}))}:undefined;
+    return {fields:a.fields,named:a.named,leaveFile,
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:'people',names,where:{as_of:asOf||departmentToday()}})})).matches||[],
-      create:async records=>{
+      create:async (records,retractions)=>{
         // A day is sent as the department's start of that day (Until: the start of the day after the last one).
         const at=new Map<string,Promise<string>>(),when=(d:string)=>{if(!at.has(d))at.set(d,instant(`${d}T00:00`));return at.get(d)!;};
-        const items=await Promise.all(records.map(async r=>{const v={...r};for(const k of a.dates)if(typeof v[k]==='string')v[k]=await when(v[k] as string);
+        const items=await Promise.all(records.map(async r=>{const v={...r};if(!retractions)for(const k of a.dates)if(typeof v[k]==='string')v[k]=await when(v[k] as string);
           return {payload:a.catalogue?{value:v}:v};}));
-        const body={item_kind:a.kind,...(a.catalogue?{common:{catalogue:key}}:{}),items,reason:'Added in the Bulk editor'} as unknown as BulkBody;
+        const body={item_kind:a.kind,...(a.catalogue?{common:{catalogue:key}}:{}),items,
+          ...(retractions?{leave_import_retractions:retractions}:{}),reason:retractions?'Leave spreadsheet import':'Added in the Bulk editor'} as unknown as BulkBody;
         // The paste dialog closes first; its review opens next.
         window.setTimeout(()=>void runBulk({collection:key,noun:nounOf(key),body,review:true,title:`Review ${plural(items.length,'new row')}`,
+          ...(retractions?{reviewNote:LEAVE_IMPORT_NOTE}:{}),
           message:'Rows added: {n}',onDone:()=>load()}));}};
   }
   void load();

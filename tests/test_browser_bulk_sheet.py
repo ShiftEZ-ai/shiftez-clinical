@@ -1562,10 +1562,129 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
         assert all(r['kind'] == 'recorded_leave' for r in made.values())
         new = [e for e in audited() if e['id'] not in before]
         assert len(new) == 2 and len({e['detail']['batch_id'] for e in new}) == 1
-        toast.get_by_role('button', name='Undo').click()
+        panel.get_by_role('button', name='Undo the whole change').click()
         expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
         assert not active_leave(h, (first, second))
         assert len(active_leave(h, (third,))) == 1  # the record that was there is untouched
+    finally:
+        context.close()
+
+
+def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_server, h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_score_check_parser import workbook
+
+    staff_numbers(h)
+    first, second, third = h.seed['people']
+    annual, other, *_ = h.get('admin', '/api/catalogues')['leave_types']
+    with transaction(h.app.state.engine, write=True) as db:
+        for person_id in (second, third):
+            db.get(m.Person, person_id).display_name = 'Twin (test)'
+
+    def record_leave(person_id, start, end):
+        return h.command('coordinator', 'availability.record', {'person_id': person_id, 'kind': 'recorded_leave',
+            'leave_type_id': annual['id'], 'start': start + 'T00:00:00+03:00', 'end': end + 'T00:00:00+03:00',
+            'private_reason': 'Synthetic workbook setup'})['record']
+
+    existing = record_leave(third, '2027-04-01', '2027-04-02')
+    retracted = record_leave(first, '2027-02-03', '2027-02-04')
+    h.command('coordinator', 'availability.retract', {'reason': 'Synthetic workbook retraction'},
+              retracted['id'], retracted['revision'])
+    row_cells = {'A1': 'Staff number', 'B1': 'Leave type', 'C1': 'From', 'D1': 'Until'}
+    for index, values in enumerate([
+        ('10423', annual['name'], '04/04/2027', '05/04/2027'),
+        ('10431', other['name'], '06/04/2027', '06/04/2027'),
+        ('10999', annual['name'], '06/04/2027', '06/04/2027'),
+        ('10423', 'Unknown type', '07/04/2027', '07/04/2027'),
+        ('10977', annual['name'], '01/04/2027', '01/04/2027'),
+        ('Twin (test)', annual['name'], '08/04/2027', '08/04/2027'),
+    ], 2):
+        row_cells.update({f'{col}{index}': value for col, value in zip('ABCD', values, strict=True)})
+    code = annual['short_code'].lower()
+    data = workbook({'Rows': row_cells, 'Days': {
+        'A1': 'Staff number', **{f'{col}1': day for col, day in zip('BCDEFGH',
+            ['31/01/2027', '01/02/2027', '02/02/2027', '03/02/2027', '04/02/2027', '05/02/2027', '06/02/2027'], strict=True)},
+        'A2': '10423', 'B2': code, 'C2': code, 'D2': {'s': 3}, 'E2': code,
+        'F2': 'Code B', 'G2': 'Skip code', 'H2': 'Unknown code',
+    }})
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        main, _ = open_sheet(page, 'Leave & availability')
+        dialog = page.get_by_role('dialog', name='Paste from Excel')
+        panel = page.locator('.dock-panel.bulk-panel')
+        summary = dialog.locator('.matrix-summary')
+        lines = dialog.get_by_role('table', name='File rows to check')
+
+        def choose_workbook():
+            main.get_by_role('button', name='Paste from Excel').click()
+            picker_choose(page, dialog, 'Mode', 'Add rows')
+            dialog.get_by_label('Choose a file').set_input_files({
+                'name': 'Leave.xlsx', 'mimeType': 'application/octet-stream', 'buffer': data})
+            expect(dialog.get_by_label('Worksheet')).to_have_value('Rows')
+
+        def apply_rows(count):
+            dialog.get_by_role('button', name=f'Review {count} new rows').click()
+            expect(panel.locator('.bulk-sum')).to_contain_text(f'{count} ready')
+            expect(panel.get_by_text('This only adds leave. Leave that is not in the file stays as it is.')).to_be_visible()
+            panel.get_by_role('button', name=re.compile(r'^Apply ready rows')).click()
+            toast = page.locator('#toast-tray .toast').filter(has_text=f'Rows added: {count}')
+            expect(toast).to_be_visible()
+
+        choose_workbook()
+        expect(dialog.get_by_label('Rows are')).to_have_value('rows')
+        expect(dialog.get_by_role('button', name='Review 2 new rows')).to_be_enabled()
+        expect(lines.get_by_role('columnheader').first).to_have_text('File row')
+        expect(lines.get_by_text('Not found', exact=True)).to_have_count(1)
+        expect(lines.get_by_text('No leave type named like this.')).to_have_count(1)
+        expect(lines.get_by_text('2 matches', exact=True)).to_have_count(1)
+        expect(lines.get_by_text('Already there', exact=True)).to_have_count(1)
+        expect(lines.get_by_text('New', exact=True)).to_have_count(0)
+        dialog.get_by_role('button', name='Show matched').click()
+        expect(lines.get_by_text('New', exact=True)).to_have_count(2)
+        assert not active_leave(h, (first, second))
+        apply_rows(2)
+        rows = {row['person_id']: row for row in active_leave(h, (first, second))}
+        assert rows[first]['start'].startswith('2027-04-03T21:00')
+        assert rows[first]['end'].startswith('2027-04-05T21:00')
+        assert rows[second]['start'].startswith('2027-04-05T21:00')
+        assert rows[second]['end'].startswith('2027-04-06T21:00')
+        panel.get_by_role('button', name='Undo the whole change').click()
+        expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
+        assert not active_leave(h, (first, second))
+
+        def choose_day_codes():
+            picker_choose(page, dialog, 'Worksheet', 'Days')
+            expect(dialog.get_by_label('Rows are')).to_have_value('grid')
+            expect(dialog.get_by_label(f'Leave type for code {code}', exact=True)).to_have_value(annual['id'])
+            expect(dialog.get_by_text(f'{code} · 3 days', exact=True)).to_be_visible()
+            picker_choose(page, dialog, 'Leave type for code Code B', other['name'])
+            picker_choose(page, dialog, 'Leave type for code Skip code', 'Not leave')
+            expect(summary).to_contain_text('1 day not read · code not matched')
+
+        choose_workbook()
+        choose_day_codes()
+        picker_choose(page, dialog, 'Rows are', 'One leave per row')
+        expect(dialog.get_by_label('Rows are')).to_have_value('rows')
+        picker_choose(page, dialog, 'Rows are', 'One person per row, a column for each day')
+        expect(dialog.get_by_text('Days marked only by colour are not read; add a code.')).to_be_visible()
+        expect(lines.get_by_text('Not leave', exact=True)).to_have_count(1)
+        expect(lines.get_by_text('Retracted before', exact=True)).to_have_count(1)
+        expect(lines.get_by_text(re.compile(r'^Retracted on '))).to_be_visible()
+        again = lines.get_by_role('checkbox', name=re.compile('Add again'))
+        expect(again).not_to_be_checked()
+        expect(dialog.get_by_role('button', name='Review 2 new rows')).to_be_enabled()
+        again.check()
+        apply_rows(3)
+        spans = {(r['start'][:16], r['end'][:16]) for r in active_leave(h, (first,))}
+        assert spans == {('2027-01-30T21:00', '2027-02-01T21:00'),
+                         ('2027-02-02T21:00', '2027-02-03T21:00'), ('2027-02-03T21:00', '2027-02-04T21:00')}
+        assert [row['id'] for row in active_leave(h, (third,))] == [existing['id']]
+
+        choose_workbook()
+        choose_day_codes()
+        expect(lines.get_by_text('Already there', exact=True)).to_have_count(3)
+        expect(dialog.get_by_role('button', name='Review 0 new rows')).to_be_disabled()
     finally:
         context.close()
 

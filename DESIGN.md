@@ -864,6 +864,10 @@ and a desktop window narrowed below it gets the same rule at once.
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
     are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the
     lines always open the shared Preview (rows marked New) before one apply with one Undo.
+    Leave takes a file as a second source, with a worksheet choice for workbooks. Map one leave per row or one person per
+    row with dates across the columns. The day grid maps written codes to configured leave types and leaves gaps between
+    ranges. The preview starts with findings, keeps matches behind Show matched, and leaves previously retracted rows
+    unchecked unless the coordinator chooses Add again. The import only adds leave, and Results has one Undo.
   - **Read-only**: roles without an edit for the type see the grid with no cell editing, no Paste from Excel and no
     stage bar. At the 5,000-row window a warning note says "Showing the first 5,000 of N … filter to narrow". Phones
     show the "Best on a desktop" notice.

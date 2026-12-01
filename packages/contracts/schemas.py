@@ -404,8 +404,11 @@ class DraftEditDelta(Schema):
     current_availability_revision: int | None = Field(default=None, ge=0)
 
 
+TIME_RESOLVE_BATCH_MAX = 1000
+
+
 class TimeResolveBatchInput(Schema):
-    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=1000)
+    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
 
 
 class TimeResolveBatchResult(Schema):

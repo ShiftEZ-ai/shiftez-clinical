@@ -41,7 +41,7 @@ export type BulkRun={
   ids?:string[];revision?:(id:string)=>number|undefined;selection?:SelectionValue;
   /** A change already chosen (a shortcut, a form of its own): straight to Preview. */body?:BulkBody;
   /** Rows of the universal form to start with (e.g. the field a shortcut changes). */preset?:BulkChange[];
-  title?:string;destructive?:boolean;governed?:boolean;
+  title?:string;reviewNote?:string;destructive?:boolean;governed?:boolean;
   /** The destructive verb, for the armed Apply: "End" → "Confirm end 88?". */verb?:string;
   /** The page shows what changed (redraws its list). */onDone?:(reply:Reply)=>unknown;
   /** The changed rows, to mark "Changed" in the list (table id). */table?:string;
@@ -354,6 +354,7 @@ function openFlow(run:BulkRun,s:State){
       if(ending()&&send)armed(apply,`Confirm ${verb().toLowerCase()} ${send}?`);
       const back=run.back?button(`← ${run.back.label}`,()=>{d.close();run.back!.run();},'secondary'):form?button('← Back',()=>go(1),'secondary'):null;
       return [el('h3',{tabindex:-1},'Preview — nothing saved yet'),
+        ...(run.reviewNote?[el('p',{class:'muted'},run.reviewNote)]:[]),
         el('div',{class:'bulk-tiles',role:'group','aria-label':'Results of the check'},tile('ready','ready',ready,'check','draft'),tile('unchanged','no change needed',c.unchanged,'close','neutral'),
           tile('problem','to resolve here',here,'alert','err'),tile('waiting','waiting for someone else',c.waiting+other,'clock','warn')),
         el('p',{class:'bulk-sum muted',role:'status'},`${ready} ready + ${c.unchanged} no change + ${here} to resolve + ${c.waiting+other} waiting${c.skipped?` + ${c.skipped} skipped`:''} = ${total}`),
