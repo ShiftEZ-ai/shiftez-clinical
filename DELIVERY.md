@@ -19,11 +19,13 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   may sit behind an existing admin feature flag, off by default, when the off state is safe.
 - Every finding is an issue first, one per root cause. A review's non-blocking findings share one follow-up issue,
   one checklist line each; a finding gets its own issue when it is High or Blocker or another lead owns it.
-- Every pull request names its issue on a line of its own: "Closes #n", or "Refs #n" for a partial fix. "Part of #n"
-  and "Fixes #n" are refused.
-- Commit messages say what changed and where (no backend change under `fix(web)`). A user-visible change adds one
-  `Changelog:` line to the pull request description. Decisions and the options considered go in the issue or pull
-  request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
+- A pull request's title reads like an item title; it becomes the squash commit on `main`. The body starts with
+  "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
+  own; "Part of #n" and "Fixes #n" are refused. Then `What:` and `Why:` (a sentence or two each), `Test:` (the test
+  added or the check that proves it) and `Changelog:` (one line for users, or `none`). Release notes are built from
+  the `Changelog:` lines.
+- Commit messages say what changed and where (no backend change under `fix(web)`). Decisions and the options
+  considered go in the issue or pull request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
   existing data".
 - Before every commit, read `git status --short`, `git diff --cached --stat` and `git diff --cached`; before opening a
   pull request, read its full diff. Preserve unrelated work. Work in your own git worktree; never delete through a
@@ -117,7 +119,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   re-parameterise away a failing assertion.
 - A fixed bug in rule resolution, rule checking or auto-scheduling that a small rota reproduces adds or extends a
   golden scenario (`tests/scenarios/golden/v1/`: manifest, scenarios, known gaps, seeded through public API commands)
-  with its expected outcome and check, in the same pull request. When the pack cannot state it (no binding rule,
+  with its expected outcome and check, in the same pull request; `scripts/golden_scenarios.py` seeds the pack and
+  `tests/golden_checks.py` holds its acceptance checks. When the pack cannot state it (no binding rule,
   outside the CP-SAT path), the pull request says so and the regression test sits with the code it fixes.
   It is the one rule-and-scheduling scenario pack: extend it, never start a second. Department-scale fixtures stay in
   `tests/scheduler_departments.py`.
@@ -128,7 +131,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   its issue, set the release-blocker flag honestly and expire within seven days. An ordinary pull request never
   edits `tests/quarantine.json`. A pull request that fixes a quarantined test appends its node id to
   `tests/quarantine-retired.json`, which is append-only, so the quarantine only shrinks. Only baseline rows are retired
-  that way. Retire an unstable row by changing the quarantine registry. New failures block.
+  that way. Retire an unstable row by changing the quarantine registry. The verdict honours a newly listed
+  unstable flake once Working Policy verifies its recovery evidence, and only when the quarantine registry is the
+  sole change against the target base. For the merge queue, the comparison covers the exact combined tree.
+  New failures block.
 - A timing or performance test is never re-run blind: read its recent merge-group history first. If it failed in 3
   or more of the last 10 groups, or misses its budget at its best measurement, it is a real miss: route it to its
   owner and keep it listed.
@@ -164,10 +170,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 ## Environments
 - **ci**: per change, on the runner; synthetic data only.
 - **dev**: deploys every green build of `main` automatically through the dev admission gate. Test accounts have
-  names ending "(test)". Migrations follow the non-production migration rule in § Deploys.
+  names ending "(test)". Migrations follow the non-production migration rule in § Deploys. A pseudonymised
+  department copy may sit in a dedicated install (below).
 - **staging**: deploys every release-candidate tag automatically once its CI gate and image build are green, with
   no per-candidate approval. The owner's testing and the speed gates run there with separate identities and keys.
-  Migrations follow the non-production migration rule in § Deploys.
+  Migrations follow the non-production migration rule in § Deploys. A pseudonymised department copy may sit in a
+  dedicated install (below).
 - **Pseudonymised department copy**: two dedicated installs, one for dev and one for staging, each its own
   organisation, built by the Servers Lead. The copy never goes into the shared dev or staging organisation.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
