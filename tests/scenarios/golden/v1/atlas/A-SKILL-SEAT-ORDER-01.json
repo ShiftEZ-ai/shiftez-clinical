@@ -1,12 +1,13 @@
 {
   "id": "A-SKILL-SEAT-ORDER-01",
   "check": "check_skill_seat_order",
-  "revision": 1,
+  "revision": 2,
   "title": "One skilled seat before a later place",
-  "intent": "Fill the earlier skilled seat before allocating the later place.",
+  "intent": "Fill the earlier skilled seat capped by a staffing rule before allocating the later place.",
   "pressure": "Two equally ranked people can take the earlier duty, but only the second person by ID has its required skill.",
   "covers": {
-    "kind.allocation_preference.session_priority": ["validator", "seed_robustness"]
+    "kind.allocation_preference.session_priority": ["validator", "seed_robustness"],
+    "kind.maximum_participants.maximum": ["validator"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
@@ -37,7 +38,7 @@
      "payload": {"name": "Skill seat rota", "starts_on": "2027-01-04", "ends_on": "2027-01-08"}},
     {"key": "early_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "assignment_types", "value": {"name": "Single skilled seat duty", "starts_on": "2027-01-01",
-      "definition": {"requirements": [{"minimum": 1, "maximum": 1, "capabilities": [{"capability_id": "$skill", "minimum": 1}]}]}}, "reason": "Synthetic scenario"}},
+      "definition": {"requirements": [{"minimum": 1, "capabilities": [{"capability_id": "$skill", "minimum": 1}]}]}}, "reason": "Synthetic scenario"}},
     {"key": "late_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "assignment_types", "value": {"name": "Later open seat duty", "starts_on": "2027-01-01",
       "definition": {"requirements": [{"minimum": 0, "target": 1, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
@@ -55,14 +56,23 @@
         "numbers": {"session_priority": {"value": 10, "level": "mandatory"}}}
      ]}},
     {"key": "order_active", "role": "approver", "kind": "policy.activate", "target": "$order", "revision": "$order.revision",
+     "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}},
+    {"key": "cap", "role": "coordinator", "kind": "rule.propose",
+     "payload": {"catalogue_id": "people_per_session", "catalogue_version": 2, "reason": "Synthetic scenario", "lines": [
+       {"id": "00000000-0000-4000-8000-000000009293", "starts_on": "2027-01-01",
+        "where": {"conditions": [{"field": "assignment_type_ids", "values": ["$early_type"]}]},
+        "numbers": {"max": {"value": 1, "level": "mandatory"}}}
+     ]}},
+    {"key": "cap_active", "role": "approver", "kind": "policy.activate", "target": "$cap", "revision": "$cap.revision",
      "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}}
   ],
   "inputs": {"generation_options": {"mode": "rebalance", "shortlist_width": 0}},
   "expect": {
-    "binding_rules": ["order"],
+    "binding_rules": ["order", "cap"],
     "duties": ["early", "late"],
     "people": ["p0", "p1"],
     "validator": "ALLOCATION_ORDER",
+    "cap_validator": "SCOPED_PARTICIPANT_LIMIT",
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
   }
 }
