@@ -1051,6 +1051,111 @@
       "node": "tests/test_working_policy.py::PolicyTests::test_unowned_known_failures_still_allow_only_removals",
       "owner": "maintainer",
       "reason": "Owner decision 22 Nov, item 6: code-owner review removed (ruleset require_code_owner_review=false); protected pipeline files land with one full-diff review plus tests. Renamed to test_known_failures_still_allow_only_removals without the synthetic CODEOWNERS input; the removal-accepted and addition-refused assertions remain."
+    },
+    {
+      "node": "tests/test_workspace_baselines.py::test_baseline_freezes_settings_but_keeps_department_row_live[case-kagopfmoleekcdppnpdfeoodpdlcepelpklgfhbcfocjihdiniaojbclpgphleac]",
+      "owner": "maintainer",
+      "reason": "test_baseline_freezes_settings_but_keeps_department_metadata_live keeps the settings and live metadata assertions and checks the changed calendar defaults in current scheduling because drafts now retain their captured values."
+    },
+    {
+      "node": "tests/test_workspace_baselines.py::test_baseline_freezes_settings_but_keeps_department_row_live[case-lhgjlemppdjabjdnohogdclchfpfaloiebijkeoigoedhdgdghbpkjecmfecbbjk]",
+      "owner": "maintainer",
+      "reason": "test_baseline_freezes_settings_but_keeps_department_metadata_live keeps the settings and live metadata assertions and checks the changed calendar defaults in current scheduling because drafts now retain their captured values."
+    },
+    {
+      "node": "tests/test_workspace_baselines.py::test_live_department_changes_do_not_drift_frozen_settings[case-kagopfmoleekcdppnpdfeoodpdlcepelpklgfhbcfocjihdiniaojbclpgphleac]",
+      "owner": "maintainer",
+      "reason": "test_calendar_setting_changes_only_drift_the_calendars_group keeps the exclusion of score, auto and display drift and asserts that changed working-day defaults drift only in calendars."
+    },
+    {
+      "node": "tests/test_workspace_baselines.py::test_live_department_changes_do_not_drift_frozen_settings[case-lhgjlemppdjabjdnohogdclchfpfaloiebijkeoigoedhdgdghbpkjecmfecbbjk]",
+      "owner": "maintainer",
+      "reason": "test_calendar_setting_changes_only_drift_the_calendars_group keeps the exclusion of score, auto and display drift and asserts that changed working-day defaults drift only in calendars."
+    },
+    {
+      "node": "tests/test_workspace_baselines.py::test_resource_pool_is_live_for_drafts_and_stale_but_published_evidence_stays_frozen",
+      "owner": "maintainer",
+      "reason": "test_resource_pool_tightening_is_live_but_published_evidence_stays_frozen keeps every assertion about draft validation, current coverage, live safety inputs and frozen publication evidence."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_change_the_draft_fingerprint[case-cgmocnomghekcniapbegcdnhfnkhcbnnknmnfdcfnpdlpleifimlmjifkbhmfknd]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_change_the_draft_fingerprint keeps the fingerprint change assertion at refresh because drafts now retain captured working-day defaults until then."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_change_the_draft_fingerprint[case-dgklhcnldjfjhdlmlnbgjggfdamoogiggoajhkjmgpnenlkafaigdkgmaciijocp]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_change_the_draft_fingerprint keeps the fingerprint change assertion at refresh because drafts now retain captured working-day defaults until then."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_change_the_draft_fingerprint[case-elmfmddimhpnjlhahnlghgibcbjijhdghkngboeddkafohdbbakinigkpnloghbm]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_change_the_draft_fingerprint keeps the fingerprint change assertion at refresh because drafts now retain captured working-day defaults until then."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_change_the_draft_fingerprint[case-mkmjdaghdjkdjddekhlpjggienbdoimebjagbociplbcmpaeojfimmijlolohjgj]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_change_the_draft_fingerprint keeps the fingerprint change assertion at refresh because drafts now retain captured working-day defaults until then."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_change_the_draft_prorated_minimum[case-cgmocnomghekcniapbegcdnhfnkhcbnnknmnfdcfnpdlpleifimlmjifkbhmfknd]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_change_the_draft_prorated_minimum keeps the expected new minimum after refresh because drafts use the captured working-day defaults until then."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_change_the_draft_prorated_minimum[case-dgklhcnldjfjhdlmlnbgjggfdamoogiggoajhkjmgpnenlkafaigdkgmaciijocp]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_change_the_draft_prorated_minimum keeps the expected new minimum after refresh because drafts use the captured working-day defaults until then."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_change_the_draft_prorated_minimum[case-elmfmddimhpnjlhahnlghgibcbjijhdghkngboeddkafohdbbakinigkpnloghbm]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_change_the_draft_prorated_minimum keeps the expected new minimum after refresh because drafts use the captured working-day defaults until then."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_change_the_draft_prorated_minimum[case-mkmjdaghdjkdjddekhlpjggienbdoimebjagbociplbcmpaeojfimmijlolohjgj]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_change_the_draft_prorated_minimum keeps the expected new minimum after refresh because drafts use the captured working-day defaults until then."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_do_not_require_a_refresh_decision[case-cgmocnomghekcniapbegcdnhfnkhcbnnknmnfdcfnpdlpleifimlmjifkbhmfknd]",
+      "owner": "maintainer",
+      "reason": "test_working_day_defaults_drift_only_in_calendars keeps the exclusion of score, auto and display drift and expects calendar drift because working-day defaults are now captured."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_do_not_require_a_refresh_decision[case-dgklhcnldjfjhdlmlnbgjggfdamoogiggoajhkjmgpnenlkafaigdkgmaciijocp]",
+      "owner": "maintainer",
+      "reason": "test_working_day_defaults_drift_only_in_calendars keeps the exclusion of score, auto and display drift and expects calendar drift because working-day defaults are now captured."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_do_not_require_a_refresh_decision[case-elmfmddimhpnjlhahnlghgibcbjijhdghkngboeddkafohdbbakinigkpnloghbm]",
+      "owner": "maintainer",
+      "reason": "test_working_day_defaults_drift_only_in_calendars keeps the exclusion of score, auto and display drift and expects calendar drift because working-day defaults are now captured."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_do_not_require_a_refresh_decision[case-mkmjdaghdjkdjddekhlpjggienbdoimebjagbociplbcmpaeojfimmijlolohjgj]",
+      "owner": "maintainer",
+      "reason": "test_working_day_defaults_drift_only_in_calendars keeps the exclusion of score, auto and display drift and expects calendar drift because working-day defaults are now captured."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_make_a_warm_draft_check_stale[case-cgmocnomghekcniapbegcdnhfnkhcbnnknmnfdcfnpdlpleifimlmjifkbhmfknd]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_make_a_warm_draft_check_stale keeps the warm fingerprint and stale validation assertions and checks that the refreshed defaults make validation stale."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_make_a_warm_draft_check_stale[case-dgklhcnldjfjhdlmlnbgjggfdamoogiggoajhkjmgpnenlkafaigdkgmaciijocp]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_make_a_warm_draft_check_stale keeps the warm fingerprint and stale validation assertions and checks that the refreshed defaults make validation stale."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_make_a_warm_draft_check_stale[case-elmfmddimhpnjlhahnlghgibcbjijhdghkngboeddkafohdbbakinigkpnloghbm]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_make_a_warm_draft_check_stale keeps the warm fingerprint and stale validation assertions and checks that the refreshed defaults make validation stale."
+    },
+    {
+      "node": "tests/test_workspace_baselines_calendars.py::test_live_working_days_make_a_warm_draft_check_stale[case-mkmjdaghdjkdjddekhlpjggienbdoimebjagbociplbcmpaeojfimmijlolohjgj]",
+      "owner": "maintainer",
+      "reason": "test_refreshed_working_days_make_a_warm_draft_check_stale keeps the warm fingerprint and stale validation assertions and checks that the refreshed defaults make validation stale."
     }
   ]
 }
