@@ -1847,7 +1847,8 @@ def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, explici
 
 
 def _same_admission_sessions(old, current, focus, saved_shift_id):
-    if old.keys() != focus or {row['id'] for row in current} != focus:
+    # old holds every session of the draft before the edit; each focus session must be in it.
+    if not focus or not focus <= old.keys() or {row['id'] for row in current} != focus:
         return False
     for row in current:
         prior = old[row['id']]

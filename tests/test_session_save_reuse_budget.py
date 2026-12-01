@@ -237,6 +237,8 @@ def test_admission_cache_guard_requires_every_focus_row():
     edited = {**before['duty'], 'revision': 2, 'participants': [{'person_id': 'person'}]}
 
     assert planning._same_admission_sessions(before, [edited], {'duty'}, 'duty')
+    # The other sessions of the draft sit in the preimage too and never stop sharing.
+    assert planning._same_admission_sessions({**before, 'other': {'id': 'other', 'participants': []}}, [edited], {'duty'}, 'duty')
     assert not planning._same_admission_sessions(before, [edited], {'duty'}, None)
     assert not planning._same_admission_sessions(before, [{**edited, 'revision': 3}], {'duty'}, 'duty')
     assert not planning._same_admission_sessions(before, [{**edited, 'locked': True}], {'duty'}, 'duty')
