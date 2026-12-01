@@ -9,6 +9,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import expect
 
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
+
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
 from .test_browser import browser, live_server, new_context, open_app, open_config, route_fetch, sign_in, sign_in_with_form, fill_sign_in, expect_loaded  # noqa: F401
@@ -440,7 +442,8 @@ def save_with_reason(page, reason="Synthetic IT configuration"):
 
 @pytest.mark.parametrize("viewport,scheme", VIEWPORTS, ids=IDS)
 def test_sign_in_settings_default_off_save_test_and_undo(browser, live_server, h, viewport, scheme):
-    context, page = sign_in(browser, live_server, "admin", viewport, color_scheme=scheme)
+    h.client(INSTALLATION_ADMIN_ROLE)
+    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE, viewport, color_scheme=scheme)
     try:
         open_config(page, "Sign-in")
         pane = page.locator(".config-pane")
@@ -463,7 +466,7 @@ def test_sign_in_settings_default_off_save_test_and_undo(browser, live_server, h
         expect(pane.get_by_role("button", name="Test connection")).to_be_disabled()  # tests the saved settings only
         expect(save_with_reason(page)).to_be_hidden()
         expect(page.locator("#toast-tray")).to_contain_text("Sign-in settings saved.")
-        saved = h.client("admin").get(PATH).json()
+        saved = h.client(INSTALLATION_ADMIN_ROLE).get(PATH).json()
         assert saved["institutional_enabled"] is True and saved["issuer"] == "https://idp.test" and saved["revision"] == 1
         # Saved: the test runs (the synthetic provider cannot be reached, so it says so) and Undo is offered.
         pane.get_by_role("button", name="Test connection").click()
@@ -475,14 +478,15 @@ def test_sign_in_settings_default_off_save_test_and_undo(browser, live_server, h
         dialog.locator(".form-footer button[type=submit].armed").click()
         expect(dialog).to_be_hidden()
         expect(pane.get_by_label("Institutional sign-in", exact=True)).not_to_be_checked()
-        assert h.client("admin").get(PATH).json()["institutional_enabled"] is False
+        assert h.client(INSTALLATION_ADMIN_ROLE).get(PATH).json()["institutional_enabled"] is False
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     finally:
         context.close()
 
 
 def test_sign_in_settings_conflict_secret_and_links(browser, live_server, h):
-    context, page = sign_in(browser, live_server, "admin")
+    h.client(INSTALLATION_ADMIN_ROLE)
+    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE)
     try:
         open_config(page, "Sign-in")
         pane = page.locator(".config-pane")
@@ -493,7 +497,7 @@ def test_sign_in_settings_conflict_secret_and_links(browser, live_server, h):
         pane.get_by_role("button", name="Remove link").click()
         expect(pane.locator(".sign-in-link")).to_have_count(0)
         # Someone else saves meanwhile: this save is refused and the page says so, with Reload.
-        other = h.client("admin").put(PATH, json={"expected_revision": 0, "confirmed": True, "reason": "Elsewhere"})
+        other = h.client(INSTALLATION_ADMIN_ROLE).put(PATH, json={"expected_revision": 0, "confirmed": True, "reason": "Elsewhere"})
         assert other.status_code == 200, other.text
         save_with_reason(page)
         conflict = pane.locator(".notice.warning", has_text="Someone else changed the sign-in settings")
@@ -503,7 +507,7 @@ def test_sign_in_settings_conflict_secret_and_links(browser, live_server, h):
         expect(pane.get_by_role("button", name="Undo last change")).to_be_visible()
         provider_form(page)
         # The secret is write-only: once set it shows "Set", and its field stays empty.
-        if h.client("admin").get(PATH).json()["key_configured"]:
+        if h.client(INSTALLATION_ADMIN_ROLE).get(PATH).json()["key_configured"]:
             pane.get_by_label("Client secret", exact=True).fill("synthetic-secret")
             expect(save_with_reason(page)).to_be_hidden()
             expect(pane.locator(".rule-facts")).to_contain_text("Set")
@@ -516,7 +520,7 @@ def test_sign_in_settings_conflict_secret_and_links(browser, live_server, h):
         context.close()
 
 
-@pytest.mark.parametrize("role", ["coordinator", "approver", "credentialer", "programme_lead", "auditor", "staff"])
+@pytest.mark.parametrize("role", ["admin", "coordinator", "approver", "credentialer", "programme_lead", "auditor", "staff"])
 def test_only_admins_see_sign_in_settings(browser, live_server, h, role):
     if role == "programme_lead":
         identity(h, "programme_lead", ["programme_lead"])
@@ -675,7 +679,8 @@ def test_institutional_department_choice_refusals_say_why_and_restart_only_when_
         context.close()
 
 def test_remember_me_days_is_validated_saved_and_undone(browser, live_server, h):
-    context, page = sign_in(browser, live_server, "admin")
+    h.client(INSTALLATION_ADMIN_ROLE)
+    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE)
     try:
         open_config(page, "Sign-in")
         days = page.locator(".config-pane").get_by_label("Remember me for (days)", exact=True)
@@ -686,7 +691,7 @@ def test_remember_me_days_is_validated_saved_and_undone(browser, live_server, h)
         assert not days.evaluate("n => n.checkValidity()")
         days.fill("14")
         expect(save_with_reason(page)).to_be_hidden()
-        assert h.client("admin").get(PATH).json()["remember_me_days"] == 14
+        assert h.client(INSTALLATION_ADMIN_ROLE).get(PATH).json()["remember_me_days"] == 14
         page.locator(".config-pane").get_by_role("button", name="Undo last change").click()
         dialog = page.get_by_role("dialog", name="Undo the last sign-in change")
         dialog.get_by_label("Reason", exact=True).fill("Synthetic rollback")
@@ -699,13 +704,13 @@ def test_remember_me_days_is_validated_saved_and_undone(browser, live_server, h)
 
 def test_links_show_their_issuer_and_are_reconfirmed_when_it_changes(browser, live_server, h):
     staff = h.seed["identities"]["staff"]
-    saved = h.client("admin").put(PATH, json={
+    saved = h.client(INSTALLATION_ADMIN_ROLE).put(PATH, json={
         "expected_revision": 0, "confirmed": True, "reason": "Synthetic provider", "mode": "password_only",
         "institutional_enabled": True, "issuer": "https://idp.test", "client_id": "rota-synthetic",
         "allowed_hosts": ["idp.test", "idp2.test"],
         "institutional_bindings": [{"identity_id": staff, "issuer": "https://idp.test", "subject": "synthetic-subject"}]})
     assert saved.status_code == 200, saved.text
-    context, page = sign_in(browser, live_server, "admin")
+    context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE)
     try:
         open_config(page, "Sign-in")
         pane = page.locator(".config-pane")
@@ -730,7 +735,7 @@ def test_links_show_their_issuer_and_are_reconfirmed_when_it_changes(browser, li
         expect(confirm).not_to_have_attribute("aria-invalid", "true")
         expect(link.locator(".field-error:visible")).to_have_count(0)
         expect(save_with_reason(page)).to_be_hidden()
-        binding = h.client("admin").get(PATH).json()["institutional_bindings"][0]
+        binding = h.client(INSTALLATION_ADMIN_ROLE).get(PATH).json()["institutional_bindings"][0]
         assert binding == {"identity_id": staff, "issuer": "https://idp2.test", "subject": "synthetic-subject"}
         expect(link.locator(".sign-in-link-issuer")).to_contain_text("https://idp2.test")
         expect(link.get_by_label("Confirm for the new issuer", exact=True)).to_be_hidden()

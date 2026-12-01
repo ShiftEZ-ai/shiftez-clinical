@@ -21,16 +21,16 @@ from ortools.sat.python import cp_model
 
 from .candidate_evidence import candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
-from .validation import effective_type_definition, is_open_extra_cover
+from .validation import effective_type_definition, forbidden_transition_pairs, is_open_extra_cover
 from .participation import presence_intervals
 from .generation import (allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
                          repair_minima)
 from .time import aware, duration_hours, local_midnight, overlaps
-from .conditions import active_rules, counting_key, counting_views, scope_matches_throughout
+from .conditions import active_rules, counting_key, counting_views, cover_trigger_ids, scope_matches_throughout
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
-from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit
-from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, weekly_spread
+from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
+from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread
 from .supervision_levelling import levelled_pairing, session_spread_policies, spread_gap, spread_policy_key
 from packages.contracts.schemas import safety_rule
 
@@ -42,7 +42,8 @@ from .generation_scope import pooled_anchor, population_allows, protects_existin
 from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
 from .cp_sat_score import ScorePrecisionError
 from .recurrence import inactive, with_series_state, series_candidate_allowed, series_definition
-from .fill_priority import STAGE_ORDER, stage_label
+from .fill_priority import STAGE_ORDER, allocation_order_rules, stage_label
+from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
 CHECKPOINT_INTERVAL_SECONDS = 60
 OBJECTIVE_BOUNDARY = 'Coverage first, then the score-weighted'
@@ -548,6 +549,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             data['_scope_membership_index'][field, row['person_id'], row.get(field)].append(row)
     from .conditions import resolved_rule_context
     data = resolved_rule_context(data)
+    order_rules = allocation_order_rules(data['policies'])
     relative_fair_share = not feasibility_only and options.scoring.weights.fairness > 0 and any(
         p['definition']['rule']['kind'] == 'balance_goal'
         and p['definition']['rule'].get('aim', 'equal_share') in {'equal_share', 'max_min'}
@@ -582,12 +584,23 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Existing publication content and explicitly protected work are never rebalanced.
     editable = {s['id'] for s in shifts if s['id'] in focus & selected and not s['locked']
                 and not period.get('base_publication_id')}
+    if not feasibility_only and _on_model is None:
+        from .finding_causes import quota_shortfalls
+        shortfalls = quota_shortfalls(data)
+        if shortfalls:
+            publish_issues([{'code': row['code'], 'person_id': row['person_ids'][0], 'rule_id': row['rule_ids'][0]}
+                            for row in shortfalls], 'unresolved' if diagnostic_proposal or _diagnostic_continuation
+                            else 'blocking')
+            result['precheck_issues'] = control.context['precheck_issues']
     # Work auto-schedule must keep (fixed, locked, outside the chosen sessions) and session-level setup it
     # cannot change (opening hours, resource pools) are checked now, so a problem there is reported as
     # what it is rather than surfacing after the search as a solver/validator disagreement. Rule checks
     # (feasibility only) keep reporting a rule that contradicts protected work as a requirements conflict.
     protected = {**data, 'shifts': [{**s, 'participants': [p for p in s['participants'] if s['id'] not in editable
                  or keep_assignment(data, s, p)]} for s in data['shifts']]}
+    if any(p['definition']['severity'] == 'mandatory' for p in order_rules):
+        data['_order_kept_assignments'] = protected['_order_kept_assignments'] = {
+            (s['id'], p['person_id']) for s in protected['shifts'] for p in s['participants']}
     keep_all = all(s['participants'] == kept['participants'] for s, kept in zip(data['shifts'], protected['shifts']))
     fillable = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM',
                 'SUPERVISION_PAIRING', 'SUPERVISION_GAP', 'LEAD_GAP', 'ALLOCATION_ORDER'}
@@ -662,7 +675,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         kept_sessions.update(s['id'] for s in shifts if s['id'] in selected
             and series_definition(s).get('usual_assignees_fixed') and s.get('usual_assignee_unavailability'))
     retained_gap_codes = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'LEAD_GAP'}
-    original_validation = evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False) if kept_sessions else None
+    transition_sides = {} if feasibility_only else protected_transition_sides(data['policies'])
+    original_validation = (evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False)
+                           if kept_sessions or transition_sides else None)
+    transition_conflicts = (protected_transition_conflicts(transition_sides, original_validation)
+                            if transition_sides else {})
     retained_gaps = [f for f in coverage_findings(original_validation or {}) if f['severity'] == 'error'
         and f['code'] in retained_gap_codes and f.get('shift_id') in kept_sessions] if kept_sessions else []
     retained_gap_sessions = {f['shift_id'] for f in retained_gaps}
@@ -829,6 +846,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # one constraint per pair. A pair with a row outside the focus (fixed work) stays a pair: two such rows are never
     # exclusive of each other. Same-duty regular/overtime forms are exclusive already, so a clique may hold both.
     exclusive_rest, exclusive_transition = set(), set()
+    transition_costs = {}
     for _, entries in sorted(by_person.items()):
         control.check()
         entries.sort(key=lambda row: (row[2], row[3]))
@@ -902,26 +920,25 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             rows = timeline[pid]
             if rule['kind'] == 'forbidden_transition':
                 local = ZoneInfo(data['organisation']['timezone'])
-                for i, (s, sp, a, b, x) in enumerate(rows):
-                    if s.get('assignment_type_id') not in rule['from_type_ids']:
+                for i, j in forbidden_transition_pairs(rule, rows, local, focal):
+                    s, _, a, b, x = rows[i]
+                    t, _, c, d, y = rows[j]
+                    if (exception_for(data, policy, pid, a, d)
+                            or a < d and c < b and (s['id'] in focus or t['id'] in focus)):
                         continue
-                    next_day = a.astimezone(local).date() + timedelta(days=1)
-                    for j, (t, tp, c, d, y) in enumerate(rows):
-                        if (t.get('assignment_type_id') not in rule['to_type_ids'] or c.astimezone(local).date() != next_day
-                            or s['id'] not in focal and t['id'] not in focal
-                            or rule.get('overtime_only') and not (sp['overtime'] or tp['overtime'])
-                            or exception_for(data, policy, pid, a, d)
-                            or a < d and c < b and (s['id'] in focus or t['id'] in focus)):  # overlapping: exclusive already
-                            continue
-                        pair = pid, min(i, j), max(i, j)
-                        if mandatory:
-                            model.add(x + y <= 1).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[s['id'], t['id']], start=a, end=d))
-                            exclusive_transition.add(pair)
-                        elif pair not in exclusive_transition:
-                            violation = model.new_bool_var('transition_preference')
-                            model.add(x + y <= 1 + violation)
-                            model.add(x + y >= 2).only_enforce_if(violation)
-                            penalise(violation, policy, subject=pid)
+                    pair = pid, min(i, j), max(i, j)
+                    if mandatory:
+                        model.add(x + y <= 1).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[s['id'], t['id']], start=a, end=d))
+                        exclusive_transition.add(pair)
+                        protected_side = transition_conflicts.get((pid, s['id'], t['id']))
+                        if protected_side is not None and (s['id'], pid) in decisions and (t['id'], pid) in decisions:
+                            other = t['id'] if s['id'] == protected_side else s['id']
+                            transition_costs[other, pid] = choices[other, pid]
+                    elif pair not in exclusive_transition:
+                        violation = model.new_bool_var('transition_preference')
+                        model.add(x + y <= 1 + violation)
+                        model.add(x + y >= 2).only_enforce_if(violation)
+                        penalise(violation, policy, subject=pid)
                 for r in person_rows(data, 'availability', pid):
                     if r['person_id'] != pid or r['kind'] != 'external_commitment':
                         continue
@@ -1035,9 +1052,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if complete is not None:
                     movable = [choices[key] for key in occupants if key in decisions]
                     if movable:
-                        fixed = len(occupants) - len(movable)
+                        fixed = {pid for sid, pid in occupants if (sid, pid) not in decisions}
                         name = policy_name(row.policy, data=data, session_ids=[row.shift_id], start=row.start, end=row.end)
-                        constraint = model.add(sum(movable) <= max(0, row.minimum - fixed))
+                        constraint = model.add(sum(movable) <= row.cover_allowance(fixed))
                         constraint.only_enforce_if(complete.Not()).with_name(name)
                         strict_constraints.add(constraint.index)
                 if index + 1 < len(tiers):
@@ -1088,6 +1105,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     staffing = counting_views(data, [p for p in data['policies']
         if p['definition']['rule']['kind'] in {'minimum_cover', 'maximum_participants'}])
+    paired_staffing = [(p, session_scope(p['definition']['scope'])) for p in staffing
+                       if p['definition']['rule'].get('companion_count') == 'supervisor']
     data['_staffing_selection_cache'] = {}
     supervision_limits = counting_views(data, [p for p in data['policies']
         if p['definition']['rule']['kind'] == 'supervision_limit'])
@@ -1270,7 +1289,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 return None
             interval_caps, interval_named = {}, None
             for supervisor in leads:
-                cap = supervision['trainees_per_supervisor']
+                cap = trainee_cap(supervision['trainees_per_supervisor'], len(here))
                 for policy in supervision_limits:
                     rule = policy['definition']['rule']
                     if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
@@ -1293,10 +1312,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             caps, named = interval_caps, named or interval_named
         return trainees, caps or {}, named
 
-    from .fill_priority import FillPriority, allocation_order_rules, allocation_tier, first_trainee_place_objectives
-    order_rules = allocation_order_rules(data['policies']) if generating else []
+    from .fill_priority import FillPriority, allocation_tier, first_trainee_place_objectives
     ranks = {}
-    if order_rules:
+    if generating and order_rules:
         shifts_by_id = {s['id']: s for s in shifts}
         for sid, pid in sorted(choices):
             control.check()
@@ -1348,7 +1366,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                    and not is_open_extra_cover(definition) and all(not r['capabilities'] for r in definition['requirements']))
         places_to_fill = 0
         maximum_places = len(mutable_people)
-        needs_pairing = supervision and (bool(attachments_on(shift)) or supervision.get('require_pairing') or any(
+        duty_intervals = list(zip(sorted(bounds), sorted(bounds)[1:]))
+        companion_pairing = supervision and any(
+            p['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
+            and cover_trigger_ids(data, p['definition']['rule'], shift, by_shift[sid])
+            and any(within_dates(p, lo, hi, zone) and scope_matches_throughout(data, selector, None, shift, lo, hi)
+                    for lo, hi in duty_intervals)
+            for p, selector in paired_staffing)
+        needs_pairing = supervision and (companion_pairing or bool(attachments_on(shift)) or supervision.get('require_pairing') or any(
             (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly'} or
             p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
             or p['definition']['rule']['kind'] == 'allocation_preference' and (
@@ -1356,10 +1381,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 or generating and p['definition']['rule'].get('first_trainee_places')
                 or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'}) or supervised_goal(p))
             and any(policy_applies(data, p, pid, shift, a, b)
-                    for pid in by_shift[sid] for a, b in zip(sorted(bounds), sorted(bounds)[1:]))
+                    for pid in by_shift[sid] for a, b in duty_intervals)
             for p in data['policies']))
-        pairing = supervision and sid in editable and needs_pairing and counted_pairing(
-            shift, supervision, list(zip(sorted(bounds), sorted(bounds)[1:])))
+        pairing = supervision and sid in editable and needs_pairing and not companion_pairing and counted_pairing(
+            shift, supervision, duty_intervals)
         if pairing:
             trainees, caps, named = pairing
             counted_shifts[sid] = (trainees, caps, named['id'] if named else None)
@@ -1389,7 +1414,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue
                     pair = model.new_bool_var(f'pair:{sid}:{pid}:{supervisor}')
                     original = next((p for p in shift['participants'] if p['person_id'] == pid), None)
-                    if original and (assignment_fixed(shift, original) or protects_existing(data, shift, original)):
+                    keep_recorded_pair = (companion_pairing and original and original.get('supervisor_person_id')
+                                          and keep_assignment(data, shift, original))
+                    if original and (assignment_fixed(shift, original) or protects_existing(data, shift, original) or keep_recorded_pair):
                         model.add(pair == int(original.get('supervisor_person_id') == supervisor))
                     pairings[sid, pid, supervisor] = pair
                     pairs_by_trainee[sid, pid].append(pair)
@@ -1406,7 +1433,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     strict_constraints.add(constraint.index)
                 else:
                     model.add(sum(pairs) <= choices[sid, pid])
-        for a, b in zip(sorted(bounds), sorted(bounds)[1:]):
+        for a, b in duty_intervals:
             minutes = max(1, (b - a) // timedelta(minutes=1))
             present = present_at(shift, a, b)
             available = present_at(shift, a, b, True)
@@ -1422,6 +1449,31 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if rule['kind'] == 'minimum_cover':
                     # Scoped seats may need different people from the seats counted by the duty type.
                     can_cap = False
+                if rule.get('companion_count') == 'supervisor':
+                    supervisors, trainees = companion_population(data, rule, shift, a, b,
+                        {pid: participants[sid, pid] for pid in available}, supervision)
+                    if not supervisors:
+                        continue
+                    minimum = rule['minimum']
+                    credits = []
+                    for supervisor in sorted(supervisors):
+                        active = choices[sid, supervisor]
+                        counted = staffing_credit(data, policy, shift, a, b, {
+                            pid: pairings[sid, pid, supervisor] for pid in sorted(trainees)
+                            if (sid, pid, supervisor) in pairings}, conditional_credit=conditional_credit)
+                        credit = sum(counted.values())
+                        # Excess trainees under one supervisor cannot fill another supervisor's minimum.
+                        if len(counted) > minimum:
+                            paired_credit = model.new_int_var(0, minimum, 'paired_cover_credit')
+                            model.add_min_equality(paired_credit, [minimum, credit])
+                            credit = paired_credit
+                        credits.append(minimum * active - credit)
+                        fill_priority.target([(1, chosen, [((sid, pid), chosen)]) for pid, chosen in counted.items()],
+                            minimum, active, stage='mandatory_cover' if policy['definition']['severity'] == 'mandatory' else 'desired')
+                    limit(sum(credits), 0, policy, minimum * len(supervisors), minutes,
+                          kept_gap=sid in retained_gap_sessions, editable_cover=True, subject=sid,
+                          people=supervisors | trainees, sessions=[sid], start=a, end=b, record_objective=sid in selected)
+                    continue
                 peers = [shift]
                 if rule.get('aggregation') in {'service', 'service_group'}:
                     peers = [s for s in shifts if data['types'][s['assignment_type_id']]['department_id'] == policy['department_id']
@@ -1438,14 +1490,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             costs.extend(terms)
                         continue
                 if rule['kind'] == 'minimum_cover':
-                    triggers = set(rule.get('when_person_ids', []))
                     cover_terms = [(s['id'], pid, chosen) for s in peers for pid, chosen in staffing_credit(
                         data, policy, s, a, b, {pid: choices[s['id'], pid] for pid in present_at(s, a, b, True)},
                         conditional_credit=conditional_credit).items()]
                     counted = distinct((pid, chosen) for _, pid, chosen in cover_terms)
                     active = 1
-                    if triggers:
-                        trigger_terms = [choices[s['id'], pid] for s in peers for pid in present_at(s, a, b) if pid in triggers]
+                    if rule.get('when_person_ids') or rule.get('when_conditions'):
+                        trigger_terms = [choices[s['id'], pid] for s in peers
+                                         for pid in sorted(cover_trigger_ids(data, rule, s, present_at(s, a, b)))]
                         key = frozenset(term.index for term in trigger_terms)
                         if key not in cover_triggers:
                             cover_triggers[key] = model.new_bool_var('cover_trigger')
@@ -1556,8 +1608,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         pair = pairings.get((sid, trainee, supervisor))
                         if pair is not None and supervisor not in supervisors:
                             model.add(pair == 0).with_name('duty:' + sid)
+                cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainees))
                 constraint = model.add(sum(choices[sid, pid] for pid in trainees) <=
-                          supervision['trainees_per_supervisor'] * sum(choices[sid, pid] for pid in supervisors)).with_name('duty:' + sid)
+                          cap * sum(choices[sid, pid] for pid in supervisors)).with_name('duty:' + sid)
                 if sid in selected:
                     strict_constraints.add(constraint.index)
                 limited = []  # supervisors with a supervision limit: their trainees need a named pairing
@@ -1565,8 +1618,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     paired = {pid: pairings.get((sid, pid, supervisor), int(
                         participants[sid, pid].get('supervisor_person_id') == supervisor)) for pid in trainees}
                     used = sum(paired.values())
-                    if not isinstance(used, int) or used > supervision['trainees_per_supervisor']:
-                        model.add(used <= supervision['trainees_per_supervisor'])
+                    if not isinstance(used, int) or used > cap:
+                        model.add(used <= cap)
                     for policy in supervision_limits:
                         rule = policy['definition']['rule']
                         if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
@@ -1623,7 +1676,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         uniform = uniform and all(ranks.intersection(categories_for(data, trainee, a, b)) for trainee in members)
                     effective_caps, variable_capacity = {}, False
                     for candidate in supervisors:
-                        values = [supervision['trainees_per_supervisor']]
+                        values = [cap]
                         for policy in supervision_limits:
                             rule = policy['definition']['rule']
                             if rule.get('mode') == 'capacity' and policy_applies(data, policy, candidate, shift, a, b):
@@ -1786,7 +1839,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             fairness_denominator += weight * present
         parts['fairness'] = q.divide(fairness_numerator, fairness_denominator), q.positive(fairness_denominator)
         parts['preferences'] = add_score_preferences(target_model, target_data, choices, participants, pairings,
-                                                     overtime_choices, by_person, levels)
+                                                     overtime_choices, by_person, levels, leads=lead_terms)
         baseline = {}
         if stability:
             loss, present, baseline = stability_component(target_model, {**snapshot, '_check_budget': control.check},
@@ -1840,6 +1893,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         tier_list.append(('staffing', staffing_choices, 0))
     tier_list.extend(first_trainee_place_objectives(
         model, data, shift_lookup, choices, pairings, editable, order_rules, control.check))
+    # Cost each movable placement once, even if it conflicts with more than one protected duty.
+    protection = list(transition_costs.values())
+    if protection:
+        tier_list.append(('transition_protection', protection, 0))
     tier_list.extend(weighted_prefix)
     tier_list.append(('weighted', weighted, 0))
     boundary = DIAGNOSTIC_BOUNDARY if diagnostic_objectives and diagnostic_proposal else OBJECTIVE_BOUNDARY
@@ -1850,6 +1907,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result['optimality_boundary'] += ' Requested work and minimum staffing precede weighted quality.'
     if desired_coverage:
         result['optimality_boundary'] += ' Required cover and mandatory minima precede desired cover; no coverage weight ratio applies.'
+    if protection:
+        result['optimality_boundary'] += ' Protected duties take precedence after coverage and staffing.'
     objective_order = [name for name, _, _ in tier_list]
     objectives = [penalties for _, penalties, _ in tier_list]
     if diagnostic_proposal:
@@ -2029,7 +2088,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
             control.phase('preparation')
     else:
         state = dict(resume_state)
-        issues = []
+        issues = prepared['result'].get('precheck_issues', [])
         for findings, classification in ((prepared['result'].get('issues', []), 'protected'),
                 (prepared['result'].get('outside_scope_issues', []), 'outside_scope'),
                 (prepared['shortages'], 'unresolved')):

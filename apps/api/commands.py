@@ -196,6 +196,7 @@ def require_workspace_command(db, actor, command):
 
 
 def dispatch(db, actor, command, settings, *, github_check=None, github_export=None):
+    db.info['_draft_edit_action'] = command.kind
     require_workspace_command(db, actor, command)
     if command.kind == "department.create":
         from .services import departments
@@ -1236,7 +1237,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         automatic_check = command.payload.get('automatic') is True and (command.kind == 'workspace.validate'
             or command.kind == 'job.create' and command.payload.get('kind') == 'validation')
         if not automatic_check and not conditional_cancel_missed:
-            if (command.kind in {'account.invite', 'role.grant', 'rule.propose'}
+            if (command.kind in {'account.invite', 'identity.bind', 'role.grant', 'rule.propose'}
                     or command.kind == 'availability.record' and result['record'].get('self_approved')):
                 target_id = result['record']['id']
             elif command.kind == 'date_set.copy_next_year' or command.kind.startswith(('planning_group.', 'planning.settings')):

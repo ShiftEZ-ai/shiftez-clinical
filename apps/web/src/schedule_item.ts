@@ -27,7 +27,7 @@ export const FORM_NAMES:Record<PropForm,string>={chip:'Chip',icon:'Icon',text:'T
 export const ITEM_DRAWS:Record<ItemSurface,ReadonlySet<PropKey>>={
   card:new Set<PropKey>(['label','time','lead','overtime','supervisor','open','rule','code','location','service','hours','tags']),
   pill:new Set<PropKey>(['label','time','lead','overtime','supervisor','open','rule','code','location','service','duty','hours','tags']),
-  chip:new Set<PropKey>(['label','code','time','location','service','duty','hours','lead','overtime','tags','people','leave']),
+  chip:new Set<PropKey>(['label','code','time','location','service','duty','hours','lead','overtime','supervisor','tags','people','leave']),
   bar:new Set<PropKey>(['label','supervisor','code','time','duty','location','service','hours','people','lead']),
   agenda:new Set<PropKey>(['label','supervisor','rule','code','time','duty','location','service','hours','people','lead']),
 };
@@ -51,9 +51,9 @@ export const dutyCode=(type:string|{name?:string;short_code?:string})=>{
   const name=typeof type==='string'?type:String(type.name||'');
   return name.split(/\s+/).filter(Boolean).map(w=>w[0]).join('').slice(0,3).toUpperCase();
 };
-/** A session's code: its snapshot's, else its duty type's configured code now (sessions saved before codes existed). */
+/** An empty captured code keeps the session's automatic code. Older snapshots may omit the field. */
 export const sessionCode=(ctx:{catalogues:Record<string,Row[]>},s:Row)=>
-  dutyCode(s.type_snapshot?.short_code?s.type_snapshot:{name:s.type_snapshot?.name,short_code:byId(ctx.catalogues.assignment_types,String(s.assignment_type_id))?.short_code});
+  dutyCode({name:s.type_snapshot?.name,short_code:s.type_snapshot?.short_code??byId(ctx.catalogues.assignment_types,String(s.assignment_type_id))?.short_code});
 
 /** Records by id, indexed once per catalogue list (a grid names thousands of items from the same few lists). */
 const indexes=new WeakMap<Row[],Map<string,Row>>();
@@ -88,7 +88,7 @@ export function itemParts(ctx:Context,s:Row,pid:string,zone:string,props:ViewPro
   return parts;
 }
 /** Whether a grid's chips say more than a code and marks (their day columns then widen to fit; app.css .it-words). */
-export const itemSaysWords=(props:ViewProperty[])=>props.some(p=>p.on&&ITEM_DRAWS.chip.has(p.key)&&!['label','code','lead','overtime','leave'].includes(p.key));
+export const itemSaysWords=(props:ViewProperty[])=>props.some(p=>p.on&&ITEM_DRAWS.chip.has(p.key)&&!['label','code','lead','overtime','supervisor','leave'].includes(p.key));
 /** The words an item's accessible name adds (TL and OT by their full names). */
 export const itemWords=(parts:ItemPart[])=>parts.map(x=>x.key==='lead'?MARKS.lead[1]:x.key==='overtime'?MARKS.ot[1]:x.text);
 
