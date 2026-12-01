@@ -339,6 +339,37 @@ def test_staff_shared_session_exposes_only_duty_and_directory_fields_for_colleag
     assert h.get('staff', f'/api/people/{colleague}/card')['contacts'] == []
 
 
+def test_staff_open_places_come_from_the_live_whole_session_check(h):
+    staff, colleague, outsider = h.seed['people']
+    identity(h, 'staff_two', ['staff'], colleague)
+    h.policy({'kind': 'minimum_cover', 'minimum': 2})
+    full = h.shift(h.workspace(), *DAY4, people=[staff, colleague])
+    gap = h.shift(full['workspace'], *DAY9, people=[staff, colleague])
+    other = h.shift(gap['workspace'], '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00',
+                    people=[colleague, outsider])
+    pub = h.publish(other['workspace'])['publication_id']
+    published = h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts']
+    gap_duty = next(row for row in published if row['id'] == gap['shift_id'])
+    away = next(p for p in gap_duty['participants'] if p['person_id'] == colleague)
+    report = h.command('staff_two', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+                       'assignment_id': away['id'], 'reason': 'Synthetic absence'})['record']
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent absence decision'},
+              target=report['id'], revision=report['revision'])
+
+    window = sessions(h, 'staff')
+    assert {row['id']: [p['person_id'] for p in row['participants']] for row in window['shifts']} == {
+        full['shift_id']: [staff], gap['shift_id']: [staff]}
+    assert all([p['person_id'] for p in row['colleagues']] == [colleague] for row in window['shifts'])
+    assert window['coverage'] == [] and window['findings'] == []
+
+    live = h.get('staff', f'/api/publications/{pub}/coverage')['evaluation']
+    places = {}
+    for row in live['coverage']:
+        places[row['shift_id']] = max(places.get(row['shift_id'], 0), row['places_open'])
+    assert places == {full['shift_id']: 0, gap['shift_id']: 1}
+    assert live['findings'] == []
+
+
 def test_exclude_leaves_out_the_amended_rota(h):
     pid = published_rota(h)
     workspace_id = sessions(h)["sources"][0]["workspace_id"]
