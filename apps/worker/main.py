@@ -11,7 +11,6 @@ import logging
 from pathlib import Path
 import time
 import threading
-from traceback import walk_tb
 from types import SimpleNamespace
 from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
@@ -46,25 +45,9 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS
 from apps.process_memory import memory_probe as _memory_probe, release_memory
+from .failure_logging import job_exception_fields
 
 log = logging.getLogger("rota.worker")
-
-
-def _job_exception_fields(exc):
-    # Walk code metadata without reading source lines or formatting the exception.
-    root = Path(os.path.abspath(__file__)).parents[2]
-    frames = []
-    location = None
-    for frame, line in walk_tb(exc.__traceback__):
-        function = frame.f_code.co_name
-        location = {"module": frame.f_globals.get("__name__"), "function": function, "line": line}
-        path = Path(os.path.abspath(frame.f_code.co_filename))
-        if path.is_relative_to(root):
-            file = path.relative_to(root).as_posix()
-            if file.startswith(("apps/", "packages/")):
-                frames.append({"file": file, "line": line, "function": function})
-    return {"exception_type": type(exc).__name__, "error_location": location, "error_frames": frames}
-
 
 _HEAVY_JOB_KINDS = ('generation', 'feasibility', 'catalogue_proof', 'swap_audience',
                     'merge_preview', 'merge_apply', 'fill_options')
@@ -900,7 +883,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 result, error = None, 'STALE_INPUTS'
         except Problem as rejected:
             result, error = None, rejected.code
-            db.info['_job_finish_exception'] = {'error_code': error, **_job_exception_fields(rejected)}
+            db.info['_job_finish_exception'] = {'error_code': error, **job_exception_fields(rejected)}
     if job.kind == 'validation' and not error:
         from apps.api.snapshots import domain_snapshot
         workspace = db.get(m.Workspace, job.workspace_id)
@@ -942,7 +925,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 raise
             # Roll back the merge and retain the job lock for the failed receipt.
             result, error = None, rejected.code
-            db.info['_job_finish_exception'] = {'error_code': error, **_job_exception_fields(rejected)}
+            db.info['_job_finish_exception'] = {'error_code': error, **job_exception_fields(rejected)}
     if job.kind == "swap_audience":
         from apps.api.services.swaps import store_audience
         result = store_audience(db, job.input_snapshot, result, error)
@@ -969,7 +952,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             job.input_snapshot = {**job.input_snapshot, 'generation_manifest': manifest}
         except Problem as rejected:
             error, result, job.status = rejected.code, None, 'failed'
-            db.info['_job_finish_exception'] = {'error_code': error, **_job_exception_fields(rejected)}
+            db.info['_job_finish_exception'] = {'error_code': error, **job_exception_fields(rejected)}
     if error_detail is not None and error:
         result = {'status': 'refused', 'error': error_detail}
     if feasibility_projection is not None and not error:
@@ -1534,7 +1517,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 if isinstance(exc, Problem) and exc.details is not None:
                     error_detail = problem_payload(exc, cap=PROBLEM_DETAIL_LIMIT)
             log.warning("generation_preparation_failed", extra={"job_id": claim["id"],
-                "error_code": error, **_job_exception_fields(exc)})
+                "error_code": error, **job_exception_fields(exc)})
         preparation_elapsed = max(0, time.monotonic() - started)
         if deferred_generation and error:
             progress = {**progress, 'elapsed_seconds': preparation_elapsed,
@@ -1878,7 +1861,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                   'fill_options', 'merge_preview', 'merge_apply'})
             error = error or (getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
             log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
-                **_job_exception_fields(exc)})
+                **job_exception_fields(exc)})
         finally:
             finished.set()
             monitor.join()
@@ -1910,7 +1893,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 except InteractiveWriteRefused as refused:
                     log.warning('interactive_write_refused', extra={'job_id': claim['id'], 'kind': claim['kind'],
                                                                     'lane': lane})
-                    db.info['_job_finish_exception'] = {'error_code': refused.code, **_job_exception_fields(refused)}
+                    db.info['_job_finish_exception'] = {'error_code': refused.code, **job_exception_fields(refused)}
                     return finish_job(db, claim, None, refused.code, progress=progress)
             if feasibility_projection is not None:
                 return finish_job(db, claim, None, error, progress=progress,

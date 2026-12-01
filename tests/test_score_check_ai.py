@@ -2,6 +2,7 @@
 import hashlib
 import json
 from datetime import date, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -13,6 +14,7 @@ from apps.api import models as m
 from apps.api.auth import Actor, current_roles
 from apps.api.db import transaction
 from apps.api.errors import Problem
+from apps.api.logging_setup import JsonFormatter
 from apps.api.services import score_check_ai as ai, score_check_provider as provider
 from apps.worker import score_check as worker
 from packages.contracts import schemas as s
@@ -548,16 +550,48 @@ def test_coordinator_provider_choices_are_minimal_usable_and_department_scoped(h
     assert h.get('coordinator', '/api/score-imports/providers') == {'profiles': []}
 
 
-def test_failed_provider_messages_never_enter_job_or_audit(h, monkeypatch, caplog):
+@pytest.mark.parametrize('phase', ['run', 'claim', 'finish'])
+def test_failed_provider_messages_never_enter_job_or_audit(h, monkeypatch, caplog, phase):
     _profile, _batch, _source, job_id = queued_file(h)
+    marker = 'Private failure ' + SECRET + ' Fictional Private Staff'
+
     def remote(*args, **kwargs):
-        raise RuntimeError('Private failure ' + SECRET + ' Fictional Private Staff')
+        if phase == 'run':
+            raise RuntimeError(marker)
+        return {}, {}
+
+    original_context = worker._context
+    visits = 0
+
+    def context(db, job):
+        nonlocal visits
+        visits += 1
+        if (phase, visits) in {('claim', 1), ('finish', 3)}:
+            raise RuntimeError(marker)
+        return original_context(db, job)
+
     monkeypatch.setattr(provider, 'extract', remote)
+    monkeypatch.setattr(worker, '_context', context)
     worker.process_one(h.app.state.engine, h.settings)
+    record, = [item for item in caplog.records if getattr(item, 'job_id', None) == job_id
+               and hasattr(item, 'error_frames')]
+    logged = json.loads(JsonFormatter().format(record))
+    assert logged['message'] == 'score_check_failed' and logged['exception_type'] == 'RuntimeError'
+    expected = {'run': [('process_one', 'extraction, prepared = _run('), ('_run', 'provider.extract(')],
+                'claim': [('claim_job', '_context(db, job)')], 'finish': [('finish', '_context(db, job)')]}
+    source = Path(worker.__file__).read_text(encoding='utf-8').splitlines()
+    for frame, (function, call) in zip(logged['error_frames'], expected[phase], strict=True):
+        assert frame == {'file': 'apps/worker/score_check.py', 'line': frame['line'], 'function': function}
+        assert call in source[frame['line'] - 1]
+    assert record.exc_info is None and 'stack' not in logged
+    assert all(marker not in JsonFormatter().format(item) for item in caplog.records)
     with transaction(h.app.state.engine) as db:
         job = db.get(m.ScoreCheckExtractionJob, job_id)
-        assert job.error_code == 'SCORE_EXTRACTION_FAILED' and job.result == {}
+        assert job.state == 'failed' and job.error_code == 'SCORE_EXTRACTION_FAILED' and job.result == {}
     assert SECRET not in caplog.text and 'Fictional Private Staff' not in caplog.text
+    public = h.get('coordinator', f'/api/score-extraction-jobs/{job_id}')
+    assert public['state'] == 'failed' and public['error_code'] == 'SCORE_EXTRACTION_FAILED'
+    assert 'error_frames' not in json.dumps(public) and marker not in json.dumps(public)
 
 
 def test_provider_queue_is_independent_of_normal_job_backlog(h, monkeypatch):
