@@ -724,5 +724,10 @@
     "class": "additive",
     "sha256": "cb88ed85571a093a35255542cec34e289ee881862bd3922dc4c14cf2f319f908",
     "review": "Adds the phone default choice columns to saved-view defaults, nullable or server-defaulted, without updating any existing records."
+  },
+  "0162_catalogue_uniqueness": {
+    "class": "additive",
+    "sha256": "36b8d013a003406f03f454d628a5dbc49f0cf71f5bf7c699e3bdf02e522a7fdb",
+    "review": "Adds two partial unique indexes after read-only duplicate prechecks, without updating or removing any existing rows."
   }
 }

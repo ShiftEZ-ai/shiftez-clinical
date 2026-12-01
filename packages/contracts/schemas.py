@@ -26,7 +26,7 @@ Clock = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0
 # The one list of roles: the server, the database check and the generated frontend types all read it.
 RoleName = Literal["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator",
                    "installation_admin"]
-ROLE_NAMES: tuple[str, ...] = get_args(RoleName)
+ROLE_NAMES: tuple[RoleName, ...] = get_args(RoleName)
 TEAM_READER_ROLES: tuple[RoleName, ...] = ("admin", "coordinator", "approver", "programme_lead", "auditor")
 SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
@@ -205,7 +205,7 @@ for _family in ('membership', 'eligibility', 'programme_membership'):
 # intentionally backed by the same map the server uses for command enforcement. Keep the command permission
 # registry unchanged: `/api/me.permissions` is an action list, while this UI map also carries role-shaped gates.
 PERMISSION_NAMES: tuple[str, ...] = tuple(PERMISSIONS)
-ROLE_GRANT_PERMISSIONS = {
+ROLE_GRANT_PERMISSIONS: dict[RoleName, str] = {
     role: ("access.installation_admin" if role == INSTALLATION_ADMIN_ROLE else
            "access.system_roles" if role in EXPLICIT_ROLES else "role.grant")
     for role in ROLE_NAMES
@@ -6725,6 +6725,12 @@ class IdentityInput(Schema):
     issuer: str = Field(min_length=3, max_length=500)
     subject: str = Field(min_length=1, max_length=255)
     display_name: Name
+    person_id: ID | None = None
+    reason: Reason
+
+
+class IdentityPersonLink(Schema):
+    """Link an existing sign-in to a person of the organisation, change the link, or remove it (no person)."""
     person_id: ID | None = None
     reason: Reason
 
