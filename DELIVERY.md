@@ -130,7 +130,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   its issue, set the release-blocker flag honestly and expire within seven days. An ordinary pull request never
   edits `tests/quarantine.json`. A pull request that fixes a quarantined test appends its node id to
   `tests/quarantine-retired.json`, which is append-only, so the quarantine only shrinks. Only baseline rows are retired
-  that way. Retire an unstable row by changing the quarantine registry. New failures block.
+  that way. Retire an unstable row by changing the quarantine registry. The verdict honours a newly listed
+  unstable flake once Working Policy verifies its recovery evidence, and only when the quarantine registry is the
+  sole change against the target base. For the merge queue, the comparison covers the exact combined tree.
+  New failures block.
 - A timing or performance test is never re-run blind: read its recent merge-group history first. If it failed in 3
   or more of the last 10 groups, or misses its budget at its best measurement, it is a real miss: route it to its
   owner and keep it listed.
