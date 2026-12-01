@@ -106,7 +106,9 @@ def test_current_safety_rule_binds_a_definition_added_after_capture(h, source):
             ("categories", "category_ids", "membership.create", "coordinator") if source == "rank"
             else ("capabilities", "capability_ids", "grant.create", "credentialer"))
         ident = h.configure(key, {"name": "Synthetic qualification", "starts_on": "2026-01-01"})["record"]["id"]
-        h.command(role, command, {"person_id": person, field.removesuffix("s"): ident, "starts_on": "2026-10-04"})
+        evidence = {} if source == "rank" else {"evidence": "Synthetic qualification"}
+        h.command(role, command, {"person_id": person, field.removesuffix("s"): ident, "starts_on": "2026-10-04",
+                                  **evidence})
     policy = h.policy(rule, {"conditions": {"conditions": [{"field": field, "op": "any", "values": [ident]}]}})
 
     validation = h.lifecycle(draft, "validate")["validation"]
