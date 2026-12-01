@@ -22,7 +22,7 @@ def prepare_evidence_rows(db, job_id, evidence):
         if db.get_bind().dialect.name == 'postgresql':
             buffer = io.StringIO()
             # PostgreSQL CSV distinguishes an unquoted NULL from a quoted empty string.
-            writer = csv.writer(buffer, quoting=csv.QUOTE_NOTNULL, lineterminator='\n')
+            writer = csv.writer(buffer, quoting=csv.QUOTE_NOTNULL)
             writer.writerows((job_id, ordinal, row.get('shift_id'), json.dumps(row)) for ordinal, row in rows)
             batches.append(buffer.getvalue())
         else:

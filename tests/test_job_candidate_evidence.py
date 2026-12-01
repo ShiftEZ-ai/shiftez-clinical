@@ -181,6 +181,7 @@ def test_worker_evidence_matches_insert_and_rolls_back(request, backend):
                                                                'detail': 'line\n\t\\ "\u2603"'}]},
         {'person_id': 'third', 'exclusions': [], 'eligible': False},
         {'shift_id': '', 'person_id': 'fourth', 'exclusions': []},
+        {'shift_id': 'line\rbreak', 'person_id': 'fifth', 'exclusions': []},
     ]
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'],
                 'additions': [], 'removals': [], 'candidate_evidence': rows}
@@ -248,11 +249,12 @@ def test_job_list_reports_stored_candidate_evidence_count(h):
 
 
 @pytest.mark.postgres
-def test_department_generation_finish_prepares_before_the_writer(pg, monkeypatch):
+def test_department_generation_finish_prepares_before_the_writer(scale_harness, monkeypatch):
     from apps.api import serialization, snapshots
     from apps.worker import generation_evidence
     from tests.test_backend_scale import scale_department
 
+    pg = scale_harness('pg')
     workspace, data, _, _ = scale_department(pg, assigned=False)
     other = pg.workspace('Independent draft', start='2026-12-06', end='2026-12-13')
     engine = pg.app.state.engine
@@ -413,3 +415,29 @@ def test_generation_finish_validates_recovered_checkpoint_before_the_writer(h, m
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
         assert job.status == 'succeeded' and isinstance(job.result['validation'], dict)
+
+
+def test_prepared_generation_finish_logs_a_baseline_refusal(h, monkeypatch, caplog):
+    from apps.api import workspace_baselines
+    from apps.api.errors import Problem
+
+    job_id = generation_job(h)
+    engine = h.app.state.engine
+    private_detail = 'synthetic detail excluded from worker logs'
+
+    def solve(*_args, **_kwargs):
+        def reject_baseline(*_args):
+            raise Problem(409, 'BASELINE_INVALID', private_detail)
+
+        monkeypatch.setattr(workspace_baselines, 'verify_generation_snapshot', reject_baseline)
+        return {'status': 'requirements_conflict'}
+
+    assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'),
+                              scheduler=solve)
+    receipt, = [row for row in caplog.records if row.message == 'job_finished' and row.job_id == job_id]
+    assert (receipt.status, receipt.error_code, receipt.exception_type) == ('failed', 'BASELINE_INVALID', 'Problem')
+    assert any(frame['function'] == 'prepare_generation_result' for frame in receipt.error_frames)
+    assert private_detail not in str(receipt.__dict__)
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert (job.status, job.error_code, job.result) == ('failed', 'BASELINE_INVALID', None)

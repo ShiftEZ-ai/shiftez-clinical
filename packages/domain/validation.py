@@ -293,7 +293,8 @@ def _published_session(data, shift):
             or shift['workspace_id'] != workspace['id'])
 
 
-def _supervision_scope(supervision):
+def supervision_scope(supervision):
+    """The capability and trainee ranks that define a supervision role."""
     return supervision["capability_id"], frozenset(supervision["trainee_category_ids"])
 
 
@@ -327,7 +328,7 @@ def prepare_draft_type_safety(data, shifts):
                    and any(source.get(field) != issued.get(field) for field in fields)]
         if not sources:
             continue
-        scopes = {_supervision_scope(source["supervision"]) for source in (issued, *sources)
+        scopes = {supervision_scope(source["supervision"]) for source in (issued, *sources)
                   if source.get("supervision")}
         effective = current if operational else issued
         for source in ([issued] if operational else []) + sources:
@@ -378,7 +379,7 @@ def effective_issued_definition(issued, current, *, draft=False):
     if issued_supervision is None and current_supervision is not None:
         effective['supervision'] = deepcopy(current_supervision)
     elif (issued_supervision is not None and current_supervision is not None
-          and (not draft or _supervision_scope(issued_supervision) == _supervision_scope(current_supervision))):
+          and (not draft or supervision_scope(issued_supervision) == supervision_scope(current_supervision))):
         caps = [cap for cap in (issued_supervision.get('trainees_per_supervisor', 20),
                                 current_supervision.get('trainees_per_supervisor', 20)) if cap is not None]
         issued_supervision['trainees_per_supervisor'] = min(caps, default=None)  # no cap only when neither has one
@@ -2109,6 +2110,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     boundary_inputs = (data['_trial_boundary_inputs'] if '_trial_boundary_inputs' in data else
                        coverage_boundary_inputs(data)) if checked_sessions else None
     definitions = {}
+    lead_conflicts, blocked_lead_counts = leadership.count_conflicts(
+        data, (s for s in (shifts if partial is None or complete_partial else checked_sessions) if s['id'] in focus))
+    findings.extend(lead_conflicts)
+
     for shift in shifts if person_shifts is None else checked_sessions:
         definitions[shift["id"]] = effective_type_definition(data, shift)
 
@@ -2569,6 +2574,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if lead:
                 count = lead['available']
                 for requirement in lead['_requirements']:
+                    if leadership.count_conflict_at(blocked_lead_counts, sid, requirement, a, b):
+                        continue
                     if requirement.get('count_scope', 'duty') == 'concurrent_duties':
                         groups = [g for g in lead.get('_groups', ())
                                   if g['key'] == leadership._requirement_key(requirement)
