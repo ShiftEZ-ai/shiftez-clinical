@@ -124,6 +124,25 @@ def test_a_frozen_longer_wish_period_still_reads_the_later_month(database, reque
 
 
 @pytest.mark.parametrize('database', DATABASES)
+def test_status_change_considers_a_private_readers_frozen_wish_period(database, request):
+    h = request.getfixturevalue(database)
+    owner = 'private-draft-owner'
+    identity(h, owner, ['coordinator'])
+    configure(h, wish_period='quarter', wish_budget_points=10)
+    h.command(owner, 'workspace.create', {
+        'name': 'Private October rota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+        'visibility': 'private', 'purpose': 'sandbox',
+    })
+    configure(h, wish_period='month', wish_budget_points=10)
+    later = month(h, 'November rota', '2026-11-01', '2026-12-01', '2026-11-09')
+    revision = input_revision(h)
+
+    h.lifecycle(later, 'submit')
+
+    assert input_revision(h) == revision + 1
+
+
+@pytest.mark.parametrize('database', DATABASES)
 @pytest.mark.parametrize('overlap', [False, True], ids=['different-month', 'overlapping-draft'])
 def test_unrelated_draft_lifecycle_preserves_check_but_refreshes_home_and_catalogue(database, request, overlap):
     h = request.getfixturevalue(database)
