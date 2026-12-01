@@ -15,7 +15,8 @@ from .time import aware
 from .validation import policy_applies
 
 
-def add_score_preferences(model, data, choices, participants, pairings, overtime_choices, by_person, strengths, *, leads=None):
+def add_score_preferences(model, data, choices, participants, pairings, overtime_choices, by_person, strengths, *,
+                          leads=None, lead_objectives=None):
     check = data.get('_check_budget', lambda: None)
     q = ScoreModel(model, (data.get('generation_options') or {}).get('scoring'))
     focus = set(data['focus_ids'])
@@ -30,7 +31,8 @@ def add_score_preferences(model, data, choices, participants, pairings, overtime
             if sid in focus:
                 focused[pid].append((shifts[sid], participants[sid, pid], choice))
     own = defaultdict(list)  # person -> (strength, loss ticks, applicable)
-    for item in allocation_score_items(data, choices, participants, pairings, overtime_choices, leads=leads, math=q, strengths=strengths):
+    for item in allocation_score_items(data, choices, participants, pairings, overtime_choices, leads=leads, math=q,
+                                       strengths=strengths, lead_objectives=lead_objectives):
         own[item['person_id']].append((item['weight'], item['loss'], item['active']))
 
     # Wishes count all known work on the wished day, including protected history outside the focus.

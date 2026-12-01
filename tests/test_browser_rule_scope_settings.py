@@ -127,6 +127,34 @@ def test_one_team_lead_across_concurrent_duties_saves_reloads_and_edits(browser,
         context.close()
 
 
+def test_fair_share_line_saves_the_least_used_lead_aim(browser, live_server, h):
+    flag(h, legacy=False)
+    row = line({'apply': {'value': None, 'level': 'medium'}},
+               settings={'balance_goal': {'metric': 'lead_turns', 'period': 'rota'}})
+    v2_rule(h, 'fair_share', [row])
+    context, page = themed(browser, live_server, 'coordinator', 390, 'dark')
+    try:
+        route = f"rules/fair_share/{row['id']}"
+        navigate(page, route)
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        pop = page.locator('.rc-settings')
+        label = 'Prefer the lead with fewer turns'
+        own_choice(pop, 'Aim', label)
+        expect(pop.get_by_role('combobox', name='Aim', exact=True)).to_have_value('least_used_lead')
+        pop.get_by_role('button', name='Keep', exact=True).click()
+        expect(pop).to_have_count(0)
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        rule = propose_and_approve(page, h, 'fair_share', 'Prefer the less-used qualified lead', version=2)
+        assert rule['lines'][0]['settings']['balance_goal']['aim'] == 'least_used_lead'
+        page.reload()
+        navigate(page, route)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text(label)
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('width,theme', VIEWS)
 def test_fair_share_line_pools_its_groups(browser, live_server, h, width, theme):
     flag(h)

@@ -285,8 +285,9 @@ for _e in RULE_CATALOGUE:
             'duty': 'Per duty', 'concurrent_duties': 'Across these concurrent duties together'}}
     if _e['id'] == 'fair_share':
         _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups'}
-        _e['setting_option_labels'] = {'comparison': {
-            'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'}}
+        _e['setting_option_labels'] = {
+            'comparison': {'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'},
+            'aim': {'least_used_lead': 'Prefer the lead with fewer turns'}}
     if _e['id'] == 'companion_cover':
         _e['setting_labels'] = {'when_conditions': 'Who triggers cover', 'companion_count': 'Count companions'}
         _e['setting_option_labels'] = {'companion_count': {

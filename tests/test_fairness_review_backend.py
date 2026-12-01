@@ -304,6 +304,13 @@ def test_rolling_period_requires_exactly_one_valid_window(fields):
         BalanceGoal(kind='balance_goal', metric='lead_turns', period='rolling', **fields)
 
 
+def test_least_used_aim_only_counts_lead_turns():
+    goal = BalanceGoal(kind='balance_goal', metric='lead_turns', aim='least_used_lead', period='rota')
+    assert goal.aim == 'least_used_lead'
+    with pytest.raises(ValidationError, match='only available for Lead turns'):
+        BalanceGoal(kind='balance_goal', metric='duties', aim=goal.aim, period='rota')
+
+
 def test_rolling_months_use_existing_report_and_compiler_pipeline():
     from tests.test_weighted_goals import assert_losses, report_losses, solver_losses
     data = world([duty(1, '2026-12-05', [A]), duty(2, '2026-12-15', [B])], '2026-12-01', '2027-01-01')

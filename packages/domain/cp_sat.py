@@ -1812,7 +1812,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     score_program = None
     score_variable_start = len(model.proto.variables)
     score_constraint_start = len(model.proto.constraints)
-    def compile_components(target_model, target_data, target_options, *, stability, staffing_targets=None):
+    lead_group_losses, lead_turn_losses = [], []
+
+    def compile_components(target_model, target_data, target_options, *, stability, staffing_targets=None,
+                           lead_objectives=None):
         from .cp_sat_score_preferences import add_score_preferences
         from .cp_sat_goals import add_score_goals
         q = ScoreModel(target_model, target_options.scoring.model_dump())
@@ -1845,7 +1848,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             fairness_denominator += weight * present
         parts['fairness'] = q.divide(fairness_numerator, fairness_denominator), q.positive(fairness_denominator)
         parts['preferences'] = add_score_preferences(target_model, target_data, choices, participants, pairings,
-                                                     overtime_choices, by_person, levels, leads=lead_terms)
+                                                     overtime_choices, by_person, levels, leads=lead_terms,
+                                                     lead_objectives=lead_objectives)
         baseline = {}
         if stability:
             loss, present, baseline = stability_component(target_model, {**snapshot, '_check_budget': control.check},
@@ -1863,7 +1867,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         begin_score_program(model, score_variable_start)
         try:
             components, score_baseline, any_assignment = compile_components(
-                model, data, options, stability=True, staffing_targets=staffing_targets)
+                model, data, options, stability=True, staffing_targets=staffing_targets,
+                lead_objectives=(lead_group_losses, lead_turn_losses, editable))
         except PairLimitBudgetExceeded as error:
             return {**result, 'status': 'invalid_inputs', 'issues': [error.issue]}
     weighted = []
@@ -1903,6 +1908,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     protection = list(transition_costs.values())
     if protection:
         tier_list.append(('transition_protection', protection, 0))
+    if lead_group_losses:
+        tier_list.append(('lead_priority_groups', lead_group_losses, 0))
+    if lead_turn_losses:
+        tier_list.append(('least_used_leads', lead_turn_losses, 0))
     tier_list.extend(weighted_prefix)
     tier_list.append(('weighted', weighted, 0))
     boundary = DIAGNOSTIC_BOUNDARY if diagnostic_objectives and diagnostic_proposal else OBJECTIVE_BOUNDARY
@@ -1915,6 +1924,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result['optimality_boundary'] += ' Required cover and mandatory minima precede desired cover; no coverage weight ratio applies.'
     if protection:
         result['optimality_boundary'] += ' Protected duties take precedence after coverage and staffing.'
+    if lead_group_losses or lead_turn_losses:
+        result['optimality_boundary'] += ' Lead priority and earlier turn counts precede weighted quality.'
     objective_order = [name for name, _, _ in tier_list]
     objectives = [penalties for _, penalties, _ in tier_list]
     if diagnostic_proposal:

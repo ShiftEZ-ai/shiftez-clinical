@@ -4423,10 +4423,16 @@
               "target",
               "min_per_pair",
               "max_min",
-              "workload_spread"
+              "workload_spread",
+              "least_used_lead"
             ],
             "title": "Aim",
-            "type": "string"
+            "type": "string",
+            "x-choice-metrics": {
+              "least_used_lead": [
+                "lead_turns"
+              ]
+            }
           },
           "amount": {
             "anyOf": [
@@ -17908,10 +17914,16 @@
               "target",
               "min_per_pair",
               "max_min",
-              "workload_spread"
+              "workload_spread",
+              "least_used_lead"
             ],
             "title": "Aim",
-            "type": "string"
+            "type": "string",
+            "x-choice-metrics": {
+              "least_used_lead": [
+                "lead_turns"
+              ]
+            }
           },
           "amount": {
             "anyOf": [
