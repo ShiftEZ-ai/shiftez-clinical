@@ -550,8 +550,20 @@ def test_coordinator_provider_choices_are_minimal_usable_and_department_scoped(h
     assert h.get('coordinator', '/api/score-imports/providers') == {'profiles': []}
 
 
+def test_failed_provider_messages_never_enter_job_or_audit(h, monkeypatch, caplog):
+    _profile, _batch, _source, job_id = queued_file(h)
+    def remote(*args, **kwargs):
+        raise RuntimeError('Private failure ' + SECRET + ' Fictional Private Staff')
+    monkeypatch.setattr(provider, 'extract', remote)
+    worker.process_one(h.app.state.engine, h.settings)
+    with transaction(h.app.state.engine) as db:
+        job = db.get(m.ScoreCheckExtractionJob, job_id)
+        assert job.error_code == 'SCORE_EXTRACTION_FAILED' and job.result == {}
+    assert SECRET not in caplog.text and 'Fictional Private Staff' not in caplog.text
+
+
 @pytest.mark.parametrize('phase', ['run', 'claim', 'finish'])
-def test_failed_provider_messages_never_enter_job_or_audit(h, monkeypatch, caplog, phase):
+def test_score_check_failure_logs_code_frames_without_private_data(h, monkeypatch, caplog, phase):
     _profile, _batch, _source, job_id = queued_file(h)
     marker = 'Private failure ' + SECRET + ' Fictional Private Staff'
 
