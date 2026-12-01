@@ -9,7 +9,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
-from apps.api.snapshots import domain_snapshot, snapshot_hash
+from apps.api.snapshots import context_draft_hint, domain_snapshot, snapshot_hash
 from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
@@ -1100,7 +1100,8 @@ def prepare_why(db, actor, value: s.WhyInput):
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
     source_key = (workspace.id, workspace.revision, workspace.content_revision, organisation.revision,
-                  organisation.input_revision, organisation.availability_revision, department.revision, department.catalogue_revision)
+                  organisation.input_revision, organisation.availability_revision, department.revision,
+                  department.catalogue_revision, snapshot_hash(context_draft_hint(db, workspace)))
     source = copy.deepcopy(_WHY_SOURCE_CACHE.get(source_key)) if source_key in _WHY_SOURCE_CACHE else None
     if source is None:
         source = domain_snapshot(db, workspace)

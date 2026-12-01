@@ -273,6 +273,11 @@
       "reason": "Original root test identity restored as test_two_run_difference_and_seed_membership_define_unstable; assertions remain."
     },
     {
+      "node": "tests/test_live_safety_strictest.py::test_reader_strictest_team_lead_lines",
+      "owner": "maintainer",
+      "reason": "The compatible-range case of the parametrized test_reader_strictest_team_lead_lines retains the minimum and maximum assertions."
+    },
+    {
       "node": "tests/test_planning_context.py::test_home_never_labels_applied_dismissed_or_stale_artifacts_current[case-dabioglbkkkcninpiihdhnmocljhclgabjgogbbndhojhkceomgddckibmhkceep]",
       "owner": "maintainer",
       "reason": "Case id follows the greedy version, which moves once for release 0.1.0; the same case runs under its new id with every assertion."

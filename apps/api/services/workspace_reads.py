@@ -160,11 +160,13 @@ def rule_map_etag(db, actor, workspace):
 
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
-    return revision_etag("publication-coverage", publication.id, actor.identity_id, actor.person_id,
+    from packages.domain.validation import ENGINE_VERSION
+
+    return revision_etag("publication-coverage-v2", publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          organisation.revision, organisation.input_revision,
-                         organisation.availability_revision)
+                         organisation.availability_revision, ENGINE_VERSION)
 
 
 def check_projection(workspace, check):

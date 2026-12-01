@@ -45,6 +45,7 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS
 from apps.process_memory import memory_probe as _memory_probe, release_memory
+from .failure_logging import job_exception_fields
 
 log = logging.getLogger("rota.worker")
 
@@ -882,6 +883,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 result, error = None, 'STALE_INPUTS'
         except Problem as rejected:
             result, error = None, rejected.code
+            db.info['_job_finish_exception'] = {'error_code': error, **job_exception_fields(rejected)}
     if job.kind == 'validation' and not error:
         from apps.api.snapshots import domain_snapshot
         workspace = db.get(m.Workspace, job.workspace_id)
@@ -923,6 +925,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 raise
             # Roll back the merge and retain the job lock for the failed receipt.
             result, error = None, rejected.code
+            db.info['_job_finish_exception'] = {'error_code': error, **job_exception_fields(rejected)}
     if job.kind == "swap_audience":
         from apps.api.services.swaps import store_audience
         result = store_audience(db, job.input_snapshot, result, error)
@@ -949,6 +952,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             job.input_snapshot = {**job.input_snapshot, 'generation_manifest': manifest}
         except Problem as rejected:
             error, result, job.status = rejected.code, None, 'failed'
+            db.info['_job_finish_exception'] = {'error_code': error, **job_exception_fields(rejected)}
     if error_detail is not None and error:
         result = {'status': 'refused', 'error': error_detail}
     if feasibility_projection is not None and not error:
@@ -1513,7 +1517,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 if isinstance(exc, Problem) and exc.details is not None:
                     error_detail = problem_payload(exc, cap=PROBLEM_DETAIL_LIMIT)
             log.warning("generation_preparation_failed", extra={"job_id": claim["id"],
-                "error_code": error, "exception_type": type(exc).__name__})
+                "error_code": error, **job_exception_fields(exc)})
         preparation_elapsed = max(0, time.monotonic() - started)
         if deferred_generation and error:
             progress = {**progress, 'elapsed_seconds': preparation_elapsed,
@@ -1584,7 +1588,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     return
                 state, prepared = snapshot
                 try:
-                    if retry_write(engine, lambda db: checkpoint_job(db, claim, state, prepared=prepared), deadline=lease_deadline):
+                    alive = retry_write(engine, lambda db: checkpoint_job(
+                        db, claim, state, prepared=prepared, clear_terminal=False), deadline=lease_deadline)
+                    if alive:
                         with checkpoint_lock:
                             if pending_checkpoint is state:
                                 pending_checkpoint = None
@@ -1854,14 +1860,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                              or claim['kind'] in {'catalogue_proof', 'validation', 'planner_preview',
                                                   'fill_options', 'merge_preview', 'merge_apply'})
             error = error or (getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
-            # Code metadata only: messages, locals and formatted tracebacks can carry rota data.
-            origin = exc.__traceback__
-            while origin.tb_next is not None:
-                origin = origin.tb_next
             log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
-                "exception_type": type(exc).__name__, "error_location": {
-                    "module": origin.tb_frame.f_globals.get('__name__'),
-                    "function": origin.tb_frame.f_code.co_name, "line": origin.tb_lineno}})
+                **job_exception_fields(exc)})
         finally:
             finished.set()
             monitor.join()
@@ -1881,8 +1881,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             **generation_timings})
         feasibility_projection = None
         staged_result = False
+        finish_exception = None
 
-        def finish(db):
+        def store_result(db):
             if interactive:
                 # A kind that would store rota or check data is refused; only its failed receipt is written.
                 _refuse_rota_writes(db)
@@ -1892,6 +1893,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 except InteractiveWriteRefused as refused:
                     log.warning('interactive_write_refused', extra={'job_id': claim['id'], 'kind': claim['kind'],
                                                                     'lane': lane})
+                    db.info['_job_finish_exception'] = {'error_code': refused.code, **job_exception_fields(refused)}
                     return finish_job(db, claim, None, refused.code, progress=progress)
             if feasibility_projection is not None:
                 return finish_job(db, claim, None, error, progress=progress,
@@ -1901,6 +1903,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             if pending_checkpoint is not None:
                 checkpoint_job(db, claim, pending_checkpoint, prepared=encoded_preparation, clear_terminal=False)
             return finish_job(db, claim, result, error, progress=progress, error_detail=error_detail)
+
+        def finish(db):
+            nonlocal finish_exception
+            stored = store_result(db)
+            # A write retry may repeat the refusal. Log it only after the final transaction commits.
+            finish_exception = db.info.get('_job_finish_exception')
+            return stored
+
         try:
             if claim['kind'] == 'feasibility' and result is not None and not error:
                 from apps.api.serialization import job_read_metadata, job_result_projection
@@ -1928,9 +1938,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 log.warning("job_result_write_timeout", extra={"job_id": claim["id"], "kind": claim["kind"], "lane": lane})
                 return True  # Leave lease recovery to claim_job; do not overwrite another attempt.
             completed = time.monotonic()
-            log.log(logging.WARNING if error else logging.INFO, "job_finished",
-                    extra={"job_id": claim["id"], "kind": claim["kind"], "status": "failed" if error else "succeeded",
-                           "error_code": error, "lane": lane, "duration_ms": round((completed - started) * 1000, 2),
+            final_error = finish_exception['error_code'] if finish_exception else error
+            log.log(logging.WARNING if final_error else logging.INFO, "job_finished",
+                    extra={"job_id": claim["id"], "kind": claim["kind"], "status": "failed" if final_error else "succeeded",
+                           "error_code": final_error, "lane": lane, "duration_ms": round((completed - started) * 1000, 2),
+                           **(finish_exception if finish_exception and error is None else {}),
                            **({'result_persistence_seconds': completed - computed} if generation_timings else {})})
         finally:
             # Release both Python graphs and native CP-SAT arenas on success, failure, cancellation, or write timeout.

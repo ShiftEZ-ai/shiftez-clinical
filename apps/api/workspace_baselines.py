@@ -754,7 +754,7 @@ def _merge_lead_transfers(captured_types, ownership, policies, captured_at):
 
 
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
-                       current_mandatory=False, validity_baseline=None, captured_at=None):
+                       current_mandatory=False, validity_baseline=None, captured_at=None, operational=False):
     """Overlay live facts; rows can share nested values, so callers must copy before writing."""
     def rows(value):
         return value.values() if isinstance(value, dict) else value or []
@@ -777,7 +777,21 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     for key in LIVE_OPERATIONAL_KEYS:
         if current.get(key) is not None:
             result[key] = current[key]
-    if workspace.status not in {"draft", "submitted", "approved"}:
+    draft = workspace.status in CAPTURED_GENERATION_STATES
+    if draft or operational:
+        # Current checks use dated qualifications even after a draft is issued.
+        for key in LIVE_QUALIFICATION_KEYS:
+            value = current.get(key, result.get(key, []))
+            # The shared projection already orders clinic eligibility by creation.
+            result[key] = value if key == "eligibilities" else sorted_rows(value)
+        for key in LIVE_QUALIFICATION_DEFINITIONS:
+            value = current.get(key)
+            if value is not None:
+                values = value.values() if isinstance(value, dict) else value
+                result[key] = ({row.get("id"): row for row in values}
+                                 if key in {"programmes", "rotation_types", "cohorts", "tags", "capabilities", "categories"}
+                                 else value)
+    if not draft:
         result["_live_safety_staleness"] = {
             key: sorted_rows(current.get(key, []))
             for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
@@ -802,7 +816,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     current_safety_ids = {policy["id"] for policy in active_current_policies
                           if s.safety_rule(policy.get("definition") or {})}
     if current_mandatory:
-        # AGENTS.md section 3: captured and current safety rules both bind, using the strictest limit.
+        # AGENTS.md, Product rules: captured and current safety rules both bind, using the strictest limit.
         def mandatory(policy):
             return (policy["definition"].get("severity") == "mandatory"
                     and not s.safety_rule(policy["definition"]))
@@ -991,17 +1005,6 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         ownership = result["type_lead_ownership"] = append_only_rows("type_lead_ownership")
         result["policies"] = _merge_lead_transfers(captured_inputs.get("types") or {}, ownership,
                                                   result["policies"], captured_at)
-    for key in LIVE_QUALIFICATION_KEYS:
-        value = current.get(key, result.get(key, []))
-        # The shared projection already orders clinic eligibility by creation.
-        result[key] = value if key == "eligibilities" else sorted_rows(value)
-    for key in LIVE_QUALIFICATION_DEFINITIONS:
-        value = current.get(key)
-        if value is not None:
-            values = value.values() if isinstance(value, dict) else value
-            result[key] = ({row.get("id"): row for row in values}
-                           if key in {"programmes", "rotation_types", "cohorts", "tags", "capabilities", "categories"}
-                           else value)
     # Person exceptions and scheduling facts are live data. A safety policy's
     # frozen exception is retained so an approved exception can never waive a
     # NEVER_OVERRIDDEN rule inside an existing draft.
