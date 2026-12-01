@@ -2,9 +2,8 @@
 
 A fixed sleep is either too short on a loaded CI runner (a flake) or longer than needed everywhere (slow). Existing
 fixed waits are listed below with their count; a new one fails this test. When a fixed wait is truly the behaviour
-under test (e.g. "nothing redraws during the next poll"), add it here with the count, in the same change. On every
-event CI retries failed non-cpu_budget nodes once in the same partition, retains both attempts and reports FLAKY.
-Skipped/missing retry results fail. Reviewed tests/quarantine.json entries still execute as expected failures;
+under test (e.g. "nothing redraws during the next poll"), add it here with the count, in the same change. CI runs
+each test once and never retries a failure. Reviewed tests/quarantine.json entries still execute as expected failures;
 expired entries stay active and are reported for triage.
 """
 import re

@@ -11,8 +11,8 @@ from zoneinfo import ZoneInfo
 from argon2.exceptions import VerificationError, InvalidHashError
 from sqlalchemy import and_, delete, inspect, null, or_, select, text, update
 from sqlalchemy.orm import aliased
-from .models import (Account, AuditEvent, AuthLoginEvent, Department, Identity, Organisation, RateLimit, RoleBinding,
-                     Session, now)
+from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Department, Identity, Membership,
+                     Organisation, Person, RateLimit, RoleBinding, Session, now)
 from .errors import Problem, require
 from .settings import password_login_enabled
 from packages.domain.time import aware
@@ -801,15 +801,36 @@ def rotate_session(db, actor, settings):
             "cookie_expires_at": cookie_deadline.isoformat() if cookie_deadline else None}
 
 
-def person_access(db, actor: Actor, person_id: str):
-    from .models import Person
-    person = db.info.get('bulk_relationship_references', {}).get((Person, person_id))
-    person = person or db.info.get('bulk', {}).get('relationship_references', {}).get((Person, person_id))
+def department_person(organisation_id, department_id):
+    """A person's department links also preserve access to retired records."""
+    identities = select(Identity.id).where(Identity.person_id == Person.id).correlate(Person)
+    return and_(Person.organisation_id == organisation_id, or_(
+        select(DefinitionHistory.id).where(DefinitionHistory.department_id == department_id,
+            DefinitionHistory.kind == "people", DefinitionHistory.object_id == Person.id).correlate(Person, Department).exists(),
+        select(Membership.id).where(Membership.department_id == department_id,
+            Membership.person_id == Person.id).correlate(Person, Department).exists(),
+        select(RoleBinding.id).where(RoleBinding.department_id == department_id,
+            RoleBinding.identity_id.in_(identities)).correlate(Person, Department).exists(),
+        select(Session.id).where(Session.department_id == department_id,
+            Session.identity_id.in_(identities)).correlate(Person, Department).exists()))
+
+
+def person_access(db, actor: Actor, person_id: str, *, department_people=None):
+    # A bulk preload certifies existing links in one query. Newly created people have
+    # their local history in the batch's deferred queue until its final flush.
+    people = (db.info.get('bulk_department_people', {}).get(actor.department_id, {})
+              if department_people is None else department_people)
+    person = people.get(person_id)
+    if person is None:
+        person = next((row for kind, row, _, _ in db.info.get('bulk', {}).get('history', ())
+                       if kind == 'people' and row.id == person_id), None)
     if person is not None:
         state = inspect(person)
         if state.session is not db or state.deleted:
             person = None
-    person = person or db.get(Person, person_id)
+    if person is None and person_id not in people:
+        person = db.scalar(select(Person).where(Person.id == person_id,
+            department_person(actor.organisation_id, actor.department_id)))
     require(person is not None and person not in db.deleted and person.organisation_id == actor.organisation_id,
             "NOT_FOUND", "Person not found", 404)
     return person

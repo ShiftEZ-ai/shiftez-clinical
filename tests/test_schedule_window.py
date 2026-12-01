@@ -1,5 +1,6 @@
 """Windowed schedule reads: day summaries (/api/schedule/days) and published sessions (/api/schedule/sessions), built
 on the schedule in force (docs/design/schedule-unification.md §7, §9)."""
+import json
 import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -14,8 +15,9 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services import events, schedule_view
 from packages.contracts import schemas as s
-from .governance_support import identity
+from .governance_support import add_department_people, identity, second_department
 from .test_event_calendar import event_row
+from .test_leave_disclosure import setting
 
 DAY4, DAY9 = ("2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"), ("2026-10-09T08:00:00+03:00", "2026-10-09T12:00:00+03:00")
 
@@ -271,10 +273,70 @@ def test_staff_see_only_their_own_published_duties(h):
     assert (duty["name"], duty["assignment_type_id"]) == ("Clinical review session", h.seed["type"]) and duty["start"].startswith("2026-10-09T05:00")
     window = sessions(h, "staff")
     assert [s["start"][:10] for s in window["shifts"]] == ["2026-10-04", "2026-10-09"]
-    assert all([p["person_id"] for p in s["participants"]] == [a] for s in window["shifts"])
-    assert (window["coverage"], window["findings"], list(window["people"])) == ([], [], [a])
+    first, shared = window["shifts"]
+    assert [p["person_id"] for p in first["participants"]] == [a]
+    # The second assignee belongs to the shared-duty panel, with no separate Schedule row.
+    assert [p["person_id"] for p in shared["participants"]] == [a]
+    assert [p["person_id"] for p in shared["colleagues"]] == [b]
+    assert (window["coverage"], window["findings"], set(window["people"])) == ([], [], {a})
+    assert set(window["colleague_people"]) == {b}
     team = sessions(h)
     assert len(team["shifts"]) == 3 and len(team["shifts"][1]["participants"]) == 2 and team["coverage"]
+
+
+def test_staff_shared_session_exposes_only_duty_and_directory_fields_for_colleagues(h):
+    staff, colleague, outsider = h.seed['people']
+    identity(h, 'staff_outside_duty', ['staff'], outsider)
+    person = next(p for p in h.get('admin', '/api/catalogues?include=people')['people'] if p['id'] == colleague)
+    pager, email = '5550101', 'private-colleague@example.test'
+    person = h.configure('people', {'display_name': person['display_name'], 'pager': pager, 'work_email': email},
+                         colleague, person['revision'])['record']
+    fields = [{'key': 'staff_note', 'label': 'Staff note', 'kind': 'text', 'visibility': 'staff'},
+              {'key': 'private_note', 'label': 'Private note', 'kind': 'text', 'visibility': 'planners'}]
+    attributes = {'staff_note': 'Synthetic duty note', 'private_note': 'Synthetic planning note'}
+    typ = h.configure('assignment_types', {'name': 'Synthetic shared session', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}], 'fields': fields}})['record']
+    shared = h.shift(h.workspace(), *DAY4, people=[staff, colleague], typ=typ['id'], attributes=attributes)
+    solo = h.shift(shared['workspace'], *DAY9, people=[outsider])
+    h.publish(solo['workspace'])
+    setting(h, 'details')
+    reason = 'Synthetic private leave reason'
+    h.command('coordinator', 'availability.record', {'person_id': colleague, 'kind': 'recorded_leave',
+        'leave_type': 'Annual leave', 'start': DAY4[0], 'end': DAY4[1], 'private_reason': reason})
+
+    staff_window = sessions(h, 'staff')
+    [duty] = staff_window['shifts']
+    assert duty['id'] == shared['shift_id']
+    # The panel gets the colleague's permitted assignment fields through its own list.
+    assert [p['person_id'] for p in duty['participants']] == [staff]
+    [assignment] = duty['colleagues']
+    assert assignment['person_id'] == colleague
+    assert set(assignment) == {'id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank'}
+    assert duty['attributes'] == {'staff_note': attributes['staff_note']}
+    assert [field['key'] for field in duty['type_snapshot']['definition']['fields']] == ['staff_note']
+    assert not duty.get('double_booking_conflicts') and not duty['absence_reports']
+    assert all(value not in json.dumps(staff_window) for value in (email, reason, attributes['private_note']))
+    assert set(staff_window['people']) == {staff}
+    assert staff_window['colleague_people'][colleague] == {
+        'id': colleague, 'display_name': person['display_name'], 'short_code': person['short_code'], 'pager': pager}
+    card = h.get('staff', f'/api/people/{colleague}/card')
+    assert {c['value'] for c in card['contacts']} == {pager}
+
+    planned = sessions(h)['shifts'][0]
+    assert planned['attributes'] == attributes
+    planned_colleague = next(p for p in planned['participants'] if p['person_id'] == colleague)
+    assert {'fixed', 'override_reason', 'source_actor_id'} <= planned_colleague.keys()
+    assert [(flag['person_id'], flag['leave']['note']) for flag in planned['double_booking_conflicts']] == [(colleague, reason)]
+    outsider_window = sessions(h, 'staff_outside_duty')
+    assert [row['id'] for row in outsider_window['shifts']] == [solo['shift_id']]
+    assert set(outsider_window['people']) == {outsider}
+    assert not outsider_window.get('colleague_people')
+
+    pager_type = next(t for t in h.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'pager')
+    h.configure('contact_types', {**{k: pager_type[k] for k in s.ContactTypeInput.model_fields},
+        'visibility': {'mode': 'self_and_admins'}}, pager_type['id'], pager_type['revision'])
+    assert 'pager' not in sessions(h, 'staff')['colleague_people'][colleague]
+    assert h.get('staff', f'/api/people/{colleague}/card')['contacts'] == []
 
 
 def test_exclude_leaves_out_the_amended_rota(h):
@@ -364,6 +426,23 @@ def test_sessions_tag_changes_when_current_contact_or_catalogue_details_change(h
     assert client.get(path, headers={'if-none-match': fresh.headers['etag']}).status_code == 304
 
 
+def test_published_sessions_resolve_people_only_in_the_acting_department(h):
+    published_rota(h)
+    local, outside, _ = h.seed['people']
+    assert set(sessions(h)['people']) == {local, outside}
+
+    other = second_department(h)
+    identity(h, 'other_colleague', ['staff'], person=outside, department=other)
+    with transaction(h.app.state.engine, write=True) as db:
+        membership = db.scalars(select(m.Membership).where(m.Membership.person_id == outside,
+            m.Membership.department_id == h.seed['department_id'])).one()
+        db.delete(membership)
+    h.get('coordinator', f'/api/people/{outside}/card', status=404)
+    window = sessions(h)
+    assert set(window['people']) == {local}
+    assert any(p['person_id'] == outside for row in window['shifts'] for p in row['participants'])
+
+
 def _budget(seconds):
     """Coverage tracing (the CI pipeline) makes pure-Python work several times slower; budgets scale with it."""
     import coverage
@@ -409,8 +488,7 @@ def department_schedule_windows(scale_harness):
         w = db.get(m.Workspace, published["id"])
         org_id = db.get(m.Department, w.department_id).organisation_id
         extra = [m.Person(organisation_id=org_id, display_name=f"Synthetic person {i:03}") for i in range(147)]
-        db.add_all(extra)
-        db.flush()
+        add_department_people(h, db, extra)
         people = list(h.seed["people"]) + [p.id for p in extra]
         typ = db.get(m.AssignmentType, h.seed["type"])
         check = _big_month(db, w.id, people, typ, h.seed["locations"], h.seed["services"], date(2026, 10, 1), rng, "2026-09-30T00:00:00+00:00")
