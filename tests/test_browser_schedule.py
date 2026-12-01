@@ -446,11 +446,12 @@ def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width
     staff, colleague, _ = h.seed['people']
     names = h.get('admin', '/api/catalogues?include=people')['people']
     colleague_name = next(p['display_name'] for p in names if p['id'] == colleague)
-    contact_types = {t['legacy_field']: t['id'] for t in h.get('admin', '/api/contact-types')['contact_types']}
-    pager, email = '5550101', 'private-colleague@example.test'
-    for field, value in [('pager', pager), ('work_email', email)]:
-        h.command('admin', 'person.contact.set', {'person_id': colleague, 'contact_type_id': contact_types[field],
+    contact_types = {t['legacy_field']: t for t in h.get('admin', '/api/contact-types')['contact_types']}
+    pager, email, mobile = '5550101', 'private-colleague@example.test', '+1 202 555 0177'
+    for field, value in [('pager', pager), ('work_email', email), ('work_phone', mobile)]:
+        h.command('admin', 'person.contact.set', {'person_id': colleague, 'contact_type_id': contact_types[field]['id'],
                   'value': value, 'reason': 'Synthetic colleague contact'})
+    mobile_type = contact_types['work_phone']['name']
     duty = h.shift(h.workspace(), *at(4), people=[staff, colleague])
     h.publish(duty['workspace'])
 
@@ -466,6 +467,10 @@ def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width
         panel.locator('.wk-people').get_by_role('button', name=colleague_name, exact=True).click()
         card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
         expect(card.get_by_role('list', name='Contact')).to_contain_text(pager)
+        # A staff-visible configured number is copyable and dials from the card the Schedule opens.
+        expect(card.get_by_role('button', name=f'Copy {mobile_type} {mobile}', exact=True)).to_be_visible()
+        call = card.get_by_role('link', name=f'Call {colleague_name}, {mobile_type} {mobile}', exact=True)
+        expect(call).to_have_attribute('href', 'tel:+12025550177')
         expect(card).not_to_contain_text(email)
     finally:
         context.close()
