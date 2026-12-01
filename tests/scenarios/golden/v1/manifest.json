@@ -10,6 +10,7 @@
   "scenarios": [
     "atlas/A-REST-01.json",
     "atlas/A-COVER-01.json",
+    "atlas/A-POOLED-COVER-LINE-01.json",
     "atlas/A-LEAD-01.json",
     "atlas/A-PREF-01.json",
     "interactions/I-LOCK-REST-COVER-01.json",
