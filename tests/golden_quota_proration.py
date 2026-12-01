@@ -81,11 +81,11 @@ def check_quota_proration(data, ids, spec):
 def check_line_proration(data, ids, expected, person, rule, observed):
     eligible_basis = 'eligible_duty_days'
 
-    def work(settings):
+    def work(settings, *, amount=expected['full_amount']):
         candidate = copy.deepcopy(data)
         [policy] = [p for p in candidate['policies'] if p['id'] == rule]
         [line] = policy['definition']['rule']['lines']
-        line['numbers']['min']['value'] = expected['full_amount']
+        line['numbers']['min']['value'] = amount
         line['settings']['block_quota'] = settings
         return candidate
 
@@ -126,6 +126,13 @@ def check_line_proration(data, ids, expected, person, rule, observed):
     partial = work({'proration_basis': eligible_basis})
     leave(partial, [expected['part_window_leave']])
     parity(partial, 1, 2, expected['part_amount'], 'candidate_feasible')
+
+    horizon = expected['planning_horizon']
+    partly_planned = work({'proration_basis': eligible_basis}, amount=horizon['configured_amount'])
+    partly_planned['workspace']['ends_on'] = horizon['draft_ends_on']
+    row = parity(partly_planned, 2, 2, horizon['amount'], 'candidate_feasible')
+    assert (row['proration']['planned_days'], row['proration']['window_days']) == (
+        horizon['planned_days'], horizon['window_days'])
 
     rotation = work({'proration_basis': eligible_basis})
     [before] = [item for item in rotation['rotations'] if item['id'] == ids['rotation']]

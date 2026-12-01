@@ -195,6 +195,32 @@ def test_session_basis_includes_empty_planned_publications(working_data, stored)
     assert (row['proration']['planned_days'], row['proration']['window_days']) == (14, 21), row
 
 
+@pytest.mark.parametrize('weekdays,planned,window,amount', [
+    (None, 3, 21, 1),
+    ([0, 3], 1, 6, 1),
+    ([3], 1, 3, 2),
+])
+def test_eligible_basis_prorates_by_the_planned_share_of_the_window(working_data, weekdays, planned, window, amount):
+    data, pid = working_data
+    data['workspace']['starts_on'] = '2026-10-01'
+    add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
+              proration_basis='eligible_duty_days', proration_weekdays=weekdays)
+    _, row = checked_row(data)
+    assert row['amount'] == amount, row
+    assert (row['proration']['planned_days'], row['proration']['window_days']) == (planned, window), row
+
+
+def test_eligible_basis_is_unresolved_without_eligible_days_in_a_partly_planned_window(working_data):
+    data, pid = working_data
+    quota = add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
+                     proration_basis='eligible_duty_days', proration_weekdays=[0])
+    checked = evaluate(data)
+    assert checked['valid'] is False and checked['quota_report']['complete'] is False
+    assert checked['quota_report']['rows'] == []
+    [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']
+    assert (finding['rule_id'], finding['person_id']) == (quota['id'], pid)
+
+
 @pytest.mark.parametrize('first,last,days,amount', [
     ('2026-10-01', '2026-10-04', 1, 2), ('2026-09-27', '2026-10-01', 4, 5)])
 def test_partial_rule_week_uses_full_department_week_and_rounds_up(working_data, first, last, days, amount):

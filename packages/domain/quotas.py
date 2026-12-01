@@ -522,22 +522,22 @@ def window_proration(data, policy, pid, amount, cache, budget):
     if weekdays is None and basis == DEFAULT_QUOTA_PRORATION_BASIS and len(present) == (hi-lo).days:
         return amount, None  # Full windows retain even fractional configured amounts.
     working, calendar_id = None, None
-    if weekdays is not None or basis not in {'countable_session_days', 'eligible_duty_days'}:
+    session_based = basis in {'countable_session_days', 'eligible_duty_days'}
+    if weekdays is not None or not session_based:
         working, calendar_id = department_working_dates(data, lo, hi, cache)
         if weekdays is not None:
             working = {day for day in working if day.weekday() in weekdays}
             present = tuple(day for day in present if day in working)
-    if basis == 'eligible_duty_days':
+    if session_based:
+        eligible = basis == 'eligible_duty_days'
         days, full_days = countable_session_days(data, policy, pid, present, lo, hi, cache, budget,
-                                                 working=working, eligible=True)
-        return prorated_window(amount, days, full_days, first, last, calendar_id, basis, weekdays=weekdays)
-    if basis == 'countable_session_days':
-        days, full_days = countable_session_days(data, policy, pid, present, lo, hi, cache, budget, working=working)
+                                                 working=working, eligible=eligible)
         planned = planned_quota_days(data, lo, hi, cache, working)
         nominal = (hi - lo).days if working is None else len(working)
         horizon = (planned, nominal) if planned < nominal else None
         if horizon and not full_days:
-            raise ValueError('No matching sessions are planned in the loaded part of this workload window')
+            raise ValueError('No eligible duty days are loaded in the planned part of this workload window' if eligible
+                             else 'No matching sessions are planned in the loaded part of this workload window')
         return prorated_window(amount, days, full_days, first, last, calendar_id, basis, horizon=horizon, weekdays=weekdays)
     days = (rotation_working_days(data, pid, present, lo, hi, working, cache) if basis == 'rotation_weekdays'
             else len(working.intersection(present)))
@@ -887,8 +887,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 if proration.get('basis') == 'eligible_duty_days':
                     days = f"{proration['working_days']} of {proration['full_working_days']} eligible duty days"
                 elif 'planned_days' in proration:
-                    days = (f"{proration['working_days']} of {proration['full_working_days']} matching session days, "
-                            f"{proration['planned_days']} of {proration['window_days']} planned days")
+                    days = f"{proration['working_days']} of {proration['full_working_days']} matching session days"
+                if 'planned_days' in proration:
+                    days += f", {proration['planned_days']} of {proration['window_days']} planned days"
                 if 'weekdays' in proration:
                     days += ' on selected weekdays'
                 if not proration['full_working_days']:
