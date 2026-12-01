@@ -430,6 +430,26 @@ def test_an_older_deferred_activity_mark_cannot_shorten_a_session(h, monkeypatch
         assert aware(session.expires_at) == latest + timedelta(minutes=5)
 
 
+def test_a_read_refused_as_signed_out_never_renews_the_session(h, monkeypatch):
+    from apps.api import main
+    from apps.api.errors import Problem
+
+    key = session_of(h, "staff")
+    shift_session(h, key, expires_in=timedelta(minutes=5))
+    before = expiry(h, key)
+    client = h.client("staff")
+
+    def ended(*args, **kwargs):
+        # The session ends between the request's arrival and its sign-in check.
+        raise Problem(401, "SESSION_EXPIRED", "Session expired")
+    monkeypatch.setattr(main, "authenticate", ended)
+    assert client.get("/api/me").status_code == 401
+    assert expiry(h, key) == before
+    monkeypatch.undo()
+    assert client.get("/api/me").status_code == 200
+    assert near(expiry(h, key), m.now() + timedelta(minutes=480))
+
+
 def test_unlimited_flags_are_explicit_and_retained_numbers_stay_validated():
     from pydantic import ValidationError
     from packages.contracts.schemas import SessionSettingsInput

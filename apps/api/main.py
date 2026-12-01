@@ -40,7 +40,7 @@ from packages.domain.reports import workload, report_csv, assignments_csv, calen
 from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
-from . import oidc
+from . import auth as auth_clock, oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, keep_alive, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
@@ -293,10 +293,19 @@ def create_app(settings: Settings | None = None, engine=None):
             try:
                 # Idle timeout: API requests count as activity; background checks (live stream, pulse) do not.
                 if token and foreground:
+                    def mark_activity(moment=None, refused=lambda: False):
+                        # Best effort: a failed mark never replaces the request's own result or skips later tasks.
+                        if refused():
+                            return
+                        try:
+                            keep_alive(engine, token, settings, moment=moment)
+                        except Exception as exc:
+                            log.warning('session_liveness_write_skipped', extra={'error_code': type(exc).__name__})
                     if db_work.writing:
-                        await run_in_threadpool(keep_alive, engine, token, settings)
+                        await run_in_threadpool(mark_activity)
                     else:
-                        after_response.add_task(keep_alive, engine, token, settings, moment=m.now())
+                        # Judged at arrival on the sign-in clock; a request refused as signed out never renews it.
+                        after_response.add_task(mark_activity, auth_clock.now(), lambda: response.status_code == 401)
                 response = await call_next(request)
             except ClientDisconnect:
                 client_aborted = True
@@ -358,7 +367,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.exception_handler(Problem)
     async def problem_handler(request, exc):
-        if isinstance(exc, DatabaseWriteTimeout) and not request.state.database.writing:
+        # A GET or HEAD never asks for a change, even when it refreshes stored state on the way.
+        if isinstance(exc, DatabaseWriteTimeout) and (request.method in {"GET", "HEAD"} or not request.state.database.writing):
             exc = DatabaseReadTimeout()
         request.state.error_code = exc.code
         if exc.status >= 500:

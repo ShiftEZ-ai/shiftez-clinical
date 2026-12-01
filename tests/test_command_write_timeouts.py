@@ -48,10 +48,10 @@ def test_session_table_lock_reports_the_request_kind(pg, bounded):
             question = client.post("/api/time/resolve", json={"locals": ["2026-10-04T08:00"]})
             command = client.post("/api/commands", headers={"idempotency-key": str(uuid.uuid4())},
                                   json={"kind": "notification.ack_all", "payload": {}})
-            # Refreshing a score check enters the writer even though the route uses GET.
+            # Refreshing a score check enters the writer, but a GET never asks for a change.
             refresh = client.get(f"/api/score-imports/{uuid.uuid4()}/check")
         for response, code in [(read, s.DATABASE_READ_TIMEOUT), (question, s.DATABASE_READ_TIMEOUT),
-                               (command, s.COMMAND_WRITE_TIMEOUT), (refresh, s.COMMAND_WRITE_TIMEOUT)]:
+                               (command, s.COMMAND_WRITE_TIMEOUT), (refresh, s.DATABASE_READ_TIMEOUT)]:
             assert response.status_code == 503, response.text
             reply = response.json()
             assert reply["error"] == {"code": code, "message": s.DATABASE_TIMEOUT_MESSAGES[code], "details": None}
