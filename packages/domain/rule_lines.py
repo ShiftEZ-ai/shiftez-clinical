@@ -1546,6 +1546,7 @@ def _expand(policy, outrank=True, stored_goal=True):
     plans = []  # per line: {(kind, fixed, level, winners): [first key, [(slot, value, key)]]}
     for n, line in enumerate(lines):
         settings, groups, keys = _settings(rule, line), {}, list(line.get('numbers') or {})
+        lead_bounds = policy.get('_lead_count_sources', {}).get(line['id'], {})
         for key in NUMBER_ORDER:
             if not has_value(line, key):  # blank inherits; an explicit None writes nothing (and outranks the number)
                 continue
@@ -1562,13 +1563,15 @@ def _expand(policy, outrank=True, stored_goal=True):
                 if key == 'max' and level == 'mandatory' and number.get('value') == 0:
                     winners = tuple((w, winner_levels.get(w, {}).get('mandatory')) for w, _ in winners
                                     if 'mandatory' in winner_levels.get(w, (lines[w]['numbers'][key].get('level', 'mandatory'),)))
-                group = groups.setdefault((slot['kind'], json.dumps(slot['fixed'], sort_keys=True), level, winners, selector), [key, []])
-                group[1].append((slot, number.get('value'), key))
+                bound = lead_bounds.get(key)
+                group = groups.setdefault((slot['kind'], json.dumps(slot['fixed'], sort_keys=True), level, winners, selector,
+                                           key if bound else None), [key, []])
+                group[1].append((slot, bound['bound']['value'] if bound else number.get('value'), key))
         plans.append((settings, groups))
     out = []
     for key in NUMBER_ORDER:
         for n, (line, (settings, groups)) in enumerate(zip(lines, plans)):
-            for (kind, _, level, winners, selector), (first, numbers) in groups.items():
+            for (kind, _, level, winners, selector, _), (first, numbers) in groups.items():
                 if first == key:
                     copy = _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sources, selector, stored_goal)
                     if copy is not None:
