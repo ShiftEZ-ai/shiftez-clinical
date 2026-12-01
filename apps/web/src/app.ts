@@ -2157,6 +2157,9 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     // grid and the panel never wait on it (QA cycle 3 maintenance).
     // ME-21: focus left on the Auto-schedule panel (its Apply) is not work in progress: the panel survives a redraw (its
     // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
+    // The check landed: replies kept for opening pages predate it, so the next opening (the Fix list) reads them again
+    // (api.ts keptEpoch). Its pulse never says so: it is skipped as this page's own and moves no revision.
+    if(job)forgetReads(new Set());
     if(checkBusy()){setTimeout(()=>settle(job),1500);return;}
     // A complete-check delta replaces the held validation in place. This is the
     // same authority boundary as an edit delta; missing/stale/partial deltas
