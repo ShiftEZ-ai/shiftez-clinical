@@ -109,8 +109,11 @@ def closure_proposal(data, start, end):
             if (policy['department_id'] == department and within_dates(policy, a, b, zone)
                     and scope_applies(context, session_scope(policy['definition']['scope']), None, shift, a, b)):
                 line = (policy.get('template_line') or {}).get('line')
+                rule = policy['definition']['rule']
+                # A pooled line still counts its other open sessions after a close; a per-session line ends with it.
                 lines[policy['id'], line] = {'rule_id': policy['id'], 'name': policy.get('name') or 'Cover rule',
-                                             'line': line, 'minimum': policy['definition']['rule'].get('minimum')}
+                                             'line': line, 'minimum': rule.get('minimum'),
+                                             'pooled': rule.get('aggregation') == 'service_group'}
         proposal.append({'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'],
                          'service_ids': list(shift.get('service_ids', ())), 'location_id': shift.get('location_id'),
                          'assignment_type_id': shift['assignment_type_id'],

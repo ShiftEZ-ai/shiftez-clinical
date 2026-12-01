@@ -2452,7 +2452,9 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, "coordinator")
             workspace = scoped(db, m.Workspace, workspace_id, actor)
-            starts_on, ends_on = starts_on or workspace.starts_on, ends_on or workspace.ends_on
+            # Clamped to the draft: only its own sessions can be closed here.
+            starts_on = max(starts_on or workspace.starts_on, workspace.starts_on)
+            ends_on = min(ends_on or workspace.ends_on, workspace.ends_on)
             require(starts_on < ends_on, "INVALID_PERIOD", "The period must end after it starts")
             data = domain_snapshot(db, workspace)
             zone = data["organisation"]["timezone"]

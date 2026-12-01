@@ -61,8 +61,8 @@ def test_proposal_lists_only_all_away_sessions_keeps_cover_lines_unticked_and_cl
     assert monday['selected'] and monday['required_by'] == []
     assert [row['person_id'] for row in monday['away']] == [one] and monday['away'][0]['leave']['type']
     assert not tuesday['selected']
-    assert [(row['rule_id'], row['name'], row['minimum']) for row in tuesday['required_by']] == [
-        (cover['id'], cover['name'], 1)]
+    assert [(row['rule_id'], row['name'], row['minimum'], row['pooled']) for row in tuesday['required_by']] == [
+        (cover['id'], cover['name'], 1, False)]
     assert PRIVATE not in json.dumps(proposal)
     # Reading the proposal, the retired flag and the absences close nothing.
     assert h.detail(w)['shifts'] == before
@@ -85,7 +85,31 @@ def test_proposal_lists_only_all_away_sessions_keeps_cover_lines_unticked_and_cl
     assert not any(row['cancelled'] for row in h.detail(w)['shifts'])
 
 
-def test_proposal_period_must_end_after_it_starts(h):
+def test_closing_a_still_required_pooled_session_leaves_the_mandatory_cover_shortfall_in_the_check(h):
+    one, _, three = h.seed['people']
+    cover = h.policy({'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'},
+                     scope={'service_ids': [h.seed['services'][0]]})
+    template = series(h, 'Synthetic pooled Monday list', 0, [one], 0)
+    away_all_week(h, one)
+    w = materialise(h, template, h.workspace())
+    # A concurrent session of the same clinic keeps the pooled line in force after the close.
+    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[three])['workspace']
+    [proposed] = h.get('coordinator', f"/api/workspaces/{w['id']}/closure-proposal")['sessions']
+    assert not proposed['selected']
+    assert [(row['rule_id'], row['pooled']) for row in proposed['required_by']] == [(cover['id'], True)]
+
+    w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'action': 'cancel', 'reason': REASON,
+        'shift_ids': [proposed['shift_id']]}, revision=w['revision'])['workspace']
+    checked = h.command('coordinator', 'workspace.validate', {'reason': 'Check the rota after the close'},
+                        w['id'], w['revision'])['workspace']['validation']
+    gaps = [f for f in checked['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP' and f.get('rule_id') == cover['id']]
+    assert gaps and all(f['severity'] == 'error' and f.get('shift_id') != proposed['shift_id'] for f in gaps)
+
+
+def test_proposal_period_is_clamped_to_the_draft_and_must_end_after_it_starts(h):
     w = h.workspace()
-    response = h.client('coordinator').get(f"/api/workspaces/{w['id']}/closure-proposal?starts_on=2026-10-08&ends_on=2026-10-08")
+    url = f"/api/workspaces/{w['id']}/closure-proposal"
+    wide = h.get('coordinator', url + '?starts_on=2026-09-01&ends_on=2026-12-01')
+    assert (wide['starts_on'], wide['ends_on'], wide['sessions']) == (w['starts_on'], w['ends_on'], [])
+    response = h.client('coordinator').get(url + '?starts_on=2026-10-08&ends_on=2026-10-08')
     assert response.status_code == 422 and response.json()['error']['code'] == 'INVALID_PERIOD'
