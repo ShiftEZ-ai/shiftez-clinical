@@ -1170,53 +1170,11 @@ def _decidable(db, actor, rows, pending=()):
     return result
 
 
-def absence_report_details(department, actor, report, details):
-    wording = leave_wording(department, actor, report) if report is not None else {}
-    fields = {'absence_reason', 'note', 'document_reference'}
-    return {**{key: value for key, value in (details or {}).items() if key not in fields | {'reporter_category'}},
-            **{key: wording[key] for key in fields if key in wording}}
-
-
-def project_absence_receipt(db, actor, result):
-    """Apply current disclosure to report records and deltas in a detached receipt reply."""
-    records, deltas = [], []
-
-    def collect(node):
-        if isinstance(node, list):
-            for value in node:
-                collect(value)
-        if not isinstance(node, dict):
-            return
-        if node.get('kind') == 'absence_report' and node.get('id') and 'person_id' in node:
-            records.append((node['id'], node))
-        if target := node.get('target_id'):
-            for key in ('before', 'after'):
-                delta = node.get(key)
-                if isinstance(delta, dict) and isinstance(delta.get('details'), dict):
-                    deltas.append((target, delta))
-        for value in node.values():
-            collect(value)
-
-    collect(result)
-    ids = {ident for ident, _ in records + deltas}
-    if not ids:
-        return
-    reports = {row.id: row for row in db.scalars(select(m.RequestRecord).where(
-        m.RequestRecord.department_id == actor.department_id, m.RequestRecord.id.in_(ids),
-        m.RequestRecord.kind == 'absence_report'))}
-    known_reports = {ident for ident, _ in records} | reports.keys()
-    department = current_request_parent(db, m.Department, actor.department_id)
-    for ident, node in records + deltas:
-        if ident in known_reports:
-            node.pop('private_reason', None)
-            node['details'] = absence_report_details(department, actor, reports.get(ident), node.get('details'))
-
-
 def absence_report_record(row, actor=None, db=None):
     item = record(row, exclude=('private_reason',))
     if row.kind == 'absence_report':
         department = current_request_parent(db, m.Department, actor.department_id) if actor and db else None
-        item['details'] = absence_report_details(department, actor, row, row.details)
+        item['details'] = _absence_report_details(department, actor, row, row.details)
         item['absence_progress'] = ('waiting_for_approval' if row.status == 'submitted' else
             'finding_cover' if row.status == 'approved' else row.status)
     return item
@@ -1776,3 +1734,45 @@ def _history(db, actor, source, row, item):
                       **({"self_approved": True} if (e.detail or {}).get("self_approved") else {}),
                       **({"leave_balance_overdrawn": True} if show_balance and (e.detail or {}).get("leave_balance_overdrawn") else {})}
                      for e in recorded]
+
+
+def _absence_report_details(department, actor, report, details):
+    wording = leave_wording(department, actor, report) if report is not None else {}
+    fields = {'absence_reason', 'note', 'document_reference'}
+    return {**{key: value for key, value in (details or {}).items() if key not in fields | {'reporter_category'}},
+            **{key: wording[key] for key in fields if key in wording}}
+
+
+def project_absence_receipt(db, actor, result):
+    """Apply current disclosure to report records and deltas in a detached receipt reply."""
+    records, deltas = [], []
+
+    def collect(node):
+        if isinstance(node, list):
+            for value in node:
+                collect(value)
+        if not isinstance(node, dict):
+            return
+        if node.get('kind') == 'absence_report' and node.get('id') and 'person_id' in node:
+            records.append((node['id'], node))
+        if target := node.get('target_id'):
+            for key in ('before', 'after'):
+                delta = node.get(key)
+                if isinstance(delta, dict) and isinstance(delta.get('details'), dict):
+                    deltas.append((target, delta))
+        for value in node.values():
+            collect(value)
+
+    collect(result)
+    ids = {ident for ident, _ in records + deltas}
+    if not ids:
+        return
+    reports = {row.id: row for row in db.scalars(select(m.RequestRecord).where(
+        m.RequestRecord.department_id == actor.department_id, m.RequestRecord.id.in_(ids),
+        m.RequestRecord.kind == 'absence_report'))}
+    known_reports = {ident for ident, _ in records} | reports.keys()
+    department = current_request_parent(db, m.Department, actor.department_id)
+    for ident, node in records + deltas:
+        if ident in known_reports:
+            node.pop('private_reason', None)
+            node['details'] = _absence_report_details(department, actor, reports.get(ident), node.get('details'))
