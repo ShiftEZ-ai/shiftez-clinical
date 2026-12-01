@@ -564,7 +564,7 @@ DEPARTMENTS = [{"id": "11111111-1111-4111-8111-111111111111", "name": "General S
                {"id": "22222222-2222-4222-8222-222222222222", "name": "Clinical Services (test)"}]
 
 
-def choice_routes(context, live_server, *, listed=None, redeemed=None):
+def choice_routes(context, live_server, *, listed=None, redeemed=None, role="coordinator"):
     """AP-S01: the server-held department step, answered here (the provider exchange is the server's). `listed` and
     `redeemed` are (status, body) refusals; a successful redemption signs in through the real /auth/login, so the browser
     holds the normal session cookies only after the choice, as the server sets them."""
@@ -579,7 +579,7 @@ def choice_routes(context, live_server, *, listed=None, redeemed=None):
         calls["choose"].append((route.request.post_data_json, route.request.headers.get("origin")))
         if redeemed:
             return route.fulfill(**problem(*redeemed))
-        reply = context.request.post(live_server + "/auth/login", data={"username": "coordinator", "password": TEST_PASSWORD},
+        reply = context.request.post(live_server + "/auth/login", data={"username": role, "password": TEST_PASSWORD},
                                      headers={"origin": live_server})
         assert reply.ok, reply.text()
         route.fulfill(json={"expires_at": None, "display_name": "Coordinator (test)", "return_to": "/#schedule"})
@@ -742,5 +742,91 @@ def test_links_show_their_issuer_and_are_reconfirmed_when_it_changes(browser, li
         # Back to the old issuer without confirming: the browser-side check holds it, the server is never asked.
         pane.get_by_label("Issuer", exact=True).fill("https://idp.test")
         expect(link.get_by_label("Confirm for the new issuer", exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("method", ["password", "provider", "provider-department"])
+@pytest.mark.parametrize("account", ["same", "different"])
+def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_server, method, account):
+    context, page = sign_in(browser, live_server, "admin")
+    draft = "Unsaved synthetic settings"
+    next_account = "admin" if account == "same" else "staff"
+    provider = "https://idp.test/sign-in"
+    started = []
+
+    def start(route):
+        started.append(parse_qs(urlparse(route.request.url).query))
+        route.fulfill(status=303, headers={"location": provider})
+
+    def callback(route):
+        if method == "provider-department":
+            return route.fulfill(status=303, headers={"location": "/?signin_choice=" + CHOICE})
+        reply = context.request.post(live_server + "/auth/login",
+                                     data={"username": next_account, "password": TEST_PASSWORD},
+                                     headers={"origin": live_server})
+        assert reply.ok, reply.text()
+        route.fulfill(status=303, headers={"location": "/" + started[-1]["next"][0]})
+
+    try:
+        if method != "password":
+            routed(context)
+            context.route("**/auth/identify", lambda route: route.fulfill(json={"method": "institutional"}))
+            if method == "provider-department":
+                choice_routes(context, live_server, role=next_account)
+            context.route("**/auth/start**", start)
+            context.route(provider, lambda route: route.fulfill(
+                content_type="text/html",
+                body=f'<title>Institutional sign-in</title><a href="{live_server}/auth/callback">Return to app</a>'))
+            context.route("**/auth/callback", callback)
+
+        page.goto(live_server + "/#configuration/department")
+        editor = page.get_by_label("Department name", exact=True)
+        editor.fill(draft)
+        before = page.url
+        context.clear_cookies()
+        page.evaluate("async () => {const api=await window.importBundle('api.js');await api.request('/api/me').catch(()=>{});}")
+        recovery = page.get_by_role("dialog", name="Sign in", exact=True)
+        expect(recovery).to_be_visible()
+
+        if method == "password":
+            if account == "different":
+                recovery.get_by_role("button", name="Use another account", exact=True).click()
+                recovery.get_by_label("Username or email", exact=True).fill(next_account)
+            recovery.get_by_role("button", name="Continue", exact=True).click()
+            recovery.get_by_label("Password", exact=True).fill(TEST_PASSWORD)
+            recovery.get_by_role("button", name="Sign in", exact=True).click()
+        else:
+            link = recovery.get_by_role("link", name=re.compile(r"^Continue with institution"))
+            recovery.get_by_label("Remember me", exact=True).check()
+            # The identifier step also leaves the original document in place and focuses the same link.
+            recovery.get_by_role("button", name="Continue", exact=True).click()
+            expect(link).to_be_focused()
+            with context.expect_page() as opened:
+                link.click()
+            tab = opened.value
+            expect(tab).to_have_url(provider)
+            assert tab.evaluate("window.opener === null")
+            expect(page).to_have_url(before)
+            expect(recovery).to_be_visible()
+            assert started[0]["remember_me"] == ["true"]
+            assert draft not in page.evaluate("JSON.stringify({...localStorage, ...sessionStorage})")
+            tab.get_by_role("link", name="Return to app", exact=True).click(no_wait_after=True)
+            if method == "provider-department":
+                chooser = tab.get_by_label("Department", exact=True)
+                expect(chooser).to_be_visible()
+                expect(recovery).to_be_visible()
+                chooser.select_option(DEPARTMENTS[0]["id"])
+                tab.get_by_role("button", name="Continue", exact=True).click(no_wait_after=True)
+
+        expect(recovery).to_have_count(0)
+        if account == "same":
+            expect(page).to_have_url(before)
+            expect(editor).to_have_value(draft)
+            expect(page.get_by_role("button", name="Save settings", exact=True)).to_be_enabled()
+        else:
+            expect_loaded(page, "home")
+            expect(editor).to_have_count(0)
+            assert draft not in page.locator("body").inner_text()
     finally:
         context.close()
