@@ -1,4 +1,10 @@
+import copy
+
 import pytest
+from ortools.sat.python import cp_model
+
+from packages.domain.cp_sat import generate as solve
+from packages.domain.solver_control import SolverControl
 from packages.domain.validation import evaluate
 
 
@@ -97,6 +103,53 @@ def test_allocation_tries_another_supervisor_when_first_has_a_scoped_limit(h):
     assert len(additions) == 1 and additions[0]['person_id'] == trainee
     assert additions[0]['supervisor_person_id'] == allowed
     assert len(h.detail(w)['shifts'][0]['participants']) == 2  # Suggestions do not mutate the draft.
+
+
+def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(h, monkeypatch):
+    first, supervisor, next_trainee = h.seed['people']
+    rank = h.seed['trainee_category']
+    for trainee in (first, next_trainee):
+        h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': rank, 'starts_on': '2020-01-01'})
+    typ = h.configure('assignment_types', {'name': 'Paired places', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 2, 'maximum': 2}],
+        'supervision': {'trainee_category_ids': [rank], 'capability_id': h.seed['supervisor_capability'],
+                        'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']['id']
+    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    workspace = h.shift(h.workspace(), typ=typ, people=[
+        {'person_id': first, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
+        {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor', 'fixed': True}])['workspace']
+    old = h.snapshot(workspace)
+    assert evaluate(old)['valid']
+    [shift] = old['shifts']
+    saved = {'checkpoint_assignments': [[shift['id'], pid] for pid in (first, supervisor)]}
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+              'metric': 'duties', 'comparison': 'minimum', 'amount': 1}, {'person_id': next_trainee})
+    current = h.snapshot(workspace)
+    current['generation_options'] = {'mode': 'rebalance', 'shortlist_width': 0}
+    before = copy.deepcopy(current)
+
+    run = SolverControl.solve
+    probes = []
+
+    def observe(control, solver, model, tier):
+        status = run(control, solver, model, tier)
+        if tier == 'repair':
+            probes.append(status)
+        return status
+
+    monkeypatch.setattr(SolverControl, 'solve', observe)
+    result = solve(current, 5, deterministic=True, resume_state=saved)
+    assert len(probes) == 1 and probes[0] in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+    assert current == before
+    assert [row['person_id'] for row in result['removals']] == [first]
+    [added] = [row['participant'] for row in result['additions']]
+    assert added['person_id'] == next_trainee and added['supervisor_person_id'] == supervisor
+    from tests.scheduler_departments import apply
+    draft = apply(current, result)
+    assert evaluate(draft)['valid']
+    [fixed] = [row for row in shift['participants'] if row['person_id'] == supervisor]
+    assert fixed in draft['shifts'][0]['participants']
 
 
 @pytest.mark.postgres

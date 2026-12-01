@@ -1,7 +1,11 @@
 """Executed leadership witnesses: counts bind separately from continuity."""
 import copy
+from unittest.mock import patch
+
+from ortools.sat.python import cp_model
 
 from packages.domain.generation import generate as greedy
+from packages.domain.solver_control import SolverControl
 from packages.domain.validation import evaluate, finding_observations
 from tests.golden_checks import disabled, feasible, place, register_check, shift, solve
 
@@ -91,6 +95,49 @@ def check_leadership(data, ids, spec):
         candidate = feasible(editable, solve(editable, seed))
         assert sum(bool(p.get('team_lead')) for shift_id in members
                    for p in shift(candidate, shift_id)['participants']) == 1
+    repair = expected['checkpoint_repair']
+    seed = expected['seed_robustness']['seeds'][0]
+    saved_draft = copy.deepcopy(data)
+    for shift_id in members:
+        shift(saved_draft, shift_id)['participants'] = shift(shared, shift_id)['participants']
+    checkpoints = []
+    previous_run = {**saved_draft, 'generation_options': {**saved_draft['generation_options'], 'mode': 'fill_gaps'}}
+    feasible(previous_run, solve(previous_run, seed, checkpoint=checkpoints.append))
+    saved = {(duty, person) for duty, person in checkpoints[-1]['checkpoint_assignments'] if duty in members}
+    assert saved == {(duty, ids[people[0][0]]) for duty, people in zip(members, concurrent['assignments'], strict=True)}
+
+    probes = []
+    run = SolverControl.solve
+
+    def observe(control, solver, model, tier):
+        status = run(control, solver, model, tier)
+        if tier == 'repair':
+            probes.append(status)
+        return status
+
+    with patch.object(SolverControl, 'solve', observe):
+        for case in ('retained', 'replacement'):
+            current = copy.deepcopy(saved_draft)
+            policy = next(p for p in current['policies'] if p['id'] == rid)
+            [line] = [row for row in policy['definition']['rule']['lines']
+                      if row['settings']['team_lead_requirement'].get('count_scope') == 'concurrent_duties']
+            duty, leader = (ids[key] for key in repair[case])
+            line['who']['conditions'][0]['values'] = [leader]
+            assert any(f['shift_id'] in members for f in lead_errors(current))
+            result = solve(current, seed, resume_state=checkpoints[-1])
+            assert result['preparation_reused'] is False and result['validation']['valid']
+            candidate = feasible(current, result)
+            actual = {(shift_id, row['person_id']) for shift_id in members
+                      for row in shift(candidate, shift_id)['participants']}
+            if case == 'retained':
+                assert actual == saved
+            else:
+                assert actual != saved and (duty, leader) in actual
+            assert [row['person_id'] for row in shift(candidate, duty)['participants'] if row.get('team_lead')] == [leader]
+            assert shift(candidate, sid)['participants'] == [{**fixed, 'team_lead': True}]
+    assert len(probes) == 2 and probes[0] in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    assert probes[1] == cp_model.INFEASIBLE
+
     return {'assertions': {'boundary_min', 'boundary_max', 'continuity', 'counterfactual', 'seed_robustness',
-                           'concurrent_leaders'},
+                           'concurrent_leaders', 'checkpoint_repair'},
             'bindings': {'lead': len(minimum) + len(maximum) + len(whole) + len(separate_gaps) + len(excess_gaps)}}

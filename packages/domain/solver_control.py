@@ -254,6 +254,9 @@ class SolverControl:
     def solve(self, solver, model, tier):
         """Confirm every native infeasibility result without presolve, within the same budget."""
         self.last_solve_deterministic_time = 0.0
+        if tier == 'repair':
+            # A restricted probe needs no infeasibility proof and cannot take time from fallback.
+            return self._solve_once(solver, model, tier, extend_slice=False)
         parameters = getattr(solver, 'parameters', None)
         if tier == 'diagnostics' and self.diagnostic_deadline is not None:
             remaining = self.diagnostic_deadline - time.monotonic()
@@ -313,15 +316,17 @@ class SolverControl:
             return float('inf')
 
         searching = isinstance(tier, int)
-        managed = self.search_budget is not None and searching
+        repairing = tier == 'repair'
+        managed = self.search_budget is not None and (searching or repairing)
         slice_seconds = solver.parameters.max_time_in_seconds if managed else None
         slice_cap = self.strict_probe_end - self.search_spent if self.strict_probe_end is not None else float('inf')
         initial_budget = self.search_budget
         if managed:
             if self.remaining() <= 0:
                 return cp_model.UNKNOWN
-            # The watcher enforces a live limit; a native fixed limit cannot be extended during solve().
-            solver.parameters.max_time_in_seconds = float('inf')
+            # Regular slices can be extended live; the repair keeps its native cap.
+            if not repairing:
+                solver.parameters.max_time_in_seconds = float('inf')
         elif self.deadline is not None:
             remaining = self.remaining(self.reserve_seconds)
             if remaining <= 0:
@@ -429,13 +434,13 @@ class SolverControl:
                     solver.stop_search()
                 elif managed and time.monotonic() - solve_started >= min(slice_cap, slice_seconds + (
                         max(0, self.search_budget - initial_budget) if extend_slice else 0)):
-                    if not stopped_by:
+                    if not stopped_by and not repairing:
                         stopped_by.append('slice_limit')
                         control.mark_stop('slice_limit')
                     solver.stop_search()
                 elif completion_seconds is not None and time.monotonic() - solve_started >= completion_seconds:
                     solver.stop_search()
-                elif searching and control.clock_stop_due():
+                elif (searching or repairing) and control.clock_stop_due():
                     if not stopped_by:
                         stopped_by.append('stop_by')
                         control.mark_stop('stop_by')
@@ -446,7 +451,7 @@ class SolverControl:
                         stopped_by.append('plateau')
                         control.mark_stop('plateau')
                     solver.stop_search()
-                if managed and time.monotonic() - last_progress >= 1:
+                if managed and searching and time.monotonic() - last_progress >= 1:
                     last_progress = time.monotonic()
                     self.progress({**self.context, 'stage': self._stage, 'tier': tier,
                         'elapsed_seconds': last_progress - self.started,
@@ -504,7 +509,7 @@ class SolverControl:
                 'fairness_improving': bool(fair_gains and fairness[-1][1] > 0 and fair_changes[-1][1] < 0
                     and notice_window and fair_age < notice_window),
             }
-        if status == cp_model.OPTIMAL:
+        if status == cp_model.OPTIMAL and not repairing:
             self.mark_stop('optimal')
         elif stopped_by:
             self.mark_stop(stopped_by[0])
