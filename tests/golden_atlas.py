@@ -201,7 +201,7 @@ def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, load
     comparison = check({'baseline': disabled(replayed, weekly_id), 'proposed': replayed,
                         'bindings': [{'policy_id': weekly_id}], 'fingerprint': 'synthetic-spread-check',
                         'check_seconds': 5})
-    assert comparison['status'] == week['feasibility_status'], comparison
+    assert comparison['status'] == expected['feasibility_findings']['status'], comparison
     assert comparison['comparison_complete'] and not comparison['no_new_problems']
     [added] = comparison['new_or_worse_findings']
     assert (added['code'], added['severity'], added['rule_id'], added['change']) == (code, 'error', weekly_id, 'new')
