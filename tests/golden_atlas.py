@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from apps.api.services.planning import adjusted_rules, scoped_adjusted_rule
-from packages.contracts.schemas import SpreadEvenly
+from packages.contracts.schemas import PolicyDefinition, SpreadEvenly
 from packages.domain.feasibility import check
 from packages.domain.rule_lines import weakens_safety_rules
 from packages.domain.rule_map import weakens_safety
@@ -180,13 +180,14 @@ def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, load
     historical = expected['stored_person_adjustment']
     line_id = str(uuid5(NAMESPACE_URL, f'{weekly_id}:line'))
     settings = {key: weekly_rule['definition']['rule'][key] for key in ('holder', 'within', 'mode')}
-    catalogue = {**weekly_rule, 'kind': 'catalogue', 'definition': {**weekly_rule['definition'], 'rule': {
+    definition = PolicyDefinition.model_validate({'rule': {
         'kind': 'catalogue', 'id': 'spread_evenly', 'catalogue_version': 2, 'lines': [{
             'id': line_id, 'numbers': {'max': {'value': detail['maximum_gap'], 'level': 'mandatory'}},
             'where': {'conditions': [{'field': 'assignment_type_ids', 'values': [ids['duty_type']]}]},
             'settings': {'spread_evenly': settings},
         }],
-    }}}
+    }}).model_dump(mode='json')
+    catalogue = {**weekly_rule, 'kind': 'catalogue', 'definition': definition}
     workspace = skewed['workspace']
     adjustment = {'id': str(uuid5(NAMESPACE_URL, f'{line_id}:adjustment')), 'policy_id': weekly_id, 'line_id': line_id,
                   'number': 'max', 'mode': 'set', 'amount': historical['gap'], 'person_id': ids[historical['person']],
@@ -201,7 +202,8 @@ def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, load
     comparison = check({'baseline': disabled(replayed, weekly_id), 'proposed': replayed,
                         'bindings': [{'policy_id': weekly_id}], 'fingerprint': 'synthetic-spread-check',
                         'check_seconds': 5})
-    assert comparison['status'] == expected['feasibility_findings']['status'], comparison
+    assert comparison['status'] == expected['feasibility_findings']['status'], {
+        phase: (result['status'], result.get('issues', [])) for phase, result in comparison['checks'].items()}
     assert comparison['comparison_complete'] and not comparison['no_new_problems']
     [added] = comparison['new_or_worse_findings']
     assert (added['code'], added['severity'], added['rule_id'], added['change']) == (code, 'error', weekly_id, 'new')
