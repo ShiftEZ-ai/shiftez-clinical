@@ -190,6 +190,59 @@ def test_success_requires_complete_original_execution(tmp_path, monkeypatch):
     assert not (tmp_path / "push-retry.xml").exists()
 
 
+def test_shard_records_attributed_and_unattributed_python_coverage(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    (tmp_path / "apps/api").mkdir(parents=True)
+    (tmp_path / "apps/__init__.py").touch()
+    (tmp_path / "apps/api/__init__.py").touch()
+    (tmp_path / "apps/api/shared.py").write_text("SETTING = 1\n", encoding="utf-8")
+    (tmp_path / "apps/api/worker.py").write_text("def work():\n    return 2\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    path = "tests/test_covered.py"
+    (tmp_path / path).write_text(
+        "from apps.api.shared import SETTING\n"
+        "def test_worker():\n"
+        "    from apps.api.worker import work\n"
+        "    assert work() == SETTING + 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\nmarkers = ["browser", "quarantine", "cpu_budget", "wall_benchmark"]\n'
+        '[tool.coverage.run]\nsource = ["apps/api"]\n', encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_RUN_ID", "fixture")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("CI_RECORD_TEST_IMPACT", "true")
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: "a" * 40)
+    artifacts = tmp_path / "artifacts"
+    shard = artifacts / "ci-test-1-unit-1-1/reports"
+    shard.mkdir(parents=True)
+    report = shard / "junit.xml"
+    receipt = trusted_ci.invocation_receipt([path], "unit", report, [], "2", None)
+    data = report.with_suffix(".impact.json")
+    assert receipt["exit_code"] == 0
+    assert receipt["sha256"][data.name] == trusted_ci.canaries.sha(data)
+    captured = json.loads(data.read_bytes())
+    assert captured["observed"] == [path]
+    assert captured["owners"]["apps/api/worker.py"] == [path]
+    assert "apps/api/shared.py" in captured["unattributed"]
+    assert captured["incomplete"] == []
+    assert not captured["outside_checkout"]
+    (shard / "shard-receipt.json").write_text(json.dumps({"reports": [receipt]}), encoding="utf-8")
+    plan = {"sha": "a" * 40, "tree": "b" * 40, "inventory_sha256": hosted_ci.digest([path]),
+            "smoke": False, "replicas": [1], "suites": {"unit": {"shards": [{"files": [path]}]}}}
+    impact = trusted_ci.impact_coverage.merge_observations(plan, artifacts, "fixture")
+    assert impact["owners"] == captured["owners"]
+    assert impact["tests"] == [path]
+    data.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing or changed test impact observations"):
+        trusted_ci.impact_coverage.merge_observations(plan, artifacts, "fixture")
+
+
 def test_browser_retry_enables_tracing_for_failed_nodes(tmp_path, monkeypatch):
     """The first attempt now supplies the failure evidence. Keep the collected node ID."""
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))

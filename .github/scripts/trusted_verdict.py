@@ -15,6 +15,7 @@ import known_skips
 import canary_evidence
 import node_census
 import hardening
+from impact_coverage import merge_observations
 from trusted_ci import (PR_SMOKE, census_files, pr_changed_files, pr_scope, quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
@@ -300,6 +301,12 @@ def main():
                 print("Listed nodes outside the PR selection (not observed): " + str(len(verdict["not_observed"])))
             if verdict.get("passed") is not True:
                 raise ValueError("Trusted known-failure comparison refused the evidence")
+            if kind in {"push", "schedule"} and branch == default and os.environ["GITHUB_RUN_ATTEMPT"] == "1":
+                try:
+                    impact = merge_observations(plan, reports, os.environ["GITHUB_RUN_ID"])
+                    (output / "test-impact.json").write_text(json.dumps(impact, indent=2) + "\n", encoding="utf-8")
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    print("::warning::Test impact map unavailable (" + type(error).__name__ + ")")
         finally:
             try:
                 maker.write_summary()
