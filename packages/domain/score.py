@@ -22,12 +22,13 @@ from .quotas import quota_identity
 from .score_normalization import SCORE_SCALE, rule_normalization, rule_loss, coverage_satisfaction, reduced_component_weights, goal_cost
 from .time import aware, duration_hours
 from .validation import finding_observations, index_person_rows, named_people, policy_applies, session_scope
+from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
 # v10: bind weighted score parity, Fair share adjustments and scoped preference changes.
 VERSION = 'score-v12'
 CAP = 59
 COMPONENTS = ('coverage', 'rules', 'fairness', 'preferences', 'stability')
-SESSION_KINDS = {'minimum_cover', 'maximum_participants'}
+SESSION_KINDS = {'minimum_cover', 'maximum_participants', 'staffing_combinations'}
 NOT_BREACHES = {'RULE_EXCEPTION', 'CAPACITY_OVERFLOW', 'BALANCE_GOAL', 'BALANCE_PAIR'}  # goals score under fairness
 
 
@@ -345,6 +346,12 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
         if key not in items:  # the validator saw a subject the scan above did not: still counted
             label = who(f['person_id']) if f['person_id'] else when(shifts[f['shift_id']]) if f['shift_id'] in shifts else ''
             items[key] = [strength(policy, settings), 0.0, f"{label} · {policy['name']}", f['person_id'], f['shift_id'], policy['id'], policy_provenance(policy)]
+        if f['code'] == STAFFING_COMBINATION_TARGET:
+            detail = f['detail']
+            cost = detail['combination_rank'] / detail['combination_count']
+            if cost > items[key][1]:
+                items[key][1:3] = [cost, f"{f['message']} · {when(shifts[f['shift_id']])}"]
+            continue
         breaches[key] += 1
         items[key][1] = 1.0  # a broken rule instance is fully violated (worst plausible value 1)
     for key, n in breaches.items():

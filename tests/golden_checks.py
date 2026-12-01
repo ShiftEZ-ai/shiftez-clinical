@@ -694,6 +694,62 @@ def check_lead_count_conflict(data, ids, spec):
     return {'assertions': {'conflict', 'seed_robustness'}, 'bindings': bindings}
 
 
+@register_check
+def check_staffing_combinations(data, ids, spec):
+    from packages.domain.generation import generate as greedy
+    from packages.domain.staffing_combinations import CODE
+
+    expected = spec['expect']
+    duty, capped = ids['duty'], ids['capped']
+    order = expected['boundary']['people']
+
+    def rank(validation, session):
+        hits = [f for f in finding_observations(validation) if f['code'] == CODE and f['shift_id'] == session]
+        assert all(f['severity'] == 'warning' for f in hits)
+        return max((f['detail']['combination_rank'] for f in hits), default=0)
+
+    for expected_rank, people in zip(expected['validator']['ranks'], order, strict=True):
+        saved = copy.deepcopy(data)
+        place(saved, duty, [ids[key] for key in people])
+        place(saved, capped, [ids['p0']])
+        checked = evaluate(saved)
+        assert checked['valid']
+        assert rank(checked, duty) == expected_rank
+
+    over_cap = copy.deepcopy(data)
+    place(over_cap, capped, [ids['p0'], ids['p1']])
+    assert rank(evaluate(over_cap), capped) == 0
+    assert finding(over_cap, 'MAXIMUM_PARTICIPANTS', capped, None, None)
+
+    def candidate(result):
+        draft = feasible(data, result)
+        for session, people in expected['basic'].items():
+            allowed = {ids[key] for key in people}
+            actual = {p['person_id'] for p in shift(draft, ids[session])['participants']}
+            assert actual <= allowed
+            assert len(actual) == (expected['safety']['maximum'] if session == 'capped' else len(allowed))
+        assert [rank(result['validation'], sid) for sid in (duty, capped)] == expected['validator']['scheduled_ranks']
+        assert [rank(evaluate(draft), sid) for sid in (duty, capped)] == expected['validator']['scheduled_ranks']
+        return draft
+
+    saved = candidate(greedy(data, 5, deterministic=True))
+    for seed in expected['seed_robustness']['seeds']:
+        result = solve(data, seed)
+        candidate(result)
+        assert abs(result['compiled_component_values']['rules'] - result['objective_components']['rules']['value']) < 1e-6
+
+    # Preserve the same saved placements in both engines and compare their observations to a fresh check.
+    for row in saved['shifts']:
+        if row['id'] in {duty, capped}:
+            row['locked'] = True
+    checked = evaluate(saved)
+    for result in (greedy(saved, 5, deterministic=True), solve(saved, expected['seed_robustness']['seeds'][0])):
+        assert not result['additions'] and not result['removals']
+        assert [rank(result['validation'], sid) for sid in (duty, capped)] == [rank(checked, duty), rank(checked, capped)]
+    return {'assertions': {'boundary', 'validator', 'seed_robustness', 'basic', 'safety'},
+            'bindings': {'combinations': len(order)}}
+
+
 def check_scenario(data, ids, spec):
     checks = scenario_checks()
     name = spec.get('check')

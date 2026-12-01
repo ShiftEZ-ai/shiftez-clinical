@@ -5469,6 +5469,16 @@ button.tl-ag-item{cursor:pointer}
 .dt-sort-root .cond-where{color:var(--muted);font-size:12.5px}
 .dt-sort-moves{display:inline-flex;align-items:center;gap:2px}
 .dt-sort-moves .icon-button{width:28px;height:28px}
+.rc-combinations{min-inline-size:0;display:grid;gap:8px}
+.rc-combination-groups>span{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.rc-combination-scroll{max-inline-size:100%;overflow:auto}
+.rc-combination-scroll table{min-inline-size:max-content;inline-size:100%;border-collapse:separate;border-spacing:0}
+.rc-combination-scroll caption{text-align:start;font-weight:600;padding-block:4px}
+.rc-combination-scroll :is(th,td){border-block-end:1px solid var(--line);padding:4px 6px;text-align:start}
+.rc-combination-scroll th:first-child{position:sticky;inset-inline-start:0;z-index:1;background:var(--surface)}
+.rc-combination-scroll input{inline-size:4.25rem;min-inline-size:3rem}
+.rc-combination-scroll .field-error{max-inline-size:15rem;white-space:normal}
+.rc-combination-diff{padding-inline-start:1.2em;margin-block:4px}
 .dt-prop{grid-template-columns:minmax(0,1fr) auto;cursor:default}
 .dt-prop-name{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer}
 /* Phones: the collection toolbar's popovers (Filter, Group, Sort, View settings) open as a bottom sheet. */

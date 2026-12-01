@@ -379,13 +379,16 @@ def coverage_component(model, rows, factor=0.25, *, check=None):
     return SCORE_SCALE - value, 1 if required else q.positive(sum(desired))
 
 
-def rule_component(model, data, choices, participants, breaches, quota_items, strengths):
+def rule_component(model, data, choices, participants, breaches, quota_items, strengths, *, combination_losses=None):
     check = data.get('_check_budget', lambda: None)
     q = ScoreModel(model)
     numerator = 0
     for key, flags in breaches.items():
         check()
         numerator += SCORE_SCALE * strengths[key[0][4]] * q.any(flags)
+    for key, losses in (combination_losses or {}).items():
+        check()
+        numerator += strengths[key[0][4]] * q.maximum(losses)
     # Quota rows have a fixed audience and retain their fractional losses.
     numerator += sum(weight * loss for weight, loss, _ in quota_items)
     denominator = rule_normalization(data, strengths, [weight for weight, _, _ in quota_items])

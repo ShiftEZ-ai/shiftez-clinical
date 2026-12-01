@@ -3228,6 +3228,30 @@ class MinimumCover(Schema):
         return values
 
 
+STAFFING_COMBINATION_KIND = 'staffing_combinations'
+STAFFING_COMBINATION_LIMITS = {'groups': 4, 'alternatives': 10, 'count_min': 0, 'count_max': 20}
+
+
+class StaffingCombinations(Schema):
+    kind: Literal[STAFFING_COMBINATION_KIND]
+    groups: list[Conditions] = Field(min_length=1, max_length=STAFFING_COMBINATION_LIMITS['groups'],
+        json_schema_extra={'x-condition-fields': sorted(LEAD_FIELDS)})
+    combinations: list[list[Annotated[int, Field(ge=STAFFING_COMBINATION_LIMITS['count_min'],
+        le=STAFFING_COMBINATION_LIMITS['count_max'], strict=True)]]] = Field(
+        min_length=1, max_length=STAFFING_COMBINATION_LIMITS['alternatives'])
+
+    @model_validator(mode='after')
+    def ordered_groups(self):
+        for group in self.groups:
+            only_fields(group, LEAD_FIELDS, 'Staffing group')
+            check_count_bucket_budget(group.model_dump(), 'Staffing group')
+        if any(len(row) != len(self.groups) or not any(row) for row in self.combinations):
+            raise ValueError('Every staffing combination needs one count per group and at least one person')
+        if len({tuple(row) for row in self.combinations}) != len(self.combinations):
+            raise ValueError('Each staffing combination must be different')
+        return self
+
+
 class AllocationPreference(Schema):
     kind: Literal["allocation_preference"]
     priority: int = Field(ge=-100, le=MAX_SCORE_INPUT, strict=True)
@@ -3584,7 +3608,7 @@ WorkloadMeasure = BlockQuota.model_fields['metric'].annotation
 PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, ForbiddenTransition, ConsecutiveDays,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
                     SupervisionLimit, SpreadEvenly, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
-                    WeekendShape, ShiftSuccession, TogetherApart, BalanceGoal)
+                    WeekendShape, ShiftSuccession, TogetherApart, BalanceGoal, StaffingCombinations)
 PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS)]
 
 
@@ -3814,6 +3838,8 @@ class CatalogueRule(Schema):
         kinds = set(entry_kinds(entry))
         if set(self.settings) - kinds:
             raise ValueError(f"{entry['name']} has no settings for {', '.join(sorted(set(self.settings) - kinds))}")
+        if STAFFING_COMBINATION_KIND in self.settings:
+            raise ValueError('Set staffing combinations on the line they apply to')
         if len({line.id for line in self.lines}) != len(self.lines):
             raise ValueError('Each line needs its own id')
         for n, line in enumerate(self.lines, 1):
@@ -3835,6 +3861,8 @@ class CatalogueRule(Schema):
                 raise ValueError('Measure and period belong to catalogue v2 Workload limit lines')
             if set(line.settings) - kinds:
                 raise ValueError(f"Line {n}: {entry['name']} has no settings for {', '.join(sorted(set(line.settings) - kinds))}")
+            if STAFFING_COMBINATION_KIND in line.settings and 'apply' not in line.numbers:
+                raise ValueError(f'Line {n}: turn on staffing combinations to set their groups and counts')
             for key, number in line.numbers.items():
                 slots = entry['numbers'].get(key)
                 if slots is None:
@@ -3862,6 +3890,15 @@ class CatalogueRule(Schema):
                     settings = line.settings.get(chosen['kind'], {})
                     if chosen['field'] in settings and settings[chosen['field']] != number.value:
                         raise ValueError(f"Line {n}: allocation priority settings conflict with the selected number")
+                if chosen['kind'] == STAFFING_COMBINATION_KIND:
+                    settings = line.settings.get(STAFFING_COMBINATION_KIND, {})
+                    try:
+                        preference = StaffingCombinations.model_validate({**settings, 'kind': STAFFING_COMBINATION_KIND})
+                    except ValidationError as error:
+                        _prefix_setting_error(error, ('lines', n - 1, 'settings', STAFFING_COMBINATION_KIND))
+                    maximum = line.numbers.get('max')
+                    if maximum and maximum.value is not None and any(sum(row) > maximum.value for row in preference.combinations):
+                        raise ValueError(f'Line {n}: a staffing combination needs more people than the maximum')
                 if self.catalogue_version == 2 and line.source_bindings.get(key) and line.source_bindings[key].exception_allowed and chosen['kind'] in NEVER_OVERRIDDEN:
                     raise ValueError('Safety source bindings cannot grant person exceptions')
             if not (info.context or {}).get('historical'):
@@ -4193,6 +4230,10 @@ class PolicyDefinition(Schema):
             raise ValueError(SAFETY_MANDATORY_REASON)
         if isinstance(self.rule, SHAPE_RULES) and (self.severity != 'advisory' or self.exception_allowed):
             raise ValueError('Run, days-off, weekend, succession and together/apart rules are advisory preferences')
+        if isinstance(self.rule, StaffingCombinations) and (
+                self.severity != 'advisory' or self.exception_allowed
+                or not (context.get('resolved_catalogue_line') or context.get('historical'))):
+            raise ValueError('Set staffing combinations as an advisory slot on a staffing line')
         if isinstance(self.rule, (AllocationPreference, AllocationOvertime)):
             ordered_line = (isinstance(self.rule, AllocationPreference)
                             and context.get('resolved_catalogue_line') and self.rule.session_priority != 0)

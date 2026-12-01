@@ -1,0 +1,104 @@
+{
+  "id": "A-STAFFING-COMBINATION-01",
+  "check": "check_staffing_combinations",
+  "revision": 1,
+  "title": "Ordered staffing combinations with a binding cap",
+  "intent": "Two from the first group outrank a mixed pair, then either singleton.",
+  "pressure": "An overlapping group cannot count the same person twice, and a mandatory cap can leave the preferred combination out of reach.",
+  "covers": {
+    "kind.staffing_combinations": [
+      "boundary",
+      "validator",
+      "seed_robustness",
+      "basic",
+      "safety"
+    ],
+    "kind.staffing_combinations.groups": ["boundary", "validator"],
+    "kind.staffing_combinations.combinations": ["boundary", "validator"]
+  },
+  "commands": [
+    {"key":"rank","role":"admin","kind":"catalogue.create","payload":{"catalogue":"categories","value":{"name":"Combination staff rank","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"service","role":"admin","kind":"catalogue.create","payload":{"catalogue":"services","value":{"name":"Combination clinic","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"room_type","role":"admin","kind":"catalogue.create","payload":{"catalogue":"location_types","value":{"name":"Combination room type","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"room","role":"admin","kind":"catalogue.create","payload":{"catalogue":"locations","value":{"name":"Combination room","starts_on":"2027-01-01","location_type_id":"$room_type","capacity":8},"reason":"Synthetic scenario"}},
+    {"key":"p0","role":"admin","kind":"catalogue.create","payload":{"catalogue":"people","value":{"display_name":"Staff 1 (test)"},"reason":"Synthetic scenario"}},
+    {"key":"p0_rank","role":"admin","kind":"membership.create","payload":{"person_id":"$p0","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"p0_service","role":"credentialer","kind":"eligibility.create","payload":{"person_id":"$p0","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"p1","role":"admin","kind":"catalogue.create","payload":{"catalogue":"people","value":{"display_name":"Staff 2 (test)"},"reason":"Synthetic scenario"}},
+    {"key":"p1_rank","role":"admin","kind":"membership.create","payload":{"person_id":"$p1","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"p1_service","role":"credentialer","kind":"eligibility.create","payload":{"person_id":"$p1","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"p2","role":"admin","kind":"catalogue.create","payload":{"catalogue":"people","value":{"display_name":"Staff 3 (test)"},"reason":"Synthetic scenario"}},
+    {"key":"p2_rank","role":"admin","kind":"membership.create","payload":{"person_id":"$p2","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"p2_service","role":"credentialer","kind":"eligibility.create","payload":{"person_id":"$p2","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"p3","role":"admin","kind":"catalogue.create","payload":{"catalogue":"people","value":{"display_name":"Staff 4 (test)"},"reason":"Synthetic scenario"}},
+    {"key":"p3_rank","role":"admin","kind":"membership.create","payload":{"person_id":"$p3","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"p3_service","role":"credentialer","kind":"eligibility.create","payload":{"person_id":"$p3","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"workspace","role":"coordinator","kind":"workspace.create","payload":{"name":"A-STAFFING-COMBINATION-01","starts_on":"2027-01-01","ends_on":"2027-01-12"}},
+    {"key":"duty_type","role":"admin","kind":"catalogue.create","payload":{"catalogue":"assignment_types","value":{"name":"Combination duty","starts_on":"2027-01-01","definition":{"requirements":[{"minimum":1,"maximum":2}]}},"reason":"Synthetic scenario"}},
+    {"key":"capped_type","role":"admin","kind":"catalogue.create","payload":{"catalogue":"assignment_types","value":{"name":"Capped combination duty","starts_on":"2027-01-01","definition":{"requirements":[{"minimum":1,"maximum":1}]}},"reason":"Synthetic scenario"}},
+    {"key":"combinations","role":"coordinator","kind":"rule.propose","payload":{"catalogue_id":"people_per_session","catalogue_version":2,"reason":"Synthetic staffing preference","lines":[{"id":"00000000-0000-4000-8000-000000009302","starts_on":"2027-01-01","where":{"conditions":[{"field":"assignment_type_ids","op":"any","values":["$duty_type","$capped_type"]}]},"numbers":{"min":{"value":1,"level":"mandatory"},"max":{"value":2,"level":"mandatory"},"apply":{"value":null,"level":"medium"}},"settings":{"staffing_combinations":{"groups":[{"conditions":[{"field":"person_ids","op":"any","values":["$p0","$p1"]}]},{"conditions":[{"field":"person_ids","op":"any","values":["$p0","$p2"]}]}],"combinations":[[2,0],[1,1],[1,0],[0,1]]}}}]}},
+    {"key":"combinations_active","role":"approver","kind":"policy.activate","target":"$combinations","revision":"$combinations.revision","payload":{"reason":"Independent synthetic approval","acknowledge_unresolved":true}},
+    {"key":"duty","role":"coordinator","kind":"shift.create","revision":"$workspace.revision","payload":{"workspace_id":"$workspace","assignment_type_id":"$duty_type","location_id":"$room","service_ids":["$service"],"start":"2027-01-04T08:00:00+03:00","end":"2027-01-04T12:00:00+03:00","participants":[]}},
+    {"key":"capped","role":"coordinator","kind":"shift.create","revision":"$workspace.revision","payload":{"workspace_id":"$workspace","assignment_type_id":"$capped_type","location_id":"$room","service_ids":["$service"],"start":"2027-01-05T08:00:00+03:00","end":"2027-01-05T12:00:00+03:00","participants":[]}}
+  ],
+  "expect": {
+    "binding_rules": [
+      "combinations"
+    ],
+    "boundary": {
+      "people": [
+        [
+          "p0",
+          "p1"
+        ],
+        [
+          "p1",
+          "p2"
+        ],
+        [
+          "p0"
+        ],
+        [
+          "p2"
+        ],
+        [
+          "p3"
+        ]
+      ]
+    },
+    "validator": {"ranks": [0, 1, 2, 3, 4], "scheduled_ranks": [0, 2]},
+    "safety": {"maximum": 1},
+    "basic": {
+      "duty": [
+        "p0",
+        "p1"
+      ],
+      "capped": [
+        "p0",
+        "p1"
+      ]
+    },
+    "seed_robustness": {
+      "seeds": [
+        11,
+        29,
+        47
+      ],
+      "workers": 1
+    }
+  },
+  "inputs": {
+    "generation_options": {
+      "shortlist_width": 0,
+      "scoring": {
+        "weights": {
+          "coverage": 0,
+          "rules": 100,
+          "fairness": 0,
+          "preferences": 0,
+          "stability": 0
+        }
+      }
+    }
+  }
+}

@@ -14,6 +14,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2
 from packages.contracts.schemas import ROLE_NAMES, SupervisionLimit
+from packages.contracts.schemas import STAFFING_COMBINATION_KIND, STAFFING_COMBINATION_LIMITS
 from packages.domain.rule_lines import expand
 from .governance_support import identity, retirement_vote
 from .test_browser import add_filter, browser, condition, holding, live_server, fonts_ready, navigate, route_fetch, sign_in, wait_held  # noqa: F401
@@ -110,6 +111,51 @@ def test_allocation_order_editor_offers_mandatory_and_keeps_it_in_the_proposal(b
         [saved] = [row for proposal in proposals for row in proposal['definition']['rule'].get('lines', [])
                    if row['id'] == first]
         assert saved['numbers']['session_priority'] == {'value': 10, 'level': 'mandatory'}
+    finally:
+        context.close()
+
+
+def test_staffing_combination_editor_keyboard_and_phone(browser, live_server, h):
+    flag(h, legacy=False)
+    groups = [{'conditions': [{'field': 'person_ids', 'values': [pid]}]} for pid in h.seed['people'][:2]]
+    rule = v2_rule(h, 'people_per_session', [line(
+        {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 2, 'level': 'mandatory'},
+         'apply': {'value': None, 'level': 'medium'}},
+        settings={STAFFING_COMBINATION_KIND: {'groups': groups, 'combinations': [[2, 0], [1, 0]]}})])
+    first = rule['definition']['rule']['lines'][0]['id']
+    context, page = themed(browser, live_server, 'coordinator', 390, 'dark')
+    try:
+        navigate(page, f'rules/people_per_session/{first}')
+        panel = page.locator('.rc-line-panel')
+        table = panel.get_by_role('region', name='Most preferred first')
+        panel.get_by_role('button', name='Move combination 2 up', exact=True).press('Enter')
+        expect(panel.get_by_role('button', name='Move combination 1 up · Already first', exact=True)).to_be_focused()
+        expect(panel.get_by_role('status').filter(has_text='Combination 2 is now 1st')).to_have_count(1)
+        panel.get_by_role('button', name='Move combination 1 down', exact=True).press('Enter')
+        expect(panel.get_by_role('button', name='Move combination 2 down · Already last', exact=True)).to_be_focused()
+        expect(panel.get_by_role('status').filter(has_text='Combination 1 is now 2nd')).to_have_count(1)
+
+        add = panel.get_by_role('button', name='Add combination', exact=True)
+        add.press('Enter')
+        count = table.get_by_role('spinbutton', name='Combination 3, Group A count')
+        expect(count).to_be_focused()
+        expect(table.get_by_text('This combination needs no one; add a count.')).to_be_visible()
+        for value, message in [('1', 'Same as combination 2.'), ('3', 'Needs 3 people; the line’s maximum is 2.')]:
+            count.press('Control+a')
+            count.press(value)
+            expect(table.get_by_text(message)).to_be_visible()
+        panel.get_by_role('button', name='Remove combination 3', exact=True).press('Enter')
+        expect(count).to_have_count(0)
+        for _ in range(STAFFING_COMBINATION_LIMITS['alternatives'] - 2):
+            add.press('Enter')
+        expect(add).to_be_disabled()
+        expect(panel.get_by_text(f"At most {STAFFING_COMBINATION_LIMITS['alternatives']} combinations", exact=True)).to_be_visible()
+
+        panel.get_by_role('button', name=re.compile('^Edit Group B:')).press('Enter')
+        page.get_by_role('dialog', name='Group B').get_by_role('button', name='Remove group').press('Enter')
+        expect(table.get_by_role('columnheader', name='Group B')).to_have_count(0)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        assert table.get_by_role('columnheader', name='Order').evaluate("node => getComputedStyle(node).position === 'sticky'")
     finally:
         context.close()
 

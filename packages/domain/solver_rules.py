@@ -19,7 +19,7 @@ from .rule_serialization import stored_definition
 # 42: keep weighted service-mode balance within staffing demand.
 # 43: scope staffing exemptions to duties that can meet the demand.
 # 44: retain both bounds of contradictory team lead ranges in frozen inputs.
-COMPILER_VERSION = 'cp-sat-44'
+COMPILER_VERSION = 'cp-sat-45'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 
@@ -36,7 +36,7 @@ SUPPORTED_RULES = frozenset({
     'supervision_limit', 'spread_evenly', 'max_hours', 'max_duties', 'block_quota',
     'forbidden_transition', 'max_consecutive_days', 'travel_buffer',
     'max_consecutive_weekends', 'allocation_overtime', 'allocation_preference', 'balance_goal',
-    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart',
+    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'staffing_combinations',
     'catalogue',  # its lines are the kinds above (packages/domain/rule_lines.py), each checked here
 })
 

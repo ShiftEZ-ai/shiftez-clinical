@@ -26,9 +26,10 @@ from .recurrence import inactive, with_series_state, usual_assignee_fixed, serie
 from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, first_trainee_place_rank,
                             mandatory_order_groups, stage_progress)
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
+from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
 # 43: reject proposals that introduce or worsen missing supervision.
-ALGORITHM_VERSION = "bounded-greedy-44"
+ALGORITHM_VERSION = "bounded-greedy-45"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
@@ -36,7 +37,7 @@ COVERAGE_CODES = {"COVERAGE_GAP", "OPEN_EXTRA_COVER", "COVERAGE_TARGET", "CAPABI
 MANIFEST = {
     "algorithm": ALGORITHM_VERSION,
     "generation_scope": GENERATION_SCOPE_CAPABILITY,
-    "supported_rule_kinds": ["team_lead_requirement", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart"],
+    "supported_rule_kinds": ["team_lead_requirement", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "staffing_combinations"],
     "supported_type_schema_versions": [1],
     "max_sessions": 1500, "max_people": 500, "max_period_days": 31,
     "preserves_locked_assignments": True,
@@ -503,6 +504,7 @@ def deficit_score(validation):
     """Mandatory cover, mandatory quotas, then desired cover/quotas; never safety."""
     totals = [0.0] * len(STAGE_ORDER)
     stage_index = {name: index for index, name in enumerate(STAGE_ORDER)}
+    combination_ranks = defaultdict(int)
     for finding in finding_observations(validation):
         code, detail = finding['code'], finding.get('detail') or {}
         if code in COVERAGE_CODES:
@@ -513,6 +515,10 @@ def deficit_score(validation):
             totals[stage_index['mandatory_cover'] if finding['severity'] == 'error' else stage_index['desired']] += deficit
         elif code in {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}:
             totals[stage_index['mandatory_quota'] if finding['severity'] == 'error' else stage_index['desired']] += max(0, -detail.get('difference', 0))
+        elif code == STAFFING_COMBINATION_TARGET:
+            key = finding['shift_id'], finding['rule_id'], detail.get('line'), counting_key(detail)
+            combination_ranks[key] = max(combination_ranks[key], detail['combination_rank'])
+    totals[stage_index['desired']] += sum(combination_ranks.values())
     return tuple(round(v, 6) for v in totals)
 
 
@@ -1244,6 +1250,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             if not any(before_score):
                 break
             chosen = None
+            best_trial = None
             quota_need = {}
             a, b = aware(shift['start']), aware(shift['end'])
             zone = data['organisation']['timezone']
@@ -1260,8 +1267,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     quota_need[row['person_id']] = quota_need.get(row['person_id'], 0) + max(0, -row['difference'])
             coverage_needed = [f for f in coverage_findings(baseline)
                 if f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', [])]
+            combination_needed = any(f['code'] == STAFFING_COMBINATION_TARGET and f['shift_id'] == shift['id']
+                                     for f in finding_observations(baseline))
             companion_gap = any((f.get('detail') or {}).get('supervisor_shortfalls') for f in coverage_needed)
-            if not quota_need and not coverage_needed:
+            if not quota_need and not (coverage_needed or combination_needed):
                 break
             current_ids = {p["person_id"] for p in shift["participants"]}
             settings = {}
@@ -1304,12 +1313,12 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             candidates = ([] if extra_cover
                           else [(pid, False) for pid in ordered]) + [(pid, True) for pid in overtime_order if settings[pid][1]]
             for pid, overtime in candidates:
-                if pid in current_ids or (not coverage_needed and pid not in quota_need):
+                if pid in current_ids or (not (coverage_needed or combination_needed) and pid not in quota_need):
                     continue
                 # A resident/intern shortfall cannot be filled by another rank.
                 # Reuse the exact scoped-cover selector; retain broader trials
                 # for other cover kinds and for matching personal quotas.
-                if pid not in quota_need and not any(can_fill_cover(f, shift, pid) for f in coverage_needed):
+                if not combination_needed and pid not in quota_need and not any(can_fill_cover(f, shift, pid) for f in coverage_needed):
                     continue
                 if interrupted():
                     timed_out = True
@@ -1392,11 +1401,19 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     score = deficit_score(result)
                     shift['participants'].pop()
                     if not blockers and stage_progress(before_score, score, strict_first):
-                        chosen = (pid, participant, result, displaced)
+                        if combination_needed:
+                            # Missing places only break ties between trials that already improve a fill stage.
+                            missing = sum(f['detail']['next_combination_missing'] for f in finding_observations(result)
+                                          if f['code'] == STAFFING_COMBINATION_TARGET and f['shift_id'] == shift['id'])
+                            trial_key = score, missing
+                            if best_trial is not None and trial_key >= best_trial:
+                                continue
+                            best_trial = trial_key
+                        chosen = (pid, participant.copy(), result, displaced)
                         break
                 for other, prior in displaced:
                     other['participants'].append(prior)
-                if chosen:
+                if chosen and (not combination_needed or not any(best_trial[0])):
                     break
             if chosen is None:
                 break

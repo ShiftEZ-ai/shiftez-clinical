@@ -35,6 +35,8 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {moreWords,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
 import {routeHash} from './routes.js';
+import {STAFFING_COMBINATION_KIND} from './generated.js';
+import {staffingCombinationChanges,staffingCombinationEditor} from './staffing_combinations.js';
 
 export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|null;reach:Record<string,number>;people:number;overlaps:number;
   /** Line id → the lines it overlaps: who both hold today and which line applies. */line_overlaps?:Record<string,{line_id:string;people:number;winner:string|null}[]>;
@@ -177,7 +179,8 @@ export const reachNode=(n:number|null|undefined,line?:RuleLine,today=departmentT
   const valid=line?validFacets(line,today):[];
   if(valid.includes('Starts later')||valid.includes('Ended'))return ruleMark(el('span',{class:'muted'},valid.includes('Ended')?'Ended':'Starts later'),valid.includes('Ended')?'ended':'starts_later');
   const b=ruleMark(badge('⚠ No one','warn'),'no_one');b.dataset.tip='No active person matches its who and where today: change who or where, or end the line';return b;};
-export const appliesWord=(e:RuleCatalogueEntry)=>e.modes?.includes('no_duties')?'no duties':undefined;
+const combinationSlot=(e:RuleCatalogueEntry,k='apply')=>e.numbers[k]?.some(slot=>slot.kind===STAFFING_COMBINATION_KIND);
+export const appliesWord=(e:RuleCatalogueEntry)=>e.modes?.includes('no_duties')?'no duties':combinationSlot(e)?'staffing combinations':undefined;
 /** "Everyone · All clinics": a line named for an inherited number's tooltip. */
 export const sourceWords=(lines:()=>RuleLine[],names:Namer)=>(id:string)=>{const l=lines().find(x=>x.id===id);return l?`${countWords(l.who,names,'Everyone')} · ${countWords(l.where,names,'All clinics')}`:'a broader line';};
 /** Who a line names, in the order the most specific wins: a person (3) › a group or #tag (2) › everyone (1): the
@@ -711,7 +714,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
           return el('span',{class:'rule-num'},...(!proposedIds.has(r.line.id)&&shapeOf(r.line)?.always?[]:[marks.stamp(safetyLock()),' ']),'No duties');
         // each cell keeps its strength, as its accessible name says it (only the Rules list says one strength once per rule).
         return numberCell(r.line,k,inhOf(r.line.id),from,marks);},
-      edit:edit((r,finish)=>numberEditor(e,k,r.line,finish),(l,v)=>setNumber(l,k,v))})),
+      edit:combinationSlot(e,k)?undefined:edit((r,finish)=>numberEditor(e,k,r.line,finish),(l,v)=>setNumber(l,k,v))})),
     {key:'valid',label:'Valid',class:'rc-col-narrow',text:r=>validText(r.line),sort:r=>r.line.ends_on||'9999',cell:r=>validCell(r.line),
       edit:edit(r=>validEditor(r.line),(l,v)=>{l.starts_on=v.starts_on||null;l.ends_on=v.ends_on||null;})},
     {key:'reach',label:'Reach',num:true,sort:r=>reachOf(r.line)??0,text:r=>String(reachOf(r.line)??''),cell:r=>marks.stamp(reachNode(reachOf(r.line),r.line))},
@@ -975,8 +978,13 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // The section says Mode; its field label stays for assistive technology only.
         if(mode){mode.input.disabled=!s.editable||bound;mode.wrap.querySelector('label')?.classList.add('sr-only');}
         let numberRead:(()=>void)[]=[];
+        const staffing=combinationSlot(e);
+        const combinations=staffing?staffingCombinationEditor(w,
+          ruleConditionFields(ctx).filter(f=>!SESSION_FIELDS.includes(f.key)).map(withInactive),
+          group=>treeText(group,names,'Everyone'),s.editable,()=>follow()):null;
+        const syncCombinations=()=>combinations?.sync(numbers.querySelector<HTMLInputElement>('.rc-lp-num-apply input'));
         const numbers=el('div',{}),drawNumbers=()=>{numberRead=[];
-          const keys=bound||w.numbers.min&&w.numbers.apply?Object.keys(w.numbers):!mode?Object.keys(e.numbers)
+          const keys=bound||!staffing&&w.numbers.min&&w.numbers.apply?Object.keys(w.numbers):!mode?Object.keys(e.numbers)
             :['no_duties','next_day_combination','avoid_within_days'].includes(mode.input.value)?['apply']
             :e.measures?Object.keys(e.numbers).filter(k=>k!=='apply'):['min'];
           numbers.replaceChildren(numberFields({...e,numbers:Object.fromEntries(keys.map(k=>[k,e.numbers[k]]))},w,s.editable,numberRead,s.inherited(next),s.from,
@@ -1007,7 +1015,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             paint();
             paintRelation(relationOf(c,w.id));
             // F-R7: a line without a number yet has no effect to ask for (the server would refuse it with a 422).
-            for(const x of numberRead)x();const complete=Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
+          for(const x of numberRead)x();const complete=staffing&&!!w.numbers.apply||Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
             const rows=s.relax?.rota?await rotaEffect():!complete?null:await lineEffect(e.id,{expected_policy_id:e.rule?.id??null,expected_revision:e.rule?.revision??null,
               catalogue_version:e.catalogue_version as 1|2,line:wire([w],linesOf(e))[0]}).catch(()=>null);if(n!==relAsked||!d.body.isConnected)return;if(!rows?.length)effectSec.remove();else if(!effectSec.isConnected)saysBox.after(effectSec);effectList.replaceChildren(...effectRows(rows||[]));
             if(rows?.some(effectRunning))relate(true);}).catch(()=>undefined);},again?3000:300);};  // a running effect is asked again until it is known
@@ -1062,7 +1070,10 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             return checkLines(e,{on:true,lines,settings:draft.settings}).then(r=>settingIssues(r,`rule.catalogue.lines.${lines.findIndex(l=>l.id===w.id)}.settings.`));};
           const edit:HTMLButtonElement=button(s.editable?'Edit…':'Details…',()=>settingsPopover(ctx,e,edit,own,s.editable,value=>{w.settings=fresh?suggestedSettings(e,own,value):value;d.body.dispatchEvent(new Event('change',{bubbles:true}));settingsSection.replaceWith(settingsSection=lineSettings());paint();reach.changed();},
             0,undefined,s.editable&&canCheck?withLine:undefined,true,draft.settings,w.measure),'secondary small');
-          const reset=s.editable&&rows.length?button('Use the rule’s settings',()=>{delete w.settings;settingsSection.replaceWith(settingsSection=lineSettings());d.body.dispatchEvent(new Event('change',{bubbles:true}));paint();reach.changed();},'ghost small'):null;
+          const reset=s.editable&&rows.length?button('Use the rule’s settings',()=>{
+            const ownCombination=w.settings?.[STAFFING_COMBINATION_KIND];
+            w.settings=ownCombination?{[STAFFING_COMBINATION_KIND]:ownCombination}:{};
+            settingsSection.replaceWith(settingsSection=lineSettings());d.body.dispatchEvent(new Event('change',{bubbles:true}));paint();reach.changed();},'ghost small'):null;
           const sec=section(el('span',{},'Settings for this line'),rows.length?list:el('p',{class:'muted'},'Uses the rule’s settings.'),el('div',{class:'rc-lp-tools-row'},edit,reset));
           return sec;
         }
@@ -1109,7 +1120,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         }
         d.body.append(el('div',{class:'rc-lp-kind'},el('span',{class:'rp all'},s.family),info),
           saysBox,...(why?[section(rota?'Justification':'Reason',why.wrap)]:[]),
-          ...(mode?[section('Mode',mode.wrap)]:[]),side('who'),side('where'),section('Numbers',numbers),countSection||'',settingsSection,
+          ...(mode?[section('Mode',mode.wrap)]:[]),side('who'),side('where'),section('Numbers',numbers,combinations?.root||''),countSection||'',settingsSection,
           ...(bound?[section('Source obligations',el('ul',{class:'rc-lp-settings'},...Object.entries(w.source_bindings||{}).map(([k,b])=>el('li',{},
             el('span',{},NUMBER_LABELS[k]||k),el('b',{},words(b.primitive_kind)),el('span',{class:'muted'},`Revision ${b.revision}`))))),
             note('This line retains its converted source and numeric slots. Add a new line for a different obligation.')]:[]),
@@ -1117,9 +1128,10 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           // Keep change puts it in the draft and starts the panel afresh (nothing left unsaved); Cancel closes it.
           proposeBtn?el('footer',{class:'rc-lp-foot'},button('Cancel',()=>d.close(),'ghost'),el('span',{class:'grow'}),proposeBtn,applyBtn||'')
             :s.editable?el('footer',{class:'rc-lp-foot'},remove,el('span',{class:'grow'}),button('Cancel',()=>d.close(),'secondary'),keepBtn):'');
-        const syncCounts=()=>{if(countSection){countSection.hidden='apply' in (w.numbers||{});counts!.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select').forEach(x=>x.disabled=!s.editable||countSection.hidden);}};
-        const follow=()=>{if(!s.editable)return;for(const r of read)r();syncCounts();paint();paintKeep();reach.changed();relate();};
+        const syncCounts=()=>{if(countSection){countSection.hidden=!staffing&&'apply' in (w.numbers||{});counts!.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select').forEach(x=>x.disabled=!s.editable||countSection.hidden);}};
+        const follow=()=>{if(!s.editable)return;for(const r of read)r();syncCounts();syncCombinations();paint();paintKeep();reach.changed();relate();};
         syncCounts();
+        syncCombinations();
         paintKeep();
         for(const [node,type] of [[numbers,'input'],[numbers,'change'],[days.node,'click'],[valid.node,'change'],[valid.node,'input'],...(counts?[[counts,'change'],[counts,'input']] as const:[])] as const)node.addEventListener(type,follow);
         paint();relate();
@@ -1427,7 +1439,7 @@ const NOT_SETTINGS=new Set(['starts_on','ends_on','maximum_amount','target_amoun
 /** `forLine`: a quota line's own counting dates (settings.block_quota.starts_on / ends_on, apart from its Valid dates)
  *  are its settings too; a Workload line's are its Counts (countFields), so only entries without measures show them. */
 const LINE_COUNTING=['starts_on','ends_on'];
-const settingFields=(kind:string,e:RuleCatalogueEntry,forLine=false)=>(e.line_settings[kind]||[]).filter(f=>(!NOT_SETTINGS.has(f)||(forLine&&kind==='block_quota'||kind==='balance_goal')&&LINE_COUNTING.includes(f))&&!(e.measures&&COUNTED.includes(f)));
+const settingFields=(kind:string,e:RuleCatalogueEntry,forLine=false)=>kind===STAFFING_COMBINATION_KIND?[]:(e.line_settings[kind]||[]).filter(f=>(!NOT_SETTINGS.has(f)||(forLine&&kind==='block_quota'||kind==='balance_goal')&&LINE_COUNTING.includes(f))&&!(e.measures&&COUNTED.includes(f)));
 /** A line sets its own value for something Settings shows (a Workload line's counting fields are its measure and period). */
 const ownSettings=(l:RuleLine,e:RuleCatalogueEntry)=>Object.entries(l.settings||{}).some(([kind,v])=>Object.keys(v||{}).some(f=>settingFields(kind,e).includes(f)));
 /** A setting's label in plain words, and (SETTING_HELP) one line on what it does where the label alone is not enough. */
@@ -1766,9 +1778,15 @@ const delta=(was:string,now:string,sides?:[string,string])=>{const a=was.split('
 export function changeList(e:RuleCatalogueEntry,before:RuleLine[],after:RuleLine[],names:Namer,rule:Settings={},sides?:[string,string]):HTMLElement{
   const list=lineChanges(before,after);
   return el('ul',{class:'rc-diff'},...(list.length?capped(list.map(c=>{const [was,now]=changeWords(e,c,names,rule);
-    return el('li',{class:'rc-diff-'+c.kind},el('b',{},c.kind==='added'?'+ ':c.kind==='removed'?'− ':'~ '),was&&was!==now?delta(was,now,sides):now+(c.kind==='changed'?' (note or settings)':''));}),['change','changes']):
+    const combinations=combinationChangeList(c,names);
+    return el('li',{class:'rc-diff-'+c.kind},el('b',{},c.kind==='added'?'+ ':c.kind==='removed'?'− ':'~ '),was&&was!==now?delta(was,now,sides):now+(c.kind==='changed'&&!combinations?' (note or settings)':''),combinations);}),['change','changes']):
     [el('li',{class:'muted'},'No line changed')]));
 }
+const combinationChangeList=(c:Change,names:Namer)=>{
+  const lines=staffingCombinationChanges(c.was||(c.kind==='removed'?c.line:undefined),c.kind==='removed'?undefined:c.line,
+    group=>treeText(group,names,'Everyone'));
+  return lines.length?el('ul',{class:'rc-combination-diff'},...lines.map(text=>el('li',{},text))):'';
+};
 /** A waiting proposal in brief reviewed: what it changes in one
  *  line ("1 line added · 0 changed · 0 removed"), a small table of only those lines (who and where as chips with +N,
  *  numbers, days, valid; a changed cell says what it was), the unchanged lines only on demand, the check's warnings as
@@ -2043,10 +2061,11 @@ function changeTable(ctx:Context,e:RuleCatalogueEntry,changes:Change[],unchanged
     const t=(f:(x:RuleLine)=>string)=>wasText(f(l),was&&f(was));
     const same=was&&['who','where','numbers','weekdays','start_time','end_time','starts_on','ends_on'].every(k=>JSON.stringify((l as Record<string,unknown>)[k]??null)===JSON.stringify((was as Record<string,unknown>)[k]??null));
     return el('tr',{class:'rc-prop-'+kind},
-      el('td',{},kind==='same'?el('span',{class:'muted'},'Unchanged'):badge(KIND[kind][0],KIND[kind][1]),same?el('small',{class:'rc-prop-note'},'note or settings'):''),
+      el('td',{},kind==='same'?el('span',{class:'muted'},'Unchanged'):badge(KIND[kind][0],KIND[kind][1]),same&&!combinationSlot(e)?el('small',{class:'rc-prop-note'},'note or settings'):''),
       el('td',{},pills(ctx,l.who,names,'Everyone',openTag,'Who',2,key),t(x=>treeText(x.who,names,'Everyone'))),
       el('td',{},pills(ctx,l.where,names,'All clinics',openTag,'Where',2,key),t(x=>treeText(x.where,names,'All clinics'))),
-      el('td',{},numbersNode(l,undefined,()=>'a broader line',appliesWord(e),key),unitCell(l),t(x=>numbersText(x,undefined,appliesWord(e),unitText(e,x,rule)))),
+      el('td',{},numbersNode(l,undefined,()=>'a broader line',appliesWord(e),key),unitCell(l),t(x=>numbersText(x,undefined,appliesWord(e),unitText(e,x,rule))),
+        kind==='same'?'':combinationChangeList({kind,line:l,was},names)),
       el('td',{},el('span',{},daysText(l)),t(daysText)),
       el('td',{},validNode(l),t(validText)));};
   // A large proposal (a move into the catalogue) lists its first 20 changes, the rest on request.
@@ -2132,7 +2151,7 @@ const goalUnit=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{if(!l.settings?
   const to=l.numbers?.apply&&!['min','max','target'].some(k=>l.numbers?.[k]?.value!=null)?'to ':'';
   return to+goalMeasure(goalOf(e,l,rule));};
 /** The number names a line shows: Workload's Applies keeps people off duty. */
-export const numberLabel=(e:RuleCatalogueEntry,k:string,long=false)=>k==='apply'&&e.modes?.includes('no_duties')?'No duties':(long&&LONG_LABELS[k])||NUMBER_LABELS[k]||k;
+export const numberLabel=(e:RuleCatalogueEntry,k:string,long=false)=>combinationSlot(e,k)?'Staffing combinations':k==='apply'&&e.modes?.includes('no_duties')?'No duties':(long&&LONG_LABELS[k])||NUMBER_LABELS[k]||k;
 const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed'];
 /** "Counting ends 30 Sep 2026, before the line stops applying (no end)": the server's counting_ends facts in words
  *  (rule_lines.counting_attention), for Needs attention, a line's Counts and a person's targets. Ends are exclusive. */
