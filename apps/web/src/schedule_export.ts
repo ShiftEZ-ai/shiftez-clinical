@@ -5,7 +5,7 @@
  *  so it prints as it shows. PDF goes through the browser's print window (vector, searchable text), PNG through the
  *  feedback capture's renderer one page per image at the chosen image quality (never the screen's pixel density), CSV from
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
-import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,WEEKDAYS} from './dom.js';
+import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,WEEKDAYS,legend,emptyLine} from './dom.js';
 import {dateRange} from './date_picker.js';
 import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
@@ -522,9 +522,9 @@ export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps
   const panel=src.view.cloneNode(true) as HTMLElement,grid=panel.querySelector<HTMLElement>('.people-grid');
   if(!grid)throw new Error('Each group draws the People view. Choose a People view in What.');
   const first=(grid.querySelector('[data-lg]')?.getAttribute('data-lg')||'').split(' ')[0],id=first.includes(':')?first.slice(0,first.indexOf(':')):'';
-  const legend=[...panel.querySelectorAll<HTMLElement>('.view-legend')].find(k=>!id||k.dataset.lgKey===id)||null,keyId=legend?.dataset.lgKey||id||'group';
+  const was=[...panel.querySelectorAll<HTMLElement>('.view-legend')].find(k=>!id||k.dataset.lgKey===id)||null,keyId=was?.dataset.lgKey||id||'group';
   // Of the panel only the way to the grid and its key stays (their wrappers lay them out).
-  const keep=[grid,legend].filter((n):n is HTMLElement=>!!n);
+  const keep=[grid,was].filter((n):n is HTMLElement=>!!n);
   const prune=(n:Element)=>{for(const c of [...n.childNodes])if(!keep.includes(c as HTMLElement)){if(c instanceof Element&&keep.some(k=>c.contains(k)))prune(c);else c.remove();}};
   prune(panel);
   const stamp=<T extends Element>(from:Element|null|undefined,to:T,...own:string[])=>{const v=[...allowed(from?.getAttribute('data-lg')||''),...own];if(v.length)to.setAttribute('data-lg',v.join(' '));return to;};
@@ -542,10 +542,11 @@ export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps
       ...[...c.children].map(x=>x.matches('small')?el('small',{},x.textContent||''):el('span',{},x.textContent||''))));})));
   for(const p of parts){
     if(!p.rows.length)continue;
-    if(p.head){const h=p.head.querySelector('.pg-group-head'),sw=h?.querySelector('.wk-swatch');
-      g.append(el('div',{class:'pg-row pg-group',role:'row'},stamp(h,el('div',{class:['pg-group-head','wk-group-head',...hues(h)].join(' '),role:'rowheader'},
-        el('span',{class:'wk-toggle'},sw?el('span',{class:['wk-swatch',...hues(sw)].join(' '),'aria-hidden':'true'}):'',el('strong',{class:'truncate'},h?.querySelector('strong')?.textContent||''),
-          el('span',{class:'wk-count'},plural(p.rows.length,'person','people')))))));}
+    if(p.head){const h=p.head.querySelector('.pg-group-head'),t=h?.querySelector(':scope>.wk-toggle');
+      // The view's own header (its owner draws it), as a copy: swatch, name and the members' count; never its hours or arrow.
+      const copy=t?scrub(t):null;if(copy){for(const c of [...copy.children])if(!c.matches('.wk-swatch,strong,.wk-count'))c.remove();
+        copy.querySelector('.wk-count')?.replaceChildren(plural(p.rows.length,'person','people'));}
+      g.append(el('div',{class:'pg-row pg-group',role:'row'},stamp(h,el('div',{class:['pg-group-head','wk-group-head',...hues(h)].join(' '),role:'rowheader'},copy||''))));}
     for(const r of p.rows){
       const pid=r.dataset.rowPerson!,nameCell=r.querySelector(':scope>.pg-name'),strong=nameCell?.querySelector('strong'),dot=strong?.querySelector('.person-dot');
       const who=(strong?.textContent||'').trim(),code=[...nameCell?.querySelector('small')?.childNodes||[]].filter(n=>n.nodeType===Node.TEXT_NODE).map(n=>n.textContent).join('').trim();
@@ -568,13 +569,18 @@ export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps
       g.append(row);}
   }
   grid.replaceWith(g);
-  const items=[...legend?.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')||[]].filter(li=>GROUP_KEYS.test(li.dataset.lgK||'')).map(li=>{
-    const mark=li.firstElementChild&&!li.firstElementChild.matches('.lg-words')?scrub(li.firstElementChild):'';
-    return el('li',{'data-lg-entry':li.dataset.lgEntry!,'data-lg-k':li.dataset.lgK!},mark,el('span',{class:'lg-words'},li.querySelector('.lg-words')?.textContent||''));});
-  const own=(k:string,mark:HTMLElement,words:string)=>el('li',{'data-lg-entry':`${keyId}:${k}`,'data-lg-k':k},mark,el('span',{class:'lg-words'},words));
-  const key=el('ul',{class:'view-legend','aria-label':legend?.getAttribute('aria-label')||'Key','data-lg-key':keyId},...items,
-    own('outside',el('span',{class:'pg-chip outside lg-mark','aria-hidden':'true'}),'Outside this group'),own('away',el('span',{class:'pg-leave-key','aria-hidden':'true'}),'Away'));
-  if(legend)legend.replaceWith(key);else panel.append(key);
+  // The key is dom.ts legend(): the view key's allowed entries in its order, then this image's own, each restamped through
+  // `mark` so the key lists only what the image draws; `follow` paints it now (the copy is taken at once).
+  const entries=new Map<string,[HTMLElement,string,number]>();
+  for(const li of was?.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')||[]){const k=li.dataset.lgK||'',m=li.firstElementChild;
+    if(GROUP_KEYS.test(k))entries.set(k,[m&&!m.matches('.lg-words')?scrub(m) as HTMLElement:el('span',{'aria-hidden':'true'}),li.querySelector('.lg-words')?.textContent||'',entries.size]);}
+  entries.set('outside',[el('span',{class:'pg-chip outside lg-mark','aria-hidden':'true'}),'Outside this group',entries.size]);
+  entries.set('away',[el('span',{class:'pg-leave-key','aria-hidden':'true'}),'Away',entries.size]);
+  const key=legend(was?.getAttribute('aria-label')||'Key');
+  for(const n of g.querySelectorAll('[data-lg]')){const tokens=n.getAttribute('data-lg')!.split(' ');n.removeAttribute('data-lg');
+    for(const x of tokens){const e=entries.get(keyOf(x));if(e)key.mark(n,keyOf(x),...e);}}
+  key.follow([g]);
+  if(was)was.replaceWith(key.root);else panel.append(key.root);
   return {...src,title:name,department:src.title,status:'Published',draft:false,filters:[],view:panel};
 }
 /** A group set's pages, or null when no one is in it: a view's group, or Everyone else (the people in none of `ids`). */
@@ -700,23 +706,28 @@ export function exportDialog(host:ExportHost){
     // Groups change the sets; more than the download holds is refused, never cut short.
     const setGroups=(g:Print['groups'])=>{
       if(g&&g.view_ids.length+(g.everyone_else?1:0)>PRINT_SETS_LIMIT){notify(`At most ${PRINT_SETS_LIMIT} groups in one download.`,'error');build();return;}
-      if(g)keptGroups=g;s=normalise({...s,groups:g});refresh();build();void draw();};
+      // Only Images for changes the form; a group added, removed or Everyone else repaints the groups in place, so an open
+      // Add group list stays open while its choices are made.
+      const was=grouped();if(g)keptGroups=g;s=normalise({...s,groups:g});refresh();if(grouped()!==was)build();else{paintGroups();sync();}void draw();};
     // Groups, Add group and Everyone else, with each group's size for the range once drawn.
-    const groupBox=el('div',{class:'export-groups'});
+    const groupBox=el('div',{class:'export-groups'});let addField:HTMLElement|null=null;
     function paintGroups(){
-      if(!grouped()){groupBox.replaceChildren();return;}
+      if(!grouped()){groupBox.replaceChildren();addField=null;return;}
       const ids=groupIds(),g=drawnGroups,taken=g&&new Set(ids.flatMap(id=>[...g.of(id).members]));
       const size=(n:number|undefined):(Node|string)[]=>n===undefined?[]:n?[plural(n,'person','people')]:[icon('alert'),'No one'];
       const sizeOf=(id:string)=>g?.of(id).members.size,rest=g?[...g.everyone].filter(p=>!taken!.has(p)).length:undefined;
-      const add=multiPick('Add group',G!.views.map(v=>({value:v.id,label:v.name,hint:[v.filtered?'':'Everyone',...size(sizeOf(v.id)).filter(x=>typeof x==='string')].join(' · ')||undefined})),ids,
-        picked=>setGroups({...s.groups!,view_ids:[...ids.filter(v=>picked.includes(v)),...picked.filter(v=>!ids.includes(v))]}),'Add group');
+      // An open Add group list is kept as it is (its panel lives in its field): replacing it would close it mid-choice.
+      const open=!!addField?.isConnected&&!!addField.querySelector('.pick-button[aria-expanded="true"]');
+      if(!open)addField=el('div',{class:'field'},el('label',{'aria-hidden':'true'},'Add group'),multiPick('Add group',G!.views.map(v=>({value:v.id,label:v.name,hint:[v.filtered?'':'Everyone',...size(sizeOf(v.id)).filter(x=>typeof x==='string')].join(' · ')||undefined})),ids,
+        picked=>{const now=groupIds();setGroups({...s.groups!,view_ids:[...now.filter(v=>picked.includes(v)),...picked.filter(v=>!now.includes(v))]});},'Add group').wrap);
       const others=check('Everyone else',s.groups!.everyone_else,rest===undefined?'':rest?plural(rest,'person','people'):'No one');
       others.input.addEventListener('change',()=>setGroups({...s.groups!,everyone_else:others.input.checked}));
-      groupBox.replaceChildren(el('div',{class:'field'},el('span',{class:'dt-pop-label'},'Groups'),
+      const list=el('div',{class:'field'},el('span',{class:'dt-pop-label'},'Groups'),
         ids.length?el('ol',{class:'export-group-list','aria-label':'Groups'},...ids.map((id,k)=>el('li',{class:'export-group-line'},
           el('span',{class:'export-group-n','aria-hidden':'true'},String(k+1)),el('span',{class:'truncate'},groupName(id)),el('span',{class:'export-group-size'},...size(sizeOf(id))),
-          iconButton('Remove '+groupName(id),'close',()=>setGroups({...s.groups!,view_ids:ids.filter(v=>v!==id)}))))):''),
-        el('div',{class:'field'},el('label',{'aria-hidden':'true'},'Add group'),add.wrap),others.wrap);
+          iconButton('Remove '+groupName(id),'close',()=>setGroups({...s.groups!,view_ids:ids.filter(v=>v!==id)}))))):'');
+      if(open){groupBox.firstElementChild!.replaceWith(list);groupBox.lastElementChild!.replaceWith(others.wrap);}
+      else groupBox.replaceChildren(list,addField!,others.wrap);
     }
     const again=()=>{drawn='';void draw();};  // the drawn view changed (Adjust what shows, People): draw it again
     const adjust:HTMLElement|null=host.adjust?withIcon(button('Adjust what shows…',()=>popover(adjust!,(panel,closeIt)=>host.adjust!(panel,closeIt,again),{label:'Adjust what shows',placement:'below'}),'secondary small'),'eye'):null;
@@ -821,7 +832,7 @@ export function exportDialog(host:ExportHost){
     const groupSlot=el('div',{class:'export-page-pick export-group-pick'});groupSlot.hidden=true;
     let groupPage1=1,groupDocs=new Map<number,HTMLElement>();
     const showGroupPage=()=>{const doc=groupDocs.get(at),page=doc?.children[groupPage1-1];
-      if(!doc||!page){stage.replaceChildren(el('p',{class:'muted export-wait'},sets[at]?.group_name?`No one in ${sets[at].group_name} for these days.`:'Add a group or choose Everyone else.'));return;}
+      if(!doc||!page){stage.replaceChildren(emptyLine(sets[at]?.group_name?`No one in ${sets[at].group_name} for these days.`:'Add a group or choose Everyone else.',null,'export-wait'));return;}
       const one=doc.cloneNode(false) as HTMLElement;one.append(page.cloneNode(true));show(one);};
     const pickGroupPage=()=>{
       const opts=[...groupDocs.entries()].flatMap(([j,d])=>Array.from({length:d.children.length},(_,k)=>({value:`${j}:${k+1}`,label:`${sets[j].group_name} · page ${k+1} of ${d.children.length}`})));
