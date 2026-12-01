@@ -1563,7 +1563,7 @@ def adjusted_rule(policy, entry):
 
 def scoped_adjusted_rule(policy, entry):
     """Project a saved line/number adjustment; department rows and other people/dates retain their meaning."""
-    from packages.domain.rule_lines import expand, tier, when
+    from packages.domain.rule_lines import expand, preserve_quota_maximum, tier, when
     definition = copy.deepcopy(policy['definition'])
     rule = definition['rule']
     if rule['kind'] != 'catalogue':
@@ -1580,6 +1580,7 @@ def scoped_adjusted_rule(policy, entry):
                   '_source_identity': identity, '_source_index': line.get('_source_index', n), '_source_tier': tier(line)}
         def add(row, label):
             row = copy.deepcopy(row)
+            preserve_quota_maximum(rule, line, row)
             row['id'] = str(uuid5(NAMESPACE_URL, f"{line['id']}:{entry['id']}:{label}"))
             projected.append(row)
             metadata[row['id']] = copy.deepcopy(source)
@@ -2972,20 +2973,25 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         result['review_item_decisions'] = (workspace.validation or {}).get('review_item_decisions', [])
         superseded, trimmed, effective_until = schedule.make_room(db, workspace)
         sequence = (db.scalar(select(func.max(m.Publication.sequence)).where(m.Publication.department_id == actor.department_id)) or 0) + 1
+        from apps.api.db import bump_snapshot_input_revisions, isolated_publication
+        publication_id = command_id(db)
+        isolated = isolated_publication(db, workspace, acquired)
+        if isolated:
+            db.info['_isolated_publication'] = publication_id, workspace.id
         workspace.status = "published"
         workspace.context_draft_id = None
         workspace.revision += 1
         snapshot = publication_snapshot(db, workspace, result, own_shifts=own, data=acquired)
-        from apps.api.db import bump_snapshot_input_revisions
         # The immutable check needs the counters after this publication and its
         # change list are written. Their flushes share this transaction's bumps.
-        bump_snapshot_input_revisions(db, (actor.organisation_id,), availability=change_row is not None)
+        if not isolated:
+            bump_snapshot_input_revisions(db, (actor.organisation_id,), availability=change_row is not None)
         organisation = db.get(m.Organisation, actor.organisation_id)
         manifest = result['input_manifest']
         result['input_manifest'] = {**manifest, 'dirty_hint': {**manifest['dirty_hint'],
             'input_revision': organisation.input_revision, 'availability_revision': organisation.availability_revision}}
         workspace.validation = {**checked, 'input_manifest': result['input_manifest']}
-        publication = m.Publication(id=command_id(db), department_id=actor.department_id, workspace_id=workspace.id,
+        publication = m.Publication(id=publication_id, department_id=actor.department_id, workspace_id=workspace.id,
                                     sequence=sequence, starts_on=workspace.starts_on, ends_on=workspace.ends_on,
                                     supersedes_id=workspace.base_publication_id, published_by=actor.identity_id,
                                     effective_until=effective_until, calendar_lineage=True,
@@ -3010,7 +3016,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         swaps.published(db, actor, swap_request, publication.id, value.reason)
         person_changes = on_published(db, actor, workspace, publication, change_row, value.reason)
         wishes.published(db, actor, workspace, publication, zone)
-        bump_inputs(db, actor)
+        db.flush()
+        db.info.pop('_isolated_publication', None)
         from .common import neutral_rota_name
         outbox(db, actor, "publication:" + publication.id, "publication",
                {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
