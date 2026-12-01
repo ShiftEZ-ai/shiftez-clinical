@@ -827,6 +827,7 @@ jobs:
     - name: Require GitHub-hosted execution
       env:
         HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
       run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
