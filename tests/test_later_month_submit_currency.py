@@ -1,4 +1,4 @@
-"""A rota's status is another rota's input only inside that reader's wish-budget window (#1171)."""
+"""Rota lifecycle changes refresh checks only when they change scheduling inputs."""
 import pytest
 
 from apps.api import models as m
@@ -85,3 +85,68 @@ def test_a_frozen_longer_wish_period_still_reads_the_later_month(database, reque
     h.lifecycle(h.detail(later)['workspace'], 'submit')
 
     assert input_revision(h) == revision + 1
+
+
+@pytest.mark.parametrize('database', DATABASES)
+@pytest.mark.parametrize('overlap', [False, True], ids=['different-month', 'overlapping-draft'])
+def test_unrelated_draft_lifecycle_preserves_check_but_refreshes_home_and_catalogue(database, request, overlap):
+    h = request.getfixturevalue(database)
+    first = month(h, 'Checked draft', '2026-10-01', '2026-11-01', '2026-10-05')
+    h.lifecycle(first, 'validate')
+    before, revision = h.snapshot(first)['fingerprint'], input_revision(h)
+    client = h.client('coordinator')
+    catalogue_url = '/api/rules/catalogue'
+
+    def check_current():
+        assert input_revision(h) == revision
+        assert h.snapshot(first)['fingerprint'] == before
+        strip = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')['workspaces']
+        health = next(row['health'] for row in strip if row['id'] == first['id'])
+        assert health['checked'] and health['fresh'] and health['summary']['session_count'] == 1
+
+    check_current()
+    home_before = h.get('coordinator', '/api/home')
+    catalogue_before = client.get(catalogue_url)
+    assert catalogue_before.status_code == 200
+
+    other = (month(h, 'Other draft', '2026-10-01', '2026-11-01', '2026-10-12') if overlap else
+             month(h, 'Other draft', '2026-11-01', '2026-12-01', '2026-11-09'))
+
+    check_current()
+    home = h.get('coordinator', '/api/home')
+    assert home['rotas'] == home_before['rotas'] + 1
+    assert sum(item['count'] for item in home['attention'] if item['key'] == 'overlap') == (2 if overlap else 0)
+    catalogue = client.get(catalogue_url, headers={'If-None-Match': catalogue_before.headers['etag']})
+    assert catalogue.status_code == 200
+    assert other['id'] in {option['workspace_id'] for option in catalogue.json()['source_options']}
+
+    h.lifecycle(other, 'archive')
+
+    check_current()
+    assert h.get('coordinator', '/api/home')['rotas'] == home_before['rotas']
+    assert 'overlap' not in attention(h, 'coordinator')
+    archived = client.get(catalogue_url, headers={'If-None-Match': catalogue.headers['etag']})
+    assert archived.status_code == 200
+    assert archived.json()['source_options'] == catalogue_before.json()['source_options']
+
+
+@pytest.mark.parametrize('database', DATABASES)
+def test_archiving_and_restoring_a_context_draft_invalidates_its_reader(database, request):
+    h = request.getfixturevalue(database)
+    earlier = month(h, 'Earlier draft', '2026-10-01', '2026-11-01', '2026-10-05')
+    reader = month(h, 'Context reader', '2026-11-01', '2026-12-01', '2026-11-09')
+    reader = h.command('coordinator', 'workspace.context', {
+        'context_draft_id': earlier['id'], 'reason': 'Use the earlier draft as context',
+    }, reader['id'], reader['revision'])['workspace']
+    before, revision = h.snapshot(reader), input_revision(h)
+    assert before['context_draft']['id'] == earlier['id']
+
+    archived = h.lifecycle(earlier, 'archive')['workspace']
+    after = h.snapshot(reader)
+    assert input_revision(h) == revision + 1
+    assert 'context_draft' not in after
+    assert after['fingerprint'] != before['fingerprint']
+
+    h.lifecycle(archived, 'restore')
+    assert input_revision(h) == revision + 2
+    assert h.snapshot(reader)['context_draft'] == before['context_draft']
