@@ -128,7 +128,7 @@ def check_least_used_lead(data, ids, spec):
                        'weight': 100, 'tolerance_units': 0, 'tolerance_percent': 0},
                       {'conditions': {'conditions': [
                           {'field': 'person_ids', 'values': [preferred_by_score]},
-                          {'field': 'date', 'op': 'is', 'values': [shift(data, first)['start'][:10]]},
+                          {'field': 'date', 'op': 'is', 'value': shift(data, first)['start'][:10]},
                       ]}})
     pressure.update(id=_id('golden-lead-rotation', 'weighted-turn-target'),
                     department_id=data['workspace']['department_id'])
