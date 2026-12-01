@@ -517,7 +517,8 @@ def test_partial_interval_subset_never_inherits_native_retention_optimality(h):
     _job, frozen, result = proposal(h, w, [pid, pid])
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {'person_id': pid})
     result['additions'][0]['participant']['end'] = '2026-10-04T10:00:00+03:00'
-    plan = reconcile(h.snapshot(w), frozen, result, [0, 1], [])
+    plan = reconcile(h.snapshot(w), frozen, result, [0, 1], [],
+                     subset_search_percent=h.settings.proposal_subset_search_percent)
     assert not plan['retention_optimal']
     assert comparison(evaluate(h.snapshot(w)), plan['validation'])['no_new_problems']
 
