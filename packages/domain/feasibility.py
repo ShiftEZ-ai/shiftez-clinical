@@ -7,12 +7,13 @@ import json
 import time
 from collections import defaultdict
 from bisect import bisect_left
+from math import isfinite
 
 from packages.contracts.schemas import RuleCheckComparison
 from .cp_sat import generate
 from .solver_rules import COMPILER_VERSION
 from .validation import evaluate, finding_observations
-from .finding_identity import finding_index, finding_substance, recited_findings
+from .finding_identity import finding_index, finding_key, finding_substance, recited_findings
 from .generation import citation_finding_key
 
 
@@ -44,7 +45,10 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
     def add_measure(values, required, available, direction):
         nonlocal missing_measure
         limit, actual = values[required], values[available]
-        missing_measure |= limit is None or actual is None
+        if (limit is None or actual is None or type(limit) is float and not isfinite(limit)
+                or type(actual) is float and not isfinite(actual)):
+            missing_measure = True
+            return False
         # Structured evidence such as per-supervisor counts stays in the finding key.
         if type(limit) not in (int, float) or type(actual) not in (int, float):
             return False
@@ -104,8 +108,13 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
                                     *((d, False) for d in check.get('diagnostics', []))]:
             substance = finding_substance(finding) if is_finding else finding
             key, measures, interval, missing_measure = _comparison_parts(substance, aggregate_coverage=aggregate_coverage)
-            complete = complete and not missing_measure
-            if is_finding and protect_intervals and (interval or aggregate_coverage):
+            if missing_measure:
+                complete = False
+                # Keep incomplete evidence visible without matching any baseline observation.
+                key = object()
+                if is_finding:
+                    indexed.pop(finding_key(finding), None)
+            elif is_finding and protect_intervals and (interval or aggregate_coverage):
                 # Normalize measures/windows, but keep every fixed-rule constraint and its multiplicity.
                 constraint, _, _, _ = _comparison_parts(finding, aggregate_coverage=aggregate_coverage,
                                                         citation_sensitive=True)
