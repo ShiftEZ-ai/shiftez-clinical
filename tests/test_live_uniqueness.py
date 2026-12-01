@@ -19,6 +19,7 @@ from apps.api.services import jobs
 from apps.worker import main as worker
 from scripts import manage
 from .conftest import ROLES, TEST_PASSWORD
+from .test_accounts import invite, users_file, with_users_file
 from .test_data_safety import session_limits_database  # noqa: F401
 
 
@@ -26,6 +27,125 @@ def job_row(seed, workspace, kind, **overrides):
     return {'department_id': seed['department_id'], 'requested_by': seed['identities']['coordinator'],
             'workspace_id': workspace, 'kind': kind, 'input_fingerprint': 'a' * 64,
             'input_snapshot': {}, **overrides}
+
+
+def waiting_row(seed, **overrides):
+    return {'department_id': seed['department_id'], 'created_by': seed['identities']['coordinator'],
+            'name': 'Weekly duty limit', 'kind': 'catalogue', 'status': 'proposed', 'owner': 'Test',
+            'source': 'Test', 'starts_on': date(2026, 1, 1), 'definition': {'rule': {'id': 'duties_per_week'}},
+            **overrides}
+
+
+def reserved_code_row(seed, **overrides):
+    return {'organisation_id': seed['organisation_id'], 'display_name': 'Former staff (test)',
+            'short_code': 'CODE01', 'active': False, **overrides}
+
+
+@pytest.mark.parametrize('model, row, index_name', [
+    (m.Person, reserved_code_row, 'uq_people_organisation_short_code'),
+    (m.Policy, waiting_row, 'uq_catalogue_rule_waiting'),
+])
+@pytest.mark.parametrize('duplicate', [False, True])
+def test_catalogue_uniqueness_preflight_preserves_retained_rows(session_limits_database, model, row, index_name, duplicate):
+    url = session_limits_database
+    config = manage.alembic_config(url)
+    previous = '0161_phone_view_default'
+    revision = '0162_catalogue_uniqueness'
+    command.upgrade(config, previous)
+    engine = make_engine(url)
+    table = model.__table__
+    read_rows = select(table).order_by(table.c.id)
+    try:
+        with transaction(engine, write=True) as db:
+            seed = manage.demo_data(db, {role: TEST_PASSWORD for role in ROLES})
+            distinct = {'short_code': ''} if model is m.Person else {'status': 'retired'}
+            db.execute(table.insert(), [row(seed), row(seed, **distinct)])
+            if duplicate:
+                db.execute(table.insert(), row(seed))
+            retained = db.execute(read_rows).all()
+
+        if duplicate:
+            with pytest.raises(SystemExit, match=revision + '.*duplicate rows'):
+                manage.check_migrations(url)
+        else:
+            assert manage.check_migrations(url) == [revision]
+            command.upgrade(config, revision)
+        with engine.connect() as db:
+            assert MigrationContext.configure(db).get_current_revision() == (previous if duplicate else revision)
+            if db.dialect.name == 'postgresql':
+                found = db.exec_driver_sql('SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()').scalars()
+            else:
+                found = db.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'index'").scalars()
+            assert (index_name in set(found)) is not duplicate
+            assert db.execute(read_rows).all() == retained
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('collision, refusal', [
+    ('person', 'SHORT_CODE_TAKEN'),
+    ('proposal', 'PROPOSAL_WAITING'),
+    ('exact_tag', 'TAG_NAME_TAKEN'),
+    ('account', 'USERNAME_TAKEN'),
+    ('local_identity', 'USERNAME_TAKEN'),
+])
+def test_command_refuses_database_collision_after_application_check(h, tmp_path, collision, refusal):
+    seed = h.seed
+    username = 'duplicate.account'
+    if collision == 'person':
+        table, values = m.Person.__table__, reserved_code_row(seed)
+        write = lambda: h.configure('people', {'display_name': 'Other staff (test)', 'short_code': 'CODE01'}, status=409)
+    elif collision == 'proposal':
+        table, values = m.Policy.__table__, waiting_row(seed)
+        spec = {'catalogue_id': 'duties_per_week', 'lines': [{'id': m.uid(), 'numbers': {'max': {'value': 5}}}],
+                'reason': 'Set weekly duty limit'}
+        write = lambda: h.command('coordinator', 'rule.propose', spec, status=409)
+    elif collision == 'exact_tag':
+        spec = {'name': 'Test label', 'labels': ['people']}
+        table, values = m.Tag.__table__, {**spec, 'department_id': seed['department_id']}
+        write = lambda: h.configure('tags', spec, status=409)
+    else:
+        h = with_users_file(h, tmp_path)
+        if collision == 'account':
+            table, values = m.Account.__table__, {'username': username, 'identity_id': seed['identities']['staff'],
+                                                'email': 'staff@example.test'}
+        else:
+            table, values = m.Identity.__table__, {'issuer': 'local-development', 'subject': username,
+                                                 'display_name': 'Other staff (test)'}
+        write = lambda: invite(h, username, status=409)
+
+    # The API has passed its duplicate check when it attempts the insert. PostgreSQL admits a separate
+    # committing writer. SQLite serializes writers, so inject the collision into the same transaction.
+    engine = h.app.state.engine
+    postgres = engine.dialect.name == 'postgresql'
+    winner_id = m.uid()
+    injected = False
+
+    def insert_winner(connection, _cursor, statement, _parameters, _context, _executemany):
+        nonlocal injected
+        if injected or not statement.startswith(f'INSERT INTO {table.name} ('):
+            return
+        injected = True
+        insert = table.insert().values(id=winner_id, **values)
+        if postgres:
+            with engine.begin() as writer:
+                writer.execute(insert)
+        else:
+            connection.execute(insert)
+
+    with engine.connect() as conn:
+        before = set(conn.scalars(select(table.c.id)))
+    event.listen(engine, 'before_cursor_execute', insert_winner)
+    try:
+        assert write()['error']['code'] == refusal
+    finally:
+        event.remove(engine, 'before_cursor_execute', insert_winner)
+    assert injected
+    with engine.connect() as conn:
+        assert set(conn.scalars(select(table.c.id))) == (before | {winner_id} if postgres else before)
+    if collision in {'account', 'local_identity'}:
+        assert username not in users_file(h)
 
 
 @pytest.mark.parametrize('duplicate', [None, 'calendar_feed', 'validation', 'generation'])
