@@ -3,6 +3,18 @@
 The Design Lead owns this file, and edits land through a PR on green CI without review under the review policy in AGENTS.md. Engineering rules are in AGENTS.md, delivery rules in DELIVERY.md.
 Mockup names and numbers are illustrative only; nothing from them is seeded into the application.
 
+## Principles
+
+- Every screen, control and sentence earns its place; no taglines, helper text or secondary labels (errors,
+  empty-state next steps and accessible names are not secondary labels). Never show what is already obvious.
+- Collections share one toolbar: Saved view → period → Search → Filter → Group → Sort → View settings. One dropdown
+  behaviour. One-line footer (screen status left, general status right, +N overflow). No coloured side or edge bars.
+  Configuration lives together; auto-schedule options in one panel.
+- Decisions, primary actions, required fields and actionable conflicts stay visible; help never covers a defect.
+- Undo for changes, same-button confirm for destructive actions, unsaved-changes guard, keyboard access, visible
+  focus, colour never the only signal, light/dark/system themes, desktop and phone, WCAG 2.2 AA.
+- A major new screen starts from an approved mockup.
+
 ## Visual contract
 
 - Cool neutral surfaces (#F8FAFC page, white cards, slate text), one teal accent.
@@ -353,8 +365,8 @@ and a desktop window narrowed below it gets the same rule at once.
   used for the department defaults and for one run (Schedule › Auto-schedule).
 - Short codes (Places & services): a service or location may carry an optional short code by the duty type's rule (A–Z
   and 0–9, up to 6; `ShortCode` in the contracts), set in its form or in place on one row or many, with Undo; a grid
-  chip says the code while its tip and accessible name keep the name, print's service pill says it with the name in the
-  key, and a blank code shows the name.
+  chip says the code while its tip and accessible name keep the name, a schedule image copies the drawn grid, and a
+  blank code shows the name.
 - Times of day (Configuration › Scheduling, `times_of_day.ts`): the department's named parts of the day, one row each by start
   (code in its colour, name, one-character code, start, colour, where it ends), the contract's defaults until saved; a name,
   code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty
@@ -691,6 +703,7 @@ and a desktop window narrowed below it gets the same rule at once.
   → actions. On a phone (≤ 720 px) the same toolbar is: row 1 the saved view (its name truncates, never
   wraps) and the tools as named icons (Filter, Group, Sort, View settings; a tool in use shows its count or a dot);
   row 2 the period navigation where present (a compound control, never squeezed); then Search alone, full width.
+  A person keeps one default view per list for a desktop and one for a phone: Set as my default sets the one for the screen in use, and the menu marks it Desktop default or Phone default; the department default is the same on every screen.
   Same outline popovers; a control is accent (with a
   count) only when it differs from the collection's defaults — a default sort or grouping is
   neither highlighted nor announced as a change. A free-text search is never stored (a reload starts empty); when a
@@ -1088,10 +1101,16 @@ and a desktop window narrowed below it gets the same rule at once.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
-- The Rules page prints every rule it lists opened to its lines, whatever is open on screen (Print and the browser's
-  own print); its more menu also downloads the department's rules in plain words, one text file by question.
-- A scoped Rules sign-off pack uses the effective rules and their revisions for the selected day and source, with one fingerprint shared by print and text.
-- The Rules sign-off pack includes approved person exceptions in force on its day in the fingerprint and counts them in the title and review block when present.
+- Supervisors on paper: People prints "↳ name" on its own line under a paired duty's code (Supervision teams is its
+  switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
+  taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the
+  supervisor's line repeated, never shrunk.
+- The Rules page's *Print or export…* uses the same dialog for the rules its toolbar shows, in force for the day and
+  source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
+  with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
+  set's fingerprint, shared by print and text, which records nothing in the app. The fingerprint covers the approved
+  person exceptions in force on the day, and the title and Review count them when there are any. The browser's own
+  print still prints the list opened to its lines.
 
 ## Constraints
 

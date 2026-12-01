@@ -3,8 +3,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = '0161_service_location_codes'
-down_revision = '0160_seeded_pager_name'
+revision = '0163_service_location_codes'
+down_revision = '0161_phone_view_default'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'
 

@@ -27,7 +27,7 @@ export const FORM_NAMES:Record<PropForm,string>={chip:'Chip',icon:'Icon',text:'T
 export const ITEM_DRAWS:Record<ItemSurface,ReadonlySet<PropKey>>={
   card:new Set<PropKey>(['label','time','lead','overtime','supervisor','open','rule','code','location','service','hours','tags']),
   pill:new Set<PropKey>(['label','time','lead','overtime','supervisor','open','rule','code','location','service','duty','hours','tags']),
-  chip:new Set<PropKey>(['label','code','time','location','service','duty','hours','lead','overtime','tags','people','leave']),
+  chip:new Set<PropKey>(['label','code','time','location','service','duty','hours','lead','overtime','supervisor','tags','people','leave']),
   bar:new Set<PropKey>(['label','supervisor','code','time','duty','location','service','hours','people','lead']),
   agenda:new Set<PropKey>(['label','supervisor','rule','code','time','duty','location','service','hours','people','lead']),
 };
@@ -92,7 +92,7 @@ export function itemParts(ctx:Context,s:Row,pid:string,zone:string,props:ViewPro
   return parts;
 }
 /** Whether a grid's chips say more than a code and marks (their day columns then widen to fit; app.css .it-words). */
-export const itemSaysWords=(props:ViewProperty[])=>props.some(p=>p.on&&ITEM_DRAWS.chip.has(p.key)&&!['label','code','lead','overtime','leave'].includes(p.key));
+export const itemSaysWords=(props:ViewProperty[])=>props.some(p=>p.on&&ITEM_DRAWS.chip.has(p.key)&&!['label','code','lead','overtime','supervisor','leave'].includes(p.key));
 /** The words an item's accessible name adds (TL and OT by their full names; a short code by the name it stands for). */
 export const itemWords=(parts:ItemPart[])=>parts.map(x=>x.key==='lead'?MARKS.lead[1]:x.key==='overtime'?MARKS.ot[1]:x.name??x.text);
 

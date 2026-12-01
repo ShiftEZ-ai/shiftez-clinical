@@ -3,6 +3,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import ROLE_LABELS, ROLE_NAMES
+from .governance_support import second_department
 from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401  (accounts on: Invite person is offered)
 
@@ -307,6 +308,10 @@ def listed(picker):
 def test_the_participant_picker_lists_people_by_name_whatever_order_they_were_added(browser, live_server, h):
     """By name as a collection sorts it: 2 before 10, and a lower-case name in its place, not after the others."""
     expected = synthetic_people(h)
+    second_department(h)
+    outside = f"{ROLE_LABELS['staff']} 04(test)"
+    h.command('separate-admin', 'catalogue.create', {'catalogue': 'people',
+        'value': {'display_name': outside}, 'reason': 'Add synthetic colleague'})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         h.workspace('Picker draft')
@@ -315,7 +320,9 @@ def test_the_participant_picker_lists_people_by_name_whatever_order_they_were_ad
         form = page.locator('.dock-panel')
         form.get_by_role('button', name='Add participant', exact=True).click()
         form.get_by_label('Participant', exact=True).last.click()
-        assert listed(page.locator('.picker')) == expected
+        picker = page.locator('.picker')
+        assert listed(picker) == expected
+        expect(picker.get_by_text(outside, exact=True)).to_have_count(0)
     finally:
         context.close()
 

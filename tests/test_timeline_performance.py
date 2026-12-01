@@ -11,6 +11,7 @@ from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
+from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services.timeline import LAYER_KEYS, list_data
@@ -269,7 +270,7 @@ def test_rotation_preview_reuses_bounded_full_year_checks(timeline_department_ye
         cohort = db.scalar(select(m.Cohort).where(m.Cohort.department_id == h.seed["department_id"]))
         typ = db.scalar(select(m.RotationType).where(m.RotationType.department_id == h.seed["department_id"]))
         target = m.Person(organisation_id=h.seed["organisation_id"], display_name="Synthetic empty preview target")
-        db.add(target); db.flush()
+        add_department_people(h, db, [target])
         db.add(m.ProgrammeMembership(department_id=h.seed["department_id"], person_id=target.id,
             programme_id=cohort.programme_id, starts_on=YEAR_START, ends_on=YEAR_END))
         db.flush()

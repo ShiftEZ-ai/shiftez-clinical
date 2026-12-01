@@ -340,7 +340,7 @@ def summary(publication, assignment_id, index=None):
         return None
     shift, participant = match
     return {"assignment_id": assignment_id, "person_id": participant["person_id"],
-            "person": publication.snapshot["people"][participant["person_id"]]["display_name"],
+            "person": publication.snapshot["people"].get(participant["person_id"], {}).get("display_name", "Someone"),
             "type": shift["type_snapshot"]["name"], "location": publication.snapshot["locations"][shift["location_id"]]["name"],
             "start": participant["start"], "end": participant["end"],
             "participation": participant["participation"], "overtime": participant["overtime"],
