@@ -22,7 +22,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.WishOverrideInput, s.AuthConfig, s.IdentifierInput, s.IdentifierResponse, s.AuthSettings, s.AuthConfigInput, s.AuthConfigChange, s.AuthConfigStatus, s.AuthConnectionTest, s.AuthConnectionResult, s.LoginInput, s.LoginResponse, s.OIDCContinuation, s.OIDCDepartmentChoice, s.OIDCDepartment, s.OIDCDepartmentChoices, s.OIDCDepartmentSession, s.AccountInvite, s.SessionSettingsInput, s.PasswordSet, s.PasswordChange, s.RuleProposalInput, s.RuleMapProposal, s.RuleMigrationInput, s.RuleMigrationBlocker, s.RuleAcknowledgementInput,
            s.RulesExplainedResponse, s.DepartmentRulesExplainedResponse, s.ExplainedRule, s.RuleExplainedSentence,
             s.SchedulingFactInput, s.FactDecisionInput, s.SchedulingFactApproval, s.CatalogueConversionDecision, s.CatalogueProofPreview, s.CatalogueUpdating, s.JobErrorDetail,
-           s.PersonFairness, s.PersonScore, s.PersonWorkload, s.PersonRotations, s.PersonAvailability, s.PersonAccounts, s.PersonSessions, s.PersonAuthActivity,
+           s.PersonFairness, s.PersonScore, s.PersonWorkload, s.PersonRotations, s.PersonAvailability, s.AvailabilityList, s.PersonAccounts, s.PersonSessions, s.PersonAuthActivity,
            s.PublishedWishOutcome, s.RequestDecisionAccess, s.RequestManyDecision, s.RequestUndo, s.RequestEditUndo, s.LeaveAllowanceLine, s.LeaveBalanceConfiguration,
            s.LeaveBalanceSettingsChange, s.LeaveBalanceSettings, s.LeaveBalance, s.OvertimeAvailabilityInput, s.NotificationRead, s.WishEffect, s.DraftWishOutcome, s.FeedbackCreate, s.FeedbackCreated, s.FeedbackRow,
            s.FeedbackList, s.FeedbackUpdate, s.FeedbackUndo, s.FeedbackExport, s.FeedbackExportResult, s.WhyResult,
@@ -286,6 +286,7 @@ def render():
     content += "export const EVENT_HORIZON_MAX_DAYS = " + str(s.EVENT_HORIZON_MAX_DAYS) + " as const;\n"
     content += "export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = " + str(s.EVENT_OCCURRENCE_RANGE_MAX_DAYS) + " as const;\n"
     content += "export const SCHEDULE_SESSIONS_MAX_DAYS = " + str(s.SCHEDULE_SESSIONS_MAX_DAYS) + " as const;\n"
+    content += "export const AVAILABILITY_RANGE_MAX_DAYS = " + str(s.AVAILABILITY_RANGE_MAX_DAYS) + " as const;\n"
     # The condition fields a tag may stand in, and the kind of its members each reads (packages/domain/conditions.py).
     from packages.domain.conditions import TAG_FIELDS
     content += "export const TAG_FIELDS: Readonly<Record<string, string>> = " + json.dumps(TAG_FIELDS, sort_keys=True) + ";\n"

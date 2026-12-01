@@ -44,7 +44,7 @@ def test_academic_calendar_counts_continuous_membership_over_the_whole_entry(req
         assert item['confirmed_members'] == covered
         own = h.get('staff', url)['programme_calendar']
         assert len(own) == 1 and 'confirmed_members' not in own[0]
-        assert not team['events'] and not h.get('coordinator', '/api/availability')['availability']
+        assert not team['events'] and not h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability']
     assert h.get('coordinator', '/api/catalogues')['programme_memberships'] == before
 
 

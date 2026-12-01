@@ -205,7 +205,7 @@ def department_requests_page(request, scale_harness):
         body = page.json()
         size = len(page.content)
         # The old page read every request (capped at 200, so history was cut off) plus every list beside it.
-        before = [h.client("approver").get(p) for p in ("/api/requests", "/api/availability", "/api/availability-patterns", "/api/swaps?limit=100&offset=0",
+        before = [h.client("approver").get(p) for p in ("/api/requests", "/api/availability?start=2026-10-01&end=2026-11-01", "/api/availability-patterns", "/api/swaps?limit=100&offset=0",
                                                          "/api/wishes")]
         return page, body, size, before, elapsed, wall_elapsed, metrics, h
 
@@ -282,7 +282,7 @@ def test_request_decisions_can_be_undone_while_nothing_acts_on_them(both):
     r = h.command("approver", "request.undo", UNDO, r["id"], r["revision"])["record"]
     assert r["status"] == "submitted" and r["decided_by"] is None
     # The approved leave's absence is retracted with it: rota checks no longer count it.
-    assert all(a["retracted"] for a in h.get("coordinator", "/api/availability")["availability"] if a["request_id"] == r["id"])
+    assert all(a["retracted"] for a in h.get("coordinator", "/api/availability?start=2026-10-01&end=2026-11-01")["availability"] if a["request_id"] == r["id"])
     assert refused(h, "approver", "request.undo", r) == "WORKFLOW_STATE"  # already waiting
     assert [e["action"] for e in everything(h, "staff", id=r["id"])["history"]] == ["created", "request.decide", "request.undo"]
     # The refused attempts changed nothing, so they are not in the request's history; the audit trail keeps them.

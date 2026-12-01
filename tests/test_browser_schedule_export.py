@@ -1,6 +1,7 @@
 """Schedule › Print or export: one dialog with a live paged preview (the pages that print), presets (built-in and saved,
 shared, defaults) and page settings; PDF through the print window on the chosen paper, PNG and CSV. Light colours in
 either theme. See docs/design/schedule-views.md (Export) and docs/design/view-defaults-and-print-presets.md."""
+from collections import Counter
 import csv
 from datetime import date, timedelta
 import io
@@ -13,9 +14,16 @@ import zipfile
 import pypdfium2
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import insert
 
-from .test_browser import browser, live_server, sign_in, navigate, planner_tool, pick_view  # noqa: F401
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services.availability import AVAILABILITY_LIST_LIMIT
 from packages.contracts import schemas as s
+from packages.domain.time import local_midnight
+from .test_browser import (  # noqa: F401
+    browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover,
+)
 from .test_browser_qa_planner import checked_rota, clinic, settled
 from .governance_support import identity
 from .test_leave_disclosure import setting
@@ -440,6 +448,98 @@ def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browse
         for word in (kind['name'], reason):
             expect(preview).not_to_contain_text(word)
             assert not [x for x in labels if word in x]
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('partial', [False, True], ids=['600_across_14_months', 'one_month_over_limit'])
+def test_people_and_group_images_draw_leave_for_their_month(browser, live_server, h, partial):
+    people = h.seed['people']
+    first_months = (date(2026, 9, 1), date(2026, 10, 1))
+    shown_months = first_months[1:] if partial else first_months
+    coordinator = h.seed['identities']['coordinator']
+    zone = h.get('coordinator', '/api/me')['organisation']['timezone']
+    leave_type = next(row['id'] for row in h.get('coordinator', '/api/leave-types')['leave_types']
+                      if row['counts_as_unavailable'])
+
+    # Publish a duty in each month before adding the historical leave dataset, just as with recorded leave
+    # after publication. The duty is outside the away days and makes the group image available.
+    for first in shown_months:
+        next_month = (first + timedelta(days=31)).replace(day=1)
+        duty_day = first.replace(day=20)
+        rota = h.workspace('Synthetic group image month', first.isoformat(), next_month.isoformat())
+        h.publish(h.shift(rota, f'{duty_day}T08:00:00+03:00', f'{duty_day}T12:00:00+03:00', people=people[:2])['workspace'])
+
+    if partial:
+        slots = [(people[0], shown_months[0] + timedelta(days=i % 15)) for i in range(AVAILABILITY_LIST_LIMIT + 1)]
+    else:
+        months = [date(2026 + offset // 12, 1 + offset % 12, 1) for offset in range(8, 22)]
+        # Thirty records in each checked month and 540 later records, enough to hide both checked months
+        # under the former order-by-start cap.
+        slots = [(person, first + timedelta(days=day)) for first in months
+                 for person in (people[:2] if first in first_months else people) for day in range(15)]
+        assert len(slots) == 600
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Availability), [
+            {'department_id': h.seed['department_id'], 'person_id': person, 'kind': 'recorded_leave',
+             'start': local_midnight(day, zone), 'end': local_midnight(day + timedelta(days=1), zone),
+             'leave_type_id': leave_type, 'recorded_by': coordinator, 'private_reason': 'Synthetic leave'}
+            for person, day in slots
+        ])
+
+    if partial:
+        body = h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')
+        assert len(body['availability']) == AVAILABILITY_LIST_LIMIT
+        assert body['availability_partial'] is True
+
+    warning = 'Leave may be incomplete for these days'
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        # Change months in one session to exercise the range key as the People view is redrawn.
+        for first in shown_months:
+            expected = {(person, day.isoformat()) for person, day in slots
+                        if day.replace(day=1) == first}
+            navigate(page, f'schedule/people/{first}?edit=none&range=month')
+            view_settings(page.locator('.planner-toolbar'), 'Layers').get_by_label('Leave and wishes', exact=True).check()
+            close_popover(page)
+            settled(page)
+            grid = page.locator('#schedule-view')
+            leave = grid.locator('.pg-cell.leave')
+            expect(leave).to_have_count(len(expected))
+            assert {tuple(cell) for cell in leave.evaluate_all(
+                "cells => cells.map(cell => [cell.closest('[data-row-person]').dataset.rowPerson, cell.dataset.day])"
+            )} == expected
+            expect(grid.get_by_text(warning, exact=True)).to_have_count(int(partial))
+
+            dialog, preview = open_export(page)
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+            dialog.get_by_label('Range', exact=True).select_option('view')
+            dialog.get_by_label('Page break', exact=True).select_option('none')
+            dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+            dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+            expect(dialog.get_by_role('button', name='Save images', exact=True)).to_be_enabled()
+            summary = dialog.get_by_role('status')
+            expect(summary).to_contain_text('Published schedule')
+            if partial:
+                expect(summary).to_contain_text(warning)
+            else:
+                expect(summary).not_to_contain_text(warning)
+
+            images = dialog.get_by_label('Group and page', exact=True)
+            expect(images).to_contain_text('Everyone else')
+            away_days = []
+            for value in images.locator('option').evaluate_all('options => options.map(option => option.value)'):
+                images.select_option(value)
+                away_days.extend(preview.locator('.export-body .pg-cell.leave[aria-label="Away"]')
+                                 .evaluate_all('cells => cells.map(cell => cell.dataset.day)'))
+            assert Counter(away_days) == Counter(day for _, day in expected)
+
+            with page.expect_download() as download:
+                dialog.get_by_role('button', name='Save images', exact=True).click()
+            with zipfile.ZipFile(download.value.path()) as bundle:
+                assert any(bundle.read(name).startswith(b'\x89PNG\r\n\x1a\n')
+                           for name in bundle.namelist() if name.endswith('.png'))
+            expect(dialog).to_have_count(0)
     finally:
         context.close()
 

@@ -244,6 +244,7 @@ MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
 SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
+AVAILABILITY_RANGE_MAX_DAYS = 366
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
 # The one list of decisions a self-approval permission may cover (see apps/api/services/independence.py).
 IndependentAction = Literal["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"]
@@ -1029,6 +1030,30 @@ class RotationRecord(Schema):
 
 class PersonRotations(Schema):
     rotations: list[RotationRecord]
+
+
+class AvailabilityListItem(Schema):
+    id: ID
+    revision: int
+    created_at: str
+    department_id: ID
+    person_id: ID
+    start: str
+    end: str
+    kind: str
+    leave_type: str
+    leave_type_id: ID | None
+    manual_type_override: bool
+    counts_as_unavailable: bool
+    recorded_by: ID
+    request_id: ID | None
+    retracted: bool
+    leave_type_name: str
+
+
+class AvailabilityList(Schema):
+    availability: list[AvailabilityListItem]
+    availability_partial: bool
 
 
 class PersonAvailability(Schema):

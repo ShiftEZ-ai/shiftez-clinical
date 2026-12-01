@@ -5,9 +5,7 @@ from sqlalchemy import or_, select
 
 from apps.api import models as m
 from apps.api.auth import require_role
-from apps.api.errors import require
 from apps.api.serialization import record
-from packages.domain.time import local_midnight
 from .leave_disclosure import leave_wording
 from . import leave_types
 from .person_record import require_person
@@ -16,12 +14,9 @@ from .person_record import require_person
 def list_availability(db, actor, person_id, start, end):
     require_role(actor, "staff", "coordinator", "approver")
     require_person(db, actor, person_id, ("coordinator", "approver"))
-    require(start < end and (end - start).days <= 366, "VALUE_INVALID",
-            "Ask for 1 to 366 days (end is the day after the last)", 422)
+    from .availability import read_window, visible_record_clause
+    lo, hi = read_window(db, actor, start, end)
     department = db.get(m.Department, actor.department_id)
-    zone = db.get(m.Organisation, actor.organisation_id).timezone
-    lo, hi = local_midnight(start, zone), local_midnight(end, zone)
-    from .availability import visible_record_clause
     rows = list(db.scalars(select(m.Availability).where(
         m.Availability.department_id == actor.department_id, m.Availability.person_id == person_id,
         visible_record_clause(), m.Availability.start < hi, m.Availability.end > lo)

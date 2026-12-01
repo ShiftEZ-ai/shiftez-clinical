@@ -35,7 +35,7 @@ ROLES = ("admin", "coordinator", "approver", "staff", "auditor", "operator")
 OTHER = "b_"  # sign-in prefix of the second organisation
 READS = ("/api/me", "/api/home", "/api/workspaces", "/api/jobs", "/api/directory", "/api/content", "/api/requests",
          "/api/requests/all", "/api/access", "/api/audit", "/api/notifications", "/api/calendar", "/api/publications",
-         "/api/swaps", "/api/wishes", "/api/availability", "/api/catalogues", "/api/policies", "/api/rotation-board",
+         "/api/swaps", "/api/wishes", "/api/availability?start=2026-10-01&end=2026-11-01", "/api/catalogues", "/api/policies", "/api/rotation-board",
          "/api/schedule/sessions", "/api/events?once=true")
 EFFECTIVE = {"starts_on": date(2020, 1, 1), "active": True}
 

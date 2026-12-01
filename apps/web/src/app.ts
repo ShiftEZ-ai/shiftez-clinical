@@ -22,7 +22,7 @@ import {exportDialog,awayMap,type ExportSource,type ExportGroups} from './schedu
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,actsOn,defaultRotaStates,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,actsOn,defaultRotaStates,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
 import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
@@ -3138,9 +3138,12 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // Staff: a published duty inside their own recorded or approved leave says so ("Leave approved · cover being
   // arranged"); the publication itself is never changed by leave, so "Your duty" alone would contradict the approval.
   if(!draftData&&me!.person_id&&!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)){
-    const away=await myLeave().catch(()=>[] as Span[]);
-    if(mySerial!==renderSerial)return;
-    visibleData.shifts=visibleData.shifts.map(s=>s.participants.some(p=>p.person_id===me!.person_id)&&away.some(a=>a.start<Date.parse(s.end)&&a.end>Date.parse(s.start))?{...s,leave_pending:true}:s);
+    const own=new Set(visibleData.shifts.filter(s=>s.participants.some(p=>p.person_id===me!.person_id)));
+    if(own.size){
+      const away=await myLeave(own,zoneNow).catch(()=>[]);
+      if(mySerial!==renderSerial)return;
+      visibleData.shifts=visibleData.shifts.map(s=>own.has(s)&&away.some(a=>a.start<Date.parse(s.end)&&a.end>Date.parse(s.start))?{...s,leave_pending:true}:s);
+    }
   }
   if(sideBySide&&draftData){
     viewPanel.append(nav);
@@ -3460,10 +3463,12 @@ function exportGroups(list:PlannerSession[],days:string[]):ExportGroups{
 const readsTeamLeave=()=>permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
 /** Blocking leave for Each group: the days only. A group image says Away alone, whatever the department's leave display
  *  (never the type, reason or note, and no exception for the exporter's own). */
-async function exportAway(days:string[]):Promise<Map<string,Set<string>>>{
-  const r=await get<{availability:Row[]}>('/api/availability'),z=zone();
-  return awayMap(r.availability.filter(a=>!a.retracted&&a.counts_as_unavailable!==false).map(a=>({person_id:String(a.person_id),
+async function exportAway(days:string[]):Promise<Pick<ExportSource,'away'|'leavePartial'>>{
+  if(!days.length)return {};
+  const z=zone(),r=await scheduleLeave(me!,days[0],addDays(days.at(-1)!,1)).p;
+  const away=awayMap(r.availability.filter(a=>!a.retracted&&a.counts_as_unavailable).map(a=>({person_id:a.person_id,
     first:toLocal(a.start,z).slice(0,10),last:toLocal(new Date(Date.parse(a.end)-1).toISOString(),z).slice(0,10)})),days);
+  return {away,leavePartial:r.availability_partial};
 }
 /** The search, for the renderers that do not filter by themselves (Timeline, Day). */
 function applyFilters(list:PlannerSession[]){
@@ -3624,8 +3629,8 @@ function exportView(){
       // Each week or month holding a day drawn (one whose days the view all hides has nothing to draw), clipped to the dates.
       else for(const start of chunkStarts(periodNow(planDay,ws).days,chunk,viewDays.week_start??ws)){if(!open||mine!==turn)return [];planDay=start;setLayoutRange(layout,chunk);out.push(await take());}
       if(groups&&open&&mine===turn){const days=out.flatMap(x=>x.days?.asked||[]),group=exportGroups([...seen.values()],days);
-        const away=may('schedule.read_team')&&readsTeamLeave()?await exportAway(days):undefined;
-        for(const x of out){x.group=group;x.away=away;}}
+        const leave=may('schedule.read_team')&&readsTeamLeave()?await exportAway(out.flatMap(x=>x.days?.shown||[])):undefined;
+        for(const x of out)Object.assign(x,{group},leave);}
       return out;
     });drawing=run.catch(()=>{});return run;}});
 }
@@ -4778,13 +4783,14 @@ async function setLocked(data:WorkspaceData,shifts:Row[],on:boolean){
   notify(on?`${what} locked: auto-schedule keeps ${shifts.length===1?'it':'them'} as ${shifts.length===1?'it is':'they are'}.`:`${what} unlocked.`);
   await refresh();
 }
-/** The signed-in staff member's own absences (recorded or approved leave), read once per minute at most. */
-type Span={start:number;end:number};
-let leaveRead:{at:number;who:string;rows:Promise<Span[]>}|null=null;
-function myLeave():Promise<Span[]>{
-  // Kept for one account only: another sign-in in this tab reads its own.
-  if(!leaveRead||leaveRead.who!==me!.identity_id||Date.now()-leaveRead.at>60000)leaveRead={at:Date.now(),who:me!.identity_id,rows:get<{availability:Row[]}>('/api/availability').then(r=>r.availability.filter(a=>!a.retracted).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end)})))};
-  return leaveRead.rows;
+/** Cover the staff member's duties, including the far side of midnight on an overnight duty. */
+async function myLeave(duties:Set<PlannerSession>,z:string){
+  let first=Infinity,last=-Infinity;
+  for(const duty of duties){first=Math.min(first,Date.parse(duty.start));last=Math.max(last,Date.parse(duty.end)-1);}
+  const start=toLocal(new Date(first).toISOString(),z).slice(0,10);
+  const end=addDays(toLocal(new Date(last).toISOString(),z).slice(0,10),1);
+  const r=await scheduleLeave(me!,start,end).p;
+  return r.availability.filter(a=>!a.retracted).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end)}));
 }
 /** The Schedule's scroll (the planner column and the view's own scroller, the week or month grid), read as a redraw
  *  swaps the view in (not when it starts: a scroll made while it loads is the one kept); the result puts it back when
@@ -4958,7 +4964,7 @@ let keptAccess:Row|null=null,accessRead:Promise<Row>|null=null;
 // Reads that belong to the signed-in account: a sign-out or account switch (clearSessionState) forgets them, so the next
 // account never sees the last one's Access, leave, checks or counts.
 onSessionReset(()=>{keptAccess=null;accessRead=null;baselineDriftCache.clear();rankCodeClashes=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();
-  pillCounts.clear();leaveRead=null;draftChoice=null;});
+  pillCounts.clear();draftChoice=null;});
 async function settingsSaved(result:Row,access?:Row|null){
   if(result.organisation)me!.organisation=result.organisation;if(result.department)me!.department=result.department;
   applyDisplay();leaveCheck=null;keptAccess=access||null;await renderPage();}

@@ -13,6 +13,7 @@ import {zipStore} from './zip.js';
 import {savedViewItems,builtinViewItems,fetchViews,type SavedView} from './table_view.js';
 import {PRINT_IMAGE_DPI,PRINT_SETS_LIMIT,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {BUILT_INS,INCLUDES,normalise,samePrint,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
+import {TERMS} from './terms.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -31,7 +32,7 @@ export interface ExportSource{
   days?:{asked:string[];shown:string[]};
   /** Each group (People × Days, drawn with `groups`): who is in each group over the whole range, and blocking leave by
    *  person and day (absent: this role cannot read leave). */
-  group?:ExportGroups;away?:Map<string,Set<string>>;
+  group?:ExportGroups;away?:Map<string,Set<string>>;leavePartial?:boolean;
 }
 /** What the Schedule offers the dialog: the view on screen, its saved views, and drawing another view or range. */
 export interface ExportHost{
@@ -807,7 +808,8 @@ export function exportDialog(host:ExportHost){
       pageSlot.hidden=many||each;groupSlot.hidden=!each;able();
       if(each){const px=pagePixels(s,dpiOf(s)),n=groupIds().length+(s.groups!.everyone_else?1:0),combos=sets.length/Math.max(1,n);
         summary.textContent=failed||(sets.length>MAX_SETS?`At most ${MAX_SETS} sets in one download. Remove a group, a view or a date range.`:!n?'Add a group or choose Everyone else.':nobody?NOBODY
-          :[combos>1?plural(sets.length,'set'):'Published schedule',plural(n,'group'),combos>1||groupPages===null?'':plural(groupPages,'page'),`${px.width} × ${px.height} px`,G!.leave?'':'without leave'].filter(Boolean).join(' · '));}
+          :[combos>1?plural(sets.length,'set'):'Published schedule',plural(n,'group'),combos>1||groupPages===null?'':plural(groupPages,'page'),`${px.width} × ${px.height} px`,G!.leave?'':'without leave',
+            sources.some(x=>x.leavePartial)?TERMS.leaveIncomplete:''].filter(Boolean).join(' · '));}
       else if(many){const px=pagePixels(s,dpiOf(s));
         summary.textContent=failed||(sets.length>MAX_SETS?`At most ${MAX_SETS} sets in one download. Remove a view or a date range.`:short?plural(sets.length,'set')
           :[plural(sets.length,'set'),datesOn?`${plural(views.length,'view')} × ${plural(dates.length,'date range')}`:plural(views.length,'view'),
@@ -897,7 +899,7 @@ export function exportDialog(host:ExportHost){
     const bundle=async()=>{
       const print={...s},n=sets.length,short=phoneQuery.matches,table=print.format==='csv',chunk=!table&&(print.page_break==='week'||print.page_break==='month')?print.page_break:null;
       const items:BundleItem[]=[],files:{name:string;data:Uint8Array}[]=[],all:ExportSource[]=[];let i=0,department='';
-      const each=grouped(),ids=groupIds(),skipped:string[]=[];let last='',raw:ExportSource[]=[];
+      const each=grouped(),ids=groupIds(),skipped:string[]=[];let last='',raw:ExportSource[]=[],leavePartial=false;
       // Each group: one working line, "Saving page i of n · group", and the time so far (no estimate; the clock is not read out).
       const line=el('span',{}),clock=el('span',{'aria-hidden':'true'}),t0=Date.now();
       const tick=()=>{const sec=Math.floor((Date.now()-t0)/1000);clock.textContent=` · ${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`;};
@@ -917,7 +919,8 @@ export function exportDialog(host:ExportHost){
           if(want!==last){raw=await host.draw({view_id:x.view_id,range:print.range,from:x.from,to:x.to,chunk,table,groups:each});if(closed)return;last=want;}
           drawn='';department||=raw[0]?.department||'';let srcs=raw;
           if(each){const got=groupSources(raw,x.group!,x.group_name!,ids);
-            if(!got){skipped.push(x.group_name!);info[i]={...info[i],images:0,days:daysIn(raw),state:'ready',page:''};paintSets();continue;}srcs=got;}
+            if(!got){skipped.push(x.group_name!);info[i]={...info[i],images:0,days:daysIn(raw),state:'ready',page:''};paintSets();continue;}srcs=got;
+            leavePartial||=srcs.some(z=>z.leavePartial);}
           const draft=srcs.some(z=>z.draft),d=daysIn(srcs),start=items.length;info[i]={...info[i],days:d};
           if(table){const csv=csvOf(srcs[0].view);if(!csv)throw new Error('Nothing to list for these days and filters.');
             items.push({view:srcs[0].title||x.name,asked:d.asked,shown:d.shown,page:1,pages:1,draft,ext:'csv'});files.push({name:'',data:new TextEncoder().encode('﻿'+csv)});}
@@ -942,7 +945,7 @@ export function exportDialog(host:ExportHost){
         if(each&&!files.length){failed=NOBODY;return;}
         const list=bundleFiles(items),enc=new TextEncoder();
         download(new Blob([zipStore([{name:list.contentsName,data:enc.encode(list.contents)},...files.map((f,k)=>({...f,name:list.names[k]}))])],{type:'application/zip'}),bundleName(department,items));
-        if(each){const done=groupsSaved(files.length,[...new Set(skipped)]);notify(done.text,done.tone);}
+        if(each){const done=groupsSaved(files.length,[...new Set(skipped)]);notify(leavePartial?`${done.text} ${TERMS.leaveIncomplete}`:done.text,leavePartial?'warning':done.tone);}
         else notify(`Saved ${plural(files.length,table?'file':'image')} (.zip)`,'success');
         close();
       }catch(error){

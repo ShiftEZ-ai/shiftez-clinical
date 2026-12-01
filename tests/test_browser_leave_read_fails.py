@@ -12,7 +12,7 @@ from .test_browser_schedule import checked, settled, today
 from .test_leave_types import selected
 
 pytestmark = pytest.mark.browser
-AVAILABILITY = '**/api/availability'
+AVAILABILITY = re.compile(r'/api/availability\?')
 LEAVE_CLASS = re.compile(r'(^|\s)leave(\s|$)')
 
 
@@ -131,11 +131,12 @@ def test_discarded_leave_read_is_silent(browser, live_server, leave_rota, code):
             open_people(page, w, day)
         cell = day_cell(page, person, day)
         # Join the held read so silence is checked after leaveLayer's rejection handler has run.
-        page.evaluate("""async () => {
-            const api = await window.importBundle('api.js');
-            window.leaveRead = api.get('/api/availability').then(() => 'accepted', error => error.code);
-        }""")
         assert held
+        page.evaluate("""async url => {
+            const api = await window.importBundle('api.js');
+            const {pathname, search} = new URL(url);
+            window.leaveRead = api.get(pathname + search).then(() => 'accepted', error => error.code);
+        }""", held[0].request.url)
         for route in held:
             route.fulfill(status=409, json={'error': {'code': code, 'message': 'The previous read was discarded.'}})
         assert page.evaluate('window.leaveRead') == code

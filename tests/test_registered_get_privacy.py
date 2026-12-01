@@ -1,17 +1,18 @@
 """Read-route authorization and payload boundaries on the registered application."""
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 import json
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, insert, select
 from starlette.routing import Match, Mount, Route, WebSocketRoute
 
 from apps.api import main, models as m
 from apps.api.db import transaction
 from apps.api.services.leave_types import seed as seed_leave_types
 from packages.contracts import schemas as s
+from packages.domain.time import local_midnight
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
 from .test_organisation_isolation import OTHER, create_sibling_department
@@ -31,7 +32,7 @@ QUERY_SAMPLES = {
     '/auth/oidc/departments': {'continuation': MISSING_TOKEN},
     '/api/time/resolve': {'local': START + 'T12:00'},
     **dict.fromkeys((
-        '/api/calendar', '/api/schedule/days', '/api/schedule/sessions', '/api/home/rotas',
+        '/api/availability', '/api/calendar', '/api/schedule/days', '/api/schedule/sessions', '/api/home/rotas',
         '/api/date-sets/resolved', '/api/timeline', '/api/rotation-board', '/api/people/{person_id}/timeline',
         '/api/people/{person_id}/rotations', '/api/people/{person_id}/availability',
     ), PERIOD),
@@ -214,6 +215,86 @@ def scope_data(request):
         own_wish, peer_wish, other_wish), (local_leave, peer_leave, other_leave), (local_notice, other_notice)
 
 
+def test_availability_list_requires_a_bounded_range_and_uses_local_midnight(h):
+    client = h.client('coordinator')
+    first, end = date.fromisoformat(START), date.fromisoformat(END)
+    zone = h.get('coordinator', '/api/me')['organisation']['timezone']
+    lo, hi = local_midnight(first, zone), local_midnight(end, zone)
+    hour = timedelta(hours=1)
+    # Touching either endpoint is out. A record straddling either midnight is in.
+    windows = ((lo - hour, lo), (lo - hour, lo + hour), (hi - hour, hi + hour), (hi, hi + hour))
+    ids = [m.uid() for _ in windows]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Availability), [
+            {'id': record_id, 'department_id': h.seed['department_id'], 'person_id': h.seed['people'][0],
+             'start': start, 'end': stop, 'kind': 'recorded_leave', 'recorded_by': h.seed['identities']['coordinator'],
+             'private_reason': LEAVE_NOTE}
+            for record_id, (start, stop) in zip(ids, windows)
+        ])
+    response = client.get('/api/availability', params=PERIOD)
+    assert response.status_code == 200, response.text
+    page = s.AvailabilityList.model_validate(response.json())
+    assert [row.id for row in page.availability] == [ids[2], ids[1]]
+    assert page.availability_partial is False
+    assert LEAVE_NOTE not in response.text
+
+    bound = (first + timedelta(days=s.AVAILABILITY_RANGE_MAX_DAYS)).isoformat()
+    assert client.get('/api/availability', params={**PERIOD, 'end': bound}).status_code == 200
+    over = (first + timedelta(days=s.AVAILABILITY_RANGE_MAX_DAYS + 1)).isoformat()
+    for params in ({}, {'start': START}, {'end': END}, {'start': 'invalid', 'end': END},
+                   {'start': START, 'end': START}, {'start': END, 'end': START}, {'start': START, 'end': over},
+                   {'start': '0001-01-01', 'end': '0001-01-02'}):
+        assert client.get('/api/availability', params=params).status_code == 422, params
+
+
+@pytest.mark.postgres
+def test_availability_list_query_count_is_bounded_for_a_150_person_month(pg):
+    client = pg.client('coordinator')
+    me = pg.get('coordinator', '/api/me')
+    zone = me['organisation']['timezone']
+    person_ids = [m.uid() for _ in range(150)]
+    kind = pg.get('coordinator', '/api/leave-types')['leave_types'][0]['id']
+    month, next_month = date(2026, 10, 1), date(2026, 11, 1)
+    before = month - timedelta(days=1)
+    engine = pg.app.state.engine
+    with transaction(engine, write=True) as db:
+        db.execute(insert(m.Person), [
+            {'id': person_id, 'organisation_id': pg.seed['organisation_id'], 'display_name': f'Test staff {i}'}
+            for i, person_id in enumerate(person_ids)
+        ])
+        db.execute(insert(m.Availability), [
+            {'department_id': pg.seed['department_id'], 'person_id': person_id, 'kind': 'recorded_leave',
+             'start': local_midnight(day, zone), 'end': local_midnight(day + timedelta(days=1), zone),
+             'leave_type_id': kind, 'recorded_by': pg.seed['identities']['coordinator'], 'private_reason': LEAVE_NOTE}
+            for day, people in ((before, person_ids[:1]), (month, person_ids))
+            for person_id in people
+        ])
+
+    statements = []
+
+    def count_sql(_conn, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement.lower())
+
+    def read(first, end, expected):
+        statements.clear()
+        response = client.get('/api/availability', params={'start': first.isoformat(), 'end': end.isoformat()})
+        assert response.status_code == 200, response.text
+        page = s.AvailabilityList.model_validate(response.json())
+        assert {row.person_id for row in page.availability} == set(expected)
+        assert not page.availability_partial
+        assert sum('from availability' in sql for sql in statements) == 1
+        assert all('private_reason' not in sql for sql in statements if 'from availability' in sql)
+        return len(statements)
+
+    event.listen(engine, 'before_cursor_execute', count_sql)
+    try:
+        small = read(before, month, person_ids[:1])
+        large = read(month, next_month, person_ids)
+    finally:
+        event.remove(engine, 'before_cursor_execute', count_sql)
+    assert large <= small + 1, (small, large)
+
+
 @pytest.mark.timeout(90)
 def test_read_families_respect_role_and_department(scope_data):
     h, nonmember, sibling, workspace, other_workspace, job, publication_id, wishes, leaves, notices = scope_data
@@ -231,7 +312,7 @@ def test_read_families_respect_role_and_department(scope_data):
 
     # A live session with its only binding revoked must reach the no-membership boundary.
     protected = {wish_path: {}, request_path: {'id': own_leave}, leave_path: PERIOD, workspace_path: {},
-                 job_path: {}, publication_path: {}, '/api/availability': {}, '/api/content': {},
+                 job_path: {}, publication_path: {}, '/api/availability': PERIOD, '/api/content': {},
                  '/api/events': {'once': 'true'}}
     for path, params in protected.items():
         refused(nonmember.get(path, params=params), 403, 'FORBIDDEN', 'No active access binding for this department',
@@ -316,11 +397,13 @@ def test_read_families_respect_role_and_department(scope_data):
         else:
             refused(response, 403, 'FORBIDDEN', case=case)
 
-        response = client.get('/api/availability')
+        response = client.get('/api/availability', params=PERIOD)
         case = (role, '/api/availability')
         if role in TEAM_REQUESTS | {'staff'}:
             assert response.status_code == 200, case
-            rows = response.json()['availability']
+            body = response.json()
+            assert s.AvailabilityList.model_validate(body).availability_partial is False
+            rows = body['availability']
             assert {row['id'] for row in rows} == ({own_leave} if role == 'staff' else {own_leave, peer_leave}), case
             assert all('private_reason' not in row for row in rows), case
             assert LEAVE_NOTE not in response.text and OTHER_NOTE not in response.text, case

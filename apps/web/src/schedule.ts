@@ -3,11 +3,11 @@
  *  reuse the planner renderers unchanged. */
 import {grants,type Capability,announce,el,icon,legend,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {fullNameOf} from './person_label.js';
-import {get} from './api.js';
+import {get,keptRead} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
-import type {PublishedScheduleSummary} from './generated.js';
+import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type PublishedScheduleSummary} from './generated.js';
 import {periodNav,dutyColour,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,markWeekend,type WeekHooks} from './planner_week.js';
 import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type PropKey} from './schedule_item.js';
 import {personPill} from './person_pill.js';
@@ -20,7 +20,7 @@ import {mustWords,couldWords} from './fix_list.js';
 import {teamGroups,teamText} from './planner_teams.js';
 import {teamView,teamProblem,rankOn,BOX_CODES} from './team_view.js';
 import type {Context} from './forms.js';
-import type {PlannerSession,Row,WorkspaceData,Evaluation} from './types.js';
+import type {Me,PlannerSession,Row,WorkspaceData,Evaluation} from './types.js';
 import {dateInput} from './date_picker.js';
 import {sidePanel} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
@@ -81,6 +81,21 @@ export const chunkStarts=(days:string[],chunk:'week'|'month',weekStart:number)=>
 /** [start, end) cut into pieces of at most `max` days, in order: one read of the published sessions each. */
 export const sessionPieces=(start:string,end:string,max:number)=>{const out:[string,string][]=[];
   for(let a=start;a<end;a=addDays(a,max))out.push([a,[addDays(a,max),end].sort()[0]]);return out;};
+
+const LEAVE_READS={cap:1,scopes:['availability','catalogue','access','settings']} as const;
+/** One shared leave read for the drawn days. Large export ranges use the same bounded pieces as session reads. */
+export function scheduleLeave(me:Me,start:string,end:string,revision=me.organisation.availability_revision){
+  const key=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.organisation.timezone,revision,start,end]);
+  return keptRead(key,()=>{
+    const reads=sessionPieces(start,end,AVAILABILITY_RANGE_MAX_DAYS).map(([start,end])=>
+      get<AvailabilityList>('/api/availability?'+new URLSearchParams({start,end})));
+    return reads.length===1?reads[0]:Promise.all(reads).then(parts=>({
+      availability:[...new Map(parts.flatMap(p=>p.availability.map(a=>[a.id,a] as const))).values()],
+      availability_partial:parts.some(p=>p.availability_partial),
+    }));
+  },LEAVE_READS);
+}
+
 /** Windows read in pieces (sessionPieces) as one: a session across a cut, its checks and its sources kept once. The
  *  pieces' counts are left out: a session across a cut would count twice, and they feed the footer, not the drawing. */
 export function joinWindows(parts:ScheduleWindow[]):ScheduleWindow{

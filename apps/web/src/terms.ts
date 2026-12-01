@@ -28,6 +28,7 @@ export const onlyRotaCoordinator = (action: RotaCoordinatorAction) => `Only ${RO
 const safetyProtection = 'Rota adjustments may only tighten protection. Reducing mandatory department protection needs independent approval.';
 
 export const TERMS = {
+  leaveIncomplete: 'Leave may be incomplete for these days',
   safetyRuleProtection: 'Safety rule. '+safetyProtection,
   safetyLineProtection: 'Safety line. '+safetyProtection,
   reducesSafetyProtection: 'This proposal reduces mandatory safety protection and needs independent approval.',

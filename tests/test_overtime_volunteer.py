@@ -471,7 +471,7 @@ def test_approval_copies_resolved_caps_and_keeps_request_history(database):
     assert (detail["item"]["kind"], detail["item"]["stage"]) == ("overtime_availability", "approved")
     assert [event["action"] for event in detail["history"]] == ["created", "request.decide"]
     assert detail["history"][1]["reason"] == REASON
-    assert h.get("coordinator", "/api/availability")["availability"] == []
+    assert h.get("coordinator", "/api/availability?start=2026-10-01&end=2026-11-01")["availability"] == []
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(m.SchedulingFact.id).where(m.SchedulingFact.request_id == row["id"])) == fact["id"]
 

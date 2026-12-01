@@ -288,7 +288,7 @@ def test_pending_request_does_not_block_until_independent_approval(h):
     valid=h.lifecycle(w,"validate");assert valid["validation"]["valid"]
     h.command("approver","request.decide",{"decision":"approve","reason":"Request independently approved"},req["id"],req["revision"])
     invalid=h.lifecycle(valid["workspace"],"validate");assert "UNAVAILABLE" in codes(invalid)
-    assert "Private family arrangement" not in str(h.get("coordinator","/api/availability"))
+    assert "Private family arrangement" not in str(h.get("coordinator","/api/availability?start=2026-10-01&end=2026-11-01"))
 
 
 def test_published_assignments_and_audit_are_immutable_in_database(h):

@@ -5,12 +5,12 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import get_args
 from packages.contracts import schemas as s
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from packages.domain.validation import ROTATION_LEAVE_KINDS, rotation_leave_findings
 from apps.api import models as m
 from apps.api.auth import require_role, person_access
 from apps.api.db import current_request_parent
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
 from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
@@ -26,6 +26,7 @@ RECORDED_FACT_KINDS = frozenset({'actual_absence', 'external_commitment', 'off_d
 LEAVE_APPROVAL_REQUEST_KINDS = frozenset({'leave', 'absence_report'})
 REQUEST_AVAILABILITY_KINDS = LEAVE_APPROVAL_REQUEST_KINDS | {'meeting'}
 EDITABLE_REQUEST_KINDS = frozenset(get_args(s.LeaveInput.model_fields['kind'].annotation))
+AVAILABILITY_LIST_LIMIT = 500
 
 
 def redact_rotation_leave_findings(findings, *, rotation_ids, availability_ids, request_ids=()):
@@ -345,6 +346,33 @@ def visible_record_clause(cls=m.Availability):
     H = m.DefinitionHistory
     return ~select(H.id).where(H.department_id == cls.department_id, H.kind == 'availability.undo_create',
         H.object_id == cls.id, H.object_revision == cls.revision).correlate(cls).exists()
+
+
+def read_window(db, actor, start, end):
+    limit = s.AVAILABILITY_RANGE_MAX_DAYS
+    require(0 < (end - start).days <= limit, "VALUE_INVALID",
+            f"Ask for 1 to {limit} days (end is the day after the last)", 422)
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
+    try:
+        return local_midnight(start, zone), local_midnight(end, zone)
+    except OverflowError as exc:
+        raise Problem(422, "VALUE_INVALID", "Dates are outside the supported range") from exc
+
+
+def list_for_window(db, actor, start, end):
+    require_role(actor, "staff", "coordinator", "approver")
+    lo, hi = read_window(db, actor, start, end)
+    a = m.Availability
+    query = select(a).options(defer(a.private_reason, raiseload=True)).where(
+        a.department_id == actor.department_id, visible_record_clause(), a.start < hi, a.end > lo)
+    if not actor.permits("coordinator", "approver"):
+        query = query.where(a.person_id == actor.person_id)
+    rows = list(db.scalars(query.order_by(a.start.desc(), a.id.desc()).limit(AVAILABILITY_LIST_LIMIT + 1)))
+    return {
+        "availability": leave_types.names(db, actor.department_id,
+            [record(row, exclude=("private_reason",)) for row in rows[:AVAILABILITY_LIST_LIMIT]]),
+        "availability_partial": len(rows) > AVAILABILITY_LIST_LIMIT,
+    }
 
 
 def undo_created(db, actor, command):

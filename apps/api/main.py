@@ -3077,18 +3077,10 @@ def create_app(settings: Settings | None = None, engine=None):
                     decided=decided, for_me=for_me),
                 audience_values=('requests', representation))
 
-    @app.get("/api/availability")
-    def availability_list(request: Request):
+    @app.get("/api/availability", response_model=s.AvailabilityList)
+    def availability_list(request: Request, start: date, end: date):
         with transaction(engine) as db:
-            actor = actor_for(request, db)
-            require_role(actor, "staff", "coordinator", "approver")
-            query = select(m.Availability).where(m.Availability.department_id == actor.department_id,
-                                                 availability.visible_record_clause())
-            if not actor.permits("coordinator", "approver"):
-                query = query.where(m.Availability.person_id == actor.person_id)
-            from .services.leave_types import names
-            return {"availability": names(db, actor.department_id,
-                [record(r, exclude=("private_reason",)) for r in db.scalars(query.order_by(m.Availability.start.desc()).limit(500))])}
+            return availability.list_for_window(db, actor_for(request, db), start, end)
 
     @app.get("/api/fairness/goals")
     def fairness_goals(request: Request, response: Response, workspace_id: str | None = None, who: str | None = Query(None, max_length=20000),

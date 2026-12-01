@@ -133,14 +133,14 @@ def test_archived_request_approval_undo_and_all_read_projections(h):
     assert approved['leave_type_id'] == typ['id'] and approved['leave_type_name'] == 'Annual renamed'
     all_item = h.get('staff', '/api/requests/all?id=' + row['id'])['item']
     legacy = h.get('staff', '/api/requests')['requests'][0]
-    recorded = h.get('staff', '/api/availability')['availability'][0]
+    recorded = h.get('staff', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]
     home = next(i for i in h.get('staff', '/api/home')['my_requests'] if i['id'] == row['id'])
     assert all(i['leave_type_name'] == 'Annual renamed' and i['leave_type_id'] == typ['id'] for i in (all_item, legacy, recorded, home))
     assert home['counts_as_unavailable'] is True and 'private_reason' not in home
     assert h.get('staff', '/api/requests/all?q=Annual%20renamed')['total'] == 1
     undone = h.command('approver', 'request.undo', {'reason': 'Undo synthetic decision'}, approved['id'], approved['revision'])['record']
     assert undone['leave_type_id'] == typ['id']
-    assert h.get('staff', '/api/availability')['availability'][0]['retracted'] is True
+    assert h.get('staff', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]['retracted'] is True
     again = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve again'}, undone['id'], undone['revision'])['record']
     assert again['leave_type_id'] == typ['id']
 
