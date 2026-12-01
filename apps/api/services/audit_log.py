@@ -11,6 +11,7 @@ from apps.api import models as m
 from apps.api.auth import can_read_rules
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
+from packages.contracts.audit import SYSTEM_ROLE_GRANT_LABELS
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
@@ -78,6 +79,15 @@ def masked_reason(event):
     return case((absence_audit_mask(event), literal('')), else_=event.reason)
 
 
+def system_role_grant_source(event):
+    source = event.detail['source'].as_string()
+    return case((and_(event.action == 'role.grant', source.in_(SYSTEM_ROLE_GRANT_LABELS)), source))
+
+
+def actor_display_name(event):
+    return case(SYSTEM_ROLE_GRANT_LABELS, value=system_role_grant_source(event), else_=m.Identity.display_name)
+
+
 def mask_balance_details(db, actor, events):
     """Apply request balance visibility to the audit projection without changing stored events."""
     from .availability import readable_request_balance_ids
@@ -108,11 +118,12 @@ def folded(db, query, zone, limit, cursor=None):
     else:
         day = cast(func.timezone(zone.key, e.created_at), Date)
     source = query.order_by(None).with_only_columns(e.id, e.seq, e.created_at, e.action, e.actor_id,
+        system_role_grant_source(e).label('actor_source'),
         masked_reason(e).label('reason'),
         func.coalesce(e.detail['catalogue'].as_string(), '').label('catalogue'), day.label('day'),
         case((e.detail['leave_allowance_changes'].as_string().is_not(None), e.id), else_='').label('allowance_event')).subquery()
     order = (source.c.created_at.desc(), source.c.seq.desc())
-    signature = [source.c[key] for key in ('action', 'actor_id', 'reason', 'catalogue', 'day', 'allowance_event')]
+    signature = [source.c[key] for key in ('action', 'actor_id', 'actor_source', 'reason', 'catalogue', 'day', 'allowance_event')]
     position = func.row_number().over(order_by=order)
     ranked = select(source, position.label('position'),
         (position - func.row_number().over(partition_by=signature, order_by=order)).label('island')).cte()
@@ -121,7 +132,7 @@ def folded(db, query, zone, limit, cursor=None):
         func.min(ranked.c.position).label('newest'), func.max(ranked.c.position).label('oldest'),
         func.min(ranked.c.created_at).label('first_at'), func.max(ranked.c.created_at).label('last_at')).group_by(*keys).subquery()
     newest, oldest = ranked.alias('newest'), ranked.alias('oldest')
-    page = (select(e, m.Identity.display_name, groups.c.count, groups.c.first_at, groups.c.last_at, oldest.c.id)
+    page = (select(e, actor_display_name(e), groups.c.count, groups.c.first_at, groups.c.last_at, oldest.c.id)
         .select_from(groups).join(newest, newest.c.position == groups.c.newest)
         .join(oldest, oldest.c.position == groups.c.oldest).join(e, e.id == newest.c.id)
         .outerjoin(m.Identity, m.Identity.id == e.actor_id)
@@ -272,6 +283,12 @@ def subject_detail(db, kind, result, *, department_id=None):
     ids = {value[key] for key in ('identity_id', 'delegator_id', 'delegate_id') if value.get(key)}
     names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(ids))).all()) if ids else {}
     return {'target_label': _subject(head, value, names)}
+
+
+def command_event(db, kind, result, *, department_id, actor_id, target_id, reason, correlation_id, detail):
+    return m.AuditEvent(department_id=department_id, actor_id=actor_id, action=event_action(kind, result),
+        target_id=target_id, reason=reason, correlation_id=correlation_id,
+        detail={**subject_detail(db, kind, result, department_id=department_id), **detail})
 
 
 def summary_match(db, actor, q):

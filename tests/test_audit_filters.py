@@ -150,6 +150,43 @@ def test_filters_by_action_group_person_text_and_dates(h):
     assert stamps == sorted(stamps, reverse=True)
 
 
+def test_upgrade_grant_uses_its_source_in_raw_folded_filtered_and_exported_history(h):
+    holder_id = h.seed['identities']['coordinator']
+    upgrade_reference = 'synthetic-upgrade-grant'
+    manual_reference = 'synthetic-manual-grant'
+    with transaction(h.app.state.engine, write=True) as db:
+        holder_name = db.get(m.Identity, holder_id).display_name
+        fields = dict(department_id=h.seed['department_id'], actor_id=holder_id, action='role.grant',
+                      target_id=str(uuid4()), created_at=datetime(2026, 10, 4, 9, tzinfo=timezone.utc),
+                      reason='Grant the installation role')
+        db.add_all([
+            m.AuditEvent(**fields, correlation_id=upgrade_reference, detail={'source': 'migration'}),
+            m.AuditEvent(**fields, correlation_id=manual_reference, detail={}),
+        ])
+
+    expected = {upgrade_reference: 'The upgrade', manual_reference: holder_name}
+    for query in ('action=role', 'action=role&fold=true'):
+        rows = events(h, query)
+        assert {row['correlation_id']: row['actor_display_name'] for row in rows} == expected
+        assert all(row.get('count', 1) == 1 for row in rows)
+    filters = {
+        'q=The+upgrade': upgrade_reference,
+        'q=The+upgrade&filter=' + quote_plus(json.dumps({'search_options': {'scope': 'self'}})): upgrade_reference,
+        'actor_id=' + holder_id: manual_reference,
+        'q=' + quote_plus(holder_name): manual_reference,
+    }
+    for filter_query, reference in filters.items():
+        query = 'action=role&' + filter_query
+        assert [row['correlation_id'] for row in events(h, query)] == [reference]
+        assert [(row['reference'], row['person'])
+                for row in csv.DictReader(io.StringIO(export(h, query).text))] == [(reference, expected[reference])]
+    assert {row['reference']: row['person']
+            for row in csv.DictReader(io.StringIO(export(h, 'action=role').text))} == expected
+    with transaction(h.app.state.engine) as db:
+        stored = db.scalars(select(m.AuditEvent).where(m.AuditEvent.correlation_id == upgrade_reference)).one()
+        assert stored.actor_id == holder_id and stored.detail == {'source': 'migration'}
+
+
 def test_target_filter_includes_rule_proposal_and_decline(h):
     policy = h.command('coordinator', 'rule.propose', {'catalogue_id': 'duties_per_week',
         'lines': [{'id': str(uuid4()), 'numbers': {'max': {'value': 5}}}], 'reason': 'Weekly duty limit'})['record']

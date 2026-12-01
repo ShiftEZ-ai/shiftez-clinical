@@ -1,9 +1,12 @@
 """System › Audit log: rows read as sentences; the reference is one Copy button, not read out on every row."""
 import re
+from datetime import datetime, timezone
 
 import pytest
 from playwright.sync_api import expect
 
+from apps.api import models as m
+from apps.api.db import transaction
 from .test_browser import TEST_PASSWORD, browser, live_server, navigate, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -55,5 +58,28 @@ def test_audit_reloads_do_not_reread_the_people_list(browser, live_server, h):
         page.get_by_role('button', name=re.compile('^Filter')).click()
         person = page.get_by_label('Person', exact=True)
         expect(person.locator('option')).not_to_have_count(1)
+    finally:
+        context.close()
+
+
+def test_audit_feed_keeps_the_upgrade_separate_from_the_holders_actions(browser, live_server, h):
+    holder_id = h.seed['identities']['coordinator']
+    with transaction(h.app.state.engine, write=True) as db:
+        holder_name = db.get(m.Identity, holder_id).display_name
+        fields = dict(department_id=h.seed['department_id'], actor_id=holder_id, action='role.grant',
+                      target_id=None, created_at=datetime(2026, 10, 4, 9, tzinfo=timezone.utc),
+                      reason='Grant the installation role')
+        db.add_all([
+            m.AuditEvent(**fields, detail={'source': 'migration'}, correlation_id='synthetic-upgrade-grant'),
+            m.AuditEvent(**fields, detail={}, correlation_id='synthetic-manual-grant'),
+        ])
+
+    context, page = sign_in(browser, live_server, 'auditor')
+    try:
+        navigate(page, 'system/audit')
+        grants = page.locator('.audit-row').filter(has_text='Grant the installation role')
+        expect(grants).to_have_count(2)
+        expect(grants.locator('strong').filter(has_text='The upgrade')).to_be_visible()
+        expect(grants.locator('strong').filter(has_text=holder_name)).to_be_visible()
     finally:
         context.close()

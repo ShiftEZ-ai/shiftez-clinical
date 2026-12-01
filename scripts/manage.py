@@ -377,6 +377,17 @@ def reissue_first_admin(settings, reason, output):
             engine.dispose()
 
 
+def _audit_seeded_roles(db, department_id, actor_id, source, reason, correlation_id):
+    """Record every grant in the department being initialized within its seed transaction."""
+    from apps.api.services.audit_log import command_event
+
+    db.flush()
+    for binding in db.scalars(select(m.RoleBinding).where(m.RoleBinding.department_id == department_id)):
+        db.add(command_event(db, "role.grant", {"record": record(binding)}, department_id=department_id,
+            actor_id=actor_id, target_id=binding.id, reason=reason, correlation_id=correlation_id,
+            detail={"role": binding.role, "source": source}))
+
+
 def init_institution(settings, args, invite, confirmed):
     from scripts.system_command import apply, maintenance_identity
 
@@ -407,6 +418,7 @@ def init_institution(settings, args, invite, confirmed):
                 correlation_id = m.uid()
                 [receipt] = apply(db, actor, dept, [{"kind": "account.invite", "payload": invite.model_dump(mode="json")}],
                                   correlation_id, settings)
+                _audit_seeded_roles(db, dept.id, actor.id, "setup", invite.reason, correlation_id)
                 db.add(m.AuditEvent(department_id=dept.id, actor_id=actor.id, action=BOOTSTRAP_AUDIT_ACTION,
                     target_id=receipt["record"]["id"], reason=invite.reason, correlation_id=correlation_id,
                     detail={"receipt_id": receipt["receipt_id"], "link_id": receipt["link"]["id"], "maintenance": True}))
@@ -511,10 +523,14 @@ def main():
         if args.action == "init-demo":
             if os.getenv("ROTA_ENV") == "production":
                 raise RuntimeError("Demo bootstrap is prohibited in production")
+            from scripts.system_command import maintenance_identity
+
             with transaction(engine, write=True) as db:
                 values = demo_data(db, empty=args.empty)
                 db.add(m.RoleBinding(identity_id=values["identities"]["admin"], department_id=values["department_id"],
                                      role=INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+                actor = maintenance_identity(db, m, select)
+                _audit_seeded_roles(db, values["department_id"], actor.id, "demo", "Initialize demo roles", m.uid())
             directory = ROOT / ".run"
             directory.mkdir(exist_ok=True)
             path = directory / "demo-credentials.json"

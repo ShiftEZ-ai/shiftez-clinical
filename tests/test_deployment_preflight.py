@@ -374,6 +374,49 @@ def test_institution_bootstrap_refuses_non_posix_before_migrating(tmp_path, monk
     assert not output.exists()
 
 
+def assert_seeded_role_audit(db, source):
+    from scripts.system_command import MAINTENANCE_ISSUER
+
+    bindings = {row.id: row for row in db.scalars(select(m.RoleBinding))}
+    events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'role.grant')))
+    assert len(events) == len(bindings)
+    assert {event.target_id for event in events} == set(bindings)
+    actor_id, = {event.actor_id for event in events}
+    actor = db.get(m.Identity, actor_id)
+    assert actor.issuer == MAINTENANCE_ISSUER and actor.disabled
+    for event in events:
+        binding = bindings[event.target_id]
+        assert event.department_id == binding.department_id and event.actor_id != binding.identity_id
+        assert event.detail['source'] == source and event.detail['role'] == binding.role
+        assert event.detail['target_label']
+    return bindings.values(), events
+
+
+@pytest.mark.parametrize('empty', [False, True])
+def test_init_demo_audits_every_role_grant(tmp_path, monkeypatch, empty):
+    from apps.api.db import make_engine
+    from scripts import manage
+
+    clean_env(monkeypatch)
+    url = 'sqlite:///' + str(tmp_path / 'demo.db')
+    config = manage.alembic_config(url)
+    monkeypatch.setattr(manage, 'alembic_config', lambda _: config)
+    monkeypatch.setattr(manage, 'ROOT', tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['manage.py', 'init-demo', '--database-url', url] + (['--empty'] if empty else []))
+    manage.main()
+
+    engine = make_engine(url)
+    try:
+        with transaction(engine) as db:
+            bindings, events = assert_seeded_role_audit(db, 'demo')
+            install_admin, = [binding for binding in bindings if binding.role == INSTALLATION_ADMIN_ROLE]
+            admin, = [binding for binding in bindings if binding.role == 'admin']
+            assert install_admin.identity_id == admin.identity_id
+            assert len({event.correlation_id for event in events}) == 1
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.postgres
 def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(postgres_worker_url, tmp_path, monkeypatch, capsys):
     from apps.api.main import create_app
@@ -450,6 +493,13 @@ def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(postgr
         output_dir.mkdir(mode=0o700)
         app = create_app(Settings.from_env())
         try:
+            with transaction(app.state.engine) as db:
+                bindings, events = assert_seeded_role_audit(db, 'setup')
+                assert {binding.role for binding in bindings} == {'admin', INSTALLATION_ADMIN_ROLE}
+                marker = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == manage.BOOTSTRAP_AUDIT_ACTION)).one()
+                assert all(binding.identity_id == marker.target_id for binding in bindings)
+                assert all(event.correlation_id == marker.correlation_id and event.actor_id == marker.actor_id for event in events)
+
             def reissue(filename):
                 output = output_dir / filename
                 monkeypatch.setattr(sys, "argv", ["manage.py", "reissue-first-admin", "--output", str(output),

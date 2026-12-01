@@ -2,6 +2,8 @@
 AUDIT_GROUPS = {'rotas': 'Rotas & sessions', 'config': 'Configuration', 'rules': 'Rules',
     'people': 'Requests & swaps', 'access': 'Access', 'system': 'System'}
 
+SYSTEM_ROLE_GRANT_LABELS = {'migration': 'The upgrade', 'setup': 'Installation setup', 'demo': 'Demo setup'}
+
 # Prefix: singular, plural, group, colour, supported actions. Wording is independent of private payloads.
 _KINDS = {
     'workspace': ('rota', 'rotas', 'rotas', 'violet', 'create submit approve publish validate undo redo reopen archive restore delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context'),

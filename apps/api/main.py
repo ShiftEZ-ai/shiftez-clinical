@@ -4109,12 +4109,14 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_query(db, actor, f):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
+        from .services import audit_log
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
-        query = (select(e, m.Identity.display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
+        display_name = audit_log.actor_display_name(e)
+        person_acted = audit_log.system_role_grant_source(e).is_(None)
+        query = (select(e, display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
                  .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
-        from .services.audit_log import read_scope
-        query = query.where(read_scope(actor))
+        query = query.where(audit_log.read_scope(actor))
         if f["person_id"]:
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
@@ -4123,29 +4125,27 @@ def create_app(settings: Settings | None = None, engine=None):
         if f["end"]:
             query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(timezone.utc))
         if f["actor_id"]:
-            query = query.where(e.actor_id == f["actor_id"])
+            query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
             query = query.where(e.target_id == f['target_id'])
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
-        from .services import audit_log
-        from .services.audit_log import summary_match
         masked = audit_log.masked_reason(e)
-        shown = summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
+        shown = audit_log.summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate
             query = query.where(or_(predicate(db, actor, 'audit', f['q'], f['collection_filter'].search_options,
-                as_of=f['collection_filter'].as_of, columns=[masked, m.Identity.display_name]), *shown))
+                as_of=f['collection_filter'].as_of, columns=[masked, display_name]), *shown))
         elif f["q"]:
             like = "%" + re.sub(r"([\\%_])", r"\\\1", f["q"]) + "%"
-            query = query.where(or_(masked.ilike(like, escape="\\"), m.Identity.display_name.ilike(like, escape="\\"), *shown))
+            query = query.where(or_(masked.ilike(like, escape="\\"), display_name.ilike(like, escape="\\"), *shown))
         from .services.condition_context import evaluation_context, required_tokens
         context = evaluation_context(db, actor, as_of=f['collection_filter'].as_of, table_key='audit',
             tokens=required_tokens(f['collection_filter'].conditions)) if f['collection_filter'].conditions else None
         columns = {'id': e.id, 'action': e.action, 'kind': collection_filters.change_kind(e.action),
-                   'actor_id': e.actor_id, 'person': m.Identity.display_name, 'target_id': e.target_id,
+                   'actor_id': case((person_acted, e.actor_id)), 'person': display_name, 'target_id': e.target_id,
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
         query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
@@ -4192,6 +4192,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actors = list(db.execute(select(m.Identity.id, m.Identity.display_name).where(
                 m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
                     m.AuditEvent.department_id == actor.department_id,
+                    audit_log.system_role_grant_source(m.AuditEvent).is_(None),
                     m.AuditEvent.actor_id == m.Identity.id).exists())
                 .order_by(m.Identity.display_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
