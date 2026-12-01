@@ -6734,6 +6734,12 @@ class IdentityInput(Schema):
     reason: Reason
 
 
+class IdentityPersonLink(Schema):
+    """Link an existing sign-in to a person of the organisation, change the link, or remove it (no person)."""
+    person_id: ID | None = None
+    reason: Reason
+
+
 Username = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]{1,62}$")]
 Password = Annotated[str, StringConstraints(min_length=12, max_length=256, strip_whitespace=False)]
 

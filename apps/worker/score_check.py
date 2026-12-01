@@ -18,6 +18,7 @@ from apps.api.services import score_check_provider as provider
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
+from .failure_logging import job_exception_fields
 
 log = logging.getLogger('rota.worker')
 
@@ -120,9 +121,11 @@ def claim_job(db):
         return None
     try:
         _context(db, job)
-    except Exception as error:
-        _store(db, job, None, safe_error(error))
-        return {'finished': True, 'department_id': job.department_id}
+    except Exception as failure:
+        error = safe_error(failure)
+        _store(db, job, None, error)
+        return {'finished': True, 'department_id': job.department_id,
+                'failure_log': {'job_id': job.id, 'error_code': error, **job_exception_fields(failure)}}
     job.state, job.claim_token = 'running', m.uid()
     job.started_at, job.lease_expires_at = m.now(), m.now() + timedelta(seconds=JOB_LEASE_SECONDS)
     job.revision += 1
@@ -243,6 +246,7 @@ def process_one(engine, settings):
     if claim is None:
         return False
     if claim.get('finished'):
+        log.warning('score_check_failed', extra=claim['failure_log'])
         return True
     engine = engine.execution_options(rota_defer_busy_writer=False)
     finished, stopped = threading.Event(), threading.Event()
@@ -262,17 +266,19 @@ def process_one(engine, settings):
     monitor = threading.Thread(target=renew, daemon=True)
     monitor.start()
     extraction, prepared, error = None, None, None
+    finish_exception = None
     try:
         extraction, prepared = _run(engine, claim, settings, stopped)
     except Exception as failure:
         error = safe_error(failure)
-        log.warning('score_check_failed', extra={'job_id': claim['id'], 'error_code': error})
+        log.warning('score_check_failed', extra={'job_id': claim['id'], 'error_code': error,
+                                                 **job_exception_fields(failure)})
     finally:
         finished.set()
         monitor.join()
     def finish(db):
         job = _current(db, claim)
-        nonlocal error
+        nonlocal error, finish_exception
         if error is None:
             try:
                 actor, _profile, source, _batch = _context(db, job)
@@ -281,9 +287,13 @@ def process_one(engine, settings):
                     score_check.validate_extraction(db, actor, source, extraction, inventory=prepared)
             except Exception as failure:
                 error = safe_error(failure)
+                finish_exception = job_exception_fields(failure)
         _store(db, job, extraction, error)
     try:
         retry_write(engine, finish)
     except Exception as failure:
         log.warning('score_check_finish_failed', extra={'job_id': claim['id'], 'error_code': safe_error(failure)})
+    else:
+        if finish_exception is not None:
+            log.warning('score_check_failed', extra={'job_id': claim['id'], 'error_code': error, **finish_exception})
     return True
