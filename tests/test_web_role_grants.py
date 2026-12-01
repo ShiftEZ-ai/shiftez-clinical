@@ -13,10 +13,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from apps.api.errors import Problem
 from apps.api.services.access import require_role_change
-from packages.contracts.schemas import ROLE_LABELS, ROLE_NAMES
+from packages.contracts.schemas import PERMISSIONS, ROLE_GRANT_PERMISSIONS, ROLE_LABELS, ROLE_NAMES
 
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
+
+
+def test_every_role_has_a_known_grant_permission():
+    assert set(ROLE_GRANT_PERMISSIONS) == set(ROLE_NAMES)
+    assert set(ROLE_GRANT_PERMISSIONS.values()) <= PERMISSIONS.keys()
 
 
 @pytest.fixture(scope='module')
@@ -35,8 +41,8 @@ def server_allows(holder, role):
     try:
         require_role_change(None, actor, role, grant=True)
         return True
-    except Exception as refused:  # the server's 403 (FORBIDDEN or SYSTEM_ROLE_GRANT)
-        assert getattr(refused, 'status_code', 403) == 403
+    except Problem as refused:
+        assert refused.status == 403
         return False
 
 
@@ -58,9 +64,10 @@ def test_access_page_lists_every_role_through_the_shared_rule():
     app = (SRC / 'app.ts').read_text(encoding='utf-8')
     grants = (SRC / 'role_grants.ts').read_text(encoding='utf-8')
     assert "from './generated.js'" in grants and 'ROLE_GRANT_PERMISSIONS' in grants and 'PERMISSIONS[' in grants
+    assert 'Unknown role' not in grants
     # No second copy of the rule in the page, and every role picker starts from the contract's ROLE_NAMES.
     assert 'EXPLICIT_ROLES' not in app
-    assert "const manages=(r:string)=>!grantRefusal(r,me!.roles);" in app
+    assert "const manages=(r:RoleName)=>!grantRefusal(r,me!.roles);" in app
     assert 'inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES))' in app
     assert len(re.findall(r'roleForm\(form,roleChoices\(ROLE_NAMES', app)) == 2  # Give a role: one person, several
     assert 'grantable(' not in app

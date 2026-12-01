@@ -5,7 +5,7 @@ import json
 import pytest
 
 from apps.api.services.staff_import import COLUMNS, parse, split, template_csv
-from tests.governance_support import second_department
+from tests.governance_support import identity, second_department
 
 
 def test_staff_import_matches_only_department_people(h):
@@ -23,6 +23,39 @@ def test_staff_import_matches_only_department_people(h):
         assert outside['rows'][0]['person']['action'] == 'new'
         assert outside['rows'][0]['person']['id'] is None
         assert inside['rows'][0]['person']['id'] == person['id']
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_import_preview_flags_short_code_held_in_another_department(request, database):
+    h = request.getfixturevalue(database)
+    identity(h, 'separate-credentialer', ['credentialer'], department=second_department(h))
+    holder = h.configure('people', {'display_name': 'Synthetic code holder', 'short_code': 'HELD42',
+                                    'staff_number': 'HOLDER42', 'rota_aliases': ['Synthetic holder alias']})['record']
+    sheet = csv_of(row(display_name='Synthetic valid row', short_code='FREE42'),
+                   row(display_name='Synthetic conflicting row', short_code='held42'))
+    result = preview(h, sheet, role='separate-admin')
+    batch = result['batch']
+    for reviewed in (result, h.get('separate-admin', '/api/staff-imports/' + batch['id'])):
+        valid, conflict = reviewed['rows']
+        assert valid['errors'] == {}
+        assert conflict['person']['id'] is None
+        assert conflict['error_codes'] == {'short_code': 'SHORT_CODE_TAKEN'}
+        assert conflict['errors'] == {'short_code': 'Short code HELD42 is already used by another person'}
+        assert reviewed['summary']['error_rows'] == reviewed['summary']['new_people'] == 1
+        payload = json.dumps(reviewed)
+        for private in (h.seed['department_id'], holder['id'], holder['display_name'], holder['staff_number'],
+                        holder['rota_aliases'][0]):
+            assert private not in payload
+    # A credentialer cannot write short codes, so the reservation stays out of their review.
+    assert 'short_code' not in h.get('separate-credentialer', '/api/staff-imports/' + batch['id'])['rows'][1]['errors']
+
+    before = import_business_state(h)
+    refused = h.command('separate-admin', 'staff_import.apply', {'reason': 'Synthetic short code conflict'},
+                        batch['id'], batch['revision'], expected_fingerprint=result['source_fingerprint'], status=409)
+    assert refused['error']['code'] == conflict['error_codes']['short_code']
+    assert refused['error']['message'] == conflict['errors']['short_code']
+    assert import_business_state(h) == before
+
 
 HEAD = ",".join(COLUMNS)
 
