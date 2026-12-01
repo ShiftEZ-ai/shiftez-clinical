@@ -27,7 +27,7 @@ from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
 # 43: reject proposals that introduce or worsen missing supervision.
-ALGORITHM_VERSION = "bounded-greedy-44"
+ALGORITHM_VERSION = "bounded-greedy-45"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
@@ -765,11 +765,13 @@ class Recheck:
     guide trial decisions. Resource and session setup checks depend only on fixed inputs. The candidate is still
     checked whole at the end. tests/test_generation_recheck.py compares every trial with a whole check."""
 
-    def __init__(self, data):
+    def __init__(self, data, *, on_scoped_cover_gap=None):
         from .quotas import applicable_policies
 
         self.data = data
         self.prepared = prepare_assignment_trials(data)
+        if on_scoped_cover_gap is not None:
+            self.prepared['_on_scoped_cover_gap'] = on_scoped_cover_gap
         self.prepared['_trial_boundary_inputs'] = coverage_boundary_inputs(self.prepared)
         self.prepared['_quota_policies'] = applicable_policies(self.prepared)
         self.setup_cache = {}
@@ -954,19 +956,11 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             if s['id'] not in focus & selected or s['locked'] or period.get('base_publication_id')
             or keep_assignment(data, s, p)}
     policies_by_id = {p['id']: p for p in data['policies']}
-    counted_cover = {(p['id'], (p.get('template_line') or {}).get('line'), (p.get('template_line') or {}).get('slot'),
-        p['definition']['severity'], p['definition'].get('strength', 'medium'), counting_key(p)): p
-        for p in counting_views(data, [p for p in data['policies'] if p['definition']['rule']['kind'] == 'minimum_cover'])
-        if 'count_bucket' in p or p['definition']['rule'].get('when_conditions')}
-    def cover_policy(f):
-        detail = f.get('detail') or {}
-        return counted_cover.get((f['rule_id'], detail.get('line'), detail.get('slot'), detail.get('rule_severity'),
-                                  detail.get('rule_strength', 'medium'), counting_key(detail))) or policies_by_id[f['rule_id']]
 
     def can_fill_cover(finding, shift, pid):
         if finding['code'] != 'SCOPED_COVERAGE_GAP':
             return True
-        policy = cover_policy(finding)
+        policy = finding['_scoped_cover_policy']
         rule = policy['definition']['rule']
         return (rule.get('companion_count') == 'supervisor' or not cover_trigger_ids(data, rule, shift, [pid])) and (
             scope_matches_throughout(data, policy['definition']['scope'], pid, shift, aware(finding['start']), aware(finding['end'])))
@@ -1128,7 +1122,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     stages = sorted({stage for stage, _ in stage_people}, reverse=True) or [None]
     overflow_rules = {p['id']: p for p in data['policies'] if p['status'] == 'active' and p['definition']['rule'].get('overflow_maximum', 0)}
     passes = [False, True] if overflow_rules else [False]
-    recheck = Recheck(data)
+    def retain_cover_policy(finding, policy, _):
+        finding['_scoped_cover_policy'] = policy
+
+    recheck = Recheck(data, on_scoped_cover_gap=retain_cover_policy)
     baseline = recheck.result()
     from .fairness_distribution import greedy_goals, marginal_priority
     data['_distribution_goals'] = greedy_goals(data)
