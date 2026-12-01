@@ -394,18 +394,21 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertIn(f"candidate/{env[key]}/", paths)
         checkout = next(step for step in job["steps"] if step.get("with", {}).get("path") == ".trusted-controls")
         self.assertEqual(checkout["with"]["ref"], "${{ inputs.trusted_sha }}")
+        depths = {step["with"]["path"]: step["with"]["fetch-depth"] for step in job["steps"]
+                  if step.get("uses", "").startswith("actions/checkout@")}
+        self.assertEqual(depths, {".trusted-controls": "1", "candidate": "0", ".base-census": "1"})
         run = next(step["run"] for step in job["steps"] if step.get("name") == "Run the exact planned shard once")
         self.assertIn('python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run', run)
 
     def test_pipeline_keeps_default_limits_until_measurement(self):
-        # The bootstrap balancing inputs stay fixed. Job limits use the separate hosted timing sample.
+        # Shard weights use complete hosted reports. Job limits use the separate hosted timing sample.
         durations = Path(__file__).resolve().parents[1] / 'ci/hosted-durations.json'
         source_runs = json.loads(durations.read_text(encoding='utf-8'))['source_run_ids']
-        self.assertCountEqual(source_runs, [44114266718, 44131154009])
+        self.assertCountEqual(source_runs, [46673877916, 46683676971])
 
         config = durations.with_name('bootstrap-settings.json')
         groups = json.loads(config.read_text(encoding='utf-8'))['merge_group_shards']
-        self.assertEqual(groups, {'unit_shards': 25, 'browser_shards': 30})
+        self.assertEqual(groups, {'unit_shards': 26, 'browser_shards': 29})
 
         # Only the external packet copy has these sibling YAMLs; public layout resolves workflows from root.
         root=HELPERS if (HELPERS/'ci.yml').is_file() else HELPERS.parent/'workflows'
