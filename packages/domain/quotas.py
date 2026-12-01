@@ -82,6 +82,55 @@ def dated(policy, **window):
                if '_count_scope' in policy else {})}
 
 
+def quota_loss_terms(comparison, difference):
+    if comparison == 'target':
+        return (-difference, difference)
+    return (-difference if comparison == 'minimum' else difference,)
+
+
+def quota_row_deficit(row):
+    if row['status'] == 'unresolved':
+        return None
+    if row['status'] in {'met', 'excepted'}:
+        return 0.0
+    difference = row.get('difference', row['actual'] - row['amount'])
+    return max(0.0, *quota_loss_terms(row['comparison'], difference))
+
+
+def allocation_quality_limits(data):
+    # Ordinary runs do not pay to resolve quota windows again.
+    if not any(line.get('apply_max_deficit') is not None
+               for policy in data.get('policies', ())
+               if policy['status'] == 'active' and policy.get('active', True)
+               for line in policy['definition']['rule'].get('lines') or ()):
+        return {}
+    limits = {}
+    for policy in applicable_policies(dict(data)):
+        if (source := policy.get('_apply_quality')) is not None:
+            metric = policy['definition']['rule']['metric']
+            limits[_quality_key(source, metric)] = {**source, 'metric': metric, 'scope': 'person_window'}
+    return limits
+
+
+def _quality_key(line, metric):
+    return line['policy_id'], line['policy_revision'], line['line_id'], metric
+
+
+def allocation_quality_receipt(limits, report):
+    if not limits:
+        return []
+    measured = (report or {}).get('_allocation_quality_measurements', ()) if (report or {}).get('complete') is True else ()
+    worst = {_quality_key(row, row['metric']): row for row in measured}
+    receipts = []
+    for key, limit in limits.items():
+        measured = worst.get(key, {})
+        deficit = measured.get('worst_deficit')
+        decision = ('missing_measurement' if deficit is None else
+                    'over_limit' if deficit > limit['apply_max_deficit'] else 'passed')
+        receipts.append({**limit, 'worst_deficit': deficit, 'worst_row': measured.get('worst_row'), 'decision': decision})
+    return receipts
+
+
 def quota_identity(row):
     """The exact expanded bound: source lines, slots and inherited levels may share a policy id."""
     return tuple(row.get(k) for k in ('policy_id', 'starts_on', 'ends_on', 'line_id', 'line', 'slot',
@@ -693,12 +742,16 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                               if data['types'][shift['assignment_type_id']]['department_id'] == dept
                               for p in shift['participants'] if p['person_id'] == pid]
     from .validation import category_scope_ids, named_people
+    quality_measurements = {}
+    measure_quality = not include_evaluation_policy and data.get('quota_subjects') is None
     for policy in sorted(policies, key=lambda p: p["id"]):
         data.get('_check_budget', lambda: None)()
         policy_id = policy["id"]
         if not data.get('_quota_evaluation_ids') and (policy.get("_live_zero") or policy.get("_live_mandatory_recheck")):
             policy_id = policy.get("_source_policy_id", policy_id)
         rule, scope = policy["definition"]["rule"], policy["definition"]["scope"]
+        quality = policy.get('_apply_quality') if measure_quality else None
+        quality_key = _quality_key(quality, rule['metric']) if quality is not None else None
         try:
             a, b = period_bounds(policy, report["timezone"])
             needed_start, needed_end = quota_context_bounds(policy, report["timezone"], effective=(a, b))
@@ -833,6 +886,12 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                    "line": (policy.get("template_line") or {}).get("line"), "line_id": (policy.get("template_line") or {}).get("id"),
                    "slot": (policy.get("template_line") or {}).get("slot"),
                    **({'count_bucket': policy['count_bucket']} if 'count_bucket' in policy else {})}
+            if quality_key is not None and (deficit := quota_row_deficit(row)) is not None:
+                prior = quality_measurements.get(quality_key)
+                if prior is None or deficit > prior['worst_deficit']:
+                    quality_measurements[quality_key] = {**quality, 'metric': metric, 'worst_deficit': deficit,
+                        'worst_row': {key: row.get(key) for key in
+                                      ('person_id', 'starts_on', 'ends_on', 'comparison', 'count_bucket')}}
             if include_evaluation_policy:
                 row['_evaluation_policy'] = policy
             report["rows"].append(row)
@@ -889,6 +948,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     counted = {r["policy_id"] for r in report["rows"]}
     report["empty_policy_ids"] = [i for i in report["empty_policy_ids"] if i not in counted]
     report["rows"].sort(key=lambda row: (row["display_name"].casefold(), row["person_id"], row["policy_id"], counting_key(row)))
+    if quality_measurements:
+        report['_allocation_quality_measurements'] = list(quality_measurements.values())
     return report
 
 
@@ -897,6 +958,7 @@ def project_report(report, person_id=None):
     if report.get("metric_version") not in {"block-quota-v1", "block-quota-v2", "block-quota-v3", "block-quota-v4", "block-quota-v5", METRIC_VERSION}:
         raise ValueError("Unsupported quota report version")
     result = copy.deepcopy(report)
+    result.pop('_allocation_quality_measurements', None)
     if person_id:
         result["rows"] = [r for r in result["rows"] if r["person_id"] == person_id]
         for row in result['rows']:

@@ -472,6 +472,8 @@ def _line_classifications(policy, entry_id, version, rule, lines):
 
 
 def _fact_kind(entry_id, version, rule, line, people):
+    if line.get('apply_max_deficit') is not None:
+        return None  # Conversion keeps apply limits on catalogue rule lines.
     fact_kind = PERSON_CALENDAR_FACT_MAPPING.get(entry_id)
     if fact_kind and (people or line.get('calendar_entry_id')):
         return fact_kind

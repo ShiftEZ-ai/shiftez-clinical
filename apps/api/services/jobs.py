@@ -740,7 +740,8 @@ def apply_generation(db, actor, command):
     unchanged = (workspace.content_revision == receipt['content_revision'] and current == receipt['current_fingerprint']
                  and currency_match(plan['currency_hint'], currency_hint(db, workspace))
                  and proposal_guard_matches(job.result or {}, version, plan['result_guard']))
-    if not unchanged or not (receipt['addition_indexes'] or receipt['removal_indexes']):
+    if not unchanged or receipt['status'] == 'allocation_quality_held' or not (
+            receipt['addition_indexes'] or receipt['removal_indexes']):
         if not unchanged:
             from apps.api.input_changes import changed_facts
             facts = changed_facts(db, job.input_snapshot, current_data, actor.department_id,
@@ -749,6 +750,7 @@ def apply_generation(db, actor, command):
                        'current_fingerprint': current, 'validation_current': False,
                        'addition_indexes': [], 'removal_indexes': [],
                        'changed_facts': facts, 'changed_fact_count': len(facts)}
+            receipt.pop('allocation_quality', None)
             receipt['id'] = snapshot_hash({k: v for k, v in receipt.items() if k != 'id'})
         retain_job_reconciliation(job, receipt, result=job_result_with_reconciliation(job, job.result))
         job.revision += 1

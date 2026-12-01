@@ -755,6 +755,8 @@ def _proposal_line(line, previous):
     after = line.model_dump(mode="json")
     if previous is None:
         return after
+    if 'apply_max_deficit' not in line.model_fields_set and 'apply_max_deficit' in previous:
+        after['apply_max_deficit'] = previous['apply_max_deficit']
     before = s.RuleLine.model_validate(previous).model_dump(mode="json")
     return {key: previous[key] if key in previous and value == before[key] else value
             for key, value in after.items() if key in previous or value != before[key]}
@@ -1761,7 +1763,7 @@ def propose(db, actor, command):
     defaults = {ident: line.get('source_default') for ident, line in previous.items()}
     require(all(line.model_dump(mode='json').get('source_default') == defaults.get(line.id) for line in value.lines),
             'SOURCE_BINDING_IMMUTABLE', 'Preserved source defaults cannot be changed through the line editor', 409)
-    authored = [line.model_dump(mode='json') for line in value.lines]
+    authored = [_proposal_line(line, previous.get(line.id)) for line in value.lines]
     for authored_line, parsed in zip(authored, value.lines):
         if parsed.id not in previous:
             for key, number in parsed.numbers.items():
@@ -1773,9 +1775,7 @@ def propose(db, actor, command):
     # A quota line without a block gets one (a year from the rule's start), shown on the line, not hidden in the rule.
     start = current.starts_on if current else conversion['effective_on'] if conversion else independence.today(db, actor.department_id)
     body = {"on": value.on, "settings": value.settings, "catalogue_version": value.catalogue_version,
-            "lines": with_blocks(value.catalogue_id, value.settings, [
-                _proposal_line(line, previous[line.id]) if line.id in previous else raw
-                for line, raw in zip(value.lines, authored)], start, value.catalogue_version)}
+            "lines": with_blocks(value.catalogue_id, value.settings, authored, start, value.catalogue_version)}
     entry = catalogue_entry(value.catalogue_id, value.catalogue_version)
     if entry is not None:
         body['lines'] = _kept_safety_numbers(entry, body, body['lines'], previous)

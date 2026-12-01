@@ -3645,6 +3645,7 @@ class RuleLine(Schema):
     ends_on: date | None = Field(default=None, json_schema_extra={"bulk": True})
     calendar_entry_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     note: str = Field(default='', max_length=500, json_schema_extra={"bulk": True})
+    apply_max_deficit: float | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     source_bindings: dict[str, RuleSourceBinding] = Field(default_factory=dict, max_length=6)
     source_default: 'RuleLine | None' = None
     # Editor inputs translate once; persisted snapshots contain only canonical primitive settings.
@@ -3807,7 +3808,7 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='after')
     def known(self, info: ValidationInfo):
-        from .rule_catalogue import catalogue_entry, entry_kinds, slot_for_number, number_range_errors
+        from .rule_catalogue import apply_deficit_issue, catalogue_entry, entry_kinds, slot_for_number, number_range_errors
         entry = catalogue_entry(self.id, self.catalogue_version)
         if entry is None:
             raise ValueError('Not a rule in the catalogue')
@@ -3835,6 +3836,7 @@ class CatalogueRule(Schema):
                 raise ValueError('Measure and period belong to catalogue v2 Workload limit lines')
             if set(line.settings) - kinds:
                 raise ValueError(f"Line {n}: {entry['name']} has no settings for {', '.join(sorted(set(line.settings) - kinds))}")
+            measured_slots = []
             for key, number in line.numbers.items():
                 slots = entry['numbers'].get(key)
                 if slots is None:
@@ -3844,6 +3846,8 @@ class CatalogueRule(Schema):
                 chosen = slot_for_number(entry, key, {'settings': self.settings},
                                          {'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}},
                                          line.numbers)
+                if line.apply_max_deficit is not None and (number.value is not None or key == 'apply'):
+                    measured_slots.append((chosen, number.level))
                 if (number.level not in (None, 'mandatory') and chosen['kind'] in ALWAYS_MANDATORY_KINDS
                         and not chosen['advisory'] and not (info.context or {}).get('historical')):
                     raise ValueError(f'Line {n}: {SAFETY_MANDATORY_REASON}')
@@ -3864,6 +3868,8 @@ class CatalogueRule(Schema):
                         raise ValueError(f"Line {n}: allocation priority settings conflict with the selected number")
                 if self.catalogue_version == 2 and line.source_bindings.get(key) and line.source_bindings[key].exception_allowed and chosen['kind'] in NEVER_OVERRIDDEN:
                     raise ValueError('Safety source bindings cannot grant person exceptions')
+            if line.apply_max_deficit is not None and (message := apply_deficit_issue(entry, measured_slots)):
+                _setting_errors([(('apply_max_deficit',), 'invalid_apply_max_deficit', message)], ('lines', n - 1))
             if not (info.context or {}).get('historical'):
                 _setting_errors([(('numbers', key), 'invalid_number_range', message)
                     for key, message in number_range_errors({key: number.value for key, number in line.numbers.items()})],
@@ -4977,9 +4983,32 @@ class ConflictingPlacement(Schema):
     findings: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class AllocationQualityScope(Schema):
+    person_id: ID
+    starts_on: date
+    ends_on: date
+    comparison: Literal['minimum', 'maximum', 'target']
+    count_bucket: list[list[str]] | None = None
+
+
+class AllocationQualityReceipt(Schema):
+    policy_id: ID
+    policy_revision: int
+    policy_name: str
+    line_id: ID
+    metric: WorkloadMeasure
+    apply_max_deficit: float
+    worst_deficit: float | None
+    scope: Literal['person_window'] = 'person_window'
+    worst_row: AllocationQualityScope | None
+    decision: Literal['passed', 'over_limit', 'missing_measurement']
+
+
 class ProposalReconciliation(Schema):
     id: str
-    status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required', 'undone']
+    status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required',
+                    'undone', 'allocation_quality_held']
+    allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     format: int = 1
     job_id: ID | None = None
     source_fingerprint: str | None = None
@@ -6051,6 +6080,8 @@ class SchedulingFactInput(Decision):
 
     @model_validator(mode='after')
     def person_data(self, info: ValidationInfo):
+        if self.line.apply_max_deficit is not None:
+            raise ValueError('Set a maximum apply deficit on an advisory quota rule line')
         if self.kind != 'protected_time' and self.person_id is None:
             raise ValueError('Personal workload and overtime records need a person')
         if self.kind == 'protected_time' and not (self.person_id or self.calendar_entry_id):
@@ -8018,6 +8049,7 @@ class JobResult(BaseModel):
     declined_wishes: list[DeclinedWish] = Field(default_factory=list)
     applied: GenerationApplied | None = None
     reconciliation: ProposalReconciliation | None = None
+    allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'
     stop_reason: Literal['optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',

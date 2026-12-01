@@ -95,3 +95,77 @@ def check_continuation(data, ids, spec):
     cancel(earlier, staleness['earlier'])
     assert preview(good, 409)['error']['code'] == 'STALE_REVISION'
     return {'assertions': {'rest', 'transition', 'quota', 'staleness', 'seed_robustness'}, 'bindings': bindings}
+
+
+@register_check
+def check_allocation_quality_continuation(data, ids, spec):
+    from packages.domain.quotas import allocation_quality_limits, allocation_quality_receipt
+
+    h = spec['_harness']
+    assert data['context_draft']['id'] == ids['earlier']
+    earlier = h.refresh_draft_baseline(h.detail(ids['earlier'])['workspace'])
+    later = h.detail(ids['workspace'])['workspace']
+    before = h.snapshot(earlier)
+    expected = spec['expect']['allocation_quality']
+    limits = allocation_quality_limits(before)
+    for seed in spec['expect']['seed_robustness']['seeds']:
+        candidate = solve(before, seed)
+        assert candidate['status'] == 'candidate_feasible', candidate
+        assert candidate['solver_status'] in {'OPTIMAL', 'FEASIBLE'}
+        [quality] = allocation_quality_receipt(limits, candidate['validation']['quota_report'])
+        assert quality['decision'] == 'passed' and quality['worst_deficit'] == 0
+        assert candidate['compiled_component_values']['rules'] == candidate['objective_components']['rules']['value']
+
+    created = h.command('coordinator', 'job.create', {'workspace_id': earlier['id'], 'kind': 'generation'},
+                        revision=earlier['revision'])['job']
+    assert h.process_jobs()
+    job_path = f"/api/jobs/{created['id']}"
+    job = h.get('coordinator', job_path + '?full=true')['job']
+    assert job['status'] == 'succeeded'
+    result = job['result']
+    [review] = result['allocation_quality']
+    assert review['policy_id'] == ids['quality'] and review['line_id'] == expected['line_id']
+    assert review['scope'] == 'person_window' and review['metric'] == 'duties'
+    assert review['apply_max_deficit'] == review['worst_deficit'] == 0
+    assert review['worst_row'] == {'person_id': ids['p0'], 'starts_on': '2027-01-02', 'ends_on': '2027-01-04',
+                                   'comparison': 'target', 'count_bucket': None}
+    assert review['decision'] == 'passed'
+    assert h.get('coordinator', job_path)['job']['result']['allocation_quality'] == [review]
+
+    additions = {row['shift_id']: i for i, row in enumerate(result['additions'])}
+    assert set(additions) == {ids['safe'], ids['night']}
+    request = {'workspace_id': earlier['id'], 'job_id': job['id'], 'reason': 'Review the synthetic proposal'}
+    partial = {**request, 'addition_indexes': [additions[ids['safe']]]}
+    continuation = {'proposal': partial, 'earlier_revision': earlier['revision'],
+                    'later_workspace_id': later['id'], 'later_revision': later['revision']}
+
+    def own_shifts(workspace):
+        return [row for row in h.detail(workspace)['shifts'] if row['workspace_id'] == workspace['id']]
+
+    shifts = (own_shifts(earlier), own_shifts(later))
+    later_jobs_path = f"/api/jobs?workspace_id={later['id']}"
+    later_jobs = {row['id'] for row in h.get('coordinator', later_jobs_path)['jobs']}
+    with patch.object(generation_reconciliation, 'solve_continuation') as solver:
+        response = h.client('coordinator').post('/api/planner/continuation-preview', json=continuation)
+        assert response.status_code == 409, response.text
+        solver.assert_not_called()
+
+    held = {**review, 'decision': 'over_limit', 'worst_deficit': expected['partial_deficit']}
+    error = response.json()['error']
+    assert error['code'] == 'ALLOCATION_QUALITY_HELD' and error['details'] == [held]
+    receipt = h.command('coordinator', 'generation.apply', partial, revision=earlier['revision'])['reconciliation']
+    # Linked-draft sequences advance only for an exact applied result from this writer.
+    assert receipt['status'] != 'applied'
+    assert receipt['status'] == 'allocation_quality_held' and receipt['addition_indexes'] == []
+    assert receipt['allocation_quality'] == [held]
+    retained = h.get('coordinator', job_path)['job']
+    assert retained['status'] == 'succeeded'
+    assert retained['reconciliation']['allocation_quality'] == [held]
+    assert (own_shifts(earlier), own_shifts(later)) == shifts
+    assert {row['id'] for row in h.get('coordinator', later_jobs_path)['jobs']} == later_jobs
+
+    applied = h.command('coordinator', 'generation.apply', request, revision=earlier['revision'])['reconciliation']
+    assert applied['status'] == 'applied' and applied['allocation_quality'] == [review]
+    assert sum(len(row['participants']) for row in own_shifts(earlier)) == 2
+    assert own_shifts(later) == shifts[1]
+    return {'assertions': {'allocation_quality', 'seed_robustness'}, 'bindings': {'quality': 1}}

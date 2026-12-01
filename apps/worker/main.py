@@ -576,13 +576,24 @@ def coerce_diagnostic_candidate(snapshot, result):
     return result
 
 
+def review_allocation_quality(snapshot, result):
+    from packages.domain.quotas import allocation_quality_limits, allocation_quality_receipt
+
+    if (not result or result.get('status') not in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'}
+            or 'allocation_quality' in result):
+        return result
+    limits = allocation_quality_limits(snapshot)
+    quality = allocation_quality_receipt(limits, (result.get('validation') or {}).get('quota_report'))
+    return {**result, 'allocation_quality': quality} if quality else result
+
+
 def recover_checkpoint_candidate(snapshot, result):
     """Rebuild visible validation for a checkpoint before exposing it for review."""
     diagnostic = bool((snapshot or {}).get('diagnostic_proposal') or (result or {}).get('diagnostic_proposal'))
     if not result:
         return result
     if not result.get('checkpointed') or isinstance(result.get('validation'), dict):
-        return coerce_diagnostic_candidate(snapshot, result)
+        return review_allocation_quality(snapshot, coerce_diagnostic_candidate(snapshot, result))
     from packages.domain.proposal_reconciliation import overlay
 
     additions = list(range(len(result.get('additions') or [])))
@@ -592,10 +603,10 @@ def recover_checkpoint_candidate(snapshot, result):
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
-    return {**result, 'status': status, 'validation': validation,
-            'optimality_proven': False if diagnostic else result.get('optimality_proven', False),
-            'message': (DIAGNOSTIC_PROPOSAL_MESSAGE
-                        if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')}
+    return review_allocation_quality(snapshot, {**result, 'status': status, 'validation': validation,
+        'optimality_proven': False if diagnostic else result.get('optimality_proven', False),
+        'message': (DIAGNOSTIC_PROPOSAL_MESSAGE
+                    if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')})
 
 
 def persist_generation_candidate(engine, claim, result, *, deadline=None):
@@ -1717,6 +1728,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         '_candidate_evidence': candidate_evidence} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
                 solver_finished = time.monotonic()
+                result = review_allocation_quality(claim['input'], result)
                 if deferred_generation:
                     result['phase_timings'] = {**(result.get('phase_timings') or {}),
                                                'request_preparation_seconds': preparation_elapsed}
