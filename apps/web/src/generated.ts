@@ -5933,6 +5933,7 @@ export type SystemStatusFiles = {
 export type TableViewDefaultInput = {
   "table_key": string;
   "scope"?: "personal" | "department";
+  "screen"?: "desktop" | "phone";
   "view_id"?: string | null;
   "clear"?: boolean;
 };
@@ -5942,6 +5943,8 @@ export type TableViewDefaults = {
   "department_set"?: boolean;
   "personal_view_id"?: string | null;
   "personal_set"?: boolean;
+  "phone_view_id"?: string | null;
+  "phone_set"?: boolean;
 };
 
 export type TableViewDefinition = {
@@ -6667,6 +6670,7 @@ export const BULK_COLLECTIONS = {"contact_types": {"label": "Contact types", "sc
 export type BulkCollection = keyof typeof BULK_COLLECTIONS;
 export const EVENT_HORIZON_MAX_DAYS = 3660 as const;
 export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366 as const;
+export const SCHEDULE_SESSIONS_MAX_DAYS = 92 as const;
 export const TAG_FIELDS: Readonly<Record<string, string>> = {"assignment_type_ids": "assignment_types", "eligible_service_ids": "services", "location_ids": "locations", "person_ids": "people", "programme_ids": "programmes", "service_ids": "services", "usual_assignee_ids": "people"};
 export const INDEPENDENT_ACTIONS = ["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"] as const;
 export const VIEW_PROPERTIES = ["label", "time", "lead", "overtime", "supervisor", "open", "rule", "code", "location", "duty", "service", "hours", "places", "tags", "people", "leave"] as const;
