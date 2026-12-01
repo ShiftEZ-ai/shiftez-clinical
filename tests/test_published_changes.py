@@ -105,15 +105,16 @@ def test_pending_change_reach_checks_email_opt_out_and_push_freshness(ready):
     pub, shifts = issued(h)
     stage_cancellation(h, pub, shifts[0])
     configuration(h)
+    department_id = h.seed['department_id']
+    email_preference = h.command('admin', 'notification.preferences.update', {
+        'department_id': department_id, 'event_overrides': {'publication': {'email': 'on'}},
+        'reason': 'Enable fixture email'}, revision=1)
+    h.command('approver', 'notification.preferences.update', {
+        'department_id': department_id, 'event_overrides': {'publication': {'push': 'off'}},
+        'reason': 'Disable fixture push'}, revision=1)
     with transaction(h.app.state.engine, write=True) as db:
-        department = db.get(m.Department, h.seed['department_id'])
-        admin = h.seed['identities']['admin']
-        approver = h.seed['identities']['approver']
-        db.add(m.Account(identity_id=admin, username='reach-fixture', email='reach@example.test'))
-        db.add(m.NotificationPreferenceVersion(department_id=department.id, identity_id=admin,
-            definition={'event_overrides': {'publication': {'email': 'on'}}}, reason='Enable fixture email'))
-        db.add(m.NotificationPreferenceVersion(department_id=department.id, identity_id=approver,
-            definition={'event_overrides': {'publication': {'push': 'off'}}}, reason='Disable fixture push'))
+        department = db.get(m.Department, department_id)
+        db.add(m.Account(identity_id=h.seed['identities']['admin'], username='reach-fixture', email='reach@example.test'))
         reach_subscription(db, h, 'approver', department, last_accepted_at=m.now())
         subscription_id = reach_subscription(db, h, 'staff', department, last_accepted_at=m.now() - timedelta(
             days=h.settings.push_acceptance_max_age_days, seconds=1))
@@ -123,9 +124,9 @@ def test_pending_change_reach_checks_email_opt_out_and_push_freshness(ready):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.PushSubscriptionVersion, subscription_id).last_accepted_at = None
     assert h.get('coordinator', path)['changes'][0]['reach'] == expected
-    with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.NotificationPreferenceVersion(department_id=h.seed['department_id'], identity_id=admin, revision=2,
-            definition={'event_overrides': {'publication': {'email': 'off'}}}, reason='Disable fixture email'))
+    h.command('admin', 'notification.preferences.update', {
+        'department_id': department_id, 'event_overrides': {'publication': {'email': 'off'}},
+        'reason': 'Disable fixture email'}, revision=email_preference['revision'])
     assert h.get('coordinator', path)['changes'][0]['reach'] == {'outside': 0, 'inbox_only': 2, 'unknown': 1}
 
 
