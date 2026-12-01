@@ -208,7 +208,12 @@ def main():
     # All code imports resolve under this trusted source, never the candidate or artifact directory.
     sys.path[:0] = [str(TRUSTED / "ci"), str(TRUSTED / ".github/scripts")]
     import make_known_failures as maker
-    quarantine_registry, quarantine = quarantine_policy(base, quarantine_revision(branch, default, base, candidate), old, current)
+    # Checks verifies history against the event target before fan-out. Verify it here when that check
+    # did not run (push) or the tested PR merge commit used a later target.
+    check_history = kind == "push" or (kind == "pull_request" and base != data["pull_request"]["base"]["sha"])
+    quarantine_registry, quarantine = quarantine_policy(
+        base, quarantine_revision(branch, default, base, candidate), old, current,
+        allow_new_flakes=base == census_base, repository=data["repository"]["full_name"], check_history=check_history)
     if quarantine:
         maker.write_summary_lines([expired_issue_summary(quarantine, utc_today())])
     first_attempt = maker.first_attempt_gate(plan)
