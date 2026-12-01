@@ -320,6 +320,7 @@ class AgentCall(Base):
     correlation_id: Mapped[str] = mapped_column(String(64))
     __table_args__ = (
         ForeignKeyConstraint(["organisation_id", "grant_id"], ["agent_grants.organisation_id", "agent_grants.id"]),
+        Index("ix_agent_calls_created_at_id", "created_at", "id"),
     )
 
 

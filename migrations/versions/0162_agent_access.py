@@ -93,6 +93,7 @@ def upgrade():
         sa.ForeignKeyConstraint(["organisation_id", "grant_id"], ["agent_grants.organisation_id", "agent_grants.id"]),
     )
     op.create_index("ix_agent_calls_grant_id", "agent_calls", ["grant_id"])
+    op.create_index("ix_agent_calls_created_at_id", "agent_calls", ["created_at", "id"])
 
 
 def downgrade():
