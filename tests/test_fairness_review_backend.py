@@ -311,6 +311,20 @@ def test_least_used_aim_only_counts_lead_turns():
         BalanceGoal(kind='balance_goal', metric='duties', aim=goal.aim, period='rota')
 
 
+@pytest.mark.parametrize('aim', ['equal_share', 'least_used_lead'])
+def test_relative_lead_turn_aims_preserve_the_staffing_cap(h, aim):
+    from packages.domain.cp_sat import generate
+
+    duty_type = h.configure('assignment_types', {'name': 'Optional cover', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]}})['record']
+    data = h.snapshot(h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace'])
+    goal = policy({'metric': 'lead_turns', 'period': 'rota', 'aim': aim})
+    goal['department_id'] = data['workspace']['department_id']
+    result = generate({**data, 'policies': [goal]}, 5, deterministic=True, _on_objectives=lambda *_: None)
+    assert result['status'] == 'model_ready', result
+    assert 'Requested work and minimum staffing precede weighted quality.' in result['optimality_boundary']
+
+
 def test_rolling_months_use_existing_report_and_compiler_pipeline():
     from tests.test_weighted_goals import assert_losses, report_losses, solver_losses
     data = world([duty(1, '2026-12-05', [A]), duty(2, '2026-12-15', [B])], '2026-12-01', '2027-01-01')

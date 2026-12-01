@@ -108,6 +108,7 @@ def check_lead_preference(data, ids, spec):
 @register_check
 def check_least_used_lead(data, ids, spec):
     from packages.domain.validation import finding_observations
+    from tests.test_engine_fairness_review import policy
 
     expected = spec['expect']
     first, second = ids['first'], ids['second']
@@ -116,19 +117,46 @@ def check_least_used_lead(data, ids, spec):
         [chosen] = [p['person_id'] for p in shift(draft, duty)['participants'] if p.get('team_lead')]
         return chosen
 
-    [report] = [row for row in evaluate(data)['goals'] if row['policy_id'] == ids['share']]
+    [report] = [row for row in evaluate(data)['goals']
+                if row['policy_id'] == ids['share'] and row['aim'] == 'least_used_lead']
     assert {p['person_id']: p['prior'] for p in report['people']} == {
         ids[pid]: value for pid, value in expected['prior_turns'].items()}
 
+    # A strong first-duty target makes the ordinary fair-share choice observable.
+    preferred_by_score = ids[expected['weighted_control']]
+    pressure = policy({'metric': 'lead_turns', 'period': 'rota', 'aim': 'target', 'amount': 1,
+                       'weight': 100, 'tolerance_units': 0, 'tolerance_percent': 0},
+                      {'conditions': {'conditions': [
+                          {'field': 'person_ids', 'values': [preferred_by_score]},
+                          {'field': 'date', 'op': 'is', 'values': [shift(data, first)['start'][:10]]},
+                      ]}})
+    pressure.update(id=_id('golden-lead-rotation', 'weighted-turn-target'),
+                    department_id=data['workspace']['department_id'])
+    pressure['definition']['strength'] = 'critical'
+    data = {**data, 'policies': [*data['policies'], pressure]}
+    ordinary = copy.deepcopy(data)
+    share = next(p for p in ordinary['policies'] if p['id'] == ids['share'])
+    for line in share['definition']['rule']['lines']:
+        goal = line.get('settings', {}).get('balance_goal', {})
+        if goal.get('aim') == 'least_used_lead':
+            goal['aim'] = 'equal_share'
+
     fallback = copy.deepcopy(data)
+    absent = {ids[key] for key in expected['earlier_turns']}
+    fallback['eligibilities'] = [row for row in fallback['eligibilities'] if row['person_id'] not in absent]
     for duty in (first, second):
         participants = shift(fallback, duty)['participants']
-        participants[:] = [p for p in participants if p['person_id'] in {ids['p2'], ids['p3']}]
+        participants[:] = [p for p in participants if p['person_id'] not in absent]
     cycle = {**data, 'fairness_history': {}}
     protected = copy.deepcopy(data)
     chosen = next(p for p in shift(protected, first)['participants'] if p['person_id'] == ids[expected['protected_lead']])
     chosen.update(team_lead=True, fixed=True)
-    for run in (lambda draft: solve(draft, 11), lambda draft: greedy(draft, 5)):
+    seeds = expected['seed_robustness']['seeds']
+    for seed in seeds[1:]:
+        selected = feasible(data, solve(data, seed))
+        assert lead(selected, first) == ids[expected['first_group']]
+    for run in (lambda draft: solve(draft, seeds[0]), lambda draft: greedy(draft, 5)):
+        assert lead(feasible(ordinary, run(ordinary)), first) == preferred_by_score
         solved = feasible(data, run(data))
         assert lead(solved, first) == ids[expected['first_group']]
         assert lead(feasible(fallback, run(fallback)), first) == ids[expected['fallback_group']]
@@ -147,5 +175,6 @@ def check_least_used_lead(data, ids, spec):
         assert not any(f['code'] == expected['saved_warning'] for f in finding_observations(evaluate(solved)))
         items = allocation_score_items({**saved, 'policies': active_rules(saved['policies'], context=saved)})
         assert any(item['label'] == 'lead with fewer turns' and item['loss'] == SCALE for item in items)
-    assertions = {'first_group', 'fallback_group', 'earlier_turns', 'protected_lead', 'saved_warning', 'prior_turns'}
-    return {'assertions': assertions, 'bindings': {'share': 2}}
+    assertions = {'first_group', 'fallback_group', 'earlier_turns', 'protected_lead', 'saved_warning',
+                  'prior_turns', 'weighted_control', 'seed_robustness'}
+    return {'assertions': assertions, 'bindings': {'share': len(seeds) + 1}}

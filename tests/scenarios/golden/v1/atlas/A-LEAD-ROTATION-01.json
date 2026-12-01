@@ -4,7 +4,7 @@
   "revision": 1,
   "title": "Rotate qualified leads within their priority groups",
   "intent": "Use published lead turns in the goal window and earlier lead turns on the rota to choose the lead.",
-  "pressure": "Both groups start present, the fallback group is tested alone, and choosing the more-used lead remains a valid saved rota.",
+  "pressure": "Both groups start present, a weighted turn target favours the more-used lead, and the fallback group is tested alone.",
   "covers": {
     "kind.balance_goal.aim": [
       "first_group",
@@ -12,6 +12,7 @@
       "earlier_turns",
       "protected_lead",
       "saved_warning",
+      "weighted_control",
       "prior_turns"
     ]
   },
@@ -62,6 +63,8 @@
     ],
     "protected_lead": "p0",
     "saved_warning": "LEAD_TURNS_PREFERENCE",
+    "weighted_control": "p0",
+    "seed_robustness": {"seeds": [11, 29, 47], "workers": 1},
     "prior_turns": {
       "p0": 1,
       "p1": 0,

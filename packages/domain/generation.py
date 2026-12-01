@@ -289,7 +289,7 @@ def least_used_lead_groups(data, shift, candidates, goals, rules, strengths, ear
         for pid, participant in candidates.items():
             check()
             a, b = aware(participant['start']), aware(participant['end'])
-            # The ledger measures the full window. The preference applies only when the rule is in force.
+            # shortcut: rota-end rolling windows leave earlier duties unranked, upgrade ledger and ranking together for per-duty windows.
             if (within_dates(policy, a, b, data['organisation']['timezone'])
                     and goal_applies(data, policy, pid, shift, a, b)):
                 if pid not in priorities:
@@ -1199,33 +1199,39 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     focus_ids = set(data['focus_ids'])
     lead_times = defaultdict(list)
 
-    def record_turn(shift, participant):
+    def index_turn(shift, participant, *, remove=False):
         from .fairness import goal_applies
+        if shift['id'] not in focus_ids or inactive(shift):
+            return
         pid, a, b = participant['person_id'], aware(participant['start']), aware(participant['end'])
         for policy, _ in historical_lead_goals:
             if goal_applies(data, policy, pid, shift, a, b):
-                insort(lead_times[id(policy), pid], aware(shift['start']))
+                times, start = lead_times[id(policy), pid], aware(shift['start'])
+                if remove:
+                    times.remove(start)
+                else:
+                    insort(times, start)
 
-    def refresh_lead_turns():
-        lead_times.clear()
-        if historical_lead_goals:
-            for shift in data['shifts']:
-                if shift['id'] in focus_ids and not inactive(shift):
-                    for participant in shift['participants']:
-                        if (shift['id'], participant['person_id']) in lead_turns:
-                            record_turn(shift, participant)
-
-    refresh_lead_turns()
+    if historical_lead_goals:
+        for shift in data['shifts']:
+            for participant in shift['participants']:
+                if (shift['id'], participant['person_id']) in lead_turns:
+                    index_turn(shift, participant)
 
     def record_new_lead(shift, participant):
-        nonlocal lead_turns
-        if leadership.concurrent_groups(data, shift):
-            lead_turns = leadership.lead_turn_pairs(data)
-            refresh_lead_turns()
-        else:
-            lead_turns.add((shift['id'], participant['person_id']))
-            if shift['id'] in focus_ids:
-                record_turn(shift, participant)
+        pid = participant['person_id']
+        # Adding a flag can displace credit only inside the shared groups it joins.
+        duplicates = {duty['id']: (duty, row) for group in leadership.concurrent_groups(data, shift)
+                      for duty, row in leadership.duplicate_lead_turns(group) if row['person_id'] == pid}
+        for sid, (duty, row) in duplicates.items():
+            if (sid, pid) in lead_turns:
+                lead_turns.remove((sid, pid))
+                lead_turn_counts[pid] -= 1
+                index_turn(duty, row, remove=True)
+        if shift['id'] not in duplicates:
+            lead_turns.add((shift['id'], pid))
+            lead_turn_counts[pid] += 1
+            index_turn(shift, participant)
 
     def lead_order(shift, candidates):
         start = aware(shift['start'])
@@ -1248,6 +1254,12 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         return any(f['code'] == 'LEAD_GAP' and f['shift_id'] == shift['id'] and 'required' in f['detail']
                    for f in finding_observations(baseline))
 
+    def may_promote(shift, participant):
+        fixed = (assignment_fixed(shift, participant) if historical_lead_goals else
+                 participant.get('fixed', bool(shift.get('series_id'))))
+        return not period.get('base_publication_id') and (can_promote_usual_assignee(data, shift, participant)
+            or not fixed and not protects_existing(data, shift, participant))
+
     def name_leads():
         """Name a team lead among people already on a session that lacks one."""
         nonlocal baseline, lead_turns
@@ -1258,11 +1270,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 continue
             a, b = aware(shift['start']), aware(shift['end'])
             candidates = {p['person_id']: p for p in shift['participants'] if not p.get('team_lead')
-                          and (id(p) in mine or not period.get('base_publication_id')
-                               and (can_promote_usual_assignee(data, shift, p)
-                                    or not p.get('fixed', bool(shift.get('series_id')))
-                                    and not protects_existing(data, shift, p)))
-                          and lead_qualified(data, p['person_id'], shift, lead, a, b)}
+                          and (id(p) in mine or may_promote(shift, p))
+                          and (leadership.fills_lead_place(data, shift, p) if historical_lead_goals else
+                               lead_qualified(data, p['person_id'], shift, lead, a, b))}
             priorities, costs = lead_order(shift, candidates)
             options = sorted(candidates.values(), key=lambda p: lead_rank(shift, p['person_id'], priorities, costs))
             for p in options:
@@ -1288,9 +1298,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     record_new_lead(shift, promoted)
                 else:
                     lead_turns = leadership.lead_turn_pairs(data)
-                lead_turn_counts.clear()
-                for _, lead_pid in lead_turns:
-                    lead_turn_counts[lead_pid] += 1
+                    lead_turn_counts.clear()
+                    for _, lead_pid in lead_turns:
+                        lead_turn_counts[lead_pid] += 1
                 history[p['person_id']] = [(s, promoted if q is p else q) for s, q in history[p['person_id']]]
                 if id(p) in mine:
                     mine[id(p)]['participant'] = promoted
@@ -1383,8 +1393,13 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             lead_candidates = set()
             if lead and needs_leads(shift):
                 lead_candidates = {pid for pid in ordered if lead_qualified(data, pid, shift, lead, a, b)}
-                priorities, costs = lead_order(shift, {pid: {'start': shift['start'], 'end': shift['end']}
-                                                        for pid in lead_candidates if pid not in current_ids})
+                comparison = {pid: {'start': shift['start'], 'end': shift['end']}
+                              for pid in lead_candidates if pid not in current_ids}
+                if historical_lead_goals:
+                    comparison.update({p['person_id']: p for p in shift['participants']
+                                       if (p.get('team_lead') or may_promote(shift, p))
+                                       and leadership.fills_lead_place(data, shift, p)})
+                priorities, costs = lead_order(shift, comparison)
                 ordered.sort(key=lambda pid: (0, pid in skill_misses, lead_rank(shift, pid, priorities, costs))
                              if pid in lead_candidates else (1,))
             overtime_priorities = {}

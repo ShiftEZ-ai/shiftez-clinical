@@ -554,7 +554,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     order_rules = allocation_order_rules(data['policies'])
     relative_fair_share = not feasibility_only and options.scoring.weights.fairness > 0 and any(
         p['definition']['rule']['kind'] == 'balance_goal'
-        and p['definition']['rule'].get('aim', 'equal_share') in {'equal_share', 'max_min'}
+        and p['definition']['rule'].get('aim', 'equal_share') in {'equal_share', 'max_min', 'least_used_lead'}
         and p['definition'].get('strength') != 'off'
         for p in data['policies'])
     mode_balance = []

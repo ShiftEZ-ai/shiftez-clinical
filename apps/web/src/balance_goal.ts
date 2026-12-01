@@ -2,6 +2,7 @@ import {el,badge,field,select,multiPick,button,note,table,type Choice} from './d
 import {working} from './loading.js';import {dateRange,lastDayIncluded} from './date_picker.js';
 import {request} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
+import {RULE_CATALOGUE_V2} from './generated.js';
 import type {PersonAmount,BalanceGoal,FairnessViewSettings} from './generated.js';
 
 /** The Balance goal sentence: "Count WHAT for WHO over PERIOD aiming for AIM, strength S" (who is the rule scope). */
@@ -17,6 +18,9 @@ export const GOAL_PERIODS:Choice[]=[{value:'rota',label:'this rota'},{value:'rol
   {value:'quarter',label:'the quarter'},{value:'year',label:'the year'},{value:'block',label:'each person’s rotation block'},{value:'custom',label:'these dates'}];
 const AIMS:Choice[]=[{value:'equal_share',label:'an equal share'},{value:'target',label:'a target each'},{value:'max_min',label:'lifting whoever is furthest below their share'}];
 const PAIR_AIM:Choice[]=[{value:'min_per_pair',label:'at least N with each partner'}];
+const LEAD_AIMS:Choice[]=Object.entries(RULE_CATALOGUE_V2.find(entry=>entry.id==='fair_share')?.setting_option_labels?.aim||{})
+  .map(([value,label])=>({value,label}));
+const aimsFor=(metric:string)=>metric==='pair_exposure'?PAIR_AIM:metric==='lead_turns'?[...AIMS,...LEAD_AIMS]:AIMS;
 /** Advisory strength, shared with the rule form. */
 export const STRENGTHS:Choice[]=['low','medium','high','critical'].map(v=>({value:v,label:v[0].toUpperCase()+v.slice(1)}));
 /** Offered hours share only overtime (the contract refuses it elsewhere); a new overtime goal suggests it. */
@@ -36,7 +40,8 @@ export function goalSentence(rule:Record<string,any>,name:(kind:string,id:string
   const own=Object.keys(rule.person_amounts||{}).length,others=own?` (${own} ${own===1?'person has':'people have'} their own)`:'';
   const aim=rule.aim==='min_per_pair'?`at least ${rule.amount} with each partner${others}`:rule.aim==='target'?`a target of ${rule.amount??'a set amount'} each${others}`
     :rule.aim==='max_min'?'lifting whoever is furthest below their share':`an equal share${rule.share_by==='equal'?'':rule.share_by==='offered'?' (pro rata to overtime offered)':' (pro rata to days available)'}`;
-  return `Count ${what} over ${over}, aiming for ${aim}. History from published rotas counts.`;
+  const leadAim=LEAD_AIMS.find(choice=>choice.value===rule.aim);
+  return `Count ${what} over ${over}, aiming for ${aim}.${leadAim?` ${leadAim.label}.`:''} History from published rotas counts.`;
 }
 
 /** The sentence builder. `strength` is the form's own strength select, kept in step both ways. `perPerson` makes the
@@ -51,7 +56,7 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   const period=select('Over',GOAL_PERIODS,g.period);
   const days=field('Days','number',g.period_days||28,{min:1,max:366,step:1,required:true});
   const from=field('From','date',g.starts_on||''),until=field('Until (included)','date',g.ends_on||'');lastDayIncluded(until.input);const dates=dateRange('Dates',from,until);
-  const aim=select('Aiming for',g.metric==='pair_exposure'?PAIR_AIM:AIMS,g.aim);
+  const aim=select('Aiming for',aimsFor(g.metric),g.aim);
   const amount=field('Amount','number',g.amount??'',{min:0,max:100000,step:'any'});
   const own=perPerson(Object.entries(g.person_amounts||{}).map(([person_id,amount])=>({person_id,amount:Number(amount)})));
   const share=select('Share by',SHARES,g.share_by);
@@ -73,13 +78,16 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
     note('History from published rotas (the fairness ledger) counts toward the period. Shares are pro rata to days in the department, excluding leave and away rotations, or to the hours each person offered for overtime.'));
   const sync=()=>{
     const pair=metric.input.value==='pair_exposure';
-    const wanted=pair?PAIR_AIM:AIMS;
-    if(!wanted.some(c=>c.value===aim.input.value)){aim.input.replaceChildren(...wanted.map(c=>el('option',{value:c.value},c.label)));aim.input.value=wanted[0].value;}
+    const wanted=aimsFor(metric.input.value),current=aim.input.value;
+    if(wanted.length!==aim.input.options.length||wanted.some((choice,index)=>choice.value!==aim.input.options[index].value)){
+      aim.input.replaceChildren(...wanted.map(c=>el('option',{value:c.value},c.label)));
+      aim.input.value=wanted.some(c=>c.value===current)?current:wanted[0].value;
+    }
     partnerRow.hidden=!pair;weekendRow.hidden=metric.input.value!=='weekends';
     days.wrap.hidden=period.input.value!=='rolling';days.input.disabled=days.wrap.hidden;
     dates.hidden=period.input.value!=='custom';from.input.required=until.input.required=!dates.hidden;
     amount.wrap.hidden=!['target','min_per_pair'].includes(aim.input.value);amount.input.required=!amount.wrap.hidden;own.wrap.hidden=amount.wrap.hidden;
-    share.wrap.hidden=!['equal_share','max_min'].includes(aim.input.value);
+    share.wrap.hidden=!amount.wrap.hidden;
     const overtime=OVERTIME.includes(metric.input.value),offered=share.input.querySelector<HTMLOptionElement>('option[value="offered"]')!;
     offered.hidden=offered.disabled=!overtime;if(!overtime&&share.input.value==='offered')share.input.value='available_days';
   };

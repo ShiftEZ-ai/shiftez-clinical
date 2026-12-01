@@ -87,7 +87,7 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
                         (assignment_fixed(shift, p) or protects_existing(data, shift, p))
                         and not can_promote_usual_assignee(data, shift, p))):
                     continue
-                if leadership.coverage_qualified(data, pid, shift, a, b) and leadership.covers_required(data, p, shift):
+                if leadership.fills_lead_place(data, shift, p):
                     candidates[pid] = p
             priorities, groups = least_used_lead_groups(
                 data, shift, candidates, goals, rules, strengths, lambda policy, pid: totals[id(policy), pid])
@@ -356,10 +356,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                         if applies(policy, sid, pid):
                             key = sid, pid
                             if key not in qualified:
-                                person = participant(sid, pid)
-                                qualified[key] = (leadership.coverage_qualified(
-                                    data, pid, shift, aware(person['start']), aware(person['end']))
-                                    and leadership.covers_required(data, person, shift))
+                                qualified[key] = leadership.fills_lead_place(data, shift, participant(sid, pid))
                             if qualified[key]:
                                 credits[key] += weight
         if credits:
