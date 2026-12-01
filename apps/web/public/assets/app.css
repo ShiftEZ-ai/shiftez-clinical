@@ -2257,6 +2257,8 @@ button.pg-more{min-width:var(--target-min)}
 .dt-tool:where(:enabled):hover{background:var(--hover);color:var(--ink)}  /* a disabled tool keeps its own fill; the Disabled block mutes its text */
 .dt-tool.on{color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent-ring)}
 .dt-tool.on>.icon{color:var(--accent-text)}
+.dt-tool:disabled{cursor:default}
+.dt-tool:disabled>.icon{color:var(--muted)}  /* after .on: a disabled active tool's icon is muted with its text (Disabled block) */
 .dt-tool-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .dt-tool-count{min-width:17px;height:17px;padding:0 5px;border-radius:var(--r-full);background:var(--accent);color:var(--accent-ink);font-size:10.5px;font-weight:700;display:inline-grid;place-items:center}
 .dt-tool-count:empty,.dt-dirty:empty,.dt-view-warn:empty{display:none}

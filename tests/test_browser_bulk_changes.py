@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api.settings import Settings
 
-from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held  # noqa: F401
+from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
 from .test_browser import whole_list
 
 pytestmark = pytest.mark.browser
@@ -1016,9 +1016,12 @@ def test_a_saved_view_keeps_its_as_of_day_after_a_reload(browser, live_server, h
             expect(page.locator('#main .loading.page-sk[aria-busy="true"]')).to_be_attached()
             expect(page.locator('#main')).not_to_have_attribute('data-loaded-view', 'people')
             expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter'))).to_have_count(0)
+            # The one polite status says what People waits for (the Design Lead's words), not "Loading People…".
+            expect(page.locator('#loading-live')).to_have_text('Loading saved views…')
             held.release(views)
         expect_loaded(page, 'people')
         main = page.locator('#main')
+        expect(page.locator('#loading-live')).not_to_have_text('Loading saved views…')
         expect(main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Sep 2026'))).to_be_visible()
         # One People page after the reload: the old code drew it at once and again for the view's day.
         assert people_renders(page) == 1, 'People drew more than once after the reload'
@@ -1102,15 +1105,21 @@ def test_where_is_everyone_with_a_dated_view_draws_after_a_reload(browser, live_
 
 def test_saved_views_that_do_not_load_cost_people_one_wait(browser, live_server, h):
     """Issue 2414: when the saved views do not load, People draws for today after that one read, says so, and its list
-    does not ask (and wait) again."""
+    does not ask (and wait) again. The read is start-up's: here it fails before People opens (start-up waits on its
+    pulse until then), the order that cost a second read and wait when start-up forgot the failure."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         remembered_dated_view(h, page)
         expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
-        views, asked = re.compile(r'/api/table-views\?table=people'), []
-        page.route(views, lambda route: (asked.append(route.request.url),
-                                         route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}})))
-        page.reload()
+        views, pulse, asked = re.compile(r'/api/table-views\?table=people'), re.compile(r'/api/pulse'), []
+        page.route(views, lambda route: (route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}}),
+                                         asked.append(route.request.url)))
+        with holding(page) as held:
+            held.hold(pulse)
+            page.reload()
+            wait_held(page, held[pulse])
+            wait_until(page, lambda: asked, 'start-up never asked for the saved views')
+            held.release(pulse)
         expect_loaded(page, 'people')
         main = page.locator('#main')
         expect(main.get_by_text('Couldn’t load saved views.')).to_be_visible()
@@ -1145,6 +1154,10 @@ def test_a_list_waiting_for_its_saved_views_shows_its_toolbar_disabled_and_its_p
             expect(tools.locator('button.dt-saved')).to_be_disabled()
             expect(tools.locator('button, input, select')).not_to_have_count(0)
             expect(tools.locator('button:not(:disabled), input:not(:disabled), select:not(:disabled)')).to_have_count(0)
+            # The house disabled look: no pointer, and an icon muted with its words (an active tool's accent icon too).
+            assert page.evaluate("""() => [...document.querySelectorAll('#main .dt-toolbar .dt-tool:disabled')].every(b => {
+                const i = b.querySelector(':scope > .icon'), s = getComputedStyle(b);
+                return s.cursor === 'default' && (!i || getComputedStyle(i).color === s.color);})"""), 'a disabled tool looks usable'
             expect(body).to_have_attribute('aria-busy', 'true')
             expect(body).to_contain_text('Loading saved views…')
             main.get_by_role('button', name='New service', exact=True).click()
@@ -1196,7 +1209,8 @@ def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, li
     """Issue 2414 (the Design Lead, round 5): views a Retry brings redraw nothing on their own. When the list has a
     remembered or default view, the warning becomes "Saved views are back." in the info style with "Open <view name>",
     which opens that view in one draw, for its day. With neither (the remembered view deleted meanwhile), the notice
-    clears."""
+    clears. A keyboard Retry keeps its place: focus moves to "Open <view name>", else to the Saved views control, and
+    "Saved views are back." is said in the polite status."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         name = remembered_dated_view(h, page)
@@ -1214,18 +1228,22 @@ def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, li
             h.command('coordinator', 'table_view.delete', {}, view['id'], view['revision'])
         with holding(page) as held:
             held.hold(views)  # the last route added answers first: the Retry's read is held, then let through
-            notice.get_by_role('button', name='Retry', exact=True).click()
+            notice.get_by_role('button', name='Retry', exact=True).focus()
+            page.keyboard.press('Enter')  # from the keyboard: focus must follow the notice
             wait_held(page, held[views])
             expect(notice).to_be_visible()
             held.release(views)
         expect(notice).to_have_count(0)
         back = main.locator('.notice.info', has_text='Saved views are back.')
         expect(dated_filter).to_have_count(0)
+        expect(page.locator('#loading-live')).to_have_text('Saved views are back.')
         assert people_renders(page) == 1, 'the views a Retry brought redrew People'
         if not kept:
             expect(back).to_have_count(0)
+            expect(main.locator('button.dt-saved')).to_be_focused()
             return
         expect(back).to_be_visible()
+        expect(back.get_by_role('button', name='Open ' + name, exact=True)).to_be_focused()
         back.get_by_role('button', name='Open ' + name, exact=True).click()
         expect(dated_filter).to_be_visible()
         expect(back).to_have_count(0)
@@ -2391,10 +2409,10 @@ def test_a_late_select_all_reply_never_undoes_a_clear(browser, live_server, h):
         context.close()
 
 
-def test_a_late_saved_view_never_overwrites_a_newer_as_of_day(browser, live_server, h):
-    """Pre-review #8: People on a saved view of 1 Jan 2030, reloaded, with the saved views slow to arrive. Since issue 2414
-    People waits for them (no Filter to change the day meanwhile, DESIGN.md Loading) and opens on 1 Jan 2030; 15 Nov 2026
-    chosen then stays: no late read of the views takes the day back."""
+def test_people_waits_for_slow_saved_views_then_keeps_a_day_chosen_after(browser, live_server, h):
+    """Pre-review #8, as issue 2414 changed it: People on a saved view of 1 Jan 2030, reloaded, with the saved views slow
+    to arrive, waits for them (no Filter meanwhile, DESIGN.md Loading) and opens on 1 Jan 2030; 15 Nov 2026 chosen after
+    that stays."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     held = []
     try:

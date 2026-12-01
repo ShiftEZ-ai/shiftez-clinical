@@ -83,6 +83,8 @@ export function say(text:string){
   // SW3-D-10: said, then cleared, so a screen reader reading the page later never finds "Loading …" after the load.
   const region=live;setTimeout(()=>{if(region.textContent===text)region.textContent='';},LIVE_CLEAR_MS);
 }
+/** A wait that ended: its words leave the live region now if it still says them (later news stays). */
+export function unsay(text:string){if(live?.textContent===text)live.textContent='';}
 /** How long a live message stays in its region once said (long enough to be spoken, short enough not to go stale). */
 export const LIVE_CLEAR_MS=5000;
 
