@@ -758,8 +758,8 @@ def _proposal_line(line, previous):
     if 'apply_max_deficit' not in line.model_fields_set and 'apply_max_deficit' in previous:
         after['apply_max_deficit'] = previous['apply_max_deficit']
     before = s.RuleLine.model_validate(previous).model_dump(mode="json")
-    return {key: previous[key] if key in previous and value == before[key] else value
-            for key, value in after.items() if key in previous or value != before[key]}
+    return {key: previous[key] if key in previous and value == before.get(key) else value
+            for key, value in after.items() if key in previous or value != before.get(key)}
 
 
 def _kept_safety_numbers(entry, rule, lines, previous):

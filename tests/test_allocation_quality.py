@@ -46,6 +46,27 @@ def test_api_rejects_limits_without_an_advisory_shared_count(h, catalogue_id, nu
     assert entry(h, catalogue_id)['proposed'] is None
 
 
+def test_api_adds_limit_to_an_approved_line_without_one(h, monkeypatch):
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    original = approve(h, target(h, 'omitted'))
+    [original_line] = original['definition']['rule']['lines']
+    assert 'apply_max_deficit' not in original_line
+
+    pending = target(h, 0, previous=original)
+    assert pending['status'] == 'proposed'
+    assert pending['definition']['rule']['lines'][0]['apply_max_deficit'] == 0
+    activated = approve(h, pending)
+    assert activated['status'] == 'active'
+    assert entry(h, 'duties_per_period')['rule']['id'] == activated['id']
+
+    versions = h.get('coordinator', '/api/rules/catalogue/duties_per_period/history')['policies']
+    version = next(row for row in versions if row['id'] == activated['id'])
+    assert version['revision'] == activated['revision']
+    [saved_line] = version['definition']['rule']['lines']
+    assert saved_line['id'] == original_line['id']
+    assert saved_line['apply_max_deficit'] == 0
+
+
 def test_limit_versions_and_undo_preserve_the_approved_value(h, quota):
     def maximum(policy):
         return policy['definition']['rule']['lines'][0]['apply_max_deficit']
