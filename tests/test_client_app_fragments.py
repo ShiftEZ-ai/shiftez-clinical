@@ -69,8 +69,9 @@ def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redr
     tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
     got = node(f"const {{withoutOwnCheck}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
-let polling=false,deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,ownSaves={activity:NaN,n:0},plannerMemo=null;
-const view='people',routeParts=[],opsBusy=false,connected=true,redrawOwed=false,refreshSkipped=false,workspaceId='',
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+  deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,ownSaves={activity:NaN,n:0},plannerMemo=null;
+const view='people',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
   autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
   checkSettled=new Map(),BADGE_SOURCES={},paths={people:{live:['people']},home:{live:[]},schedule:{live:['workspace']}};
 let saving=true;const savingNow=()=>saving,editingNow=()=>false;  // your command is on its way; nothing else is open
@@ -98,7 +99,7 @@ def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_m
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, page='schedule/', release, refreshForeground=page, refreshScopes, refreshChanges=[],
+let me={}, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshChanges=[],
   accessRead, inPlace=true, refreshSkipped, refreshFailed, redrawOwed=false, foregroundRender=false;
 const savedKinds=new Set(['workspace.publish']), routeParts=[], draws=[];
 const pageStep=()=>page, sessionKey=()=>1, view='insights';
@@ -173,7 +174,7 @@ def test_a_failed_refresh_toasts_only_when_the_page_shows_nothing_of_its_own(cli
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, refreshForeground=null, refreshScopes, refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
+let me={}, drops=0, refreshForeground=null, refreshScopes, refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
   refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, banner=null;
 const savedKinds=new Set(), routeParts=[], toasts=[];
 const pageStep=()=>'people/', sessionKey=()=>1, view='people';

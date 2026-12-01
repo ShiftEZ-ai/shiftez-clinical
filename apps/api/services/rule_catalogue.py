@@ -361,7 +361,7 @@ def _both(row, would, *, same=None, include_safety=False):
     return [x for x in found if x[2]]
 
 
-def explained_conflicts(data, *, starts_on=None, ends_on=None):
+def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     """Project the existing catalogue overlap/reach proof into Why conflicts.
 
     The overlap pairs and person reach come from the same helpers as the Rules
@@ -381,7 +381,8 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None):
     last = ends_on or date.fromisoformat(str(workspace['ends_on']))
     a, b = local_midnight(first, zone), local_midnight(last, zone)
     rows = [row for row in data.get('policies') or ()
-            if row.get('status') == 'active' and row.get('active', True)
+            if (rule_ids is None or row['id'] in rule_ids)
+            and row.get('status') == 'active' and row.get('active', True)
             and row.get('definition', {}).get('rule', {}).get('kind') == 'catalogue'
             and row.get('definition', {}).get('rule', {}).get('lines')]
     if not rows:
@@ -603,10 +604,10 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
     return {'columns': columns_out, 'rows': rows}
 
 
-def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id=None):
+def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id=None, rule_ids=None):
     """Common department-wide Why projection; no rota status is fabricated."""
     from datetime import timedelta
-    from packages.domain.rule_explainer import explain_rules
+    from packages.domain.rule_explainer import explain_rules, rule_set_fingerprint
     from packages.domain.validation import index_person_rows
     from packages.domain.time import local_midnight
     from apps.api.snapshots import shift_records
@@ -639,22 +640,35 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
                           'starts_on': day.isoformat(), 'ends_on': (day + timedelta(days=1)).isoformat(),
                           'status': None}, 'department': record(department)}
     from packages.domain.conditions import with_tags
+    source = ({'kind': 'snapshot', 'workspace_id': capture.workspace_id, 'baseline_id': capture.baseline_id}
+              if capture is not None else {'kind': 'live'})
     with _captured_projection() if capture is not None else nullcontext():
         data = with_tags(data)
         data['_person_rows'] = index_person_rows(data)
-        result = explain_rules(data, rota=False)
-        conflicts = explained_conflicts(data, starts_on=day, ends_on=day + timedelta(days=1))
-        people_table = _people_table(data, result['rules'], actor, lo, hi, captured=capture is not None)
-    return {'at': day, 'status': None, 'groups': _question_groups(),
-            'rules': [{'rule_id': rule['rule_id'], 'catalogue_id': rule.get('catalogue_id'),
-                       'question_group': _question_group_key(rule['question_group']),
-                       'safety': rule['safety'], 'level': rule['level'],
-                       'summary_sentence': rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
-                       'summary_short': rule.get('summary_short') or rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
-                       'unexplained': bool(rule.get('unexplained')),
-                       'line_ids': rule.get('line_ids') or []} for rule in result['rules']],
-            'conflicts': conflicts,
-            'people_table': people_table}
+        explained = explain_rules(data, rota=False)['rules']
+        people_table = None
+        selected = None
+        if rule_ids is None:
+            people_table = _people_table(data, explained, actor, lo, hi, captured=capture is not None)
+        else:
+            requested = set(rule_ids)
+            explained = [rule for rule in explained if rule['rule_id'] in requested]
+            selected = {rule['rule_id'] for rule in explained}
+        conflicts = explained_conflicts(data, starts_on=day, ends_on=day + timedelta(days=1), rule_ids=selected)
+        revisions = {policy['id']: policy['revision'] for policy in data['policies']}
+        rules = [{'rule_id': rule['rule_id'], 'revision': revisions[rule['rule_id']],
+                  'catalogue_id': rule.get('catalogue_id'), 'question_group': _question_group_key(rule['question_group']),
+                  'safety': rule['safety'], 'level': rule['level'],
+                  'summary_sentence': rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
+                  'summary_short': rule.get('summary_short') or rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
+                  'unexplained': bool(rule.get('unexplained')),
+                  'line_ids': rule.get('line_ids') or []} for rule in explained]
+        fingerprint, person_exception_count, exception_ids = rule_set_fingerprint(source, day, rules, data=data)
+        for rule in rules:
+            rule['person_exception_ids'] = exception_ids.get(rule['rule_id'], [])
+    return {'at': day, 'status': None, 'groups': _question_groups(), 'rules': rules,
+            'conflicts': conflicts, 'people_table': people_table, 'fingerprint': fingerprint,
+            'person_exception_count': person_exception_count}
 
 
 def _line_overlaps(row, would, *, outranked=None, both=None):
@@ -841,6 +855,7 @@ def rules_source(db, actor, workspace_id, *, baseline_id=None) -> RulesCapture:
         if row['department_id'] != actor.department_id:
             continue
         if not (all(isinstance(row.get(key), str) for key in ('id', 'name', 'kind'))
+                and type(row.get('revision')) is int and row['revision'] >= 1
                 and row.get('status') in ('active', 'proposed', 'retired')
                 and isinstance(rule, dict) and isinstance(rule.get('kind'), str)):
             raise _captured_rules_problem()
@@ -863,6 +878,7 @@ def rules_source(db, actor, workspace_id, *, baseline_id=None) -> RulesCapture:
                 continue
             first, last = (date.fromisoformat(exception[key]) for key in ('starts_on', 'ends_on'))
             if (not all(str(UUID(exception[key])) == exception[key] for key in ('id', 'person_id'))
+                    or type(exception.get('revision')) is not int or exception['revision'] < 1
                     or type(exception['policy_revision']) is not int or exception['policy_revision'] < 1
                     or first.isoformat() != exception['starts_on'] or last.isoformat() != exception['ends_on']
                     or first >= last):
@@ -1522,7 +1538,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     try:
         value = s.PolicyDefinition.model_validate({'balance_between_people': body.get('balance_between_people', True),
                                                  "rule": {"kind": "catalogue", "id": catalogue_id, "catalogue_version": entry.get("catalogue_version", 1), "on": body.get("on", True),
-                                                            "settings": body.get("settings") or {}, "lines": lines}})
+                                                            "settings": body.get("settings") or {}, "lines": lines}},
+                                                 context={'authoring': not stored})
     except ValidationError as error:
         if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
             raise
@@ -1583,7 +1600,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         if defaults_changed:
             # Inherited settings can change the counting body and expose duplicates or invalid combinations.
             try:
-                value = s.PolicyDefinition.model_validate(definition)
+                value = s.PolicyDefinition.model_validate(definition, context={'authoring': not stored})
             except ValidationError as error:
                 if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
                     raise
@@ -1785,11 +1802,12 @@ def propose(db, actor, command):
                                                     "merged_ids": [current.id] if current else [],
                                                     "seeded_line_ids": sorted(seeds),
                                                     "exception_allowed": bool(current and current.definition.get("exception_allowed")
-                                                                              and not s.safety_rule(current.definition))})
+                                                                              and not s.safety_rule(current.definition))},
+                                                   context={'authoring': True})
     definition = validated.model_dump(mode="json", exclude={"rule": {"lines"}})
     definition["rule"]["lines"] = [
         _proposal_line(line, was) for line, was in zip(validated.rule.lines, body["lines"])]
-    _, reference_rows = condition_reference_rows(db, Line(conditions=[s.Conditions.model_validate(line[side])
+    _, reference_rows = condition_reference_rows(db, actor, Line(conditions=[s.Conditions.model_validate(line[side])
         for line in definition['rule']['lines'] for side in ('who', 'where') if line.get(side)]))
     for line in definition["rule"]["lines"]:  # everything a line names belongs to this department
         # None-only lines still replace broader numbers, so their scopes need the same reference admission checks.

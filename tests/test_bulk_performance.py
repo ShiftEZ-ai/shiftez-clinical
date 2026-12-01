@@ -62,7 +62,10 @@ def measured(h, label, operation, seconds, timings, *, department_table=None):
         queries.append(statement.split(None, 1)[0].upper())
         if "from eligibilities" in statement.casefold() and "eligibilities.id in" in statement.casefold():
             target_preloads.append(1)
-        if department_table and f"from {department_table}" in statement.casefold() and f"{department_table}.department_id =" in statement.casefold():
+        source = " ".join(statement.casefold().split()).partition(" from ")[2]
+        # The people affiliation predicate also references memberships, inside a people read.
+        if (department_table and source.startswith(f"{department_table} ")
+                and f"{department_table}.department_id =" in source):
             department_reads.append(1)
 
     event.listen(Session, "after_flush", flushed)
@@ -188,6 +191,7 @@ def test_600_relationship_creates_have_bounded_reads_and_flushes(relationship_cr
     assert before == 3000 and after == before + 600
     assert result['counts']['changed'] == item_count
     assert metrics[label + '_department_reads'] == 1, metrics
+    assert metrics[label + '_selects'] <= 35, metrics
     # Allow one materialisation per new row plus queued history; fewer flushes are welcome.
     assert 1 <= metrics[label + '_flushes'] <= 601, metrics
 

@@ -714,5 +714,15 @@
     "class": "additive",
     "sha256": "6115f258850a6fb2c029da2bab0cafc20f1a0b426d1339921ac931f8bfe5b187",
     "review": "Adds a nullable link to a preceding draft and an index without updating existing rows."
+  },
+  "0160_seeded_pager_name": {
+    "class": "destructive",
+    "sha256": "2feab38d7dbe01914afcaa77568f7748b591e82d754391b98d3afda7105d41c0",
+    "review": "Update only the name and edit revision of untouched seeded pager rows. Requires confirmation of this revision after a verified backup. Restore the verified backup and its compatible image if rollback is needed."
+  },
+  "0161_phone_view_default": {
+    "class": "additive",
+    "sha256": "cb88ed85571a093a35255542cec34e289ee881862bd3922dc4c14cf2f319f908",
+    "review": "Adds the phone default choice columns to saved-view defaults, nullable or server-defaulted, without updating any existing records."
   }
 }

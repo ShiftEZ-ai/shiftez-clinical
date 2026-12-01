@@ -15,7 +15,7 @@ from sqlalchemy import insert
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .governance_support import developer, identity
+from .governance_support import add_department_people, developer, identity
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, wait_until  # noqa: F401
 from .test_browser_people_merged import expect_tabs, row
 from .test_browser_requests import published, day
@@ -672,7 +672,8 @@ def department_scale_person_hub(browser, live_server, h):
     org, dept = h.seed['organisation_id'], h.seed['department_id']
     ids = [str(uuid.uuid4()) for _ in range(160)]
     with transaction(h.app.state.engine, write=True) as db:
-        db.execute(insert(m.Person), [{'id': i, 'organisation_id': org, 'display_name': f'Scale Person {k:03}'} for k, i in enumerate(ids)])
+        add_department_people(h, db, (m.Person(id=person_id, organisation_id=org, display_name=f'Scale Person {k:03}')
+                                      for k, person_id in enumerate(ids)))
         db.execute(insert(m.Eligibility), [{'person_id': i, 'department_id': dept, 'service_id': s, 'starts_on': date(2020, 1, 1)}
                                            for i in ids for s in h.seed['services']])
         db.execute(insert(m.AuditEvent), [{'id': str(uuid.uuid4()), 'department_id': dept, 'actor_id': h.seed['identities']['admin'],

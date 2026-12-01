@@ -104,7 +104,7 @@ def test_pack_preserves_semantic_metadata_and_strips_transient_state():
         solver_resume.pack({'public_field': object()})
 
 
-@pytest.mark.parametrize('legacy_format', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+@pytest.mark.parametrize('legacy_format', range(1, solver_resume.PREPARATION_FORMAT))
 def test_legacy_preparation_is_not_reused(monkeypatch, legacy_format):
     from packages.contracts.schemas import GenerationOptions
 
