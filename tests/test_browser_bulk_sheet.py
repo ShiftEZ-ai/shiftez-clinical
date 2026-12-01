@@ -1518,21 +1518,27 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
         # Adding has no keys: the "Used for" column is not offered.
         expect(dialog.get_by_role('columnheader', name='Used for')).to_have_count(0)
         summary = dialog.locator('.matrix-summary')
-        expect(summary).to_contain_text('not read')  # the paste is read (no type chosen yet)
-        # The note typed while the type's reading is on its way outdates that reading: its late reply never enables
-        # Review, only the note's own reading does (else a click as the note's reading begins is lost on a disabled button).
+        # The paste is read: every line still lacks the values given for every row.
+        expect(summary).to_contain_text('3 not read')
+        # A note typed while the type's reading is on its way outdates that reading at once, before the note's own
+        # (debounced) reading starts: the late reply inside that pause neither enables Review nor draws its lines (else a
+        # click there is lost when the note's reading begins and disables Review again).
         held = []
         page.route('**/api/bulk/resolve', lambda route: held.append(route))
         picker_choose(page, dialog, 'Type for every row', 'Recorded leave')
+        wait_held(page, held)  # the type's reading is on its way
+        # Python's pause_at numeric argument uses seconds; an ISO instant preserves the pinned test calendar.
+        page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))  # the note's debounce cannot end
         dialog.get_by_label('Private note for every row', exact=True).fill('Added from the planner')
-        wait_held(page, held, count=2)
-        stale, latest = held
         with page.expect_response('**/api/bulk/resolve') as reply:
-            stale.continue_()
+            held[0].continue_()
         reply.value.finished()
-        page.evaluate('() => 0')  # the late reply has been handled
+        page.evaluate('() => Promise.resolve().then(() => Promise.resolve())')  # the late reply has been handled
         expect(dialog.locator('button[type=submit]')).to_be_disabled()
-        latest.continue_()
+        expect(summary).to_have_text('Matching names…')
+        page.clock.resume()  # the note's own reading starts
+        wait_held(page, held, count=2)
+        held[1].continue_()
         page.unroute('**/api/bulk/resolve')
         expect(summary).to_contain_text('2 new')
         expect(summary).to_contain_text('1 not found')
