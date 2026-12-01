@@ -103,7 +103,8 @@ def test_approve_shows_only_to_whoever_decides_the_step(browser, live_server, al
         try:
             navigate(page, f'schedule/{view}/2026-10-04?edit={rota["id"]}')
             bar = page.locator('.planner-bar')
-            expect(bar.get_by_role('button', name='Return to coordinator', exact=True)).to_have_count(1 if offered else 0)
+            # Return follows the server's return rule, not the decision step: both reviewers may send it back.
+            expect(bar.get_by_role('button', name='Return to coordinator', exact=True)).to_have_count(1)
             expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_have_count(1 if offered else 0)
             navigate(page, f'schedule/{view}/2026-10-04?approve={rota["id"]}')
             expect(page.get_by_role('dialog', name='Approve rota', exact=True)).to_have_count(1 if offered else 0)

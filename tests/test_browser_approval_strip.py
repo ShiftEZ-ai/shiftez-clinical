@@ -98,7 +98,7 @@ def test_out_of_date_review_is_needs_resubmitting_only(browser, live_server, h, 
         expect(bar).not_to_contain_text('Waiting for approval')
         expect(page.get_by_role('dialog', name='Approve rota')).to_have_count(0)  # the server would refuse (STALE_INPUTS)
         expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
-        expect(bar.get_by_role('button', name='Return to coordinator', exact=True)).to_have_count(0)
+        expect(bar.get_by_role('button', name='Return to coordinator', exact=True)).to_have_class(re.compile(r'\bprimary\b'))
         help = page.locator('.review-strip .review-head').get_by_role('button', name='About this review')
         expect(help).to_have_attribute('data-tip', re.compile('can’t be approved'))
     finally:
