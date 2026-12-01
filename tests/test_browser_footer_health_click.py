@@ -8,7 +8,7 @@ import uuid
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_rota  # noqa: F401
 from .test_browser_fix_list_panel import DESKTOP, real_gaps
 from .test_browser import FIX_PILL, fix_pill
 
@@ -94,5 +94,65 @@ def test_a_press_the_footer_redraws_under_still_opens_the_pill(browser, live_ser
         page.mouse.up()
         expect(rota_health(page)).to_be_visible()
         expect(page.locator('.popover')).to_have_count(1)
+    finally:
+        context.close()
+
+
+def test_the_health_popover_lists_the_current_check_after_a_must_fix_is_fixed_and_checked_again(browser, live_server, h):
+    """Issue 2429: the page held the Fix list of a check with must-fix causes; the clinic was then authorised and a clean
+    check stored, so the page's own check came back with an empty change against that clean check. The could-improve
+    popover lists that check's causes (no must fix, the could-improve one), as the footer counts them, also after a reload."""
+    person = h.seed['people'][0]
+    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
+    clinic = h.configure('services', {'name': 'Recheck clinic', 'starts_on': '2020-01-01'})['record']
+    duty = h.configure('assignment_types', {'name': 'Recheck duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']
+    w = h.workspace('Recheck popover')
+    for day in (4, 5):
+        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        w = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': duty['id'],
+            'location_id': h.seed['locations'][0], 'service_ids': [clinic['id']], 'start': start, 'end': end,
+            'participants': [{'person_id': person, 'start': start, 'end': end}],
+            'override_reason': 'Clinic authorisation follows'}, revision=w['revision'])['workspace']
+    h.lifecycle(h.detail(w)['workspace'], 'validate')
+    fix_path = f"/api/workspaces/{w['id']}/fix-list"
+    before = h.get('coordinator', fix_path)
+    old = [c['sentence'] for c in before['causes'] if c['level'] == 'must']
+    assert old, before['summary']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        open_rota(page, w['id'])
+        fix_pill(page, 'err').click()
+        expect(rota_health(page)).to_contain_text(old[0])
+        page.keyboard.press('Escape')
+        expect(rota_health(page)).to_have_count(0)
+        # The clinic is authorised and a clean check stored before the page checks again.
+        h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': clinic['id'], 'starts_on': '2026-10-01'})
+        h.lifecycle(h.detail(w)['workspace'], 'validate')
+        page.evaluate("""async ({id, revision}) => {
+            const app = document.querySelector('script[type=module][src$="/app.js"]').src;
+            const {command} = await import(new URL('api.js', app));
+            await command('workspace.validate', {reason: 'Routine rota check'}, id, revision);
+        }""", {'id': w['id'], 'revision': h.detail(w)['workspace']['revision']})
+        after = h.get('coordinator', fix_path)
+        could = [c['sentence'] for c in after['causes'] if c['level'] == 'could']
+        assert after['summary']['must'] == 0 and could, after['summary']
+        for reload in (False, True):
+            if reload:
+                page.reload()
+            else:
+                navigate(page, 'home')
+                open_rota(page, w['id'])
+            expect(fix_pill(page, 'err')).to_have_count(0)
+            pill = fix_pill(page, 'could')
+            expect(pill).to_contain_text(f"{len(could)} could improve")
+            pill.click()
+            popover = rota_health(page)
+            expect(popover).to_contain_text(could[0])
+            expect(popover).not_to_contain_text(re.compile(r'\d+ must fix'))
+            for sentence in old:
+                expect(popover).not_to_contain_text(sentence)
+            expect(popover.get_by_role('button', name=f"Open all in Fix list ({len(after['causes'])})")).to_be_visible()
+            page.keyboard.press('Escape')
     finally:
         context.close()
