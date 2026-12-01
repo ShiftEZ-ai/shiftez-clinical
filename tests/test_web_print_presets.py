@@ -61,6 +61,13 @@ def test_defaults_resolve_personal_then_department_then_standard(run):
                                                    'department_view_id': 'a'}}) == ['builtin:standard', 'a4']
     # A default no longer visible follows the next level.
     assert run(pick, {'views': views, 'defaults': {'personal_set': True, 'personal_view_id': 'gone'}}) == ['builtin:standard', 'a4']
+    # A person keeps one default per screen size: a phone starts with the phone's, a desktop with the desktop's.
+    sized = {'personal_set': True, 'personal_view_id': 'b', 'phone_set': True, 'phone_view_id': 'a'}
+    assert run(pick, {'views': views, 'defaults': sized}) == ['b', 'legal']
+    on_phone = 'globalThis.matchMedia=()=>({matches:true,addEventListener(){},removeEventListener(){}});' + pick
+    assert run(on_phone, {'views': views, 'defaults': sized}) == ['a', 'a3']
+    assert run(on_phone, {'views': views, 'defaults': {**sized, 'phone_set': False, 'department_set': True,
+                                                        'department_view_id': 'b'}}) == ['b', 'legal']
 
 
 PLAN = 'return x.plan(input.m,input.budget,input.repeat,i=>input.breaks.includes(i));'
@@ -92,8 +99,9 @@ def test_fit_on_one_page_shrinks_until_the_drawn_height_fits(run):
     assert run('let n=0;x.fitZoom(1,100,k=>{n++;return 1000;});return n;') == 4
 
 
-def plan(run, kinds, heights, budget, repeat=True, breaks=(), pre=0, post=0):
-    return run(PLAN, {'m': {'units': [{'kind': k} for k in kinds], 'heights': heights, 'pre': pre, 'post': post},
+def plan(run, kinds, heights, budget, repeat=True, breaks=(), pre=0, post=0, cuts=None, after=True):
+    return run(PLAN, {'m': {'units': [{'kind': k} for k in kinds], 'heights': heights, 'pre': pre, 'post': post,
+                            'after': after, 'cuts': cuts or {}},
                       'budget': {'first': budget[0], 'next': budget[1]}, 'repeat': repeat, 'breaks': list(breaks)})
 
 
@@ -119,6 +127,63 @@ def test_page_break_per_group_and_trailing_key(run):
     # The key after the rows gets its own page only when it does not fit under them.
     assert len(plan(run, ['head', 'row'], [10, 80], (100, 100), post=20)) == 2
     assert len(plan(run, ['head', 'row'], [10, 60], (100, 100), post=20)) == 1
+    # Only padding after the rows (nothing drawn there): never a page of its own.
+    assert len(plan(run, ['head', 'row'], [10, 80], (100, 100), post=20, after=False)) == 1
+    # The last row moves to a next page to keep what follows it, rather than leave it a page with no rows.
+    pages = plan(run, ['head', 'row', 'row'], [10, 40, 40], (100, 100), post=20)
+    assert [p['rows'] for p in pages] == [[1], [2]]
+
+
+def piece(top, bottom, ok=True, carry=0):
+    return {'top': top, 'bottom': bottom, 'ok': ok, 'carry': carry}
+
+
+# A team taller than a page: its supervisor's line (a page never ends after it alone), then three trainees beneath it.
+TEAM = [piece(0, 20, ok=False), piece(20, 40, carry=20), piece(40, 60, carry=20), piece(60, 80, carry=20)]
+SLICE = 'return x.sliceRow(input.r,input.from,input.room,input.force);'
+
+
+def test_a_row_taller_than_a_page_is_cut_on_whole_units_and_repeats_the_supervisor(run):
+    row = {'pad': 0, 'min': 10, 'cells': [TEAM, [piece(0, 30)]]}
+    cut = lambda start, room, force=False: run(SLICE, {'r': row, 'from': start, 'room': room, 'force': force})
+    # Each day to its last whole unit in the room; the row is as tall as its tallest day.
+    assert cut([0, 0], 50) == {'to': [2, 1], 'height': 40}
+    # The next part starts at the second trainee under the supervisor's line again (its 20 px), the other day done.
+    assert cut([2, 1], 50) == {'to': [3, 1], 'height': 40}
+    # The supervisor's line fits but never ends a page alone: nothing moves here, so the row waits for a page.
+    assert cut([0, 0], 25) is None
+    # On an empty page the first whole unit moves anyway (the supervisor with a trainee): it is never shrunk.
+    assert cut([0, 0], 25, force=True) == {'to': [2, 1], 'height': 40}
+
+
+def tall(n, size=30):
+    return {'pad': 0, 'min': 0, 'cells': [[piece(k * size, (k + 1) * size) for k in range(n)]]}
+
+
+def test_a_row_taller_than_a_page_continues_on_the_next_pages(run):
+    pages = plan(run, ['head', 'row'], [10, 300], (100, 100), cuts={1: tall(10)})
+    assert [p['rows'] for p in pages] == [[1]] * 4
+    assert [p['parts']['1'] for p in pages] == [{'from': [0], 'to': [3]}, {'from': [3], 'to': [6]},
+                                                {'from': [6], 'to': [9]}, {'from': [9], 'to': [10]}]
+    # A row tall only by its head (no cuts) still moves whole, as before.
+    assert 'parts' not in plan(run, ['head', 'row'], [10, 300], (100, 100))[0]
+    # A last part that fills its page leaves a unit to the next page, so what follows the rows never stands alone.
+    for after in (True, False):
+        pages = plan(run, ['head', 'row'], [10, 270], (100, 100), post=10, cuts={1: tall(9)}, after=after)
+        assert [p['parts']['1'] for p in pages] == [{'from': [0], 'to': [3]}, {'from': [3], 'to': [6]},
+                                                    {'from': [6], 'to': [8]}, {'from': [8], 'to': [9]}]
+        assert all(p['rows'] for p in pages) and not any(p.get('postOnly') for p in pages)
+
+
+def test_a_cut_row_fills_the_page_left_and_carries_its_group(run):
+    pages = plan(run, ['head', 'group', 'row', 'row'], [10, 10, 40, 300], (100, 100), cuts={3: tall(10)})
+    assert pages[0]['rows'] == [1, 2, 3] and pages[0]['parts']['3'] == {'from': [0], 'to': [1]}
+    assert pages[1]['carry'] == 1 and pages[1]['parts']['3'] == {'from': [1], 'to': [3]}
+    # No room left for a whole unit: the row opens the next page, and a group header left alone goes with it.
+    pages = plan(run, ['head', 'row', 'group', 'row'], [10, 75, 10, 300], (100, 100), cuts={3: tall(10)})
+    assert pages[0]['rows'] == [1] and pages[1]['rows'][:2] == [2, 3]
+    pages = plan(run, ['head', 'row', 'row'], [10, 85, 300], (100, 100), cuts={2: tall(10)})
+    assert pages[0]['rows'] == [1] and pages[1]['parts']['2']['from'] == [0]
 
 
 def test_page_box_sizes(run):

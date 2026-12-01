@@ -2,6 +2,7 @@
 from datetime import date
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.serialization import record
 
 
 def identity(h, username, roles, person=None, department=None):
@@ -14,6 +15,30 @@ def identity(h, username, roles, person=None, department=None):
                                 role=role, starts_on=date(2020, 1, 1)))
         h.seed["identities"][username] = row.id
     return row.id
+
+
+def second_department(h):
+    from apps.api.services import contacts
+
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic separate department")
+        db.add(row)
+        db.flush()
+        contacts.seed(db, row.id)
+        department_id = row.id
+    identity(h, "separate-admin", ["admin"], department=department_id)
+    identity(h, "separate-staff", ["staff"], department=department_id)
+    return department_id
+
+
+def add_department_people(h, db, people):
+    """Insert synthetic people with the same affiliation as a catalogue create."""
+    rows = list(people)
+    db.add_all(rows)
+    db.flush()
+    db.add_all(m.DefinitionHistory(department_id=h.seed["department_id"], kind="people", object_id=row.id,
+        object_revision=row.revision, snapshot=record(row), actor_id=h.seed["identities"]["admin"],
+        reason="Synthetic fixture affiliation") for row in rows)
 
 
 def retirement_vote(h, row, reason, *, department=None):

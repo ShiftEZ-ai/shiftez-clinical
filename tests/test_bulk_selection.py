@@ -14,6 +14,7 @@ from apps.api.errors import Problem
 from apps.api.services import bulk_selection as bulk
 from apps.api.services.staff_import import match_people, plan
 from packages.contracts import schemas as s
+from .governance_support import add_department_people
 
 
 def actor(db, h, role="coordinator"):
@@ -37,7 +38,7 @@ def test_matcher_precedence_casefold_accents_aliases_and_ambiguity_are_shared_wi
         one, two = db.get(m.Person, first), db.get(m.Person, second)
         one.display_name, one.staff_number, one.short_code = "José Example", "12345", "JEX"
         two.display_name, two.short_code = "Twin", "12345"
-        db.add(m.Person(organisation_id=one.organisation_id, display_name="Twin"))
+        add_department_people(h, db, [m.Person(organisation_id=one.organisation_id, display_name="Twin")])
         db.add(m.SourceMapping(department_id=h.seed["department_id"], source_name="synthetic-test",
                                source_key="alias:Dr José", target_kind="people", target_id=one.id))
     with transaction(h.app.state.engine) as db:
