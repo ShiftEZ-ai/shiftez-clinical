@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.api import models as m
+from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from packages.web_assets import bundle_directory
 from .test_browser import browser, live_server, expect_loaded, navigate, sign_in, toolbar, COUNT_WORK  # noqa: F401
@@ -37,8 +38,7 @@ def test_show_more_does_not_reread_history_and_search_reaches_unloaded_rows(brow
     with transaction(h.app.state.engine, write=True) as db:
         made = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Audit scale person {n:03d}')
                 for n in range(150 - len(h.seed['people']))]
-        db.add_all(made)
-        db.flush()
+        add_department_people(h, db, made)
         everyone = [*h.seed['people'], *(p.id for p in made)]
         target_id, target_name = made[-1].id, made[-1].display_name
         for n, pid in enumerate(everyone):

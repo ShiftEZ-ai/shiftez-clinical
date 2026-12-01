@@ -243,6 +243,7 @@ REQUEST_SORT_FIELDS: tuple[str, ...] = get_args(RequestSortField)
 MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
+SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
 # The one list of decisions a self-approval permission may cover (see apps/api/services/independence.py).
 IndependentAction = Literal["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"]
@@ -3050,6 +3051,7 @@ def quota_target_amount(metric, amount):
 
 
 QUOTA_AMOUNT_MAX = 100_000
+BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
@@ -3073,7 +3075,7 @@ class BlockQuota(Schema):
     assignment_type_ids: list[ID] = Field(default_factory=list, max_length=32)
     participation: list[Literal["staff", "trainee", "supervisor"]] = Field(default_factory=list, max_length=3)
     overtime: Literal["include", "exclude", "only"] = "include"
-    window_days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
     window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month"] = "rolling"
@@ -3090,8 +3092,8 @@ class BlockQuota(Schema):
     @model_validator(mode="after")
     def bounded_meaning(self):
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
-        if not self.repeat and (length is None or not 0 < length <= 366):
-            raise ValueError("A quota block must be an explicit 1–366-day interval")
+        if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
+            raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
         if self.repeat and (length is not None and length <= 0 or self.prorate_department_days or not (
                 self.window_alignment in ('fixed', 'calendar_week', 'calendar_month') or self.window_days)):
             raise ValueError('Repeating quotas need a counting window and valid dates, without department-day proration')
@@ -3588,7 +3590,7 @@ PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0]
 
 class WorkloadPeriod(Schema):
     kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block']
-    days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     starts_on: date | None = None
     ends_on: date | None = None
     anchor_on: date | None = None
@@ -6713,6 +6715,12 @@ class IdentityInput(Schema):
     issuer: str = Field(min_length=3, max_length=500)
     subject: str = Field(min_length=1, max_length=255)
     display_name: Name
+    person_id: ID | None = None
+    reason: Reason
+
+
+class IdentityPersonLink(Schema):
+    """Link an existing sign-in to a person of the organisation, change the link, or remove it (no person)."""
     person_id: ID | None = None
     reason: Reason
 
@@ -9858,6 +9866,22 @@ class TimelineViewSettings(Schema):
 PRINT_IMAGE_DPI = {96: "Screen", 150: "Medium", 200: "High", 300: "Print"}
 PRINT_IMAGE_DPI_DEFAULT = 200
 PRINT_WRAP_DEFAULT = True
+# Sets (view × date range × group) in one export download; a group bundle's groups and Everyone else stay within it.
+PRINT_SETS_LIMIT = 24
+
+
+class PrintGroups(Schema):
+    """People images by group: saved Schedule view ids in filing order, and one more set of everyone in none of them."""
+    view_ids: list[ID] = Field(default_factory=list, max_length=PRINT_SETS_LIMIT)
+    everyone_else: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def valid_print_groups(self):
+        if len(self.view_ids) != len(set(self.view_ids)):
+            raise ValueError("Each group view once")
+        if len(self.view_ids) + int(self.everyone_else) > PRINT_SETS_LIMIT:
+            raise ValueError(f"At most {PRINT_SETS_LIMIT} groups, Everyone else included")
+        return self
 
 
 class PrintSettings(Schema):
@@ -9879,6 +9903,7 @@ class PrintSettings(Schema):
     # Optional additions keep legacy preset JSON unchanged; renderers apply the generated defaults.
     image_dpi: Literal[tuple(PRINT_IMAGE_DPI)] | None = Field(default=None, exclude_if=lambda value: value is None)
     wrap: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
+    groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -9886,6 +9911,8 @@ class PrintSettings(Schema):
             raise ValueError("A scale percentage is required only for custom scale")
         if len(self.include) != len(set(self.include)):
             raise ValueError("Each print inclusion once")
+        if self.groups is not None and self.format != "png":
+            raise ValueError("Groups are only for the image format")
         return self
 
 
@@ -9996,6 +10023,8 @@ class TableViewInput(Schema):
 class TableViewDefaultInput(Schema):
     table_key: ViewTableKey
     scope: ViewScope = "personal"
+    # A person keeps one default per screen size; the department's is the same on every screen.
+    screen: Literal["desktop", "phone"] = "desktop"
     view_id: ID | None = None
     clear: bool = False
 
@@ -10003,6 +10032,8 @@ class TableViewDefaultInput(Schema):
     def valid_choice(self):
         if self.clear and self.view_id is not None:
             raise ValueError("Clearing a default cannot select a view")
+        if self.scope == "department" and self.screen == "phone":
+            raise ValueError("The department default is the same on every screen")
         if not self.clear and "view_id" not in self.model_fields_set:
             raise ValueError("Select a saved view or null for the built-in default")
         return self
@@ -10013,6 +10044,9 @@ class TableViewDefaults(Schema):
     department_set: bool = False
     personal_view_id: ID | None = None
     personal_set: bool = False
+    # The viewer's own default on a phone (personal_* is the desktop one).
+    phone_view_id: ID | None = None
+    phone_set: bool = False
 
 
 class PlannerViewInput(Schema):

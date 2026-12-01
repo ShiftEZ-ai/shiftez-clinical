@@ -270,6 +270,50 @@ def test_quota_breaches_compare_actuals_and_ignore_the_derived_difference(code, 
     assert result['unchanged_existing_count'] == int(not adds)
 
 
+@pytest.mark.parametrize('code,detail,empty_field', [
+    ('MAXIMUM_PARTICIPANTS', {'maximum': 4, 'scheduled': 5}, 'maximum'),
+    ('QUOTA_BELOW_MINIMUM', {'amount': 3, 'actual': 2, 'difference': -1}, 'actual'),
+])
+def test_empty_measure_cannot_certify_a_mandatory_finding(code, detail, empty_field):
+    from packages.domain.rule_effects import observed_effect
+
+    known = phase(findings=[finding(code=code, detail=detail)])
+    empty = phase(findings=[finding(code=code, detail={**detail, empty_field: None})])
+    for before, after in ((known, empty), (empty, known)):
+        result = compare_findings(before, after)
+        assert not result['comparison_complete'] and not result['no_new_problems']
+        [change] = result['new_or_worse_findings']
+        assert change['change'] == 'new' and change['detail'] == after['findings'][0]['detail']
+        effect = observed_effect(before, after)
+        assert effect['status'] == 'unresolved'
+        assert effect['mandatory'] == {'adds': 1, 'clears': 0}
+
+    same = compare_findings(empty, empty)
+    assert same['unchanged_existing_count'] == 1
+    assert not same['comparison_complete'] and not same['no_new_problems']
+
+
+def test_spread_evenly_feasibility_keeps_finding_with_empty_measure(monkeypatch):
+    from packages.domain import feasibility
+
+    baseline = {'workspace': {'status': 'draft'}, 'shifts': [], 'policies': []}
+    proposed = {**baseline, 'policies': [{'id': 'spread', 'definition': {
+        'rule': {'kind': 'catalogue', 'id': 'spread_evenly'}}}]}
+    spread = finding(code='SUPERVISION_LEVEL', rule_id='spread',
+                     detail={'maximum': 3, 'actual': None, 'maximum_gap': 1})
+    monkeypatch.setattr(feasibility, 'generate', lambda *args, **kwargs: {
+        'status': 'candidate_feasible', 'candidate_evidence': []})
+    monkeypatch.setattr(feasibility, 'evaluate', lambda data: {'findings': [spread] if data['policies'] else []})
+
+    result = feasibility.check({'baseline': baseline, 'proposed': proposed, 'bindings': [{'policy_id': 'spread'}],
+                                'fingerprint': 'same-inputs', 'check_seconds': 1})
+
+    assert result['status'] == 'feasible' and result['full_feasibility_established']
+    assert not result['comparison_complete'] and not result['no_new_problems']
+    assert result['new_or_worse_findings'] == [{**spread, 'change': 'new'}]
+    assert result['effect']['status'] == 'unresolved'
+
+
 def test_worsened_nested_capability_deficit_is_not_hidden_by_unchanged_headcount_gap():
     baseline = finding(code='COVERAGE_GAP', detail={'required': 20, 'available': 1, 'derived_findings': [
         {'code': 'CAPABILITY_GAP', 'severity': 'error',

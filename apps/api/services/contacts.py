@@ -8,7 +8,7 @@ from pydantic import StringConstraints, TypeAdapter, ValidationError
 from sqlalchemy import select
 
 from apps.api import models as m
-from apps.api.auth import person_access
+from apps.api.auth import department_person, person_access
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
@@ -85,21 +85,21 @@ def visible_contacts(db, actor, people, *, include_empty=False):
         return result
     today = m.now().astimezone(ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)).date()
     configured = types(db, actor)
+    scoped, legacy = contact_people(db, actor, people)
     # Explicit prior removal remains a disclosure boundary; retain the stored rows and evidence (D67).
     removed = set(db.scalars(select(m.AuditEvent.target_id).where(
         m.AuditEvent.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)),
         m.AuditEvent.action == 'person.anonymise', m.AuditEvent.target_id.in_(people))))
-    values = {(row.person_id, row.contact_type_id): row for row in db.scalars(select(m.PersonContact).where(
-        m.PersonContact.department_id == actor.department_id, m.PersonContact.person_id.in_(people)))}
+    values = contact_rows(db, actor, scoped)
     for typ in configured:
         if not typ.active or typ.starts_on > today or typ.ends_on is not None and typ.ends_on <= today:
             continue
         for pid, person in people.items():
-            if pid in removed:
+            if pid not in scoped or pid in removed:
                 continue
             row = values.get((pid, typ.id))
             # Compatibility for legacy writers/fixtures until all consumers use the typed command.
-            value = row.value if row else person.get(typ.legacy_field, '') if typ.legacy_field else ''
+            value = row.value if row else person.get(typ.legacy_field, '') if pid in legacy and typ.legacy_field else ''
             if not value and not include_empty or not permits(actor, typ.visibility, pid):
                 continue
             if row and row.visibility_override and typ.person_may_change and not permits(actor, row.visibility_override, pid):
@@ -109,6 +109,37 @@ def visible_contacts(db, actor, people, *, include_empty=False):
                 'sort_order': typ.sort_order, 'value': value, 'dial_target': dial_target(typ, value),
                 'can_edit': can_edit(actor, typ, pid), 'legacy_field': typ.legacy_field})
     return result
+
+
+def contact_people(db, actor, people):
+    """Legacy values can be attributed to a department only for unshared people."""
+    other = select(m.Department.id).where(
+        m.Department.organisation_id == actor.organisation_id,
+        m.Department.id != actor.department_id,
+        department_person(actor.organisation_id, m.Department.id)).correlate(m.Person).exists()
+    rows = db.execute(select(m.Person.id, ~other).where(
+        m.Person.id.in_(people), department_person(actor.organisation_id, actor.department_id))).all()
+    scoped = {pid for pid, _ in rows}
+    if '' in people:  # Import previews use an empty person to resolve contact-type defaults.
+        scoped.add('')
+    return scoped, {pid for pid, unshared in rows if unshared}
+
+
+def contact_rows(db, actor, people):
+    return {(row.person_id, row.contact_type_id): row for row in db.scalars(select(m.PersonContact).where(
+        m.PersonContact.department_id == actor.department_id, m.PersonContact.person_id.in_(people)))}
+
+
+def legacy_values(db, actor, people):
+    if not people:
+        return {}, set()
+    scoped, legacy = contact_people(db, actor, people)
+    rows = contact_rows(db, actor, scoped)
+    mappings = {typ.legacy_field: typ.id for typ in types(db, actor) if typ.legacy_field}
+    values = {pid: {field: row.value if (row := rows.get((pid, mappings.get(field)))) is not None
+                    else getattr(person, field) if pid in legacy else '' for field in LEGACY_FIELDS}
+              for pid, person in people.items()}
+    return values, legacy
 
 
 def validate_value(typ, value):
@@ -125,26 +156,25 @@ def validate_value(typ, value):
         require(len(value) <= limit, 'CONTACT_FORMAT', 'This value exceeds the legacy contact field capacity', 422)
 
 
-def sync_legacy(db, actor, person, fields, reason):
-    """Legacy columns are write-through mirrors; copy changes across the organisation's department mappings."""
-    configured = list(db.scalars(select(m.ContactType).join(m.Department, m.Department.id == m.ContactType.department_id).where(
-        m.Department.organisation_id == actor.organisation_id, m.ContactType.legacy_field.in_(fields))))
-    existing = {(r.department_id, r.contact_type_id): r for r in db.scalars(select(m.PersonContact).where(
-        m.PersonContact.person_id == person.id, m.PersonContact.contact_type_id.in_([t.id for t in configured])))}
+def sync_legacy(db, actor, person, values, reason):
+    """Write through to the contact types in the actor's department."""
+    if not values:
+        return
+    configured = list(db.scalars(select(m.ContactType).where(
+        m.ContactType.department_id == actor.department_id, m.ContactType.legacy_field.in_(values))))
+    existing = contact_rows(db, actor, [person.id])
     for typ in configured:
-        value = getattr(person, typ.legacy_field)
-        row = existing.get((typ.department_id, typ.id))
+        value = values[typ.legacy_field]
+        row = existing.get((person.id, typ.id))
         if row and row.value == value or row is None and not value:
             continue
-        if typ.department_id == actor.department_id:
-            validate_value(typ, value)
+        validate_value(typ, value)
         if row:
             row.value, row.revision = value, row.revision + 1
         else:
-            row = m.PersonContact(person_id=person.id, department_id=typ.department_id, contact_type_id=typ.id, value=value)
+            row = m.PersonContact(person_id=person.id, department_id=actor.department_id, contact_type_id=typ.id, value=value)
             db.add(row)
-        from dataclasses import replace
-        history(db, replace(actor, department_id=typ.department_id), 'person_contacts', row, reason)
+        history(db, actor, 'person_contacts', row, reason)
 
 
 def set_contact(db, actor, command):
@@ -153,7 +183,8 @@ def set_contact(db, actor, command):
     typ = scoped(db, m.ContactType, value.contact_type_id, actor)
     require(can_edit(actor, typ, person.id), 'FORBIDDEN', 'You cannot edit this contact', 403)
     visible = visible_contacts(db, actor, [record(person)], include_empty=True)
-    require(any(c['contact_type_id'] == typ.id for c in visible[person.id]),
+    current = next((c for c in visible[person.id] if c['contact_type_id'] == typ.id), None)
+    require(current is not None,
             'FORBIDDEN', 'This contact is not visible to you', 403)
     require(typ.active, 'CONTACT_TYPE_INACTIVE', 'Choose an active contact type', 422)
     require(value.visibility_override is None or typ.person_may_change,
@@ -163,7 +194,7 @@ def set_contact(db, actor, command):
         m.PersonContact.person_id == person.id, m.PersonContact.contact_type_id == typ.id))
     require(command.target_id is None or row is not None and command.target_id == row.id,
             'NOT_FOUND', 'Contact not found', 404)
-    previous = {'person_id': person.id, 'contact_type_id': typ.id, 'value': row.value if row else getattr(person, typ.legacy_field) if typ.legacy_field else '',
+    previous = {'person_id': person.id, 'contact_type_id': typ.id, 'value': current['value'],
                 'visibility_override': row.visibility_override if row else None, 'reason': value.reason}
     if row:
         expected(row, command.expected_revision)
@@ -175,11 +206,11 @@ def set_contact(db, actor, command):
     row.value = value.value
     row.visibility_override = value.visibility_override.model_dump() if value.visibility_override else None
     history(db, actor, 'person_contacts', row, value.reason)
-    if typ.legacy_field and getattr(person, typ.legacy_field) != row.value:
+    if (typ.legacy_field and getattr(person, typ.legacy_field) != row.value
+            and person.id in contact_people(db, actor, {person.id})[1]):
         setattr(person, typ.legacy_field, row.value)
         person.revision += 1
         history(db, actor, 'people', person, value.reason)
-        sync_legacy(db, actor, person, {typ.legacy_field}, value.reason)
     bump_inputs(db, actor)
     return {'record': record(row), 'undo': {'kind': 'person.contact.set', 'target_id': row.id,
             'expected_revision': row.revision, 'payload': previous}, 'message': 'Contact saved.'}
@@ -216,7 +247,7 @@ def redact_reply(db, actor, result):
     if not people:
         return result
     rows = [record(p) for p in db.scalars(select(m.Person).where(
-        m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(people)))]
+        department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(people)))]
     visible = visible_contacts(db, actor, rows, include_empty=True)
     allowed = {pid: {c['contact_type_id'] for c in values} for pid, values in visible.items()}
     fields = {pid: {c['legacy_field'] for c in values} for pid, values in visible.items()}

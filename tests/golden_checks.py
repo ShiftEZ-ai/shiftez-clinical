@@ -167,6 +167,38 @@ def check_cover(data, ids, spec):
 
 
 @register_check
+def check_skill_seat_order(data, ids, spec):
+    from packages.domain.generation import generate as greedy
+
+    expected = spec['expect']
+    early, late = (ids[key] for key in expected['duties'])
+    first, qualified = sorted(ids[key] for key in expected['people'])
+    assert not shift(data, early)['participants']
+    # Give the skill to the later ID regardless of which IDs the API allocates.
+    [grant] = [row for row in data['grants'] if row['id'] == ids['skill_grant']]
+    grant['person_id'] = qualified
+
+    reversed_order = copy.deepcopy(data)
+    place(reversed_order, late, [first])
+    breaches = finding(reversed_order, expected['validator'], late, None, ids['order'])
+    assert breaches
+    over_cap = copy.deepcopy(data)
+    place(over_cap, early, [first, qualified])
+    cap_breaches = finding(over_cap, expected['cap_validator'], early, None, ids['cap'])
+    assert cap_breaches
+
+    result = greedy(data, 5, deterministic=True)
+    assert 'required_cover_repair' not in result, result
+    results = [result, *(solve(data, seed) for seed in expected['seed_robustness']['seeds'])]
+    for result in results:
+        candidate = feasible(data, result)
+        assert [p['person_id'] for p in shift(candidate, early)['participants']] == [qualified]
+        assert len(shift(candidate, late)['participants']) == 1
+    return {'assertions': {'validator', 'seed_robustness'},
+            'bindings': {'order': len(breaches), 'cap': len(cap_breaches)}}
+
+
+@register_check
 def check_published_eligibility(data, ids, spec):
     from packages.domain.rota_summary import rota_summary
 
@@ -626,6 +658,40 @@ def check_protected_transition(data, ids, spec):
         check(lambda source: solve(source, seed))
     return {'assertions': {'movable', 'safe', 'unset', 'no_conflict', 'two_counterparts', 'validator', 'seed_robustness'},
             'bindings': {'transition': len(errors)}}
+
+
+@register_check
+def check_lead_count_conflict(data, ids, spec):
+    expected = spec['expect']
+    outcome = expected['conflict']
+    data = {**data, 'generation_options': {**data['generation_options'], **spec['inputs']['generation_options']}}
+    check = evaluate(data)
+    [conflict] = [f for f in check['findings'] if f['code'].startswith('LEAD')]
+    assert (conflict['code'], conflict['severity'], conflict['shift_id']) == (outcome['code'], 'error', None)
+    assert conflict['detail']['refresh_baseline'] is True
+    [bounds] = conflict['detail']['bounds']
+    assert not check['valid']
+    assert {slot: bound['line_id'] for slot, bound in bounds.items()} == outcome['lines']
+    assert {slot: bound['value'] for slot, bound in bounds.items()} == outcome['values']
+    assert set(conflict['detail']['affected_shift_ids']) == {ids[k] for k in outcome['duties']}
+
+    from packages.domain.generation import generate as greedy
+    for result in [greedy(data, 5), *(solve(data, seed) for seed in expected['seed_robustness']['seeds'])]:
+        assert result['solver_status'] == outcome['status']
+        assert not result['additions'] and not result['removals']
+        assert result['conflict']['causes'][0]['message'] == conflict['message']
+
+    # Removing either incompatible bound restores a solvable range.
+    bindings = {}
+    for slot in ('minimum', 'maximum'):
+        modified = copy.deepcopy(data)
+        [overlay] = [p for p in modified['policies'] if p.get('_lead_count_sources')]
+        [line] = overlay['definition']['rule']['lines']
+        del line['numbers']['min' if slot == 'minimum' else 'max']
+        result = solve(modified, expected['seed_robustness']['seeds'][0])
+        assert result['status'] == 'candidate_feasible', result
+        bindings[slot] = 1
+    return {'assertions': {'conflict', 'seed_robustness'}, 'bindings': bindings}
 
 
 def check_scenario(data, ids, spec):

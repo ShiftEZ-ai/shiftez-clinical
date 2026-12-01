@@ -699,6 +699,7 @@ and a desktop window narrowed below it gets the same rule at once.
   → actions. On a phone (≤ 720 px) the same toolbar is: row 1 the saved view (its name truncates, never
   wraps) and the tools as named icons (Filter, Group, Sort, View settings; a tool in use shows its count or a dot);
   row 2 the period navigation where present (a compound control, never squeezed); then Search alone, full width.
+  A person keeps one default view per list for a desktop and one for a phone: Set as my default sets the one for the screen in use, and the menu marks it Desktop default or Phone default; the department default is the same on every screen.
   Same outline popovers; a control is accent (with a
   count) only when it differs from the collection's defaults — a default sort or grouping is
   neither highlighted nor announced as a change. A free-text search is never stored (a reload starts empty); when a
@@ -1091,6 +1092,9 @@ and a desktop window narrowed below it gets the same rule at once.
   more, the set list (view, dates, days shown of asked and why, images, progress) sits above the preview, its selected
   row the one previewed, and Save writes one ZIP (department · first – last day) of numbered files with
   `00 Contents.csv` first, accounting for every day asked; at most 24 sets.
+- *Images for › Each group* (team readers, images only) adds groups to the sets: saved Schedule views and *Everyone
+  else*, each a People image of the published schedule rebuilt from an allow-list (members' names, codes and duties; a
+  duty outside the group's filter dashed; leave as Away alone, never its type); a group with no one is skipped and named.
 - A saved Schedule view keeps the settings last printed from it; Print from that view starts with them, before the
   session's settings and the personal and department presets.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
