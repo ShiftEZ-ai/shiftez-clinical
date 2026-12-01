@@ -6,7 +6,7 @@ from collections import defaultdict
 from ortools.sat.python import cp_model
 from packages.contracts.schemas import GenerationOptions, ParticipantInput
 from .input_manifest import shift_input, manifest
-from .recurrence import inactive, series_candidate_allowed
+from .recurrence import inactive, series_placement_allowed
 from .validation import evaluate
 from .time import aware
 from .feasibility import compare_findings
@@ -62,6 +62,7 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, bas
     evaluator = evaluator or evaluate
     original = {s['id']: s for s in frozen['shifts']}
     now = {s['id']: s for s in current['shifts']}
+    existing_people = {sid: {p['person_id'] for p in shift['participants']} for sid, shift in now.items()}
     bundles = {}
     replacement_sessions = {result['removals'][i]['shift_id'] for i in removal_indexes}
     owners = {}
@@ -93,7 +94,8 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, bas
             code = 'CONTENT_CONFLICT'
         elif shift['locked'] or shift.get('cancelled') or inactive(shift):
             code = 'SESSION_NOT_EDITABLE'
-        elif any(not series_candidate_allowed(current, shift, result['additions'][i]['participant']['person_id'])
+        elif any(not series_placement_allowed(current, shift, result['additions'][i]['participant']['person_id'],
+                                              existing_people=existing_people[sid])
                  for i in bundle['addition_indexes']):
             code = 'RECURRING_POOL_CHANGED'
         if code:

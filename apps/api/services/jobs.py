@@ -774,9 +774,11 @@ def apply_generation(db, actor, command):
     require(not any((a["shift_id"], a["participant"]["person_id"]) in unselected_replacements for a in additions),
             "INCOMPLETE_REPLACEMENT", "Select the matching removal before applying a replacement assignment", 422)
     original_shifts = {r['id']: r for r in before['shifts']}
-    from packages.domain.recurrence import inactive, series_candidate_allowed
+    from packages.domain.recurrence import inactive, series_placement_allowed
     proposed_shifts = {r['id']: r for r in job.input_snapshot['shifts']}
     shift_ids = {r['shift_id'] for r in removals} | {a['shift_id'] for a in additions}
+    existing_people = {sid: {p['person_id'] for p in original_shifts[sid]['participants']}
+                       for sid in shift_ids if sid in original_shifts}
     shifts = {row.id: row for chunk in chunks(sorted(shift_ids)) for row in db.scalars(
         select(m.Shift).where(m.Shift.workspace_id == workspace.id, m.Shift.id.in_(chunk)))}
     assignments = {row.id: row for chunk in chunks(sorted(removed)) for row in db.scalars(
@@ -805,7 +807,8 @@ def apply_generation(db, actor, command):
                 'This proposal has no complete frozen inputs; run auto-schedule again', 409)
         p = addition["participant"]
         require(not inactive(proposed_shifts[shift.id])
-                and series_candidate_allowed(job.input_snapshot, original_shifts[shift.id], p['person_id']),
+                and series_placement_allowed(job.input_snapshot, original_shifts[shift.id], p['person_id'],
+                                             existing_people=existing_people[shift.id]),
                 'STALE_INPUTS', 'This recurring session does not permit the proposed replacement', 409)
         if p.get('id') in promoted:
             continue

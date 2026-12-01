@@ -478,6 +478,12 @@
       "maximum": 1,
       "excess_code": "LEAD_GAP"
     },
+    "existing_non_usual": {
+      "usual_assignee": "p2",
+      "existing_participant": "p0",
+      "new_candidate": "p1",
+      "refusal_code": "RECURRING_POOL_CHANGED"
+    },
     "continuity": {
       "whole_duty_code": "LEAD_NOT_QUALIFIED",
       "continuous_valid": true,

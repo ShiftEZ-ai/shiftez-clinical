@@ -1,6 +1,6 @@
 """Source-linked candidate exclusions; never an overall feasibility proof."""
 
-from .recurrence import inactive, series_definition
+from .recurrence import inactive, series_definition, series_placement_allowed
 from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
 from .validation import (_qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
@@ -145,15 +145,9 @@ def potential_candidate_people(data, shifts):
     return people
 
 
-def _usual_candidate_allowed(data, person_id, shift):
-    from .recurrence import series_candidate_allowed
-    return series_candidate_allowed(data, shift, person_id) or any(
-        p['person_id'] == person_id for p in shift.get('participants', []))
-
-
 def candidate_eligible(data, person_id, shift):
     """Boolean audience checks need no detailed evidence for a disallowed fixed outsider."""
-    if not _usual_candidate_allowed(data, person_id, shift):
+    if not series_placement_allowed(data, shift, person_id):
         return False
     definition = effective_type_definition(data, shift)
     return (qualified(data, person_id, shift, definition,
@@ -212,7 +206,7 @@ def candidate_evidence(data, person_id, shift):
             failures_cache[qualification_key] = tuple(reasons)
     else:
         reasons = qualification_failures(data, person_id, shift, definition, a, b)
-    if not _usual_candidate_allowed(data, person_id, shift):
+    if not series_placement_allowed(data, shift, person_id):
         reasons.append({'code': 'USUAL_ASSIGNEES_FIXED', 'series_id': shift.get('series_id')})
     if definition.get('extra_cover', False):
         from .generation import allocation_overtime_allowed

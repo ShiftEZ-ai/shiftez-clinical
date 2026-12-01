@@ -41,7 +41,7 @@ from .solver_provenance import policy_name
 from .generation_scope import pooled_anchor, population_allows, protects_existing, scope_receipt, selected_session_ids
 from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, safety_count_conflict
 from .cp_sat_score import ScorePrecisionError
-from .recurrence import inactive, with_series_state, series_candidate_allowed, series_definition
+from .recurrence import inactive, with_series_state, series_placement_allowed, series_definition
 from .fill_priority import STAGE_ORDER, allocation_order_rules, stage_label
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
@@ -782,7 +782,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             control.check()
             if generating and (not population_allows(data, shift, pid)
                     or pid not in fixed_people and (sid not in editable
-                        or pid not in original and not series_candidate_allowed(data, shift, pid))):
+                        or not series_placement_allowed(data, shift, pid, existing_people=original))):
                 continue
             report = reusable_evidence.get((sid, pid))
             if (report is None or report.get('fixed') or report.get('start') != shift['start']
@@ -802,7 +802,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             evidence.append(report)
         for pid in candidate_people if sid in editable else original:
             control.check()
-            if pid not in original and (not population_allows(data, shift, pid) or not series_candidate_allowed(data, shift, pid)):
+            if (pid not in original and not population_allows(data, shift, pid)
+                    or not series_placement_allowed(data, shift, pid, existing_people=original)):
                 continue
             fixed = pid in fixed_people
             if sid in editable and not fixed:
