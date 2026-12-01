@@ -30,17 +30,27 @@ TOP_LEVEL_TEST = policy.re.compile(r"tests/test_[\w-]+\.py")
 def settings(*, plan=None):
     data = policy.decode((TRUSTED / "ci/bootstrap-settings.json").read_bytes())
     group_shards = data.pop("merge_group_shards", None)
+    full_pr_shards = data.pop("full_pr_shards", group_shards)
     if (set(data) != {"schema", "unit_shards", "browser_shards", "unstable_limit", "unstable_issue",
                      "unstable_expires_on", "cleanup_issue"} or data["schema"] != 1
             or any(type(data[k]) is not int or data[k] < 1 for k in ("unit_shards", "browser_shards", "unstable_limit"))):
         raise ValueError("Protected bootstrap configuration is invalid")
-    if group_shards is not None:
-        if (not isinstance(group_shards, dict) or set(group_shards) != {"unit_shards", "browser_shards"}
-                or any(type(n) is not int or n < 1 for n in group_shards.values())):
-            raise ValueError("Protected merge-group shard counts are invalid")
-        event = os.getenv("GITHUB_EVENT_NAME")
-        if event == "merge_group" or (event == "pull_request" and plan is not None and "selection" not in plan):
-            data.update(group_shards)
+    for widths in (group_shards, full_pr_shards):
+        if widths is not None and (
+                not isinstance(widths, dict) or set(widths) != {"unit_shards", "browser_shards"}
+                or any(type(n) is not int or n < 1 for n in widths.values())):
+            raise ValueError("Protected full-suite shard counts are invalid")
+    event = os.getenv("GITHUB_EVENT_NAME")
+    full_main = (event == "push" and os.getenv("GITHUB_REF") == "refs/heads/main"
+                 and maker.single_replica_event())
+    if event == "merge_group" or full_main:
+        widths = group_shards
+    elif event == "pull_request" and plan is not None and "selection" not in plan:
+        widths = full_pr_shards
+    else:
+        widths = None
+    if widths is not None:
+        data.update(widths)
     return data
 
 

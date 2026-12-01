@@ -305,7 +305,8 @@ class TwoObservationGateTests(unittest.TestCase):
         durations = {"suites": {suite: {"files": weights} for suite in ("unit", "browser")}}
         settings_path = ROOT / "ci/bootstrap-settings.json"
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
-        settings.update(unit_shards=3, browser_shards=2, merge_group_shards={"unit_shards": 4, "browser_shards": 3})
+        settings.update(unit_shards=3, browser_shards=2, merge_group_shards={"unit_shards": 4, "browser_shards": 3},
+                        full_pr_shards={"unit_shards": 2, "browser_shards": 3})
         candidate_settings = self.folder / settings_path.relative_to(ROOT)
         candidate_settings.parent.mkdir()
         candidate_settings.write_text(json.dumps(settings), encoding="utf-8")
@@ -441,7 +442,12 @@ class TwoObservationGateTests(unittest.TestCase):
                     else:
                         self.assertNotIn("selection", plan)
                         self.assertEqual(actual, files)
-                    counts = settings["merge_group_shards"] if not partial and event in ("pull_request", "merge_group") else settings
+                    if event == "merge_group" or (event == "push" and branch == default == "main"):
+                        counts = settings["merge_group_shards"]
+                    elif event == "pull_request" and not partial:
+                        counts = settings["full_pr_shards"]
+                    else:
+                        counts = settings
                     for suite, row in plan["suites"].items():
                         selected = [p for p in actual if Path(p).name.startswith("test_browser") == (suite == "browser")]
                         expected_shards = min(counts[suite + "_shards"], len(selected))

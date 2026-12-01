@@ -407,8 +407,9 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertCountEqual(source_runs, [46673877916, 46683676971])
 
         config = durations.with_name('bootstrap-settings.json')
-        groups = json.loads(config.read_text(encoding='utf-8'))['merge_group_shards']
-        self.assertEqual(groups, {'unit_shards': 26, 'browser_shards': 29})
+        widths = json.loads(config.read_text(encoding='utf-8'))
+        self.assertEqual(widths['merge_group_shards'], {'unit_shards': 37, 'browser_shards': 40})
+        self.assertEqual(widths['full_pr_shards'], {'unit_shards': 26, 'browser_shards': 29})
 
         # Only the external packet copy has these sibling YAMLs; public layout resolves workflows from root.
         root=HELPERS if (HELPERS/'ci.yml').is_file() else HELPERS.parent/'workflows'
@@ -448,8 +449,8 @@ class ImporterV34Tests(unittest.TestCase):
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
                 self.assertIn('.trusted-controls/.github/scripts/trusted_ci.py" plan', plan['run'])
                 limits = {
-                    'unit': "${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 10 }}",
-                    'browser': "${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 8 }}",
+                    'unit': "${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main')) && 256 || 10 }}",
+                    'browser': "${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main')) && 256 || 8 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')
