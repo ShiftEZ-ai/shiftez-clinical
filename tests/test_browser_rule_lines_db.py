@@ -12,7 +12,7 @@ from packages.contracts.schemas import ROLE_LABELS
 from tests.governance_support import add_department_people, second_department
 from apps.api.db import transaction
 
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, sign_in, wait_held  # noqa: F401
 from .test_browser_rule_catalogue import rule_action, catalogue_rule, duplicate, flag, line, set_numbers, shot, weekly, weekly_group_conflict
 
 pytestmark = pytest.mark.browser
@@ -55,11 +55,27 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
         page.get_by_role('dialog', name='Edit Max').get_by_role('radio', name='Advisory').click()  # segmented(): a radio group
         page.get_by_role('dialog', name='Edit Max').get_by_role('button', name='Save').click()
         expect(cell(everyone, 'Max')).to_have_text('4 Advisory · medium')
-        # Tab keeps the edit and opens the next cell (Shift+Tab the one before).
+        # Tab keeps the edit and opens the next cell (Shift+Tab the one before). Each edit's check answer redraws the table
+        # under the open editor (issue 2513): the editor moves to the new cell, named open, and one Escape still closes it.
+        check = '**/rules/catalogue/duties_per_week/check'
         cell(everyone, 'Max').click()
-        page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).press('Tab')
-        expect(page.get_by_role('dialog', name='Edit Target')).to_be_visible()
-        page.get_by_role('dialog', name='Edit Target').get_by_label('Target', exact=True).press('Shift+Tab')
+        with holding(page) as held:
+            held.hold(check)
+            page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).press('Tab')
+            expect(page.get_by_role('dialog', name='Edit Target')).to_be_visible()
+            drawn = cell(everyone, 'Target').element_handle()
+            held.release(check)
+            page.wait_for_function('td => !td.isConnected', arg=drawn)  # the Tab edit's check landed and redrew the table
+            expect(cell(everyone, 'Target')).to_have_attribute('aria-expanded', 'true')
+            held.hold(check)
+            page.get_by_role('dialog', name='Edit Target').get_by_label('Target', exact=True).press('Shift+Tab')
+            expect(page.get_by_role('dialog', name='Edit Max')).to_be_visible()
+            wait_held(page, held[check])
+            drawn = cell(everyone, 'Max').element_handle()
+            expect(cell(everyone, 'Max')).to_have_attribute('aria-expanded', 'true')
+            held.release(check)
+            page.wait_for_function('td => !td.isConnected', arg=drawn)
+        expect(cell(everyone, 'Max')).to_have_attribute('aria-expanded', 'true')
         expect(page.get_by_role('dialog', name='Edit Max')).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.get_by_role('dialog', name='Edit Max')).to_have_count(0)
