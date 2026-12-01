@@ -1036,7 +1036,7 @@ def include_failures(picked, reports):
     for report in reports:
         try:
             rows = list(pytest_ci.case_rows([report]))
-            # A later passing occurrence must not erase an earlier budget classification.
+            # Retained reports may use the earlier budget property name.
             budget_nodes = {pytest_ci.case_node(case)
                             for case in ET.parse(report).getroot().iter("testcase")
                             for prop in case.findall("properties/property")

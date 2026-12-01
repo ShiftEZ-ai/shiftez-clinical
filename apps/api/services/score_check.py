@@ -46,7 +46,8 @@ def extraction_context(db, actor, source, *, dated_people=False, match_day=None)
     end = source.ends_on or (batch.ends_on if not batch.period_inferred else None)
     # The local parser and validator know the duty dates; other callers get the selected day's candidate list.
     day = date.min if dated_people else match_day or start or _local_today(db, actor.department_id)
-    people = db.scalars(select(m.Person).where(active_people_on(day), m.Person.id.in_(
+    people = db.scalars(select(m.Person).where(m.Person.organisation_id == actor.organisation_id,
+        active_people_on(day), m.Person.id.in_(
         select(m.Membership.person_id).where(m.Membership.department_id == actor.department_id))))
     fields = ('id', 'display_name', 'short_code', 'rota_name', 'rota_aliases')
     if dated_people:
@@ -500,13 +501,14 @@ def decide(db, actor, command, settings):
         scoped(db, m.Location, value.location_id, actor)
     if target:
         cls = {'person': m.Person, 'duty_code': m.AssignmentType, 'clinic': m.Service}[gap['entity_kind']]
-        scoped(db, cls, target, actor)
         if cls is m.Person:
             source = db.get(m.ImportSource, gap['source_id'])
             days = person_match_days(_effective_extraction(source, decisions).get('assignments', []))
             require(target in {p['id'] for p in extraction_context(db, actor, source,
                     match_day=days.get(gap['as_written']))['people']},
                     'IMPORT_PERSON', 'Choose a person from this department')
+        else:
+            scoped(db, cls, target, actor)
     if value.action == 'add':
         require(gap['entity_kind'] in {'person', 'clinic'}, 'GAP_ACTION',
                 'Match an existing duty type or leave this code out; duty types are created in Configuration')
@@ -569,9 +571,9 @@ def undo(db, actor, command, settings):
 def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked department rota'):
     decisions = _decisions(db, batch)
     planner = _planner(actor)
-    base = db.scalar(select(m.Publication).where(m.Publication.department_id == actor.department_id,
-        m.Publication.current.is_(True), m.Publication.starts_on == batch.starts_on,
-        m.Publication.ends_on == batch.ends_on))
+    from .schedule import current_publications
+    base = db.scalar(current_publications(db, [actor.department_id], as_query=True).where(
+        m.Publication.starts_on == batch.starts_on, m.Publication.ends_on == batch.ends_on))
     workspace = planning.create_workspace(db, planner, s.Command(kind='workspace.create', payload={
         'name': name or batch.name, 'starts_on': batch.starts_on.isoformat(), 'ends_on': batch.ends_on.isoformat()}), settings)['workspace']
     workspace = db.get(m.Workspace, workspace['id'])

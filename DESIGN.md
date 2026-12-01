@@ -3,6 +3,18 @@
 The Design Lead owns this file, and edits land through a PR on green CI without review under the review policy in AGENTS.md. Engineering rules are in AGENTS.md, delivery rules in DELIVERY.md.
 Mockup names and numbers are illustrative only; nothing from them is seeded into the application.
 
+## Principles
+
+- Every screen, control and sentence earns its place; no taglines, helper text or secondary labels (errors,
+  empty-state next steps and accessible names are not secondary labels). Never show what is already obvious.
+- Collections share one toolbar: Saved view → period → Search → Filter → Group → Sort → View settings. One dropdown
+  behaviour. One-line footer (screen status left, general status right, +N overflow). No coloured side or edge bars.
+  Configuration lives together; auto-schedule options in one panel.
+- Decisions, primary actions, required fields and actionable conflicts stay visible; help never covers a defect.
+- Undo for changes, same-button confirm for destructive actions, unsaved-changes guard, keyboard access, visible
+  focus, colour never the only signal, light/dark/system themes, desktop and phone, WCAG 2.2 AA.
+- A major new screen starts from an approved mockup.
+
 ## Visual contract
 
 - Cool neutral surfaces (#F8FAFC page, white cards, slate text), one teal accent.
@@ -193,8 +205,8 @@ can act on its next step and never repeats a Needs you row; a credentialer gets 
 is not a coordinator **Decided requests**. Needs you holds only what this person may act
 on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column holds **My next duties**
 (staff: **Coming up**, after a hero card for the next duty with Offer swap and Add to calendar), **My requests** (own,
-waiting), **Away today** (a dot per kind, "N people"; the reason only as Department settings allow) and **Notices**. Every card loads, fails and retries alone; the footer
-says "Published to 31 Oct · November draft 86%" (planners). Staff Home: no screen status in the footer — the hero card already shows the next duty.
+waiting), **Away today** (a dot per kind, "N people"; the reason only as Department settings allow) and **Notices**. Every card loads, fails and retries alone; a planner's footer
+is empty unless a draft or an amendment has something to say, then it says that one line. Staff Home: no screen status in the footer — the hero card already shows the next duty.
 A person or a request opens in a side panel with tabs, not a dialog. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): today's duty as one quiet card (`--sub`, no border; its team box keeps the team style without a second border unless a problem changes it); every contact the reader may see as one grouped list like a native contact card (`--sub`, hairlines starting at the text, no borders or nested boxes): the type's label over the value in full, then right-aligned icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone; and **More** (a text button, More / Show less) with next duty, hours, fairness, can work, leave and rules, exactly as `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
 docked beside the content, which reflows (never floating over it), carry no coloured edge stripe and resize from a grip
 on their left edge (drag, double-click resets, ←/→ when focused; width kept per panel in this browser); narrower screens
@@ -274,8 +286,8 @@ and a desktop window narrowed below it gets the same rule at once.
   (the rota switcher, a menu: another rota's Fix list, or **Open its schedule**; its stage; Auto-schedule and Submit for review…
   on a desktop) and its footer health. The footer
   says "⚠ 3 must fix · 5 could improve"; its popover is the one issue list of the causes (each cause once, its sessions
-  as chips, ending **Open all in Fix list (N)**). The standalone score is hidden while anything must be fixed ("Score shows
-  once nothing must be fixed"), then "✓ Ready · score 71.4"; score deltas between two versions always show. Submit with
+  as chips, ending **Open all in Fix list (N)**). The footer shows the score whenever the rota has one (owner decision, 7 Nov): while anything
+  must be fixed it says only "· capped" beside the must-fix pill, which gives the one count; then "✓ Ready · score 71.4"; score deltas between two versions always show. Submit with
   acknowledged gaps: only causes that are not safety kinds, one reason each, press twice; the approver accepts or
   rejects each item (a reject with its reason) and may add an optional note, never a fixed one (a self-approval still
   gives its reason). On these surfaces its words replace blocking, warning, issue, task and finding.
@@ -326,11 +338,16 @@ and a desktop window narrowed below it gets the same rule at once.
   sessions) or Summary, Rules (This selection | All rules; Change for this rota; Make it the department default…, a
   waiting proposal shown as Proposed), Issues (the one issue list) and a person's Duties. A single session or a person
   on one keeps the session panel (the staffing tool), with the same rule rows.
+- **Why** (per session or per person): people grouped as assigned (why they were chosen), could work (the scheduler's
+  reason), blocked by a named rule, unavailable, and not eligible; searchable and filterable.
 - **Rules explained**: every Rules tab has
   List | Explained. Explained shows each rule as its title (Safety marked) and up to three plain sentences (the server's
   `rules-explained`, else the rule's own sentence and its lines in words), under Must and Prefer; Who narrows to a person
   or rank; Show lines (a button, no arrow) opens the line table; Print prints the explanation alone. A person's Rules tab
-  opens Explained for them, and their Details offers "What rules apply to …".
+  opens Explained for them, and their Details offers "What rules apply to …". A person's effective rules list every rule
+  that affects them with its winning line and a source chip (person, rank or programme, tag or skill, everyone); a
+  safety kind lists every matching line; outranked lines expand under the winner; the view has an "as of" date. It is
+  a view of Rules, never a second store (issue 378).
 - Screens show the work, not the configuration. Secondary settings live behind icon
   buttons that open popovers (Notion-style); labels collapse to icons when space is tight.
 - Sidebar auto-hides to an icon rail and expands on hover or focus; users can pin it (kept). Every
@@ -382,6 +399,8 @@ and a desktop window narrowed below it gets the same rule at once.
   then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
   `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no
   worker count.
+  When Apply checks a proposal again and its safe-subset check reaches its time allowance, it says the check ran out of
+  time (`nothingAppliedWords`), never that none of the changes fit, and the partial line says so for those left out.
   Stop when (`stopFields` in `generation_options.ts`, the same component in Configuration › Timing) sits in
   Setup › Change: one line ("After 5 min, or 10 s without improvement") while every stop condition is the department's,
   the conditions under it (no improvement, within % of the best possible, a target score, Stop by — a time today, per
@@ -395,6 +414,10 @@ and a desktop window narrowed below it gets the same rule at once.
   until fixed". A rules conflict's clash card says where and when each cause is (clinics, dates) and its smallest
   fix as one button (an exception for one person, Allow for this rota — never a safety rule — or Leave as open place),
   then two choices: Stop and fix rules (Rules in this rota) or Continue with fewest broken rules (a new run, same options).
+- Later draft check (`continuation.ts`): a review whose draft is the earlier draft of later ones offers Later draft (the one
+  match chosen) and Check the later draft for the chosen suggestions; the answer (can still be scheduled, cannot, or no
+  answer in time) is one outcome under it, the CP-SAT status in Run details, and it goes when the selection or either
+  draft changes. Advisory: Apply and Apply chosen stay the way to the draft.
 - Show, don't hide: prefer tabs (`tabs()` in `dom.ts`), labelled facts and tables to `<details>`.
 - No dead ends: a state that stops the work says why where it happens, with the way forward one
   click away. A choice with nothing to choose from yet says so under the field with its setup step (`missingSetup` in
@@ -506,9 +529,13 @@ and a desktop window narrowed below it gets the same rule at once.
   comes first once signed in and each Home card loads, fails and retries on its own. A live update that changes the
   account's roles waits, like every live update, until no form is open or unsaved before the app starts afresh. A long check or job is one
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
-  cause in words ("… stopped after 2:33. <person> added a wish for <date> while it ran.") with Check again, and a
+  cause in words ("… stopped after 2:33. <person> added a wish for <date> while it ran.") with Check again, and one the server
+  refused before it ran says "The check didn’t run." with no elapsed time, and a
   cancelled check keeps the last results marked "Not checked" (grey). Offline says "Offline · retrying" and "Not
-  saved" in words; a send that cannot go is disabled with one line saying why. An idle form shows no red text before
+  saved" in words; a send that cannot go is disabled with one line saying why.
+  An action a role can never take is decided in one shared helper, never per screen: a reader with no stake in the
+  object does not see it; a reader with a stake (owner, co-editor or assignee) sees it disabled with the reason in words
+  ("Only approvers change this"). Issue 2272 builds the helper. An idle form shows no red text before
   anything is chosen (Exports: the picker placeholder says what is needed, Download disabled with the reason for
   screen readers). A sign-in from the wrong address redirects to the configured canonical address, else says in plain
   words to sign in at the usual address, with one button to it. Docked panels load their
@@ -573,7 +600,8 @@ and a desktop window narrowed below it gets the same rule at once.
   only while a department has the catalogue switched off. A list, not a table: families › rules › lines. A rule row is
   select · switch · the catalogue name · its badges (strength, safety lock, "Off") over one count line,
   "N lines · who: … · where: …". There is no per-line sentence and no column, so nothing is empty and nothing scrolls
-  sideways at 1440 or 390.
+  sideways at 1440 or 390. By default the catalogue hides rule types with no lines and lines that have ended; Filter
+  shows them.
   Lines show when a rule is opened, grouped by where (lines with a different where all apply). In each group the broadest
   line is the anchor, and the more specific lines sit indented under it as its exceptions, most specific first
   (person › rank/programme/tag/skill › everyone, the order in which they win). An exception names what it replaces,
@@ -649,6 +677,9 @@ and a desktop window narrowed below it gets the same rule at once.
   "Advisory · medium" outline, dashed "↰ …" from the broader line; kept in place but hidden while the field is empty); it opens the shared menu (Mandatory, Advisory · low …
   critical, Inherit where allowed; the current one ticked, the level in its tooltip and name) and an untouched level is
   kept as it is; a new number takes the strength of the line it overrides (the broader line with the same where), else advisory (medium) unless the rule allows only Mandatory.
+  The duplicate check runs as soon as kind and where are chosen, before any number, and offers **Open the existing
+  rule** or **Add an exception**. An overlap shows the two lines side by side with **Make it an exception**, **Change the
+  existing rule** or **Keep both** (with a reason).
 - Line relation (`.rc-relation`, the approved line relation mockups): one row inside "This line says" while a line is edited, proposed or
   approved, from the server's resolution (the same one the checks use): ✓ "Overrides line N for <who> · <its numbers>"
   or, warning-toned (`.rc-says.is-warn`, icon + words), "Does not override line N: <why>. Both apply, …" with its one
@@ -668,6 +699,7 @@ and a desktop window narrowed below it gets the same rule at once.
   with the rule's value, Edit… and "Use the rule's"); the rule's Settings say when they are only defaults. The reach
   popover names the rota and week it counts; a line whose numbers or settings changed shows a fresh preview, never the
   old limits. An excluded #tag reads "not #tag"; a who of groups or exclusions groups as "Combined filters". "None" shows only where a number is set or inherited.
+  A condition setting the contract limits offers only those fields (Companion cover's Who triggers cover: rank, role, tag); named trigger people show only where a rule keeps them, and Keep with conditions replaces them.
 - Collections share one toolbar (`collectionToolbar` in `table_view.ts`), always in this
   order: Saved view (a dropdown named after the view shown: views, New view, Update, Duplicate,
   Rename, Delete, Reset to default; a status strip that filters one list becomes built-in views here — each with its
@@ -680,6 +712,7 @@ and a desktop window narrowed below it gets the same rule at once.
   → actions. On a phone (≤ 720 px) the same toolbar is: row 1 the saved view (its name truncates, never
   wraps) and the tools as named icons (Filter, Group, Sort, View settings; a tool in use shows its count or a dot);
   row 2 the period navigation where present (a compound control, never squeezed); then Search alone, full width.
+  A person keeps one default view per list for a desktop and one for a phone: Set as my default sets the one for the screen in use, and the menu marks it Desktop default or Phone default; the department default is the same on every screen.
   Same outline popovers; a control is accent (with a
   count) only when it differs from the collection's defaults — a default sort or grouping is
   neither highlighted nor announced as a change. A free-text search is never stored (a reload starts empty); when a
@@ -827,6 +860,10 @@ and a desktop window narrowed below it gets the same rule at once.
     and words (sr-only), never colour alone.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
+  - **Add rows** (Paste from Excel, types that take new records: leave and availability, academic calendar entries): a
+    Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
+    are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the
+    lines always open the shared Preview (rows marked New) before one apply with one Undo.
   - **Read-only**: roles without an edit for the type see the grid with no cell editing, no Paste from Excel and no
     stage bar. At the 5,000-row window a warning note says "Showing the first 5,000 of N … filter to narrow". Phones
     show the "Best on a desktop" notice.
@@ -879,16 +916,18 @@ and a desktop window narrowed below it gets the same rule at once.
   calendar, Team calendar and Published rota; old routes alias to it. One continuous timeline:
   published days around a draft are grey and read-only; the draft starts where the grey ends
   ("Draft starts" on its day in Month). Every day outside the draft's dates, published or not, in Week and Month is the
-  one out-of-range grey (`--sub`, as a Month's days of another month) with no day numbers, keyed "Outside this rota";
+  one out-of-range grey (`--sub`, as a Month's days of another month), with its day names and dates in muted text (`--muted`,
+  never opacity) and no coverage counts, keyed "Outside this rota";
   its published sessions are the grey read-only chips keyed "Published, read-only". A Month band's count of
   groups with nothing that week names its unit from the contract's dimensions ("3 services without sessions").
   Only one draft is editable at a time; nothing published is edited in place.
 - One View picker: views (Year Month Week Day People Coverage List, keys Y M W D P C L),
   Layers (Published always on; one draft or No draft; Show drafts: Edit one / Side by side /
-  Overlay; Leave and wishes; My duties), Colour by, Names, Density. One primary in the
+  Overlay; Leave and wishes; Rotations; My duties), Colour by, Names, Density. One primary in the
   toolbar: Add session with a draft, New rota without. Rota actions live in the top bar:
   Auto-schedule, Submit for review… (a draft) or Publish… (an approved rota), Rota tools ⋯. A button names the step that
   happens. The sidebar logo is the link Home.
+- **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties (tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
   rotas on the day); colour = health (green no issues, amber open places, red rule broken,
   grey not checked); no dot = not planned. Colour by never recolours dots. Every dot has an
@@ -979,6 +1018,9 @@ and a desktop window narrowed below it gets the same rule at once.
     or Month cell, a Day bar or an agenda item (a double booking there is the triangle too). Dashed means one thing:
     an open place ("1 open"). The words show only where there is room: the session panel, the person card and the Fix
     list (`issueLine`).
+  - **A double booking** (a person on two sessions at once): the series form warns live, before saving, on every
+    clashing occurrence; the Schedule marks both sessions; one action cancels this occurrence or the other, with Undo.
+    The product never picks a winner.
   - **Always visible**: must-fix markers always show (an essential conflict stays visible; the marker is
     that signal and the explanation is its contextual help). View › Rule marks adds the could-improve markers.
   - **Target size**: a marker that is its own button is a 24 × 24 px target (WCAG 2.2 SC 2.5.8). One inside a pill is
@@ -1063,13 +1105,28 @@ and a desktop window narrowed below it gets the same rule at once.
 - One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
   labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
   and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- Several views (*What*, in the order picked) times several date ranges (*Range › Choose dates*) are sets: with two or
+  more, the set list (view, dates, days shown of asked and why, images, progress) sits above the preview, its selected
+  row the one previewed, and Save writes one ZIP (department · first – last day) of numbered files with
+  `00 Contents.csv` first, accounting for every day asked; at most 24 sets.
+- *Images for › Each group* (team readers, images only) adds groups to the sets: saved Schedule views and *Everyone
+  else*, each a People image of the published schedule rebuilt from an allow-list (members' names, codes and duties; a
+  duty outside the group's filter dashed; leave as Away alone, never its type); a group with no one is skipped and named.
 - A saved Schedule view keeps the settings last printed from it; Print from that view starts with them, before the
   session's settings and the personal and department presets.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
-- The Rules page prints every rule it lists opened to its lines, whatever is open on screen (Print and the browser's
-  own print); its more menu also downloads the department's rules in plain words, one text file by question.
+- Supervisors on paper: People prints "↳ name" on its own line under a paired duty's code (Supervision teams is its
+  switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
+  taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the
+  supervisor's line repeated, never shrunk.
+- The Rules page's *Print or export…* uses the same dialog for the rules its toolbar shows, in force for the day and
+  source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
+  with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
+  set's fingerprint, shared by print and text, which records nothing in the app. The fingerprint covers the approved
+  person exceptions in force on the day, and the title and Review count them when there are any. The browser's own
+  print still prints the list opened to its lines.
 
 ## Constraints
 

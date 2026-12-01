@@ -484,6 +484,35 @@ def mandatory_safety_copies(policies):
             yield copy
 
 
+def protected_transition_sides(policies):
+    """Read the configured direction of each resolved transition line."""
+    sides = {}
+    for policy in policies:
+        rule = policy['definition']['rule']
+        if rule['kind'] == 'forbidden_transition' and rule.get('protected_side') is not None:
+            line = (policy.get('template_line') or {}).get('line')
+            sides[policy['id'], line] = rule['protected_side']
+    return sides
+
+
+def protected_transition_conflicts(sides, validation):
+    """Read directions only from mandatory conflicts between placements already in the rota."""
+    from .validation import finding_observations
+
+    protected = {}
+    for finding in finding_observations(validation):
+        if finding['code'] != 'FORBIDDEN_TRANSITION' or finding['severity'] != 'error':
+            continue
+        detail = finding['detail']
+        side = sides.get((finding['rule_id'], detail.get('line')))
+        if side is None:
+            continue
+        earlier, later = detail['from_shift_id'], detail['to_shift_id']
+        protected.setdefault((finding['person_id'], earlier, later), set()).add(
+            earlier if side == 'earlier' else later)
+    return {pair: next(iter(choices)) for pair, choices in protected.items() if len(choices) == 1}
+
+
 def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=None):
     """Every effective safety obligation must still hold at least as strictly after an own decision."""
     from .rule_groups import _canonical_scope
@@ -494,7 +523,7 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
         return json.dumps([copy.get('department_id'), definition.get('workspace_id'),
                            definition['rule']['kind'], _canonical_scope(definition['scope'])], sort_keys=True)
 
-    def obligations(policies):
+    def obligations(policies, *, also_session=False):
         for copy in mandatory_safety_copies(policies):
             definition = copy['definition']
             rule = definition['rule']
@@ -505,11 +534,17 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
                 rule = {key: value for key, value in rule.items() if key != 'mode'}
                 rule['maximum_gap'] = spread_gap(copy)
                 directions = {'maximum_gap': 'min'}
-            shape = json.dumps({key: value for key, value in rule.items() if key not in directions}, sort_keys=True)
             first = max(str(copy.get('starts_on') or ''), from_day or '')
             last = str(copy.get('ends_on') or '\uffff')
             if from_day is None or first < last:
-                yield scope_key(copy), shape, first, last, rule, directions
+                required = [rule]
+                if also_session and kind == 'spread_evenly' and rule.get('within') == 'calendar_week':
+                    required.append({**rule, 'within': 'session'})
+                for obligation in required:
+                    # A transition preference has no bearing on the safety obligation.
+                    shape = json.dumps({key: value for key, value in obligation.items()
+                                        if key not in directions and key != 'protected_side'}, sort_keys=True)
+                    yield scope_key(copy), shape, first, last, obligation, directions
 
     scopes = set()
     if matching_scopes_only:
@@ -520,7 +555,7 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
             scopes.update(scope_key(copy) for copy in active_rules([{**row, 'definition': definition, 'active': True}])
                           if safety_rule(copy['definition']) and not copy.get('_advisory_catalogue_slot'))
     replacements = {}
-    for scope, shape, first, last, rule, _ in obligations(after):
+    for scope, shape, first, last, rule, _ in obligations(after, also_session=True):
         replacements.setdefault((scope, shape), []).append((first, last, rule))
     for scope, shape, first, last, rule, directions in obligations(before):
         if matching_scopes_only and scope not in scopes:
@@ -1016,6 +1051,37 @@ def _kinds(rule, line):
     return sorted({_slot(entry, k, rule, line, keys)['kind'] for k in keys})
 
 
+def preserve_quota_maximum(rule, source, fragment):
+    """Keep a quota maximum on the same measure after a rota adjustment splits its source line."""
+    if 'max' not in fragment['numbers']:
+        return
+    entry = _entry(rule)
+    slots = entry['numbers']['max']
+    if (len(slots) < 2 or _slot(entry, 'max', rule, source, source['numbers'])['kind'] != 'block_quota'
+            or _slot(entry, 'max', rule, fragment, fragment['numbers'])['kind'] == 'block_quota'):
+        return
+    # Without the sibling number, local settings must select the same quota slot through schema validation.
+    settings = fragment.setdefault('settings', {})
+    for slot in slots:
+        if slot['kind'] != 'block_quota':
+            settings.pop(slot['kind'], None)
+    settings.setdefault('block_quota', {})
+
+
+def _measure_settings(entry, kind, settings, *, block=False, maximum=False):
+    fields = entry['line_settings'][kind]
+    if kind == 'balance_goal':
+        fields = [f for f in fields if f not in FAIR_SHARE_DIALS]
+    if kind == 'block_quota':
+        omitted = set() if block else {'starts_on', 'ends_on'}
+        if settings.get('metric') != 'weekends':
+            omitted.update(('weekend_start', 'weekend_days'))
+        if maximum or settings.get('proration_basis') == DEFAULT_QUOTA_PRORATION_BASIS:
+            omitted.add('proration_basis')
+        fields = [f for f in fields if f not in omitted]
+    return {f: settings.get(f) for f in fields}
+
+
 def measure(rule, line, block=False):
     """What a line counts: the settings (the defaults, the rule's, then the line's) of the old kinds its numbers write —
     a window, a metric, overtime, participation... Two lines measure the same thing only when these are equal. A quota's
@@ -1024,10 +1090,7 @@ def measure(rule, line, block=False):
     out = {}
     for k in _kinds(rule, line):
         given = resolved_settings(k, settings.get(k, {}))
-        out[k] = {f: given.get(f) for f in entry['line_settings'][k]
-                  if not (k == 'balance_goal' and f in FAIR_SHARE_DIALS)
-                  and (block or k != 'block_quota' or f not in ('starts_on', 'ends_on'))
-                  and (k != 'block_quota' or f != 'proration_basis' or given.get(f) != DEFAULT_QUOTA_PRORATION_BASIS)}
+        out[k] = _measure_settings(entry, k, given, block=block)
     return out
 
 
@@ -1098,11 +1161,7 @@ def _group(rule, line, k, keys, *, default_partition=None):
     kind = slot['kind']
     settings = _settings(rule, line)
     given = resolved_settings(kind, settings.get(kind, {}))
-    counts = {f: given.get(f) for f in entry['line_settings'][kind]
-              if not (kind == 'balance_goal' and f in FAIR_SHARE_DIALS)
-              and (kind != 'block_quota' or f not in ('starts_on', 'ends_on'))
-              and (kind != 'block_quota' or f != 'proration_basis'
-                   or k != 'max' and given.get(f) != DEFAULT_QUOTA_PRORATION_BASIS)}
+    counts = _measure_settings(entry, kind, given, maximum=k == 'max')
     if kind == 'allocation_overtime':
         counts.pop('volunteer_required', None)  # Volunteering changes permission, not the duty a line applies to.
     bindings = line.get('source_bindings') or {}
@@ -1504,6 +1563,7 @@ def _expand(policy, outrank=True, stored_goal=True):
     plans = []  # per line: {(kind, fixed, level, winners): [first key, [(slot, value, key)]]}
     for n, line in enumerate(lines):
         settings, groups, keys = _settings(rule, line), {}, list(line.get('numbers') or {})
+        lead_bounds = policy.get('_lead_count_sources', {}).get(line['id'], {})
         for key in NUMBER_ORDER:
             if not has_value(line, key):  # blank inherits; an explicit None writes nothing (and outranks the number)
                 continue
@@ -1520,13 +1580,15 @@ def _expand(policy, outrank=True, stored_goal=True):
                 if key == 'max' and level == 'mandatory' and number.get('value') == 0:
                     winners = tuple((w, winner_levels.get(w, {}).get('mandatory')) for w, _ in winners
                                     if 'mandatory' in winner_levels.get(w, (lines[w]['numbers'][key].get('level', 'mandatory'),)))
-                group = groups.setdefault((slot['kind'], json.dumps(slot['fixed'], sort_keys=True), level, winners, selector), [key, []])
-                group[1].append((slot, number.get('value'), key))
+                bound = lead_bounds.get(key)
+                group = groups.setdefault((slot['kind'], json.dumps(slot['fixed'], sort_keys=True), level, winners, selector,
+                                           key if bound else None), [key, []])
+                group[1].append((slot, bound['bound']['value'] if bound else number.get('value'), key))
         plans.append((settings, groups))
     out = []
     for key in NUMBER_ORDER:
         for n, (line, (settings, groups)) in enumerate(zip(lines, plans)):
-            for (kind, _, level, winners, selector), (first, numbers) in groups.items():
+            for (kind, _, level, winners, selector, _), (first, numbers) in groups.items():
                 if first == key:
                     copy = _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sources, selector, stored_goal)
                     if copy is not None:
@@ -1549,6 +1611,10 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         body.update(slot['fixed'])
         if slot['field']:
             body[slot['field']] = int(value) if float(value).is_integer() else value
+    if (body.get('first_trainee_places') and has_value(line, 'session_priority')
+            and not any(key == 'session_priority' for _, _, key in numbers)):
+        # A separately scored personal priority does not carry the supervised places.
+        del body['first_trainee_places']
     starts_on, ends_on = _later(policy.get('starts_on'), line.get('starts_on')), _earlier(policy.get('ends_on'), line.get('ends_on'))
     if kind == 'block_quota':
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.

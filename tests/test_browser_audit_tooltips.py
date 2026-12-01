@@ -1,6 +1,6 @@
 """The shared hover/focus help stays readable at edges and gives way to the user's actual action."""
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Error as PlaywrightError, expect
 
 from .test_browser import browser, live_server, navigate, sign_in, keyboard_focus  # noqa: F401
 
@@ -270,6 +270,57 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
                                   locale='en-GB', timezone_id='Asia/Riyadh')
     try:
         page = context.new_page()
+        # Register capture listeners before the app so nested focus events follow their cause in the log.
+        page.add_init_script("""(() => {
+          const tooltip = '[role="tooltip"]';
+          const hidden = '[hidden], [aria-hidden="true"]';
+          const capture = {capture: true, passive: true};
+          const record = (type, target, detail = '') => {
+            let label = target === window ? 'window' : 'document';
+            if (target instanceof Element) {
+              label = target.localName + (target.id ? '#' + target.id : '');
+              if (target.closest('button[data-help]')) label += ' [help]';
+            }
+            window.tooltipEvents.push(`${performance.now().toFixed(1)} ${type} ${label}${detail ? ' ' + detail : ''}`);
+          };
+          const recordTooltips = (type, node) => {
+            if (!(node instanceof Element)) return;
+            if (node.matches(tooltip)) record(type, node);
+            for (const tip of node.querySelectorAll(tooltip)) record(type, tip);
+          };
+          const recordMutations = records => {
+            for (const mutation of records) {
+              if (mutation.type === 'attributes') {
+                if (mutation.target.matches(hidden)) recordTooltips('tooltip hidden', mutation.target);
+              } else {
+                for (const node of mutation.removedNodes) recordTooltips('tooltip removed', node);
+                for (const node of mutation.addedNodes) recordTooltips('tooltip added', node);
+              }
+            }
+          };
+          const observer = new MutationObserver(recordMutations);
+          const captureEvent = event => {
+            if (!window.tooltipEvents) return;
+            recordMutations(observer.takeRecords());
+            record(event.type, event.target, event.pointerType);
+          };
+          for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchend',
+                              'touchcancel', 'click', 'contextmenu', 'focusin', 'focusout']) {
+            document.addEventListener(type, captureEvent, capture);
+          }
+          window.addEventListener('scroll', captureEvent, capture);
+          window.addEventListener('resize', captureEvent, capture);
+          document.addEventListener('beforetoggle', event => {
+            if (!window.tooltipEvents || event.newState !== 'closed' || !event.target.matches(tooltip)) return;
+            recordMutations(observer.takeRecords());
+            record('tooltip hidden', event.target, 'popover closing');
+          }, capture);
+          window.startTooltipRecording = () => {
+            window.tooltipEvents = [];
+            observer.observe(document.body, {subtree: true, childList: true, attributeFilter: ['hidden', 'aria-hidden']});
+            record('recording started', document.activeElement);
+          };
+        })()""")
         page.goto(live_server)
         expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
         if surface == 'page':
@@ -287,18 +338,26 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
             trigger = page.get_by_role('button', name='How this is calculated', exact=True)
             text = 'Synthetic quota calculation basis. Times in Asia/Riyadh.'
         tip = page.get_by_role('tooltip')
-        for activate in [trigger.tap, lambda: trigger.press('Enter'), lambda: trigger.press('Space')]:
-            activate()
+        page.evaluate('window.startTooltipRecording()')
+        try:
+            for activate in [trigger.tap, lambda: trigger.press('Enter'), lambda: trigger.press('Space')]:
+                activate()
+                expect(tip).to_have_text(text)
+                expect(trigger).to_be_focused()
+                assert tip.get_attribute('id') in trigger.get_attribute('aria-describedby').split()
+                page.keyboard.press('Escape')
+                expect(tip).to_have_count(0)
+                expect(trigger).to_be_focused()
+            trigger.tap()
             expect(tip).to_have_text(text)
-            expect(trigger).to_be_focused()
-            assert tip.get_attribute('id') in trigger.get_attribute('aria-describedby').split()
-            page.keyboard.press('Escape')
+            page.locator('.topbar h1').tap()
             expect(tip).to_have_count(0)
-            expect(trigger).to_be_focused()
-        trigger.tap()
-        expect(tip).to_have_text(text)
-        page.locator('.topbar h1').tap()
-        expect(tip).to_have_count(0)
+        except AssertionError as error:
+            try:
+                events = page.evaluate(r"window.tooltipEvents?.join('\n')") or 'Recorder unavailable'
+            except PlaywrightError:
+                events = 'Recorder unavailable'
+            raise AssertionError(f'{error}\n\nTooltip event log (ms):\n{events}') from error
     finally:
         context.close()
 

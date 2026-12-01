@@ -15,6 +15,7 @@ from .notification_audiences import audience_definition
 from packages.domain.worker_contract import OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
+Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160)]
 Email = Annotated[str, StringConstraints(pattern=r"^[^@\s\"]+@[^@\s\"]+\.[^@\s\"]+$", max_length=254)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
@@ -25,7 +26,7 @@ Clock = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0
 # The one list of roles: the server, the database check and the generated frontend types all read it.
 RoleName = Literal["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator",
                    "installation_admin"]
-ROLE_NAMES: tuple[str, ...] = get_args(RoleName)
+ROLE_NAMES: tuple[RoleName, ...] = get_args(RoleName)
 TEAM_READER_ROLES: tuple[RoleName, ...] = ("admin", "coordinator", "approver", "programme_lead", "auditor")
 SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
@@ -204,7 +205,7 @@ for _family in ('membership', 'eligibility', 'programme_membership'):
 # intentionally backed by the same map the server uses for command enforcement. Keep the command permission
 # registry unchanged: `/api/me.permissions` is an action list, while this UI map also carries role-shaped gates.
 PERMISSION_NAMES: tuple[str, ...] = tuple(PERMISSIONS)
-ROLE_GRANT_PERMISSIONS = {
+ROLE_GRANT_PERMISSIONS: dict[RoleName, str] = {
     role: ("access.installation_admin" if role == INSTALLATION_ADMIN_ROLE else
            "access.system_roles" if role in EXPLICIT_ROLES else "role.grant")
     for role in ROLE_NAMES
@@ -242,6 +243,7 @@ REQUEST_SORT_FIELDS: tuple[str, ...] = get_args(RequestSortField)
 MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
+SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
 # The one list of decisions a self-approval permission may cover (see apps/api/services/independence.py).
 IndependentAction = Literal["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"]
@@ -2701,7 +2703,7 @@ def requirement_key(row: dict) -> tuple:
 class Supervision(Schema):
     trainee_category_ids: list[ID] = Field(min_length=1, max_length=100)
     capability_id: ID
-    trainees_per_supervisor: int = Field(ge=1, le=20)
+    trainees_per_supervisor: int | None = Field(ge=1, le=20)  # None = no cap; still required, so never omitted by accident
     require_pairing: bool = False
 
 
@@ -2993,6 +2995,7 @@ class ForbiddenTransition(Schema):
     overtime_only: bool = False
     from_type_ids: list[ID] = Field(min_length=1, max_length=32)
     to_type_ids: list[ID] = Field(min_length=1, max_length=32)
+    protected_side: Literal['earlier', 'later'] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator('from_type_ids', 'to_type_ids')
     @classmethod
@@ -3042,15 +3045,17 @@ class TravelBuffer(Schema):
 
 def quota_target_amount(metric, amount):
     """Count targets use two decimal places, rounding a halfway value up; other quota units retain their precision."""
-    if amount is not None and metric in ('duties', 'lead_turns'):
+    if amount is not None and metric in ('duties', 'lead_turns', 'weekends'):
         return float(Decimal(str(amount)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
     return amount
 
 
 QUOTA_AMOUNT_MAX = 100_000
+BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
+QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
 
 
 class BlockQuota(Schema):
@@ -3059,7 +3064,7 @@ class BlockQuota(Schema):
     starts_on: date
     ends_on: date | None = None
     repeat: bool = False
-    metric: Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns"]
+    metric: QuotaMetric
     # range: at least `amount` and at most `maximum_amount` (one rule; checked as a minimum and a maximum).
     comparison: Literal["maximum", "minimum", "target", "range"]
     amount: float = Field(ge=0, le=QUOTA_AMOUNT_MAX)
@@ -3070,7 +3075,7 @@ class BlockQuota(Schema):
     assignment_type_ids: list[ID] = Field(default_factory=list, max_length=32)
     participation: list[Literal["staff", "trainee", "supervisor"]] = Field(default_factory=list, max_length=3)
     overtime: Literal["include", "exclude", "only"] = "include"
-    window_days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
     window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month"] = "rolling"
@@ -3081,12 +3086,14 @@ class BlockQuota(Schema):
         exclude_if=lambda value: value == DEFAULT_QUOTA_PRORATION_BASIS)
     reference_days: int = Field(default=28, ge=1, le=366, strict=True)
     rounding: Literal['down', 'nearest', 'up'] = 'nearest'
+    weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
+    weekend_days: int = Field(default=WEEKEND_DAYS_DEFAULT, ge=1, le=3, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
 
     @model_validator(mode="after")
     def bounded_meaning(self):
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
-        if not self.repeat and (length is None or not 0 < length <= 366):
-            raise ValueError("A quota block must be an explicit 1–366-day interval")
+        if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
+            raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
         if self.repeat and (length is not None and length <= 0 or self.prorate_department_days or not (
                 self.window_alignment in ('fixed', 'calendar_week', 'calendar_month') or self.window_days)):
             raise ValueError('Repeating quotas need a counting window and valid dates, without department-day proration')
@@ -3115,9 +3122,10 @@ class BlockQuota(Schema):
                 raise ValueError('The target must lie within the minimum and maximum')
         elif self.target_strength is not None:
             raise ValueError('A target strength needs a target')
-        if self.metric in ("duties", "lead_turns"):
+        if self.metric in ("duties", "lead_turns", "weekends"):
             if self.comparison != 'target' and not all(float(x or 0).is_integer() for x in (self.amount, self.maximum_amount)):
-                raise ValueError("Duty quota bounds require a whole-number amount")
+                raise ValueError("Duty quota bounds require a whole-number amount" if self.metric != "weekends"
+                                 else "Weekend quota bounds require a whole-number amount")
             if self.comparison == 'target':
                 self.amount = quota_target_amount(self.metric, self.amount)
             self.target_amount = quota_target_amount(self.metric, self.target_amount)
@@ -3154,11 +3162,44 @@ def _share_pair_errors(distribution, within, target_share):
     return errors
 
 
+COMPANION_TRIGGER_FIELDS = frozenset({'roles', 'category_ids', 'tags'})
+
+
+def _companion_errors(values):
+    trigger = values.get('when_conditions')
+    if trigger:
+        from packages.domain.conditions import absolute_values
+        try:
+            trigger = Conditions.model_validate(trigger)
+            only_fields(trigger, COMPANION_TRIGGER_FIELDS, 'Companion trigger')
+        except ValueError as error:
+            return [(('when_conditions',), 'value_error', str(error))]
+        for group in trigger.conditions:
+            for condition in group.conditions if isinstance(group, Conditions) else [group]:
+                if condition.field == 'roles' and set(absolute_values(condition) or []) - set(ROLE_NAMES):
+                    return [(('when_conditions',), 'value_error', 'Choose a known role')]
+    if trigger and values.get('when_person_ids'):
+        return [(('when_conditions',), 'value_error', 'Choose either conditions or the existing named trigger')]
+    if values.get('companion_count') == 'supervisor' and (not trigger or values.get('aggregation', 'assignment') != 'assignment'):
+        return [(('companion_count',), 'value_error', 'Counting per supervisor needs trigger conditions and per-session aggregation')]
+    return []
+
+
+def _companion_trigger_errors(values):
+    """A Companion cover line needs who triggers it, named people or conditions (catalogue needs cannot say "one of")."""
+    if values.get('when_conditions') or values.get('when_person_ids'):
+        return []
+    return [(('when_conditions',), 'value_error', 'Choose who triggers cover')]
+
+
 class MinimumCover(Schema):
     kind: Literal["minimum_cover"]
     aggregation: Literal['assignment', 'service_group'] = 'assignment'
     minimum: int = Field(ge=1, le=100)
     when_person_ids: list[ID] = Field(default_factory=list, max_length=100)
+    when_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-condition-fields': sorted(COMPANION_TRIGGER_FIELDS)})
+    companion_count: Literal['session', 'supervisor'] = Field(default='session', exclude_if=lambda value: value == 'session')
     credit_conditions: Conditions | None = None
     credit_minimum_others: int = Field(default=0, ge=0, le=100, strict=True)
     selection_order: list[Conditions] = Field(default_factory=list, max_length=20)
@@ -3166,7 +3207,9 @@ class MinimumCover(Schema):
 
     @model_validator(mode='after')
     def conditional_credit(self):
-        _setting_errors(_credit_pair_errors(self.credit_conditions, self.credit_minimum_others))
+        _setting_errors(_credit_pair_errors(self.credit_conditions, self.credit_minimum_others) + _companion_errors({
+            'when_conditions': self.when_conditions, 'when_person_ids': self.when_person_ids,
+            'companion_count': self.companion_count, 'aggregation': self.aggregation}))
         only_fields(self.credit_conditions, LEAD_FIELDS, 'Conditional credit')
         if self.credit_conditions is not None:
             check_count_bucket_budget(self.credit_conditions.model_dump(), 'Conditional credit')
@@ -3189,6 +3232,8 @@ class AllocationPreference(Schema):
     kind: Literal["allocation_preference"]
     priority: int = Field(ge=-100, le=MAX_SCORE_INPUT, strict=True)
     session_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
+    lead_priority: int = Field(default=0, ge=0, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value == 0)
+    first_trainee_places: bool = Field(default=False, strict=True)
     overtime_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     supervisor_relationship: Literal['any', 'mentor'] = 'any'
     supervisor_ids: list[ID] = Field(default_factory=list, max_length=100)
@@ -3201,6 +3246,8 @@ class AllocationPreference(Schema):
 
     @model_validator(mode='after')
     def selected_supervisor_group(self):
+        if self.first_trainee_places and not self.session_priority:
+            raise ValueError('First trainee places require a session rank')
         if self.balance_by == 'supervisor_group' and not self.supervisor_ids:
             raise ValueError('Select supervisors for grouped exposure balancing')
         return self
@@ -3259,7 +3306,7 @@ class SpreadEvenly(Schema):
     """A bounded distribution rule; supervision is the first supported holder kind."""
     kind: Literal['spread_evenly']
     holder: Literal['supervisors'] = 'supervisors'
-    within: Literal['session'] = 'session'
+    within: Literal['session', 'calendar_week'] = 'session'
     mode: Literal['levelled', 'maximum_gap'] = 'levelled'
     maximum_gap: int = Field(default=1, ge=0, le=100, strict=True)
 
@@ -3543,7 +3590,7 @@ PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0]
 
 class WorkloadPeriod(Schema):
     kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block']
-    days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     starts_on: date | None = None
     ends_on: date | None = None
     anchor_on: date | None = None
@@ -3572,7 +3619,7 @@ class RuleSourceReference(Schema):
 
 class RuleSourceBinding(RuleSourceReference):
     """Immutable identity/slot metadata; clinical values stay in the destination line."""
-    number_key: Literal['min', 'max', 'target', 'priority', 'session_priority', 'apply']
+    number_key: Literal['min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply']
     primitive_kind: PrimitiveKind
     precedence_partition: str = Field(min_length=1, max_length=200)
     source_order: int = Field(default=0, ge=0, strict=True)
@@ -3721,11 +3768,13 @@ def validate_catalogue_settings(entry, settings, prefix=()):
                 _prefix_setting_error(error, (*prefix, kind, name))
 
 
-def _catalogue_pair_errors(rule, entry):
-    """Check resolved pairs, allowing a line to complete or clear inherited settings."""
+def _catalogue_pair_errors(rule, entry, authoring=False):
+    """Check resolved pairs, allowing a line to complete or clear inherited settings. `authoring` (the rule check and
+    propose only) adds the Companion cover trigger, which stored rules from before it may lack."""
     from .rule_catalogue import slot_for_number
     guards = {
-        'minimum_cover': lambda values: _credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0)),
+        'minimum_cover': lambda values: (_credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0))
+                                         + _companion_errors(values)),
         'balance_goal': lambda values: _share_pair_errors(values.get('distribution', 'people'), values.get('within'), values.get('target_share', 0.5)),
     }
     errors = []
@@ -3740,7 +3789,10 @@ def _catalogue_pair_errors(rule, entry):
         for n, line in relevant or [(None, None)]:
             own = line.settings.get(kind, {}) if line else {}
             prefix = ('lines', n, 'settings', kind) if own else ('settings', kind)
-            errors.extend(((*prefix, *location), code, message) for location, code, message in guard({**base, **own}))
+            found = guard({**base, **own})
+            if kind == 'minimum_cover' and entry['id'] == 'companion_cover' and line and authoring:
+                found = found or _companion_trigger_errors({**base, **own})
+            errors.extend(((*prefix, *location), code, message) for location, code, message in found)
     _setting_errors(errors)
 
 
@@ -3824,7 +3876,7 @@ class CatalogueRule(Schema):
             validate_catalogue_settings(entry, self.settings, ('settings',))
             for n, line in enumerate(self.lines):
                 validate_catalogue_settings(entry, line.settings, ('lines', n, 'settings'))
-        _catalogue_pair_errors(self, entry)
+        _catalogue_pair_errors(self, entry, (info.context or {}).get('authoring', False))
         if self.id == 'team_leads':
             validate_catalogue_settings(entry, self.settings, ('settings',))
             for n, line in enumerate(self.lines):
@@ -4148,6 +4200,9 @@ class PolicyDefinition(Schema):
                 raise ValueError('Only a ranked Allocation order line may be mandatory')
             if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_relationship == 'mentor'):
                 raise ValueError('A mandatory Allocation order line ranks sessions independently of the supervisor')
+        if (isinstance(self.rule, AllocationPreference) and self.rule.first_trainee_places
+                and not context.get('resolved_catalogue_line')):
+            raise ValueError('Set first trainee places on an Allocation order line')
         if isinstance(self.rule, BalanceGoal):
             if self.severity != 'advisory' or self.exception_allowed:
                 raise ValueError('A balance goal is advisory, with no exceptions')
@@ -4353,7 +4408,7 @@ class RuleAdjustmentInput(Schema):
     mode: Literal["off", "set", "clear"]
     amount: float | None = Field(default=None, ge=0, le=100000)
     line_id: ID | None = None
-    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'apply'] | None = None
+    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply'] | None = None
     person_id: ID | None = None
     starts_on: date | None = None
     ends_on: date | None = None
@@ -4441,6 +4496,8 @@ class QuotaProration(Schema):
     calendar_id: ID | None
     rounding: Literal['up'] = 'up'
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    window_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
 
 class FindingCause(Schema):
@@ -5906,8 +5963,13 @@ class ExplainedPeopleTable(Schema):
     rows: list[ExplainedPeopleRow] = Field(default_factory=list, max_length=10000)
 
 
+# Keep a full catalogue selection within a bounded query string.
+DEPARTMENT_EXPLAINED_RULE_ID_LIMIT = 160
+
+
 class DepartmentExplainedRule(Schema):
     rule_id: ID
+    revision: int = Field(ge=1)
     catalogue_id: str | None = None
     question_group: str
     safety: bool
@@ -5916,6 +5978,7 @@ class DepartmentExplainedRule(Schema):
     summary_short: str = ''
     unexplained: bool = False
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
+    person_exception_ids: list[ID]
 
 
 class DepartmentRulesExplainedResponse(Schema):
@@ -5926,6 +5989,8 @@ class DepartmentRulesExplainedResponse(Schema):
     rules: list[DepartmentExplainedRule] = Field(default_factory=list, max_length=2000)
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
     people_table: ExplainedPeopleTable | None = None
+    fingerprint: Sha256
+    person_exception_count: int = Field(ge=0, strict=True)
 
 
 class RulesExplainedResponse(Schema):
@@ -6654,6 +6719,12 @@ class IdentityInput(Schema):
     reason: Reason
 
 
+class IdentityPersonLink(Schema):
+    """Link an existing sign-in to a person of the organisation, change the link, or remove it (no person)."""
+    person_id: ID | None = None
+    reason: Reason
+
+
 Username = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]{1,62}$")]
 Password = Annotated[str, StringConstraints(min_length=12, max_length=256, strip_whitespace=False)]
 
@@ -6743,7 +6814,6 @@ AI_PROVIDER_KINDS = get_args(AiProviderKind)
 AI_REASONING_VALUES = ('none', 'low', 'medium', 'high')
 AiReasoning = Literal['none', 'low', 'medium', 'high'] | Annotated[int, Field(ge=1, le=1_000_000, strict=True)]
 FileReference = Annotated[str, StringConstraints(min_length=1, max_length=300)]
-Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 # Raw uploads: 10 MiB/file, 20 MiB/batch; the JSON upload endpoint allows 28 MiB including base64 and metadata.
 BRANDING_IMAGE_FORMATS = {'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WEBP'}
 BRANDING_IMAGE_LIMITS = MEDIA_LIMITS
@@ -7922,6 +7992,7 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
 # ('fill:<group>:<order>') takes its group's name; the engine's first tiers are those groups' own stages.
 GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
     'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
+    'transition_protection': 'Protected duties',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
@@ -8141,6 +8212,19 @@ class ReadinessGroup(SolverExclusionCount):
     sample_person_ids: list[str]
 
 
+class ReadinessShortfall(Schema):
+    code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL']
+    rule_ids: list[ID]
+    person_ids: list[ID]
+    assignment_type_ids: list[ID]
+    series_ids: list[ID]
+    starts_on: date
+    ends_on: date
+    metric: QuotaMetric
+    required: float
+    possible: float
+
+
 class PeriodReadiness(Schema):
     workspace_id: ID
     fingerprint: str
@@ -8155,6 +8239,7 @@ class PeriodReadiness(Schema):
     basis: Literal['known_records_not_solver_proof'] = 'known_records_not_solver_proof'
     records_coverage: Literal['assigned_people_only', 'paged_duty_candidates'] = 'assigned_people_only'
     groups: list[ReadinessGroup]
+    shortfalls: list[ReadinessShortfall] = Field(default_factory=list)
     check_action: Literal['workspace.validate'] = 'workspace.validate'
 
 
@@ -8214,6 +8299,20 @@ class GenerationApply(Schema):
     # Apply only some suggestions (positions in the proposal's additions / removals); unset applies all.
     addition_indexes: list[int] | None = Field(default=None, max_length=20000)
     removal_indexes: list[int] | None = Field(default=None, max_length=20000)
+
+
+class ContinuationPreviewInput(Schema):
+    proposal: GenerationApply
+    earlier_revision: int = Field(ge=1)
+    later_workspace_id: ID
+    later_revision: int = Field(ge=1)
+
+
+class ContinuationPreview(Schema):
+    status: Literal['feasible', 'requirements_conflict', 'inconclusive']
+    solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN']
+    earlier_revision: int
+    later_revision: int
 
 
 class TagDefinition(Schema):
@@ -9592,6 +9691,7 @@ class PlannerLayers(Schema):
     leave: bool = Field(default=True, strict=True)
     mine: bool = Field(default=False, strict=True)
     mode: Literal['edit', 'side', 'overlay'] = 'edit'
+    rotations: bool = Field(default=True, strict=True)
 
 
 PLANNER_LAYER_DEFAULTS = PlannerLayers().model_dump()
@@ -9766,6 +9866,22 @@ class TimelineViewSettings(Schema):
 PRINT_IMAGE_DPI = {96: "Screen", 150: "Medium", 200: "High", 300: "Print"}
 PRINT_IMAGE_DPI_DEFAULT = 200
 PRINT_WRAP_DEFAULT = True
+# Sets (view × date range × group) in one export download; a group bundle's groups and Everyone else stay within it.
+PRINT_SETS_LIMIT = 24
+
+
+class PrintGroups(Schema):
+    """People images by group: saved Schedule view ids in filing order, and one more set of everyone in none of them."""
+    view_ids: list[ID] = Field(default_factory=list, max_length=PRINT_SETS_LIMIT)
+    everyone_else: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def valid_print_groups(self):
+        if len(self.view_ids) != len(set(self.view_ids)):
+            raise ValueError("Each group view once")
+        if len(self.view_ids) + int(self.everyone_else) > PRINT_SETS_LIMIT:
+            raise ValueError(f"At most {PRINT_SETS_LIMIT} groups, Everyone else included")
+        return self
 
 
 class PrintSettings(Schema):
@@ -9783,10 +9899,11 @@ class PrintSettings(Schema):
     page_break: Literal["none", "group", "week", "month"] = "none"
     range: Literal["view", "week", "2weeks", "month", "rota"] = "view"
     view_id: ID | None = None
-    format: Literal["print", "png", "csv"] = "print"
+    format: Literal["print", "png", "csv", "text"] = "print"
     # Optional additions keep legacy preset JSON unchanged; renderers apply the generated defaults.
     image_dpi: Literal[tuple(PRINT_IMAGE_DPI)] | None = Field(default=None, exclude_if=lambda value: value is None)
     wrap: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
+    groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -9794,6 +9911,8 @@ class PrintSettings(Schema):
             raise ValueError("A scale percentage is required only for custom scale")
         if len(self.include) != len(set(self.include)):
             raise ValueError("Each print inclusion once")
+        if self.groups is not None and self.format != "png":
+            raise ValueError("Groups are only for the image format")
         return self
 
 
@@ -9904,6 +10023,8 @@ class TableViewInput(Schema):
 class TableViewDefaultInput(Schema):
     table_key: ViewTableKey
     scope: ViewScope = "personal"
+    # A person keeps one default per screen size; the department's is the same on every screen.
+    screen: Literal["desktop", "phone"] = "desktop"
     view_id: ID | None = None
     clear: bool = False
 
@@ -9911,6 +10032,8 @@ class TableViewDefaultInput(Schema):
     def valid_choice(self):
         if self.clear and self.view_id is not None:
             raise ValueError("Clearing a default cannot select a view")
+        if self.scope == "department" and self.screen == "phone":
+            raise ValueError("The department default is the same on every screen")
         if not self.clear and "view_id" not in self.model_fields_set:
             raise ValueError("Select a saved view or null for the built-in default")
         return self
@@ -9921,6 +10044,9 @@ class TableViewDefaults(Schema):
     department_set: bool = False
     personal_view_id: ID | None = None
     personal_set: bool = False
+    # The viewer's own default on a phone (personal_* is the desktop one).
+    phone_view_id: ID | None = None
+    phone_set: bool = False
 
 
 class PlannerViewInput(Schema):
@@ -9969,7 +10095,7 @@ class RuleRelaxInput(Schema):
     workspace_id: ID
     person_id: ID
     binding_line_id: ID
-    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'apply'] | None = None
+    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply'] | None = None
     starts_on: date
     ends_on: date
 

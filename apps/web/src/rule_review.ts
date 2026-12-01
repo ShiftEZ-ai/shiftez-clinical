@@ -96,7 +96,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
           const tone=!job||live||job.check_stale?'':job.status!=='succeeded'||result.newly_introduced_contradiction||added?'err':unresolved&&!result.full_feasibility_established?'warn':'ok';
           const actions=el('div',{class:'actions'});
           if(canCheck&&!live)actions.append(button('Check rota',async()=>{await run(w);await load();}));
-          const adjustable:Record<string,string>={hours:'Hours',minimum:'Minimum people',maximum:'Maximum',minutes:'Transition minutes',amount:'Quota amount',priority:'Allocation priority',session_priority:'Session priority',overtime_priority:'Overtime priority',balance_weight:'Balance importance',overflow_maximum:'Extra places',window_days:'Window days',reference_days:'Reference days',weekend_days:'Weekend days',leave_buffer_days:'Days around leave'};
+          const adjustable:Record<string,string>={hours:'Hours',minimum:'Minimum people',maximum:'Maximum',minutes:'Transition minutes',amount:'Quota amount',priority:'Allocation priority',session_priority:'Session priority',lead_priority:'Lead priority',overtime_priority:'Overtime priority',balance_weight:'Balance importance',overflow_maximum:'Extra places',window_days:'Window days',reference_days:'Reference days',weekend_days:'Weekend days',leave_buffer_days:'Days around leave'};
           const keys=Object.keys(adjustable).filter(key=>typeof policy.definition?.rule?.[key]==='number');
           if(canCheck&&!unsaved&&!factFamily&&lines.length===1&&context)actions.append(button('Check a change',async()=>{
             const catalogues=await get('/api/catalogues');

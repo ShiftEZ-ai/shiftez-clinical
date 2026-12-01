@@ -6,7 +6,6 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -16,7 +15,7 @@ from packages.contracts.schemas import ConsecutiveWeekends
 from packages.domain.conditions import active_rules, change_points, scope_tree, selector_sources, with_tags, scope_matches_throughout
 from packages.domain.fairness import local_day, offered_amounts, weekend_of
 from packages.domain.overlap import overlap_dates
-from packages.domain.quotas import applicable_policies, evaluate_quotas, period_bounds, project_report, quota_contribution
+from packages.domain.quotas import applicable_policies, evaluate_quotas, project_report, quota_context_bounds, quota_contribution
 from packages.domain.reports import workload
 from packages.domain.time import aware, local_midnight, now, overlaps, union_hours
 from packages.domain.validation import (
@@ -27,7 +26,7 @@ from .common import scoped
 from .fairness import READERS, department_data, period_records, viewer
 from .person_record import require_person
 from .planning import adjusted_rules
-from .schedule import acknowledged, current_publications, in_force_shifts, until, window
+from .schedule import acknowledged, current_publications, in_force_shifts, planned_publication_interval, until, window
 from apps.api.services.common import neutral_rota_name
 
 
@@ -167,10 +166,8 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         require(actor.permits(*READERS), 'FORBIDDEN', 'Drafts are visible to planners only', 403)
         chosen = scoped(db, m.Workspace, workspace_id, actor)
         require(chosen.status in {'draft', 'submitted', 'approved'}, 'VALUE_INVALID', 'Choose a current planning rota')
-    base = select(m.Publication, m.Workspace).join(m.Workspace, m.Workspace.id == m.Publication.workspace_id).options(
-        defer(m.Publication.snapshot), defer(m.Publication.validation)).where(
-        m.Publication.department_id == actor.department_id,
-        m.Publication.current.is_(True)).order_by(m.Publication.starts_on.desc()).limit(1)
+    base = current_publications(db, [actor.department_id], light=True, as_query=True).add_columns(m.Workspace)
+    base = base.order_by(None).order_by(m.Publication.starts_on.desc()).limit(1)
     context = db.execute(base.where(m.Publication.starts_on <= on,
                                    func.coalesce(m.Publication.effective_until, m.Publication.ends_on) > on)).first()
     context = context or db.execute(base).first()
@@ -201,13 +198,13 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
             continue
         for policy in applicable_policies(_period_data({**data, 'policies': current_policies}, start, end)):
             try:
-                bounds.append(period_bounds(policy, organisation.timezone))
+                bounds.append(quota_context_bounds(policy, organisation.timezone))
             except ValueError:
                 pass  # The quota evaluator returns an explicit incomplete result for an ambiguous boundary.
     start, end = min(a for a, _ in bounds), max(b for _, b in bounds)
     data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
         m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person_id))]
-    shifts = []
+    shifts, planned_intervals = [], []
     publications = current_publications(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone))
     for pub in publications:
         if chosen and pub.id == chosen.base_publication_id:
@@ -215,20 +212,23 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         if chosen and pub.starts_on < chosen.ends_on and chosen.starts_on < until(pub):
             require(acknowledged(chosen, pub), 'SCHEDULE_OVERLAP',
                     'Resolve this draft\'s overlap with the published schedule before comparing workload', 409)
-        rows = in_force_shifts(pub, pub.snapshot['shifts'], organisation.timezone,
-                               chosen.starts_on if chosen and pub.id == chosen.replaces_publication_id else None)
+        before = chosen.starts_on if chosen and pub.id == chosen.replaces_publication_id else None
+        planned_intervals.append(planned_publication_interval(pub, before))
+        rows = in_force_shifts(pub, pub.snapshot['shifts'], organisation.timezone, before)
         for shift in rows:
             # issued-v1 hours counted the envelope even if later source records gain segments.
             if pub.snapshot.get('metric_version', 'scheduled-v1') == 'scheduled-v1':
                 shift = {**shift, 'participants': [{k: v for k, v in p.items() if k != 'segments'} for p in shift['participants']]}
             shifts.append(shift)
     if chosen:
+        planned_intervals.append((chosen.starts_on.isoformat(), chosen.ends_on.isoformat()))
         own_shifts = workspace_shifts(db, chosen.id)
         shifts.extend(project_series_shifts(db, chosen, own_shifts))
     # Quota and limit windows can extend beyond the displayed periods, including edge duties' full envelopes.
     data.update(period_records(db, actor.department_id, *overlap_dates(start, end, organisation.timezone)))
     data.update(shifts=shifts, focus_ids=[s['id'] for s in shifts], quota_subjects={person_id},
                 quota_context={'start': start.isoformat(), 'end': end.isoformat(), 'complete': True,
+                    'planned_publication_intervals': planned_intervals,
                     'publications': [{'publication_id': pub.id, 'sequence': pub.sequence, 'workspace_id': pub.workspace_id}
                                      for pub in publications if not chosen or pub.id != chosen.base_publication_id]})
     data.update(_person_rows=index_person_rows(data), _person_dates_cache={},

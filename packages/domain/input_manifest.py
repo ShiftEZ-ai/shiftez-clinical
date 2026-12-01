@@ -144,6 +144,10 @@ def manifest(data, *, content_revision=None, include_sources=True):
         'content_revision': period['content_revision'] if content_revision is None else content_revision})
     for row in data['shifts']:
         add('content' if row['id'] in focus else 'mandatory_inputs', 'shifts', row['id'], shift_input(row), row)
+    if 'staffing_role_bindings' in data:
+        # Currency needs the role facts; a user-facing change explanation only needs their source.
+        roles = {pid: rows for pid, rows in data['staffing_role_bindings'].items() if pid in people}
+        add('mandatory_inputs', 'staffing_roles', period['department_id'], {'digest': digest(roles)})
     for kind, fields in FIELDS.items():
         if kind in ('organisation', 'department', 'workspace'):
             continue
@@ -182,6 +186,8 @@ def manifest(data, *, content_revision=None, include_sources=True):
         if row['id'] in bound_exceptions:
             value['exception_binding_revision'] = row.get('revision')
         line = row.get('template_line') or {}
+        if bound := row.get('_lead_count_sources', {}).get(line.get('id'), {}).get(line.get('slot')):
+            value['lead_count_source'] = bound
         key = row['id'] + ':' + digest([line.get('id', line.get('line')), line.get('slot'),
             row['definition']['rule']['kind'], row['definition']['rule'].get('comparison'), row['definition']['severity']])
         registry = row.get('_catalogue_sources')

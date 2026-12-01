@@ -9,10 +9,14 @@ import pytest
 from playwright.sync_api import expect
 from apps.worker.main import process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS
-from .test_browser import minutes_words, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, route_fetch, auto_setup, auto_result
+from .test_browser import (
+    auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
+    open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_run_created,
+)
 from .test_browser_cp_sat import cp_server, _review, _finish, _job, _still, _apply
 from .browser_acceptance_support import shot
 from .test_browser_disclosure import no_disclosure_markers
+from .test_browser_operator_governance_actions import command_response
 from .test_browser_person_card import shoot
 from .test_browser_rule_catalogue import flag
 
@@ -254,6 +258,185 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, 
         expect(panel.get_by_role('button', name=re.compile(r'^Apply \d+ changes?$'))).to_have_count(0)
         expect(rows.nth(0)).to_contain_text('Check again to apply')
         expect(rows.nth(1)).to_contain_text('Replaced by a newer run')
+    finally:
+        context.close()
+
+
+def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h):
+    duty_type = h.configure('assignment_types', {'name': 'Paired duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 2}]}})['record']['id']
+    person = h.seed['people'][0]
+    clinic = next(s['name'] for s in h.get('admin', '/api/catalogues')['services'] if s['id'] == h.seed['services'][0])
+    name = 'Admin schedule chain'
+    first, original_day, moved_day, last = '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-10'
+    context, page = sign_in(browser, cp_server, 'admin', viewport=DESKTOP)
+    try:
+        navigate(page, f'schedule/week/{first}?edit=none')
+        main = page.get_by_role('main')
+        main.get_by_role('button', name='New rota', exact=True).click()
+        form = page.get_by_role('dialog', name='New rota', exact=True)
+        form.get_by_label('First day', exact=True).fill(first)
+        form.get_by_label('Last day', exact=True).fill(last)
+        form.get_by_label('Rota name', exact=True).fill(name)
+        with page.expect_response(command_response('workspace.create')) as created:
+            save_dialog(form, 'Create draft')
+        assert created.value.ok, created.value.text()
+        w = created.value.json()['workspace']
+        assert (w['name'], w['starts_on'], w['status']) == (name, first, 'draft')
+
+        main.get_by_role('button', name='Add session', exact=True).click()
+        form = page.get_by_role('region', name='Add session', exact=True)
+        form.get_by_label('Duty type', exact=True).select_option(duty_type)
+        form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])
+        form.get_by_label(clinic, exact=True).check()
+        form.get_by_label('Session start', exact=True).fill(original_day + 'T08:00')
+        form.get_by_label('Session end', exact=True).fill(original_day + 'T12:00')
+        save_dialog(form, 'Save draft session')
+        session, = h.detail(w)['shifts']
+        assert session['start'][:10] == original_day and session['participants'] == []
+
+        open_session(page)
+        panel = page.locator('.wk-panel')
+        panel.get_by_role('button', name='Edit session', exact=True).click()
+        editor = page.get_by_role('region', name='Edit session and participants', exact=True)
+        editor.get_by_role('button', name='Add participant', exact=True).click()
+        editor.get_by_label('Participant', exact=True).select_option(person)
+        save_dialog(editor, 'Save draft session')
+        assigned, = h.detail(w)['shifts']
+        assert assigned['id'] == session['id']
+        assert [p['person_id'] for p in assigned['participants']] == [person]
+
+        open_session(page)
+        panel.get_by_role('button', name='Edit session', exact=True).click()
+        editor.get_by_label('Session start', exact=True).fill(moved_day + 'T08:00')
+        editor.get_by_label('Session end', exact=True).fill(moved_day + 'T12:00')
+        save_dialog(editor, 'Save draft session')
+        moved, = h.detail(w)['shifts']
+        participant, = moved['participants']
+        assert moved['id'] == session['id']
+        assert (moved['start'][:10], moved['end'][:10]) == (moved_day, moved_day)
+        assert (participant['person_id'], participant['start'], participant['end']) == (person, moved['start'], moved['end'])
+        with page.expect_response(command_response('workspace.undo')) as undone:
+            page.locator('.toast', has_text='Session saved').filter(
+                has=page.get_by_role('button', name='Undo', exact=True),
+            ).first.get_by_role('button', name='Undo', exact=True).click()
+        assert undone.value.ok, undone.value.text()
+        restored, = h.detail(w)['shifts']
+        assert (restored['id'], restored['start'], restored['end']) == (session['id'], assigned['start'], assigned['end'])
+        assert [p['person_id'] for p in restored['participants']] == [person]
+
+        open_scheduling(page)
+        panel = page.locator('#auto-panel')
+        auto_setup(panel)
+        expect(panel.get_by_label('Keep existing assignments', exact=True)).to_be_checked()
+        panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        wait_run_created(page)
+        assert h.process_jobs()
+        review = panel.get_by_role('region', name='Review')
+        expect(review).to_be_visible(timeout=15000)
+        result = _job(h, w)['result']
+        model_status = result['solver_status']
+        panel.get_by_role('button', name='Review latest result', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
+        receipt = dialog.locator('.solver-receipt')
+        proposal_status = result['generation_outcome']['status']
+        if proposal_status == model_status:
+            expect(receipt).to_contain_text(f'Solver status: {model_status}')
+        else:
+            expect(receipt).to_contain_text(f'Proposal status: {proposal_status}')
+            expect(receipt.get_by_role('button', name='About Solver status')).to_have_attribute(
+                'data-tip', re.compile(rf"The solver's own model ended {re.escape(model_status)},"))
+        dialog.get_by_role('button', name='Close dialog', exact=True).click()
+
+        addition, = result['additions']
+        assert addition['shift_id'] == session['id'] and not result['removals']
+        expected_people = sorted([person, addition['participant']['person_id']])
+        _apply(page, h, panel, 'Apply 1 change')
+        expect(_undo(panel)).to_be_visible()
+        applied, = h.detail(w)['shifts']
+        assert sorted(p['person_id'] for p in applied['participants']) == expected_people
+        with page.expect_response(command_response('workspace.undo')) as undone:
+            _undo(panel).click()
+        assert undone.value.ok, undone.value.text()
+        restored, = h.detail(w)['shifts']
+        assert [p['person_id'] for p in restored['participants']] == [person]
+
+        _apply(page, h, panel, 'Check again and apply')
+        expect(_undo(panel)).to_be_visible()
+        reapplied, = h.detail(w)['shifts']
+        assert sorted(p['person_id'] for p in reapplied['participants']) == expected_people
+        decide(page, 'Submit for review')
+        submitted = h.detail(w)['workspace']
+        assert submitted['status'] == 'submitted'
+        approval = h.command('approver', 'workspace.approve', {'reason': 'Independent rota review'},
+                             submitted['id'], submitted['revision'])
+        assert approval['workspace']['status'] == 'approved'
+        restart_app(page)
+        with page.expect_response(command_response('workspace.publish')) as published:
+            decide(page, 'Publish rota')
+        assert published.value.ok, published.value.text()
+        publication_id = published.value.json()['publication_id']
+        navigate(page, f'schedule/week/{first}?source={publication_id}')
+        with page.expect_response(lambda r: r.url == f'{cp_server}/api/publications/{publication_id}') as loaded:
+            restart_app(page)
+        assert loaded.value.ok, loaded.value.text()
+        issued = loaded.value.json()
+        assert issued['publication']['workspace_id'] == w['id']
+        assert issued['publication']['published_by'] == h.seed['identities']['admin']
+        expect(main.get_by_text(f"{name} · version {issued['publication']['sequence']} is published and read-only.",
+                                exact=True)).to_be_visible()
+        issued_session, = issued['snapshot']['shifts']
+        assert (issued_session['id'], issued_session['start'], issued_session['end']) == (
+            reapplied['id'], reapplied['start'], reapplied['end'])
+        assert sorted(p['person_id'] for p in issued_session['participants']) == expected_people
+        chips = main.locator(f'#schedule-view button.pchip[data-shift="{issued_session["id"]}"][data-person]')
+        expect(chips).to_have_count(len(expected_people))
+        assert sorted(chip.get_attribute('data-person') for chip in chips.all()) == expected_people
+    finally:
+        context.close()
+
+
+def test_apply_check_out_of_time_leaves_draft_unchanged_after_reload(browser, cp_server, h):
+    w = h.shift(h.workspace('Apply check timeout'), people=[])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])['job']
+    assert h.process_jobs()
+    before = h.detail(w)
+    context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
+
+    def out_of_time(route):
+        body = route.request.post_data_json or {}
+        if body.get('kind') != 'generation.apply':
+            return route.continue_()
+        assert body['payload']['job_id'] == job['id']
+        # Only fetch the current rota. Sending the Apply command through would commit this valid proposal.
+        read = route_fetch(route, url=f"{cp_server}/api/workspaces/{w['id']}?view=compact", method='GET',
+                           post_data='', headers={k: v for k, v in route.request.headers.items()
+                                                  if k not in {'content-length', 'content-type', 'if-none-match'}})
+        assert read.ok, read.text()
+        route.fulfill(status=read.status, json={
+            'workspace': read.json()['workspace'],
+            'reconciliation': {'status': 'unresolved', 'addition_indexes': [], 'removal_indexes': [],
+                               'reconciliation_allowance_exhausted': True},
+            'proposal_retained': True, 'proposal_action': 'reconcile_and_apply', 'proposal_reviewable': True,
+        })
+
+    try:
+        page.route('**/api/commands', out_of_time)
+        panel.get_by_role('button', name='Review latest result', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
+        dialog.get_by_role('button', name='Apply the change', exact=True).click()
+        outcome = dialog.get_by_role('status').filter(has_text='Nothing was applied')
+        expect(outcome).to_contain_text('The check ran out of time before it found which changes fit.')
+        expect(dialog.get_by_role('button', name=re.compile(r'^Undo\b'))).to_have_count(0)
+        expect(page.locator('#toast-tray').get_by_role('button', name='Undo', exact=True)).to_have_count(0)
+        expect(_undo(panel)).to_have_count(0)
+        restart_app(page)
+        expect(page.get_by_role('button', name=re.compile(r'^1 place open on '))).to_be_visible()
+        after = h.detail(w)
+        assert after['workspace']['status'] == 'draft'
+        assert after['workspace']['content_revision'] == before['workspace']['content_revision']
+        assert after['shifts'] == before['shifts']
     finally:
         context.close()
 
@@ -780,10 +963,7 @@ def test_change_count_matches_change_rows(browser, cp_server, h):
 
 
 def test_discarded_proposal_stays_discarded_after_reload(browser, cp_server, h):
-    """UX-06: Discard is saved with the job (job.dismiss, be-wave4); a reload shows it discarded, not ready to review."""
-    from pathlib import Path
-    if "'job.dismiss'" not in (Path(__file__).resolve().parents[1] / 'apps/api/commands.py').read_text(encoding='utf-8'):
-        pytest.skip('job.dismiss arrives with integration/be-wave4')
+    """Discard is saved with the job, and reload opens setup without the discarded proposal."""
     w = h.shift(h.workspace('FM discard persists'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
     try:

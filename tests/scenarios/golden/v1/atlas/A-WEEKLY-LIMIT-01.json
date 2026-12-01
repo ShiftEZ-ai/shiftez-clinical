@@ -1,13 +1,14 @@
 {
   "id": "A-WEEKLY-LIMIT-01",
   "check": "check_weekly_limit",
-  "revision": 3,
+  "revision": 6,
   "title": "Weekly maximum with an inherited minimum",
   "intent": "A more specific weekly maximum replaces only the broad maximum.",
   "pressure": "Two fixed duties use the individual maximum. The shared minimum still requires one duty for the other person.",
   "covers": {
     "kind.block_quota": [
-      "validator"
+      "validator",
+      "readiness"
     ],
     "kind.max_duties": [
       "validator"
@@ -194,6 +195,9 @@
             "settings": {
               "block_quota": {
                 "window_alignment": "calendar_week"
+              },
+              "max_duties": {
+                "window": "week"
               }
             },
             "numbers": {
@@ -312,6 +316,22 @@
         "acknowledge_unresolved": true,
         "reason": "Reviewed synthetic golden scenario"
       }
+    },
+    {
+      "key": "workload_adjusted",
+      "role": "coordinator",
+      "kind": "workspace.rule_adjust",
+      "target": "$workspace",
+      "revision": "$workspace.revision",
+      "payload": {
+        "policy_id": "$workload",
+        "line_id": "00000000-0000-4000-8000-000000009120",
+        "number": "max",
+        "person_id": "$p1",
+        "mode": "set",
+        "amount": 2,
+        "reason": "Reviewed synthetic golden scenario"
+      }
     }
   ],
   "expect": {
@@ -320,10 +340,17 @@
     ],
     "validator": {
       "limit": "MAX_DUTIES",
-      "missing": "QUOTA_BELOW_MINIMUM"
+      "missing": "QUOTA_BELOW_MINIMUM",
+      "adjusted_limit": "QUOTA_ABOVE_MAXIMUM"
     },
     "counterfactual": {
       "without_person_line": "requirements_conflict"
+    },
+    "readiness": {
+      "raised_minimum": 6,
+      "required": 4,
+      "code": "PERSON_MINIMUM_SHORTFALL",
+      "possible": 3
     },
     "assignment": [
       "p0",

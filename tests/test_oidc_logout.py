@@ -175,7 +175,8 @@ def test_provider_switch_uses_current_metadata_without_storing_or_sending_tokens
 def test_reset_logout_restore_still_requires_fresh_provider_authentication(h, institutional):
     client, _, _ = institutional
     sign_in(client)
-    admin = h.client("admin")
+    from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
+    admin = h.client(INSTALLATION_ADMIN_ROLE)
     path = "/api/admin/auth-config"
     decision = {"expected_revision": 1, "confirmed": True, "reason": "Synthetic provider reset"}
     assert admin.request("DELETE", path, json=decision).status_code == 200

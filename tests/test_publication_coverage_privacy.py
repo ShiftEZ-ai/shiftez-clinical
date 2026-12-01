@@ -7,7 +7,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.fairness import personal_goals
 from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
-from tests.governance_support import identity
+from tests.governance_support import identity, second_department
 from tests.test_fairness import goal, session
 
 
@@ -28,6 +28,24 @@ def test_personal_goal_projection_preserves_own_pairs_and_the_cached_report():
         assert empty['score'] is None and empty['trend'] == []
         assert not {'value', 'workload_spread', 'score_present'} & empty.keys()
     assert reports == before
+
+
+def test_publication_capture_resolves_people_in_workspace_department(h):
+    from apps.api.snapshots import domain_snapshot, publication_snapshot, workspace_shifts
+
+    second_department(h)
+    outside = h.configure('people', {'display_name': 'Synthetic separate publication person'},
+                          role='separate-admin')['record']['id']
+    local = h.seed['people'][0]
+    workspace = h.shift(h.workspace(), people=[local])['workspace']
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        shifts = workspace_shifts(db, row.id)
+        data = domain_snapshot(db, row, own_shifts=shifts)
+        assert local in publication_snapshot(db, row, {}, own_shifts=shifts, data=data)['people']
+        # Historical assignment references can outlive the local link.
+        shifts[0]['participants'].append({**shifts[0]['participants'][0], 'person_id': outside})
+        assert set(publication_snapshot(db, row, {}, own_shifts=shifts, data=data)['people']) == {local}
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

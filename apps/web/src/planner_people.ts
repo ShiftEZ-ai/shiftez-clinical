@@ -1,15 +1,16 @@
 import {type Legend,tagChip,rankColour,colourOf,legend,MARKS,el,icon,popover,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,CAPABILITY,hostLegend,readFailed,overflowMore} from './dom.js';
 import {SEVERITY_WORDS,LEVEL_WORDS} from './issue_marker.js';
 import type {LiveHost} from './autoschedule_live.js';
-import {fullNameOf,distinctNames} from './person_label.js';
+import {fullNameOf,distinctNames,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
 import {addDays,isWeekend,LAYER_DEFAULTS} from './planner_logic.js';
-import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving} from './planner_week.js';
+import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs} from './planner_week.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {teamOf} from './planner_teams.js';
 import {wishWords} from './wishes.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
+import type {TimelineItem,TimelineResponse} from './generated.js';
 import {tag,ruleSummary,dayTitle,addsToSelection,selectSession} from './planner_rules.js';
 import {leaveTypeName,causeText} from './findings.js';
 import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom} from './issue_marker.js';
@@ -18,7 +19,7 @@ import {timesOfDay} from './times_of_day.js';
 
 type Group='rank'|'tag'|'team'|'none';type Sort='hours-desc'|'hours-asc'|'name'|'name-desc';
 // Viewer choices for this page visit (not saved). The planner's collection toolbar sets find, group and sort.
-const state={find:'',group:'rank' as Group,sort:'hours-desc' as Sort,collapsed:new Set<string>(),/** Schedule's Leave & wishes layer. */leave:LAYER_DEFAULTS.leave};
+const state={find:'',group:'rank' as Group,sort:'hours-desc' as Sort,collapsed:new Set<string>(),/** Schedule's Leave & wishes layer. */leave:LAYER_DEFAULTS.leave,/** Its Rotations layer. */rotations:LAYER_DEFAULTS.rotations};
 export const peopleView=state;
 export const PEOPLE_GROUPS=[{key:'rank',label:'Rank'},{key:'tag',label:'Tag'},{key:'team',label:'Supervision team'}];
 export const PEOPLE_SORTS=[{key:'hours',label:'Hours'},{key:'name',label:'Name'}];
@@ -29,7 +30,10 @@ let redrawPeople:(()=>void)|null=null;
 /** Redraw the open People view after its find, group or sort changed (no reload). */
 export function refreshPeople(){redrawPeople?.();}
 let leaveCache:{key:string;rows:Row[]}|null=null;
-onSessionReset(()=>{leaveCache=null;});
+// Rotations and protected time: one read per account, days in view and department input and availability revisions (a
+// saved rotation or protected time bumps one), kept across redraws of the same days.
+let rotationCache:{key:string;read:Promise<Map<string,TimelineItem[]>>}|null=null;
+onSessionReset(()=>{leaveCache=null;rotationCache=null;});
 
 // Wishes to work (on duty, a wanted duty) and wishes for time off (a day off, a duty to avoid) are marked apart.
 const WISH_TONE=(kind:string)=>['prefer_on','prefer_shift_type'].includes(kind)?'on':'off';
@@ -53,6 +57,7 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
     const block=a.counts_as_unavailable!==false,name=leaveTypeName(a);
     const words=block?'On leave or away'+(name?' · '+name:''):`${name||'Leave'} · does not block duties`;
     cell.classList.add(block?'leave':'leave-soft');cell.setAttribute('data-tip',words);
+    cell.querySelector(':scope>.pg-rot')?.remove();  // a rotation is named only on a day with no leave (rotationLayer)
     // The cell is the drawn mark (its pattern), stamped as its key entry (dom.ts legend `mark`).
     if(block)key.mark(cell,'leave',el('span',{class:'pg-leave-key','aria-hidden':'true'}),'Leave or away');else key.mark(cell,'leave-soft',el('span',{class:'pg-leave-key soft','aria-hidden':'true'}),'Leave that does not block duties');
     const chips=cell.querySelectorAll('.pg-chip');chips.forEach(c=>c.setAttribute('aria-label',c.getAttribute('aria-label')+' · '+(block?'on leave'+(name?' ('+name+')':''):words)));
@@ -82,6 +87,45 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
   };
 }
 
+/** Rotations and protected time on People × Days (its Rotations layer, on by default): the person timeline's rotation and
+ *  protected-time items (GET /api/timeline, scoped by the server to whom the reader may see). A day with no duty and no
+ *  leave names the rotation (its type's short name, the full name read out); protected time is an outlined PT chip on any
+ *  day, under the day's duties. A cell drawn before the read lands is marked when it does. `draw` after the cell's chips
+ *  and leave. */
+export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
+  // The person timeline answers staff (themselves) and team readers; another role draws no rotations.
+  const mayRead=on&&!!days.length&&ctx.permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
+  const o=ctx.me.organisation,start=days[0],end=mayRead?addDays(days.at(-1)!,1):'';
+  const cacheKey=`${ctx.me.identity_id}|${start}|${end}|${o.input_revision}|${o.availability_revision}`;
+  const cells:[HTMLElement,string,string][]=[];
+  let items:Map<string,TimelineItem[]>|null=null;
+  const shortOf=new Map((ctx.catalogues.rotation_types||[]).map(r=>[r.id,r.short_name as string|undefined]));
+  const covers=(x:TimelineItem,d:string)=>x.starts_on<=d&&(!x.ends_on||d<x.ends_on);
+  const mark=(cell:HTMLElement,pid:string,d:string)=>{
+    const mine=(items?.get(pid)||[]).filter(x=>covers(x,d));
+    const kept=mine.filter(x=>x.kind==='protected_time').map(x=>x.label).filter(x=>x&&x!=='Protected time');
+    if(mine.some(x=>x.kind==='protected_time')){const words=['Protected time',...new Set(kept)].join(' · ');
+      cell.append(key.mark(el('span',{class:'pg-pt',role:'img','aria-label':words,'data-tip':words},'PT'),'pt',el('span',{class:'pg-pt','aria-hidden':'true'},'PT'),'Protected time',2));}
+    const r=mine.find(x=>x.kind==='rotation');
+    if(!r||cell.querySelector(':scope>.pg-chip')||cell.classList.contains('leave')||cell.classList.contains('leave-soft'))return;
+    const short=shortOf.get(String(r.details?.rotation_type_id))||r.label,words='Rotation · '+r.label;
+    cell.prepend(key.mark(el('span',{class:'pg-rot',role:'img','aria-label':words,'data-tip':words},short),'rot:'+short,el('span',{class:'pg-rot','aria-hidden':'true'},short),short===r.label?'Rotation':words,2));};
+  // Every page of people the reader may see (the server's pages hold up to 200).
+  const page=(offset:number,into:Map<string,TimelineItem[]>):Promise<Map<string,TimelineItem[]>>=>get<TimelineResponse>(`/api/timeline?start=${start}&end=${end}&layers=rotation,protected_time&limit=200&offset=${offset}`)
+    .then(r=>{for(const p of r.people)into.set(p.id,p.items);return r.has_more&&r.people.length?page(offset+r.people.length,into):into;});
+  // A failed read says so beside the grid with Retry; it is never cached. A session change or a page left stays silent.
+  const status=el('div',{class:'pg-rot-status'});
+  const read=()=>{status.replaceChildren();
+    if(rotationCache?.key!==cacheKey)rotationCache={key:cacheKey,read:page(0,new Map())};
+    const held=rotationCache;
+    void held.read.then(m=>{items=m;for(const [cell,pid,d] of cells)mark(cell,pid,d);},
+      e=>{if(rotationCache===held)rotationCache=null;if(!sessionChanged(e))status.replaceChildren(readFailed('rotations',e,read,'rotations','Rotations and protected time may be missing.'));});};
+  if(mayRead)read();
+  return {status,clear:()=>{cells.length=0;},
+    /** This person's rotation and protected time on this day, now and when the read lands. */
+    draw(cell:HTMLElement,pid:string,d:string){if(!mayRead)return;cells.push([cell,pid,d]);if(items)mark(cell,pid,d);}};
+}
+
 /** People view: one row per person across the rota, grouped by rank, with leave, rule issues and the view's totals
  *  (Hours by default) against the person's quotas. */
 export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hooks:Pick<WeekHooks,'name'|'code'|'details'|'view'|'menu'|'onShowAll'>,filtered:boolean,range?:string[]){
@@ -90,7 +134,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   // The view's range (one page of days); without one, the whole rota up to 62 days.
   const days:string[]=range?[...range]:[];if(!range)for(let d=String(w.starts_on).slice(0,10);d<String(w.ends_on).slice(0,10)&&days.length<62;d=addDays(d,1))days.push(d);
   // Each duty says what the view's properties say (the one item renderer); a grid cell starts from the code alone.
-  const props=propertiesOf(weekView.props,'chip');
+  const props=propertiesOf(weekView.props,'chip'),pairs=showPairs('chip');
   const today=toLocal(new Date().toISOString(),zone).slice(0,10);
   const byPerson=new Map<string,{shift:Row;p:Row}[]>();
   for(const s of visible)for(const p of s.participants){if(!byPerson.has(p.person_id))byPerson.set(p.person_id,[]);byPerson.get(p.person_id)!.push({shift:s,p});}
@@ -120,6 +164,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
 
   // Leave and wishes (the Layers switch here): one helper with the codes/counts grid (leaveLayer).
   const layer=leaveLayer(ctx,data,key,zone,state.leave);gridWrap.before(layer.status);
+  const placed=rotationLayer(ctx,key,days,state.rotations);gridWrap.before(placed.status);
 
   // Schedule: the days around the draft are the published layer (grey); an accent edge marks where the draft starts.
   const ctxCls=(d:string)=>data.context?((d<w.starts_on||d>=w.ends_on)?' sd-ctx':'')+(d===w.starts_on?' sd-edge':''):'';
@@ -140,8 +185,15 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     const personById=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
     let people=ctx.catalogues.people.filter(p=>byPerson.has(p.id)||(!filtered&&p.active!==false));
     if(q)people=people.filter(p=>findsPerson(p,q,hooks.code));
-    // The view's names: only people whose labels clash among the rows shown expand (person_label.ts distinctNames).
-    const hours=new Map(people.map(p=>[p.id,hoursOf(p.id)])),named=distinctNames(people);
+    // A trainee's recorded supervisor on the same session (never rank or team lead).
+    const leadOf=(shift:Row,p:Row)=>p.participation==='trainee'&&p.supervisor_person_id&&(shift.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?personById.get(p.supervisor_person_id):undefined;
+    // The view's names: only people whose labels clash among the rows shown expand (person_label.ts distinctNames); on
+    // paper, among the supervisors its duties name too, so a supervisor reads the same on every duty and on their row.
+    // A duty's supervisor line is their name only (the label without contact parts); clashes are read in that label for
+    // the rows too, so the row and the line expand alike, and the row keeps the whole label.
+    const leads=weekView.forPrint&&pairs?people.flatMap(x=>(byPerson.get(x.id)||[]).map(d=>leadOf(d.shift,d.p))):[];
+    const all=[...people,...leads],bare=withoutContact(),leadName=distinctNames(all,bare);
+    const hours=new Map(people.map(p=>[p.id,hoursOf(p.id)])),named=distinctNames(all,undefined,leads.length?bare:undefined);
     people.sort((a,b)=>state.sort==='name'?fullNameOf(a).localeCompare(fullNameOf(b)):state.sort==='name-desc'?fullNameOf(b).localeCompare(fullNameOf(a)):state.sort==='hours-asc'?hours.get(a.id)!-hours.get(b.id)!:hours.get(b.id)!-hours.get(a.id)!);
     const groups=new Map<string,Row[]>(),groupName=new Map<string,string>();
     // Supervision teams (CA-03) come from each assignment's recorded supervisor on that same session (planner_teams.ts
@@ -157,7 +209,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     const nameOfGroup=(k:string)=>groupName.get(k)||k;
     // One team's sessions of a person (null: all of them, every grouping but Supervision team).
     const onlyIn=(k:string,pid:string)=>state.group==='team'?scoped.get(k+'|'+pid)||new Set<string>():null;
-    layer.clear();key.clear();
+    layer.clear();placed.clear();key.clear();
     // Row height › Same for every row: one line per cell, a day's further duties behind "+n"; print always fits content.
     const uniform=weekView.sameRows&&!weekView.forPrint;
     const grid=el('div',{class:'people-grid'+(itemSaysWords(props)?' it-words':'')+(uniform?' uniform':''),role:'grid','aria-label':'Duties by person and day'});grid.style.setProperty('--days',String(days.length));
@@ -213,13 +265,14 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           layer.wish(cell,person.id,d);
           for(const {shift,p} of more?items.slice(0,1):items){
             const problem=(issues.get(person.id+':'+shift.id)||[]).map(f=>findingIssue(f));
-            // A trainee on the same session as their named supervisor is paired (↳ and the supervisor's code); without one, set apart.
-            const trainee=p.participation==='trainee',lead=trainee&&p.supervisor_person_id&&(shift.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?personById.get(p.supervisor_person_id):undefined;
+            // A trainee on the same session as their named supervisor is paired: with Supervision teams on, ↳ and the
+            // supervisor's code (paper: their name, on a line of its own); its accessible name and card always say who.
+            const trainee=p.participation==='trainee',lead=leadOf(shift,p);
             const parts=itemParts(ctx,shift,person.id,zone,props,{only:ITEM_DRAWS.chip}),words=itemWords(parts);
             const chip=el('button',{type:'button','data-session':shift.id,'data-person':person.id,class:`pg-chip${shift.cancelled?' cancelled':''}${shift.context?' sd-greychip':''}${trainee&&!lead?' alone':''}`,
               'aria-label':`${fullNameOf(person)} · ${shift.type_snapshot.name}${shift.cancelled?' · cancelled':''}${parts.some(x=>x.key==='location')?'':' · '+labelOf(placeOf.get(shift.location_id))} · ${formatDate(shift.start,zone)} ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${lead?' · with '+fullNameOf(lead):trainee?' · without their supervisor':''}${words.length?' · '+words.join(' · '):''}${problem.length?' · '+issueLabel(problem):''}`},
               // The view's properties in its order and form (TL and OT as the key's tags by default); the head in bold.
-              ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),...(lead?[key.mark(el('span',{class:'pr'},'↳ '+hooks.code(lead)),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1)]:[]));
+              ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),...(lead&&pairs?[key.mark(el('span',{class:'pr'},'↳ '+(weekView.forPrint?leadName(lead):hooks.code(lead))),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1)]:[]));
             // The chip is the drawn mark of its code, its hue and each state it shows (dom.ts legend `mark`).
             chip.classList.add('duty-'+stampChip(chip,shift,person.id));
             // The shared issue marker (D78) at the chip's end, drawn inside it (the chip says the words); its key entry is
@@ -229,7 +282,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             if(shift.context)key.mark(chip,'ctx',el('span',{class:'pg-chip sd-greychip lg-mark','aria-hidden':'true'},sessionCode(ctx,shift)),'Published, read-only',4);
             if(trainee&&!lead)key.mark(chip,'alone',el('span',{class:'pg-chip alone','aria-hidden':'true'},'TR'),'Trainee without their supervisor',1);
             tag(chip,{kind:'assignment',person:person.id,shift:shift.id,day:d,label:fullNameOf(person),sub:shift.type_snapshot.name},{own:true});
-            hoverCard(chip,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${dutyColour(shift)}`},sessionCode(ctx,shift)),el('div',{},el('strong',{},shift.type_snapshot.name),el('small',{},`${formatDate(shift.start,zone)} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===shift.location_id))}`))),
+            hoverCard(chip,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${dutyColour(shift)}`},sessionCode(ctx,shift)),el('div',{},el('strong',{},shift.type_snapshot.name),el('small',{},`${formatDate(shift.start,zone)} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===shift.location_id))}${lead?' · with '+fullNameOf(lead):''}`))),
               problem.length?issueList(problem,{interactive:false}):el('ul',{class:'hc-lines'},el('li',{class:'hc-line ok'},el('span',{class:'hc-icon'},'✓'),el('span',{},el('strong',{},'No broken rules for this person here')))),
               ...ruleSummary({kind:'assignment',person:person.id,shift:shift.id,day:d,label:fullNameOf(person)})],400);
             chip.addEventListener('click',e=>openDuty(e,shift,p));
@@ -246,6 +299,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             cell.append(key.mark(m,'more',el('b',{class:'pg-more lg-mark','aria-hidden':'true'},'+1'),'More duties',3));
           }
           layer.leave(cell,person.id,d,person.id+'|'+d+'|'+name);
+          placed.draw(cell,person.id,d);
           row.append(cell);
         }
         for(const t of totals){
