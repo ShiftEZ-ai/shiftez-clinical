@@ -35,7 +35,7 @@ def observations(coverage_file, root, observed):
 
 
 def merge_observations(plan, reports, run_id):
-    if "selection" in plan or plan["smoke"] or plan["replicas"] != [1]:
+    if "selection" in plan or plan["smoke"] or plan["replicas"] not in ([1], [1, 2]):
         raise ValueError("Test impact requires a full first-attempt plan")
     validate_selected_reports(plan, reports)
     owners, unattributed, incomplete, planned = {}, set(), set(), set()
@@ -68,6 +68,7 @@ def merge_observations(plan, reports, run_id):
                 owners.setdefault(source, set()).update(tests)
         incomplete.update(targets - observed)
     return {"schema": 1, "sha": plan["sha"], "tree": plan["tree"], "run_id": run_id, "run_attempt": "1",
+            "replicas": plan["replicas"],
             "inventory_sha256": plan["inventory_sha256"], "tests": sorted(planned), "incomplete": sorted(incomplete),
             "unattributed": sorted(unattributed),
             "owners": {path: sorted(files) for path, files in sorted(owners.items())}}

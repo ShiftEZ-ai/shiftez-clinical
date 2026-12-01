@@ -238,6 +238,14 @@ def test_shard_records_attributed_and_unattributed_python_coverage(tmp_path, mon
     impact = trusted_ci.impact_coverage.merge_observations(plan, artifacts, "fixture")
     assert impact["owners"] == captured["owners"]
     assert impact["tests"] == [path]
+    nightly = dict(plan, replicas=[1, 2])
+    with pytest.raises(ValueError, match="Missing or unexpected shard artifacts"):
+        trusted_ci.impact_coverage.merge_observations(nightly, artifacts, "fixture")
+    second = artifacts / "ci-test-1-unit-1-2/reports"
+    second.mkdir(parents=True)
+    for source in (data, shard / "shard-receipt.json"):
+        (second / source.name).write_bytes(source.read_bytes())
+    assert trusted_ci.impact_coverage.merge_observations(nightly, artifacts, "fixture") == dict(impact, replicas=[1, 2])
     data.write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="Missing or changed test impact observations"):
         trusted_ci.impact_coverage.merge_observations(plan, artifacts, "fixture")
