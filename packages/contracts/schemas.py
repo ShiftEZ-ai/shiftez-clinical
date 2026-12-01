@@ -287,6 +287,9 @@ class LiveChange(Schema):
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
     fix_list_delta: dict[str, Any] | None = None
+    # The write's Idempotency-Key is delivered only to its authenticated writer. The sending page can skip a
+    # change it has already received in the write reply.
+    command: str | None = None
 
 
 class LivePulse(Schema):

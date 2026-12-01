@@ -1117,7 +1117,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # Unknown command kinds are deliberately silent: the periodic pulse remains the last-resort
         # recovery path, while no writer emits an unscoped invalidation.
         for change in changes or ():
-            live.signal(db, actor.department_id, **change)
+            live.signal(db, actor.department_id, **change, command=idempotency_key, writer_id=actor.identity_id)
         changed_department.append((actor.department_id, changes))
         result["receipt_id"] = receipt_id
         result["activity"] = live.activity(db, actor.department_id)  # the pulse value this change leads to

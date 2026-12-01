@@ -44,6 +44,37 @@ def test_history_deduplicates_within_exact_version_and_overflow_is_unknown(histo
     assert history.changes_since('department', history.version('department')) == []
 
 
+def test_a_change_keeps_its_writing_command_and_never_merges_into_another_writers(history, monkeypatch):
+    """Issue 2435: a page skips only the changes its own writes made. Another writer's change of the same scope stays
+    its own entry, so a page never drops it as its own echo."""
+    monkeypatch.setattr(live, '_schedule', lambda loop, lifetime, callback, *args: callback(*args))  # deliver at once
+    calls = []
+    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+                         execute=lambda sql, params: calls.append(json.loads(params['payload'])))
+    bare = {'scope': 'rules', 'id': None}
+    key = 'shared-key-00000001'
+    first = {**bare, 'command': key, 'writer_id': 'writer-one'}
+    second = {**bare, 'command': key, 'writer_id': 'writer-two'}
+    live.signal(db, 'department', **first)
+    live.signal(db, 'department', **second)
+    assert calls == [{'department_id': 'department', **change} for change in (first, second)]
+    for payload in (*calls, {'department_id': 'department', **bare, 'command': 'legacy-key-00000001'}):
+        history.receive(json.dumps(payload))
+    changes = history.changes_since('department', 0)
+    assert changes == [first, second, bare]
+    assert live.changes_for_reader(changes, 'writer-one') == [{**bare, 'command': key}, bare]
+    assert live.changes_for_reader(changes, 'writer-two') == [{**bare, 'command': key}, bare]
+    assert live.changes_for_reader(changes, 'reader') == [bare]
+
+
+def test_reader_deduplication_keeps_the_latest_visible_change(history):
+    bare = {'scope': 'workspace', 'id': 'rota'}
+    latest = {**bare, 'job_id': 'latest-check'}
+    for change in (bare, {**bare, 'command': 'synthetic-key-00001', 'writer_id': 'writer'}, latest):
+        history._bump('department', change)
+    assert live.changes_for_reader(history.changes_since('department', 0), 'reader') == [latest]
+
+
 def test_workspace_validation_change_keeps_job_identity(history):
     history._bump('department', {'scope': 'workspace', 'id': 'rota', 'job_id': 'check'})
     assert history.changes_since('department', 0) == [
@@ -119,6 +150,10 @@ def test_oversized_workspace_edit_delta_keeps_a_bare_wakeup():
     assert calls
     payload = json.loads(calls[0][1]['payload'])
     assert set(payload) == {'department_id', 'scope', 'id'}
+    live.signal(db, 'department', scope='workspace', id=workspace_id, delta=result['delta'],
+                workspace=result['workspace'], validation=result['validation'], health=result['health'],
+                fix_list_delta=result['fix_list_delta'], command='synthetic-key-00001', writer_id='writer')
+    assert json.loads(calls[1][1]['payload']) == {**payload, 'command': 'synthetic-key-00001', 'writer_id': 'writer'}
 
 
 def test_eviction_reconnect_and_scope_wide_changes(history):
@@ -293,7 +328,12 @@ def test_command_emission_and_pulse_compatibility(h, monkeypatch):
     assert calls[-1][1]['workspace']['content_revision'] == workspace['content_revision'] + 1
     calls.clear()
     h.configure('categories', {'name': 'Scoped category', 'starts_on': '2020-01-01'})
-    assert calls == [(h.seed['department_id'], {'scope': 'catalogue', 'id': 'categories'})]
+    # The internal change carries the key and its authenticated writer so the sender's page can skip its own.
+    assert [(department, {k: v for k, v in change.items() if k not in {'command', 'writer_id'}})
+            for department, change in calls] == [
+        (h.seed['department_id'], {'scope': 'catalogue', 'id': 'categories'})]
+    assert all(isinstance(change['command'], str) and len(change['command']) >= 16 for _, change in calls)
+    assert all(change['writer_id'] == h.seed['identities']['admin'] for _, change in calls)
     pulse = h.get('coordinator', '/api/pulse')
     assert set(pulse) == {'input_revision', 'availability_revision', 'activity', 'roles', 'unread',
                           'as_of', 'build', 'department_id', 'changes'}
@@ -401,6 +441,51 @@ def test_sse_delivers_repeated_scopes_and_safe_fallbacks_without_counter_changes
         finally:
             await iterator.aclose()
     asyncio.run(scenario())
+
+
+def test_sse_exposes_a_command_key_only_to_its_writer(h, history):
+    from starlette.requests import Request
+
+    clients = {role: h.client(role) for role in ('admin', 'coordinator', 'staff')}
+    endpoint = next(route.endpoint for route in h.app.routes if route.path == '/api/events')
+    key = 'test-test-test-test'  # fake, low-entropy idempotency key
+
+    async def receive():
+        return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+    async def scenario():
+        history.attach(asyncio.get_running_loop())
+        streams = {}
+        try:
+            for role, client in clients.items():
+                cookie = client.cookies['rota_session']
+                request = Request({'type': 'http', 'path': '/api/events',
+                                   'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
+                response = await endpoint(request)
+                streams[role] = stream = response.body_iterator
+                assert await anext(stream) == ': connected\n\n'
+                assert json.loads((await anext(stream)).split('data: ', 1)[1])['changes'] is None
+
+            reply = await asyncio.to_thread(h.command, 'admin', 'catalogue.create',
+                {'catalogue': 'categories', 'value': {'name': 'Synthetic category', 'starts_on': '2020-01-01'},
+                 'reason': 'Synthetic configuration'}, key=key)
+            assert key not in json.dumps(reply)
+            await drain_callbacks()
+            chunks = await asyncio.gather(*(anext(stream) for stream in streams.values()))
+            bare = {'scope': 'catalogue', 'id': 'categories'}
+            expected = {'admin': [{**bare, 'command': key}], 'coordinator': [bare], 'staff': [bare]}
+            for role, chunk in zip(streams, chunks):
+                pulse = json.loads(chunk.split('data: ', 1)[1])
+                s.LivePulse.model_validate(pulse)
+                assert pulse['changes'] == expected[role]
+        finally:
+            for stream in streams.values():
+                await stream.aclose()
+
+    asyncio.run(scenario())
+    assert h.get('admin', f'/api/commands/{key}')['status'] == 'committed'
+    for role in ('coordinator', 'staff'):
+        assert h.get(role, f'/api/commands/{key}', status=404)['error']['code'] == 'RECEIPT_NOT_FOUND'
 
 
 @pytest.mark.parametrize(('status', 'event', 'data'), [

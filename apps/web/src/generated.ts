@@ -2739,6 +2739,7 @@ export type LiveChange = {
   "validation"?: Record<string, unknown> | null;
   "health"?: Record<string, unknown> | null;
   "fix_list_delta"?: Record<string, unknown> | null;
+  "command"?: string | null;
 };
 
 export type LivePulse = {
