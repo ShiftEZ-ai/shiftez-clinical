@@ -2441,6 +2441,27 @@ def create_app(settings: Settings | None = None, engine=None):
                       for p in shift["participants"]]
             return {"fresh": fresh, "checked": bool(validation), "people": people, "active_rules": len({p["id"] for p in policies})}
 
+    @app.get("/api/workspaces/{workspace_id}/closure-proposal")
+    def closure_proposal(workspace_id: str, request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None):
+        """Sessions of a draft whose usual people are all away, to review before one Close (`shift.action` cancel).
+        Read only: nothing closes until the planner applies. Leave reasons follow the department's display setting."""
+        from .snapshots import domain_snapshot
+        from packages.domain import recurrence
+        from packages.domain.time import local_midnight
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator")
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            starts_on, ends_on = starts_on or workspace.starts_on, ends_on or workspace.ends_on
+            require(starts_on < ends_on, "INVALID_PERIOD", "The period must end after it starts")
+            data = domain_snapshot(db, workspace)
+            zone = data["organisation"]["timezone"]
+            # The snapshot also holds other rotas' published sessions as context; only this draft's can be closed here.
+            own = {**data, "shifts": [row for row in data["shifts"] if row["workspace_id"] == workspace.id]}
+            sessions = recurrence.closure_proposal(own, local_midnight(starts_on, zone), local_midnight(ends_on, zone))
+            return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
+                                              "ends_on": ends_on.isoformat(), "sessions": sessions})
+
     @app.get("/api/workspaces/{workspace_id}/rule-map", response_model=s.RuleMapResponse)
     def workspace_rule_map(workspace_id: str, request: Request):
         """Which rules touch which sessions, people and days of this rota, and the marks that explain them

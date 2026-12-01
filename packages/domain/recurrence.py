@@ -82,6 +82,45 @@ def series_state(data, shift):
     return {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': absent}
 
 
+def closure_proposal(data, start, end):
+    """Open sessions starting in [start, end) whose usual people are all away for the whole session.
+
+    A proposal only: nothing closes here, and the retired closure flag is not read. Each session names the cover
+    lines that still count it (the validator's own scope test, at any moment of the session); those start unselected.
+    Never writes into `data`. Linear in sessions x their usual people, plus sessions x cover lines."""
+    from .conditions import active_rules, scope_applies
+    from .validation import index_person_rows, session_scope, within_dates
+    context = {**data, '_person_rows': index_person_rows(data)}
+    zone = data['organisation']['timezone']
+    cover = [p for p in active_rules(data['policies'], context=context)
+             if p['definition']['rule']['kind'] == 'minimum_cover']
+    proposal = []
+    for shift in sorted(data['shifts'], key=lambda row: (row['start'], row['id'])):
+        a, b = aware(shift['start']), aware(shift['end'])
+        usual = usual_assignee_ids(shift)
+        if inactive(shift) or not usual or not start <= a < end:
+            continue
+        away = usual_assignee_unavailability(context, shift)
+        if len(away) < len(usual) or not all(row['fully_unavailable'] for row in away):
+            continue
+        department = data['types'][shift['assignment_type_id']]['department_id']
+        lines = {}
+        for policy in cover:
+            if (policy['department_id'] == department and within_dates(policy, a, b, zone)
+                    and scope_applies(context, session_scope(policy['definition']['scope']), None, shift, a, b)):
+                line = (policy.get('template_line') or {}).get('line')
+                lines[policy['id'], line] = {'rule_id': policy['id'], 'name': policy.get('name') or 'Cover rule',
+                                             'line': line, 'minimum': policy['definition']['rule'].get('minimum')}
+        proposal.append({'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'],
+                         'service_ids': list(shift.get('service_ids', ())), 'location_id': shift.get('location_id'),
+                         'assignment_type_id': shift['assignment_type_id'],
+                         'away': [{'person_id': row['person_id'],
+                                   'code': 'EXTERNAL_ROTATION' if row['codes'] == ['EXTERNAL_ROTATION'] else 'UNAVAILABLE',
+                                   'start': shift['start'], 'end': shift['end']} for row in away],
+                         'required_by': list(lines.values()), 'selected': not lines})
+    return proposal
+
+
 def with_series_state(data, *, cache=False):
     from .validation import PERSON_ROWS, index_person_rows
     def dynamic(shift):
