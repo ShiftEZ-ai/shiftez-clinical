@@ -16,6 +16,78 @@ from tests.golden_checks import disabled, feasible, finding, place, register_che
 from tests.golden_safety import policy
 
 
+def check_first_place_choices(data, ids, spec):
+    from packages.domain.generation import generate as greedy
+
+    original = disabled(disabled(disabled(data, ids['spread']), ids['weekly']), ids['prefer_second'])
+    first, second = ids['one'], ids['two']
+    supervisor, other = ids['p0'], ids['p1']
+    incumbent, ranked, unranked = (ids[key] for key in ('p2', 'p3', 'p4'))
+    seed = spec['expect']['seed_robustness']['seeds'][0]
+
+    def capacity(snapshot, sid, minimum, maximum):
+        duty = shift(snapshot, sid)
+        for definition in (duty['type_snapshot']['definition'], snapshot['types'][duty['assignment_type_id']]['definition']):
+            definition['requirements'][0].update(minimum=minimum, maximum=maximum)
+
+    def order(snapshot, people, eligible_supervisor):
+        line, = policy(snapshot, ids['order'])['definition']['rule']['lines']
+        line['who'] = {'conditions': [{'field': 'person_ids', 'values': people}]}
+        line['settings']['allocation_preference']['supervisor_ids'] = [eligible_supervisor]
+
+    def candidates(snapshot):
+        for result in (greedy(snapshot, 5, deterministic=True), solve(snapshot, seed)):
+            draft = feasible(snapshot, result)
+            check = evaluate(draft)
+            assert check['trainee_places'][0]['filled'] == 1
+            assert all(f['severity'] == 'warning' for f in check['findings'] if f['code'] == 'OPEN_TRAINEE_PLACE')
+            yield draft
+
+    base = deepcopy(original)
+    base['focus_ids'] = [first]
+    initial = [{'person_id': pid, 'participation': 'supervisor', 'fixed': True} for pid in (supervisor, other)] + [
+        {'person_id': incumbent, 'participation': 'trainee', 'supervisor_person_id': supervisor, 'fixed': True}]
+    place(base, first, initial)
+    order(base, [incumbent, ranked], supervisor)
+    prefer = policy(base, ids['prefer_first'])['definition']
+    prefer['scope']['person_ids'] = [ranked]
+
+    repeat = deepcopy(base)
+    capacity(repeat, first, 2, 3)
+    place(repeat, first, [initial[0], initial[2]])
+    quota = deepcopy(policy(repeat, ids['prefer_first']))
+    quota.update(id=str(uuid5(NAMESPACE_URL, quota['id'] + ':target')), kind='block_quota')
+    quota['definition'] = PolicyDefinition.model_validate({
+        'severity': 'advisory', 'strength': 'high', 'scope': {'person_ids': [ranked]},
+        'rule': {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 1,
+                 'starts_on': '2027-01-01', 'ends_on': '2027-01-10'}
+    }).model_dump(mode='json')
+    repeat['policies'].append(quota)
+    repeat['generation_options']['scoring']['weights']['rules'] = 100
+    for draft in candidates(repeat):
+        [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == ranked]
+        assert trainee['supervisor_person_id'] == supervisor
+
+    competition = deepcopy(base)
+    capacity(competition, first, 4, 4)
+    policy(competition, ids['prefer_first'])['definition']['rule']['supervisor_ids'] = [other]
+    for draft in candidates(competition):
+        people = {p['person_id'] for p in shift(draft, first)['participants']}
+        assert ranked in people and unranked not in people
+
+    another_duty = disabled(deepcopy(original), ids['prefer_first'])
+    capacity(another_duty, first, 3, 3)
+    place(another_duty, first, initial)
+    capacity(another_duty, second, 1, 2)
+    place(another_duty, second, [{'person_id': other, 'participation': 'supervisor', 'fixed': True}])
+    order(another_duty, [ranked], other)
+    for mode in ('weighted', 'tiered'):
+        another_duty['generation_options']['allocation_order'] = mode
+        for draft in candidates(another_duty):
+            [trainee] = [p for p in shift(draft, second)['participants'] if p['person_id'] == ranked]
+            assert trainee['supervisor_person_id'] == other
+
+
 @register_check
 def check_fair_share(data, ids, spec):
     expected = spec['expect']

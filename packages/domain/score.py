@@ -28,7 +28,7 @@ VERSION = 'score-v12'
 CAP = 59
 COMPONENTS = ('coverage', 'rules', 'fairness', 'preferences', 'stability')
 SESSION_KINDS = {'minimum_cover', 'maximum_participants'}
-NOT_BREACHES = {'RULE_EXCEPTION', 'CAPACITY_OVERFLOW', 'BALANCE_GOAL', 'BALANCE_PAIR'}  # goals score under fairness
+NOT_BREACHES = {'RULE_EXCEPTION', 'CAPACITY_OVERFLOW', 'BALANCE_GOAL', 'BALANCE_PAIR', 'OPEN_TRAINEE_PLACE'}
 
 
 def progress_score(scored):
@@ -479,6 +479,27 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
                     + (worst_weight * (1 - sat[low]) if pid == low else 0)) / (mean_weight + worst_weight)
             spent = sum(w * c for w, c, _, _, _ in own[pid])
             instances += [('preferences', loss * w * c / spent, text, pid, None, rid, source) for w, c, text, rid, source in own[pid] if loss and w * c]
+
+    from .fill_priority import allocation_order_rules, trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
+    order_rules = allocation_order_rules(rules)
+    if assigned and any(p['definition']['rule'].get('first_trainee_places') for p in order_rules):
+        place_rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), order_rules)
+        place_items = [(policy, available, filled, strength(policy, settings))
+                       for policy, available, filled in weighted_trainee_place_rows(
+                           data, shifts, order_rules, place_rows, (options or {}).get('allocation_order', 'weighted'))
+                       if available]
+        if place_items:
+            personal_weight = medium if 'preferences' in components else 0
+            total = personal_weight + sum(weight for _, _, _, weight in place_items)
+            previous = components.get('preferences', 1)
+            place_instances = [('preferences', weight * max(0, available - filled) / (available * total),
+                f"{policy['name']} · {filled} of {available} first trainee places filled",
+                None, None, policy['id'], policy_provenance(policy))
+                for policy, available, filled, weight in place_items]
+            instances = [(component, loss * personal_weight / total if component == 'preferences' else loss,
+                          *rest) for component, loss, *rest in instances] + place_instances
+            components['preferences'] = 1 - (personal_weight * (1 - previous) / total
+                                             + sum(item[1] for item in place_instances))
 
     # Stability: existing assignments removed, moved or swapped away, or with a changed lead/overtime flag, against
     # the baseline (only when there is one). Filling an open place is not a change.

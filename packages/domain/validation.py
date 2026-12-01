@@ -2875,6 +2875,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
 
     from .resources import evaluate_resources
     evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates)
+    from .fill_priority import trainee_place_report
+    trainee_places = trainee_place_report(data, {sid: shifts_by_id[sid] for sid in sorted(focus & shifts_by_id.keys())}, add)
 
     findings = grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'))
     check()
@@ -2896,4 +2898,5 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                if session_parts else {}),
             **({"quota_report": quota_report} if quota_report is not None else {}),
             **({"goals": goals} if goals else {}),
+            **({"trainee_places": trainee_places} if trainee_places else {}),
             **({"planning_population": population} if population is not None else {})}

@@ -383,7 +383,7 @@ def golden_case(tmp_path_factory, database_template):
     specs = {spec['id']: spec for spec in load_pack()}
 
     @cache
-    def run(scenario_id):
+    def run(scenario_id, check=check_scenario):
         spec = specs[scenario_id]
         fixture = sqlite_harness(tmp_path_factory.mktemp('golden-' + spec['id']), database_template)
         harness = next(fixture)
@@ -407,7 +407,7 @@ def golden_case(tmp_path_factory, database_template):
             if spec['expect'].keys() & {'staleness', 'context_draft', 'publication'}:
                 # These assertions also read or edit a related rota through the API.
                 spec = {**spec, '_harness': harness}
-            return check_scenario(data, compiled['ids'], spec)
+            return check(data, compiled['ids'], spec)
         finally:
             next(fixture, None)
     return run

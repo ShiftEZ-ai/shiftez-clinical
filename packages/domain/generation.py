@@ -20,11 +20,12 @@ from .validation import attached_to, evaluate, finding_observations, index_perso
 from .validation import coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, trainee_intervals, named_people, session_matches, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
+from .conditions import trainee_place_placement
 from .supervision_levelling import levelled_order, session_spread_policies
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
-from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, first_trainee_place_rank,
-                            mandatory_order_groups, stage_progress)
+from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, mandatory_order_groups,
+                            recorded_trainee_pairs, stage_progress, trainee_place_credit, trainee_place_policy)
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
 # 43: reject proposals that introduce or worsen missing supervision.
@@ -1107,7 +1108,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         changed = wish_outcomes(trial, {pid: after})
         return sum(w['weight'] * (changed[w['id']][0] - before[w['id']][0])
                    for w in wishes if w['id'] in before)
-    trainee_order_rules = [p for p in order_rules if p['definition']['rule'].get('first_trainee_places')]
+    options = data['generation_options']
+    prefer_places = options['scoring']['weights']['preferences'] > 0
+    trainee_order_rules = [p for p in order_rules if p['definition']['rule'].get('first_trainee_places')
+                           and (prefer_places or trainee_place_placement(p, options['allocation_order']) == 'tier')]
     first_place_ranks = {p['definition']['rule']['session_priority'] for p in trainee_order_rules}
     if first_place_ranks:
         first_place_ranks.add(0)  # A supervisor added during the run can make a previously unranked pair eligible.
@@ -1241,7 +1245,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 timed_out = True
                 break
             before_score = deficit_score(baseline)
-            if not any(before_score):
+            open_first_places = first_place_only and not strict_first
+            if not any(before_score) and not open_first_places:
                 break
             chosen = None
             quota_need = {}
@@ -1261,7 +1266,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             coverage_needed = [f for f in coverage_findings(baseline)
                 if f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', [])]
             companion_gap = any((f.get('detail') or {}).get('supervisor_shortfalls') for f in coverage_needed)
-            if not quota_need and not coverage_needed:
+            if not quota_need and not coverage_needed and not open_first_places:
                 break
             current_ids = {p["person_id"] for p in shift["participants"]}
             settings = {}
@@ -1303,13 +1308,15 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 -settings[pid][2] - overtime_priorities.get(pid, 0)))
             candidates = ([] if extra_cover
                           else [(pid, False) for pid in ordered]) + [(pid, True) for pid in overtime_order if settings[pid][1]]
+            named_loads = Counter(supervisor for _, supervisor in recorded_trainee_pairs(data, shift)) if trainee_order_rules else {}
             for pid, overtime in candidates:
-                if pid in current_ids or (not coverage_needed and pid not in quota_need):
+                if pid in current_ids:
                     continue
                 # A resident/intern shortfall cannot be filled by another rank.
                 # Reuse the exact scoped-cover selector; retain broader trials
                 # for other cover kinds and for matching personal quotas.
-                if pid not in quota_need and not any(can_fill_cover(f, shift, pid) for f in coverage_needed):
+                fills_demand = pid in quota_need or any(can_fill_cover(f, shift, pid) for f in coverage_needed)
+                if not fills_demand and not open_first_places:
                     continue
                 if interrupted():
                     timed_out = True
@@ -1329,6 +1336,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         and lead_qualified(data, pid, shift, lead, a, b)):
                     participant['team_lead'] = True
                 pairings = [None]
+                open_pairs = set()
                 intervals = trainee_intervals(data, shift, participant)
                 attached = attached_to(data, pid, shift, a, b) if intervals else {}
                 order_trainee = intervals and any(
@@ -1350,9 +1358,11 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         for lo, hi in intervals)
                     loads = [p.get('supervisor_person_id') for p in shift['participants']]
                     balanced = levelled_order(pairings, loads) if level else list(pairings)
-                    counts = Counter(loads) if order_trainee else {}
+                    counts = named_loads if order_trainee else {}
                     ordered_pairs = {s for s in pairings if order_trainee
-                        and first_trainee_place_rank(data, shift, pid, {s}, order_rules) is not None}
+                        and (policy := trainee_place_policy(data, shift, pid, {s}, order_rules)) is not None
+                        and (prefer_places or trainee_place_placement(policy, options['allocation_order']) == 'tier')}
+                    open_pairs = {s for s in ordered_pairs if trainee_place_credit(range(counts[s] + 1), (pid,))}
                     pairings.sort(key=lambda supervisor_id: (attached.get(supervisor_id) != 'required',
                         (2 if counts[supervisor_id] else 0) if supervisor_id in ordered_pairs else 1,
                         supervisor_id not in attached,
@@ -1364,6 +1374,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                                     or attached.get(s) == 'required']
                     elif not needs_pair:
                         pairings.append(None)
+                if not fills_demand:
+                    required = {s for s, strength in attached.items() if strength == 'required' and s in current_ids}
+                    pairings = [s for s in pairings if s in open_pairs and not displaced and (not required or s in required)]
                 for other, prior in displaced:
                     other['participants'].remove(prior)
                 if own_duty_blocked(recheck.prepared, shift, participant, [s for s, _ in history[pid]], own_errors):
@@ -1391,7 +1404,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         blockers.extend(overflow)
                     score = deficit_score(result)
                     shift['participants'].pop()
-                    if not blockers and stage_progress(before_score, score, strict_first):
+                    improves_place = open_first_places and supervisor_id in open_pairs and not displaced
+                    if not blockers and (stage_progress(before_score, score, strict_first)
+                            or improves_place and all(new <= old for new, old in zip(score, before_score))):
                         chosen = (pid, participant, result, displaced)
                         break
                 for other, prior in displaced:

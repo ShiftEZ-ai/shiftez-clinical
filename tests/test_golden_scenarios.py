@@ -16,6 +16,12 @@ def test_golden_scenario(scenario_id, golden_case):
     assert receipt['bindings'] and all(value > 0 for value in receipt['bindings'].values())
 
 
+def test_golden_first_trainee_place_choices(golden_case):
+    from tests.golden_atlas import check_first_place_choices
+
+    golden_case('A-SPREAD-01', check_first_place_choices)
+
+
 def test_golden_pack_registers_every_scenario_and_check():
     manifest = json.loads((PACK / 'manifest.json').read_text(encoding='utf-8'))
     files = sorted(path for folder in PACK.iterdir() if folder.is_dir()

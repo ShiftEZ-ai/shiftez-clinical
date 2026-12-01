@@ -1519,6 +1519,11 @@ def effective_severity(kind, severity, *, advisory_slot=False):
     return 'mandatory' if kind in ALWAYS_MANDATORY_KINDS and not advisory_slot else severity
 
 
+def trainee_place_placement(policy, allocation_order):
+    severity = effective_severity('allocation_preference', policy['definition']['severity'])
+    return 'tier' if allocation_order == 'tiered' or severity == 'mandatory' else 'weighted'
+
+
 def active_rules(policies, overrides=True, context=None, *, read_quality=None):
     """Active rules as every check reads them (the validator, the solver, quotas, the "Why?" panel).
 
