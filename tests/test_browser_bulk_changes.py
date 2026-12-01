@@ -1191,6 +1191,50 @@ def test_saved_views_that_do_not_load_draw_today_with_retry_and_a_retry_redraws_
         context.close()
 
 
+@pytest.mark.parametrize('kept', [True, False], ids=['view-kept', 'view-deleted'])
+def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, live_server, h, kept):
+    """Issue 2414 (the Design Lead, round 5): views a Retry brings redraw nothing on their own. When the list has a
+    remembered or default view, the warning becomes "Saved views are back." in the info style with "Open <view name>",
+    which opens that view in one draw, for its day. With neither (the remembered view deleted meanwhile), the notice
+    clears."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        name = remembered_dated_view(h, page)
+        main = page.locator('#main')
+        dated_filter = main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))
+        expect(dated_filter).to_be_visible()
+        views = re.compile(r'/api/table-views\?table=people')
+        page.route(views, lambda route: route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}}))
+        page.reload()
+        expect_loaded(page, 'people')
+        notice = main.locator('.notice.warning', has_text='Couldn’t load saved views.')
+        expect(notice).to_be_visible()
+        if not kept:
+            view = next(v for v in h.get('coordinator', '/api/table-views?table=people')['views'] if v['name'] == name)
+            h.command('coordinator', 'table_view.delete', {}, view['id'], view['revision'])
+        with holding(page) as held:
+            held.hold(views)  # the last route added answers first: the Retry's read is held, then let through
+            notice.get_by_role('button', name='Retry', exact=True).click()
+            wait_held(page, held[views])
+            expect(notice).to_be_visible()
+            held.release(views)
+        expect(notice).to_have_count(0)
+        back = main.locator('.notice.info', has_text='Saved views are back.')
+        expect(dated_filter).to_have_count(0)
+        assert people_renders(page) == 1, 'the views a Retry brought redrew People'
+        if not kept:
+            expect(back).to_have_count(0)
+            return
+        expect(back).to_be_visible()
+        back.get_by_role('button', name='Open ' + name, exact=True).click()
+        expect(dated_filter).to_be_visible()
+        expect(back).to_have_count(0)
+        draws = page.evaluate("() => performance.getEntriesByType('measure').filter(e => e.name.startsWith('render:people')).length")
+        assert draws == 2, f'Open {name} drew People {draws - 1} times'
+    finally:
+        context.close()
+
+
 def test_a_dated_default_view_seen_once_makes_the_next_first_open_wait_and_draw_once(browser, live_server, h):
     """Issue 2414: whenever saved views arrive the device keeps, per list, only whether its default view has a day of its
     own. On a later first open in a session, a list whose default has one waits for the views and draws once, on that

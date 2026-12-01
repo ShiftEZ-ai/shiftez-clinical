@@ -1670,8 +1670,14 @@ export function dataTable<T>(spec:TableSpec<T>){
   const missed=own&&missedViews.delete(spec.id)&&!viewsIn(spec.id);
   // No views (a failed or timed-out read, the cap of any read): the list shows today, says so with Retry, and takes no
   // view or default this session; views a Retry brings fill the menu only, so nothing redraws until the person picks one.
+  // The view the list would have opened (its default, else the remembered one) is then one press away; with none, the
+  // notice clears.
   const viewsMissed=()=>{v.hydrated=true;openedLists.add(spec.id);
-    const n=note('Couldn’t load saved views.','warning');n.append(' ',button('Retry',()=>fetchViews<Definition>(spec.id).then(r=>{saved=r;n.remove();bar.sync();},()=>undefined),'secondary small'));body.before(n);};
+    const n=note('Couldn’t load saved views.','warning');n.append(' ',button('Retry',()=>fetchViews<Definition>(spec.id).then(r=>{saved=r;
+      const d=defaultView(spec.id,r),back=d!==undefined?d:r.find(x=>x.id===v.viewId);
+      if(back){const b=note('Saved views are back.','info');b.append(' ',button('Open '+back.name,()=>{b.remove();apply(back.definition,back.id);},'secondary small'));n.replaceWith(b);}
+      else n.remove();
+      bar.sync();},()=>undefined),'secondary small'));body.before(n);};
   // While the list waits for its views its toolbar is drawn with its controls disabled (out of the tab order) and the
   // skeleton says why; the page around it stays usable (DESIGN.md Loading).
   let stilled:(HTMLButtonElement|HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement)[]=[];
