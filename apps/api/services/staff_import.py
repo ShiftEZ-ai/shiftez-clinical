@@ -188,6 +188,7 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
             bucket.setdefault(r.person_id, []).append(r)
     seen = {"staff_number": {}, "short_code": {}, "person": {}, "name": {}}
     out = []
+    short_code_rows = []
     for number, data in source:
         errors = {}
         get = lambda k: data.get(k, "")  # noqa: E731
@@ -344,10 +345,20 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
             for part in granted.values():
                 part["items"] = []
         action = "new" if person is None else "left" if left else "update" if changes else "same"
-        out.append({"row_number": number, "data": data, "errors": errors,
-                    "person": {"id": person.id if person else None, "by": by, "action": action,
-                               "changes": changes, **({"left": True} if left else {})},
-                    "rank": rank, "programme": programme, "clinics": granted["clinics"], "skills": granted["skills"]})
+        entry = {"row_number": number, "data": data, "errors": errors,
+                 "person": {"id": person.id if person else None, "by": by, "action": action,
+                            "changes": changes, **({"left": True} if left else {})},
+                 "rank": rank, "programme": programme, "clinics": granted["clinics"], "skills": granted["skills"]}
+        out.append(entry)
+        # An unchanged code already belongs to the matched person and needs no reservation check.
+        if "short_code" in changes and "short_code" not in errors:
+            short_code_rows.append((short, entry))
+    taken = catalogue.reserved_person_short_codes(db, actor.organisation_id, {code for code, _ in short_code_rows})
+    for code, entry in short_code_rows:
+        if code in taken:
+            problem = catalogue.person_short_code_taken(code)
+            entry["errors"]["short_code"] = problem.message
+            entry["error_codes"] = {"short_code": problem.code}
     return out
 
 
@@ -394,6 +405,8 @@ def reviewed_plan(db, actor, batch):
             row["errors"] = {} if people_finished else {
                 key: error for key, error in row["errors"].items()
                 if key not in {"clinics", "clinics_from", "skills", "skills_from", "skill_evidence"}}
+            if people_finished:
+                row.pop("error_codes", None)
     references = {}
     for cls in (m.Category, m.Service, m.Capability, m.Programme, m.Membership, m.Eligibility,
                 m.CapabilityGrant, m.ProgrammeMembership, m.Tag, m.TagMember):
@@ -476,12 +489,17 @@ def apply(db, actor, command):
     known = {r["row_number"]: r.get("person_id") for r in batch.rows}
     rows, fingerprint = reviewed_plan(db, actor, batch)
     bad = [r for r in rows if r["errors"]]
-    if not bad or command.expected_fingerprint is not None:
+    # Keep the catalogue refusal for reviewed imports whose only errors are reserved codes.
+    short_code_only = bool(bad) and all(r["errors"].keys() == {"short_code"} and "error_codes" in r for r in bad)
+    if not bad or short_code_only or command.expected_fingerprint is not None:
         require(command.expected_fingerprint == fingerprint, "STALE_PREVIEW",
                 "This import plan was not reviewed or its inputs changed. Reload and review it before applying.",
                 409, {"batch_id": batch.id})
+    if short_code_only:
+        raise catalogue.person_short_code_taken(bad[0]["person"]["changes"]["short_code"][1])
     require(not bad, "IMPORT_ROW_ERRORS", f"{len(bad)} rows have errors. Fix them in the sheet and upload it again.", 422,
-            {"rows": [{"row_number": r["row_number"], "errors": r["errors"]} for r in bad[:50]]})
+            {"rows": [{"row_number": r["row_number"], "errors": r["errors"],
+                       **({"error_codes": r["error_codes"]} if "error_codes" in r else {})} for r in bad[:50]]})
     reason = value.reason
     done = {"new_people": 0, "updated_people": 0, "rank_changes": 0, "programme_memberships": 0, "eligibilities": 0, "skills": 0,
             "waiting_for_people": 0, "own": 0}
