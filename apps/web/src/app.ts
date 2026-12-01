@@ -22,7 +22,7 @@ import {exportDialog,awayMap,type ExportSource,type ExportGroups} from './schedu
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,actsOn,defaultRotaStates,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,actsOn,defaultRotaStates,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
 import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
@@ -121,6 +121,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,ruleNotice,withoutPrototype} from './routes.js';
 import {grantRefusal} from './role_grants.js';
+import type {RoleName} from './dom.js';
 import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
@@ -1945,6 +1946,8 @@ async function drawPage(live=false){
       });}}}
   catch(e){if(serial===renderSerial){
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
+    // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
+    drawFailure={what:failedPageName(),cause:e};
     const unreachable=e instanceof ApiError&&(e.status===0||e.status>=500)&&!sessionChanged(e);
     if(unreachable&&(keep&&!main.querySelector('.planner-main[inert]')||shownBefore.length)){if(!keep){main.replaceChildren(...shownBefore.filter(n=>!(n instanceof Element&&n.matches('.stale-banner'))));staleShown(main).inert=false;restoreTableScroll(main);restoreRulesScroll(main);}
       refreshFailed=true;main.setAttribute('data-loaded-view',view);showStale(true,e);orient();return;}
@@ -2334,8 +2337,9 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     if(checkUnstarted===key){if(!sessionChanged(e))reportError(e);}
     // It names what stopped it (maintenance's cause) above the grid with Check again, never a toast that goes away (B7).
     // A failed job with no named cause is its own words alone (checkStoppedWords); a refused
-    // synchronous check keeps the server's words after the elapsed time.
-    else if(!sessionChanged(e)){const err=e as ApiError,s=stoppedWords(Date.now()-checkStarted,err.details),job=e instanceof CheckJobStopped;
+    // synchronous check keeps the server's words after the lead; a 4xx answer is a refusal before anything ran, so
+    // its lead says no elapsed time, except STALE_INPUTS: the check ran and stopped when its inputs changed.
+    else if(!sessionChanged(e)){const err=e as ApiError,job=e instanceof CheckJobStopped,ran=job||err.code==='STALE_INPUTS'||!(err.status>=400&&err.status<500),s=stoppedWords(Date.now()-checkStarted,err.details,ran);
       checkStop={rota:w.id,lead:job&&!s.cause?err.message:s.lead,cause:s.cause||(job?'':err.message),refused:checkRefused(err.code,err.status)};}settle();});
 }
 // A double-booked session cancelled elsewhere (another draft, a recurring session) leaves the open draft's check out of
@@ -2658,9 +2662,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   if(windowed&&!(memo&&scheduleCache.windows.has(range))){
     if(scheduleCache.windows.size>=24)scheduleCache.windows.delete(scheduleCache.windows.keys().next().value!);
     // A failed read: with a draft, the draft still shows (and a toast says what is missing); without one, the view says so.
-    // More days than one read gives (only an export without page breaks asks for so many): refused here, before reading.
-    const tooLong=Math.round((Date.parse(addDays(period.days.at(-1)!,1))-Date.parse(period.days[0]))/864e5)>SCHEDULE_SESSIONS_MAX_DAYS;
-    const read=(tooLong?Promise.reject(new Error(`Choose up to ${SCHEDULE_SESSIONS_MAX_DAYS} days at a time, or break PDF and image pages by week or month.`))
+    // More days than one read gives (only an export without page breaks asks for so many): read in pieces within it, as one window.
+    const pieces=sessionPieces(period.days[0],addDays(period.days.at(-1)!,1),SCHEDULE_SESSIONS_MAX_DAYS);
+    const read=(pieces.length>1?Promise.all(pieces.map(([a,b])=>get<ScheduleWindow>(`/api/schedule/sessions?start=${a}&end=${b}`))).then(joinWindows)
       :pre?.range===range&&pre.window||get<ScheduleWindow>('/api/schedule/sessions?'+range)).catch(e=>{scheduleCache.windows.delete(range);if(sessionChanged(e))throw e;
       if(draftData)notify(couldntLoad('the published sessions',e),'error',undefined,e);return {failed:(e as Error).message,cause:e as unknown};});
     scheduleCache.windows.set(range,read);}
@@ -3607,7 +3611,8 @@ function exportView(){
       const shown=schedView,layout=shown==='year'?'calendar':rendererOf(shown),rota=exportRota;
       // Chosen dates: a custom range from the first day's week start, clipped to the dates (periodNow).
       if(o.from&&o.to){exportSpan=[o.from,o.to];planDay=o.from;setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(o.to)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5)+1;}
-      else if(o.range==='rota'&&rota){planDay=String(rota.starts_on);setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(rota.ends_on)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5);}
+      // This rota: the rota's own days, not from its week start.
+      else if(o.range==='rota'&&rota){exportSpan=[String(rota.starts_on),addDays(String(rota.ends_on),-1)];planDay=String(rota.starts_on);setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(rota.ends_on)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5);}
       else if(o.range!=='view'&&o.range!=='rota')setLayoutRange(layout,o.range);
       // Pages per week or month keep the view's layout, one draw per chunk; a month already pages by week (its week bands); a year is one sheet.
       // Chosen dates draw a Month or Year view's days as a custom range, so they page per chunk too.
@@ -8734,9 +8739,9 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
     form.append(issuer.wrap,...(!cfg.enabled?[note('Institutional sign-in is switched off in the sign-in settings: this person can sign in once it is on.','info')]:[]),subject.wrap,display.wrap,person.wrap,reason.wrap);return async()=>{await command('identity.bind',{issuer:cfg.issuer,subject:subject.input.value,display_name:display.input.value,person_id:person.input.value||null,reason:reason.input.value});await refresh();};
   });}
   // Who gives or revokes a role comes from the server permission contract.
-  const manages=(r:string)=>!grantRefusal(r,me!.roles);
+  const manages=(r:RoleName)=>!grantRefusal(r,me!.roles);
   // Every role of the contract, in this page's order; one this person may not give is shown disabled with why (maintenance).
-  const roleChoices=(roles:readonly string[]):Choice[]=>[...roles].sort((a,b)=>ROLE_ORDER.indexOf(a)-ROLE_ORDER.indexOf(b))
+  const roleChoices=(roles:readonly RoleName[]):Choice[]=>[...roles].sort((a,b)=>ROLE_ORDER.indexOf(a)-ROLE_ORDER.indexOf(b))
     .map(r=>{const why=grantRefusal(r,me!.roles);return {value:r,label:roleLabel(r),...(why?{disabled:true,hint:why}:{})};});
   // One row per person: how they sign in, which roles they hold now (chips, revocable in place) and whether sign-in is enabled.
   const today=toLocal(new Date().toISOString(),zone()).slice(0,10);
@@ -8755,6 +8760,12 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
       await command('role.grant',{identity_id:who.id,role:f.role.value,starts_on:f.from.value,ends_on:f.until.value||null,reason:f.reason.value});
       notify(`${roleLabel(f.role.value)} role given to ${who.display_name}.`);await refresh();};
   },'Give role');
+  // The person a sign-in acts as (own duties, requests, swaps, calendar): linked, changed or removed, with Undo.
+  const linkPerson=(who:Row)=>formDialog((who.person_id?'Change the person linked to ':'Link a person to ')+who.display_name,'',form=>{
+    const person=select('Their staff profile',peopleChoices(ctx()),String(who.person_id||''),false,'None (not on rotas)'),reason=area('Reason');
+    reason.input.required=true;form.append(person.wrap,reason.wrap);
+    return async()=>{await command('identity.link_person',{person_id:person.input.value||null,reason:reason.input.value},who.id,who.revision);await refresh();};
+  });
   const live=(b:Row)=>activeOn(b,today),unended=(b:Row)=>!b.revoked&&(!b.ends_on||b.ends_on>today);
   const grantState=(b:Row)=>b.revoked?'Revoked':live(b)?'Current':b.starts_on>today?'Scheduled':'Ended';
   const rolesOf=(i:Row)=>access.bindings.filter((b:Row)=>b.identity_id===i.id&&unended(b));
@@ -8820,7 +8831,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
         return el('span',{class:'status-dot '+(state===enabledStatus?'on':'off'),'data-tip':a&&!a.accepted_at&&a.invite_expires_at?(a.invite_open?'Link expires ':'Link expired ')+formatDate(a.invite_expires_at,zone()):''},state);}},
       ...(admin?[{key:'last',label:'Last sign-in',text:(i:Row)=>String(i.last_sign_in_at||''),sort:(i:Row)=>String(i.last_sign_in_at||''),cell:(i:Row)=>i.last_sign_in_at?el('span',{},dateUnits([formatDate(i.last_sign_in_at,zone())]),el('small',{class:'muted'},' '+formatTime(i.last_sign_in_at,zone()))):el('span',{class:'muted'},'Never')}]:[]),
     ],
-    rowActions:i=>i.id===me!.identity_id?removeRoles(i):!admin?(i.disabled?removeRoles(i):[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)},...removeRoles(i)]):[...(!i.disabled?[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)}]:[]),...removeRoles(i),...accountActions(i),...(!i.disabled?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:()=>confirmAction(TERMS.disableSignIn,'Existing sessions lose access on their next request. You can enable sign-in again later. Cross-department sign-ins need the institutional operator.',async reason=>{await command('identity.disable',{reason},i.id,i.revision);await refresh();},TERMS.disableSignIn)}]
+    rowActions:i=>i.id===me!.identity_id?removeRoles(i):!admin?(i.disabled?removeRoles(i):[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)},...removeRoles(i)]):[...(!i.disabled?[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)}]:[]),{label:i.person_id?'Change linked person':'Link to a person',icon:'people' as const,run:()=>linkPerson(i)},...removeRoles(i),...accountActions(i),...(!i.disabled?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:()=>confirmAction(TERMS.disableSignIn,'Existing sessions lose access on their next request. You can enable sign-in again later. Cross-department sign-ins need the institutional operator.',async reason=>{await command('identity.disable',{reason},i.id,i.revision);await refresh();},TERMS.disableSignIn)}]
       :[{label:TERMS.enableSignIn,icon:'check' as const,run:()=>confirmAction(TERMS.enableSignIn,'They can sign in again with the access roles they still hold.',async reason=>{await command('identity.enable',{reason},i.id,i.revision);await refresh();},TERMS.enableSignIn)}])]});
   // Every grant, current and past, as its own tab (effective dates are checked on every request).
   const who=(b:Row)=>String(identities.find(i=>i.id===b.identity_id)?.display_name||'Institutional identity');
