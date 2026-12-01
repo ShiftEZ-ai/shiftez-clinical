@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, fill_sign_in, reconnect  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, sign_in, navigate, fill_sign_in, reconnect, wait_until, wait_held  # noqa: F401
 from .test_browser_uiux_sessions import switch_account
 
 pytestmark = pytest.mark.browser
@@ -216,4 +216,69 @@ def test_a_page_asked_for_while_signing_in_is_drawn_once_by_the_start(browser, l
         assert drawn.evaluate('(node) => node.isConnected'), 'the start replaced the page it had just drawn'
     finally:
         release()
+        context.close()
+
+
+def test_a_reconnect_while_a_live_update_is_applied_still_refreshes_the_page(browser, live_server):
+    """A reconnect that comes while a live update is still being applied is kept, not dropped: once that update finishes,
+    the app reads the pulse and, having been offline since that update began, refreshes the page (app.ts onPulse)."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    held, holding = [], [True]
+    try:
+        navigate(page, 'home')
+        # A reconnect refreshes the page in full: its account read waits here, so that live update is being applied.
+        page.route('**/api/me', lambda route: held.append(route) if holding else route.continue_())
+        reconnect(page)
+        wait_held(page, held)
+        holding.clear()
+        reads = []
+        page.on('request', lambda request: reads.append(urlsplit(request.url).path))
+        # The connection drops and comes back again meanwhile; the answer started before the drop does not stand for it.
+        reconnect(page)
+        with page.expect_request(lambda request: urlsplit(request.url).path == '/api/me', timeout=10000):
+            held.pop().continue_()
+        assert '/api/pulse' in reads, reads
+        expect(page.locator('#connection')).to_have_accessible_name('Connected')
+    finally:
+        holding.clear()
+        while held:
+            held.pop().continue_()
+        context.close()
+
+
+def test_a_stream_pulse_while_a_live_update_is_applied_still_reads_the_new_message(browser, live_server, h):
+    """A stream pulse without changes (a new unread count) that comes while a live update is still being applied is kept:
+    once that update finishes, the rise in the count reads the newest message."""
+    recipient = h.get('coordinator', '/api/me')['identity_id']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    held, holding = [], [True]
+    try:
+        navigate(page, 'home')
+        cdp = context.new_cdp_session(page)
+        cdp.send('Network.enable')
+        pulses = []
+        cdp.on('Network.eventSourceMessageReceived', lambda event: pulses.append(event) if event['eventName'] == 'pulse' else None)
+        # The reconnect reads the unread count the rise is measured from, then refreshes: its account read waits here.
+        page.route('**/api/me', lambda route: held.append(route) if holding else route.continue_())
+        reconnect(page)
+        wait_held(page, held)
+        holding.clear()
+        with transaction(h.app.state.engine, write=True) as db:
+            notification(db, h, recipient, 'Notice during a live update')
+        # The stream stops and the 10 s check opens it again: its first pulse carries the new count and no changes.
+        page.evaluate("dispatchEvent(new Event('offline'))")
+        pulses.clear()
+        page.clock.run_for(10_000)
+        wait_until(page, lambda: pulses, 'The reopened stream sent no pulse')
+        # The rise's own read of the newest message (the badge's reads carry a limit).
+        with page.expect_response(lambda r: urlsplit(r.url).path == '/api/notifications' and not urlsplit(r.url).query,
+                                  timeout=10000) as read:
+            held.pop().continue_()
+        assert read.value.ok
+        expect(page.get_by_text('Notice during a live update', exact=True)).to_be_visible()
+        expect(page.locator('#connection')).to_have_accessible_name('Connected')
+    finally:
+        holding.clear()
+        while held:
+            held.pop().continue_()
         context.close()
