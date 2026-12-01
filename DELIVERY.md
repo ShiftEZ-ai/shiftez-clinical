@@ -177,7 +177,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Migrations follow the non-production migration rule in § Deploys. A pseudonymised department copy may sit in a
   dedicated install (below).
 - **Pseudonymised department copy**: two dedicated installs, one for dev and one for staging, each its own
-  organisation, built by the Servers Lead. The copy never goes into the shared dev or staging organisation.
+  organisation, built by the Shared Resources Lead. The copy never goes into the shared dev or staging organisation.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
   only. The production administrator account is created by the owner.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
