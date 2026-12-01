@@ -322,8 +322,22 @@ def test_future_roles_are_scheduled_with_the_included_last_day_and_can_be_revoke
         page.get_by_role('button', name='More actions for ' + person['display_name'], exact=True).first.click()
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json.get('kind') == 'role.revoke'):
             page.get_by_role('menuitem', name='Remove Credentialer role', exact=True).click()
-        expect(page.locator('.toast').filter(has_text='Credentialer role removed').get_by_role('button', name='Undo', exact=True)).to_be_visible()
-        assert next(b for b in h.get('admin', '/api/access')['bindings'] if b['id'] == binding['id'])['revoked']
+        undo = page.locator('.toast').filter(has_text='Credentialer role removed').get_by_role('button', name='Undo', exact=True)
+        expect(undo).to_be_visible()
+        revoked = next(b for b in h.get('admin', '/api/access')['bindings'] if b['id'] == binding['id'])
+        assert revoked['revoked']
+        expect(chip).to_have_count(0)
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                  and r.request.post_data_json['payload'].get('reason') == 'Undo') as pending:
+            undo.click()
+        response = pending.value
+        assert response.ok, response.text()
+        restored = response.json()['record']
+        assert restored == {**revoked, 'revoked': False, 'revision': revoked['revision'] + 1}
+        grants = [b for b in h.get('admin', '/api/access')['bindings']
+                  if b['identity_id'] == person['id'] and b['role'] == 'credentialer']
+        assert grants == [restored]
+        expect(chip).to_contain_text('Scheduled from 10 Oct 2026')
     finally:
         context.close()
 

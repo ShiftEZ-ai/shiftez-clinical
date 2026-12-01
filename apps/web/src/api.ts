@@ -543,7 +543,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'review_delegation.create':(_,x)=>({said:'Delegation recorded',done:'Delegation revoked.',undo:back('review_delegation.revoke',{reason:'Undo'},x?.delegation)}),
   'review_delegation.revoke':(_,x)=>({said:'Delegation revoked',done:'Delegation restored.',
     undo:x?.delegation&&Date.parse(x.delegation.expires_at)>Date.now()?back('review_delegation.restore',{reason:'Undo'},x.delegation):[]}),
-  'role.revoke':(_,x)=>({said:'Role revoked',undo:x?.record?[{kind:'role.grant',payload:{identity_id:x.record.identity_id,role:x.record.role,starts_on:x.record.starts_on,ends_on:x.record.ends_on,reason:'Undo'}}]:[]}),
+  'role.revoke':(_,x)=>({said:'Role revoked',undo:back('role.restore',{reason:'Undo'},x?.record)}),
   // Request and weekly-availability decisions: the server puts them back only while that is still valid (not once a rota
   // is linked to the request) and records the undo; a bulk decision is undone as one batch. A swap step is undone
   // forward: the swap closes and reopens as a new one at the earlier stage (the database keeps consent forward-only).
