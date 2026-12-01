@@ -13,12 +13,24 @@ from packages.domain.cp_sat_score_preferences import add_score_preferences
 from packages.domain.patterns import evaluate_shapes
 from packages.domain.score import schedule_score, settings_of
 from packages.domain.time import aware
+from tests.scheduler_departments import _id
 from tests.test_schedule_score import data, policy, shift
+
+
+PREFERRED_LEAD = _id('weighted-lead', 'a')
+ALTERNATE_LEAD = _id('weighted-lead', 'b')
 
 
 def _rule(key, rule, strength='medium', scope=None):
     result = policy(key, strength=strength, name=key)
     result['definition'].update(rule=rule, scope=scope or {})
+    return result
+
+
+def _lead_requirement(scope=None):
+    result = _rule('required_lead', {'kind': 'team_lead_requirement', 'minimum': 1, 'maximum': 1,
+                                     'continuity': 'whole_duty'}, scope=scope)
+    result['definition']['severity'] = 'mandatory'
     return result
 
 
@@ -40,9 +52,19 @@ def _snapshot(shifts, rules=(), wishes=()):
     return result
 
 
+def _lead_snapshot(rules):
+    ids = {'a': PREFERRED_LEAD, 'b': ALTERNATE_LEAD}
+    result = _snapshot([shift('duty', 4, [PREFERRED_LEAD, ALTERNATE_LEAD])], rules)
+    result['people'] = {ids.get(pid, pid): person for pid, person in result['people'].items()}
+    for membership in result['memberships']:
+        pid = membership['person_id']
+        membership['person_id'] = ids.get(pid, pid)
+    return result
+
+
 def _components(snapshot, *, fixed=(), overtime=(), pairings=None):
     model = cp_model.CpModel()
-    choices, participants, overtime_choices = {}, {}, {}
+    choices, participants, overtime_choices, leads = {}, {}, {}, {}
     by_person, commitments = defaultdict(list), defaultdict(list)
     for session in snapshot['shifts']:
         assigned = {p['person_id']: p for p in session['participants']}
@@ -55,6 +77,9 @@ def _components(snapshot, *, fixed=(), overtime=(), pairings=None):
             if session['id'] not in fixed:
                 model.add(choice == int(person in assigned))
             choices[key] = choice
+            if 'team_lead' in participant:
+                flag = leads[key] = model.new_bool_var('lead')
+                model.add(flag == int(participant['team_lead']))
             start, end = aware(participant['start']), aware(participant['end'])
             if key in overtime:
                 regular, extra = model.new_bool_var('regular'), model.new_bool_var('overtime')
@@ -81,7 +106,7 @@ def _components(snapshot, *, fixed=(), overtime=(), pairings=None):
         pairs[key] = model.new_bool_var('pair')
         model.add(pairs[key] == selected)
     loss, present = add_score_preferences(model, resolved, choices, participants, pairs, overtime_choices, by_person,
-                                          settings_of(snapshot.get('generation_options'))['strengths'])
+                                          settings_of(snapshot.get('generation_options'))['strengths'], leads=leads or None)
     assert model.validate() == ''
     solver = cp_model.CpSolver()
     solver.parameters.num_workers = 1
@@ -104,6 +129,53 @@ def test_multiple_wishes_mix_with_allocation_and_only_active_person_items():
     loss, _ = _components(snapshot)
     a, b = (10 + 1 / 3 + 2 + 3) / 16, (10 + 1.5 + 1.5) / 17  # Missed positive opportunities add 3 for A and 1.5 for B.
     assert loss == pytest.approx(0.7 * (a + b) / 2 + 0.3 * max(a, b), abs=0.000003)
+
+
+def test_lead_preference_steers_when_the_alternate_already_has_full_loss():
+    snapshot = _lead_snapshot([
+        _lead_requirement(),
+        _rule('allocation', {'kind': 'allocation_preference', 'priority': 2}, 'low', {'person_id': PREFERRED_LEAD}),
+        _rule('preferred_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': 8},
+              scope={'person_id': PREFERRED_LEAD}),
+    ])
+    preferred, alternate = snapshot['shifts'][0]['participants']
+    preferred['team_lead'], alternate['team_lead'] = True, False
+    matched_loss, _ = _components(snapshot)
+
+    preferred['team_lead'], alternate['team_lead'] = False, True
+    missed_loss, _ = _components(snapshot)
+    assert missed_loss - matched_loss >= 0.25
+
+    alternate['team_lead'] = False
+    unled_loss, _ = _components(snapshot)
+    assert unled_loss == pytest.approx(matched_loss, abs=0.000001)
+
+
+@pytest.mark.parametrize('actual_credit, expected_loss', [(8, 0), (4, 0.5)], ids=['equal-credit', 'partial-credit'])
+def test_passed_over_lead_preference_counts_only_the_credit_shortfall(actual_credit, expected_loss):
+    snapshot = _lead_snapshot([
+        _lead_requirement(),
+        _rule('preferred_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': 8},
+              scope={'person_id': PREFERRED_LEAD}),
+        _rule('actual_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': actual_credit},
+              scope={'person_id': ALTERNATE_LEAD}),
+    ])
+    preferred, actual = snapshot['shifts'][0]['participants']
+    preferred['team_lead'], actual['team_lead'] = False, True
+    loss, _ = _components(snapshot)
+    assert loss == pytest.approx(expected_loss, abs=0.000001)
+
+
+def test_unqualified_credited_person_cannot_create_a_missed_lead_preference():
+    snapshot = _lead_snapshot([
+        _lead_requirement({'person_id': ALTERNATE_LEAD}),
+        _rule('preferred_lead', {'kind': 'allocation_preference', 'priority': 0, 'lead_priority': 8},
+              scope={'person_id': PREFERRED_LEAD}),
+    ])
+    preferred, actual = snapshot['shifts'][0]['participants']
+    preferred['team_lead'], actual['team_lead'] = False, True
+    loss, _ = _components(snapshot)
+    assert loss == 0
 
 
 @pytest.mark.parametrize('worked_day', [4, 5])
