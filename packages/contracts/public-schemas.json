@@ -46575,6 +46575,23 @@
         ],
         "default": null,
         "title": "Undo Of"
+      },
+      "leave_import_retractions": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 5000,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Spreadsheet import with explicitly included retractions keyed by item index.",
+        "title": "Leave Import Retractions"
       }
     },
     "required": [
@@ -46867,6 +46884,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Spreadsheet import with explicitly included retractions keyed by item index.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
@@ -52770,6 +52804,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Spreadsheet import with explicitly included retractions keyed by item index.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
@@ -54148,6 +54199,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Spreadsheet import with explicitly included retractions keyed by item index.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
@@ -55592,6 +55660,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Spreadsheet import with explicitly included retractions keyed by item index.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
