@@ -4,8 +4,10 @@ No remote role claims or email/name matching grant application permissions.
 Institutional IdP compatibility still requires live qualification.
 """
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
-from ipaddress import ip_address
+import json
+from ipaddress import IPv6Address, ip_address, ip_network
 import math
 import re
 import secrets
@@ -40,56 +42,126 @@ def _key_supports(key, algorithm):
                  and all(isinstance(operation, str) for operation in key["key_ops"]) and "verify" in key["key_ops"]))
 
 
-def _parse_endpoint(settings, url):
-    require(isinstance(url, str), "OIDC_ENDPOINT_REJECTED", "Invalid identity provider endpoint", 503)
+MAX_REMOTE_JSON_BYTES = 5000
+_REMOTE_JSON_SECONDS = 10
+_PUBLIC_FETCHES = ThreadPoolExecutor(max_workers=16, thread_name_prefix="public-json")
+_NAT64 = ip_network("64:ff9b::/96")
+_GLOBAL_IPV6_UNICAST = ip_network("2000::/3")
+# Globally reachable special-purpose ranges still cannot serve identity or client metadata.
+_PUBLIC_SPECIAL = tuple(map(ip_network, (
+    "192.0.0.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.88.99.0/24", "192.175.48.0/24",
+    "2001::/23", "2620:4f:8000::/48", "3fff::/20", "5f00::/16",
+)))
+
+
+def _public_address(raw):
+    address = ip_address(raw)
+    if isinstance(address, IPv6Address):
+        if address.scope_id is not None:
+            return False
+        embedded = address.ipv4_mapped or address.sixtofour
+        if embedded is None and address in _NAT64:
+            embedded = ip_address(address.packed[-4:])
+        if embedded is not None:
+            address = embedded
+        elif address not in _GLOBAL_IPV6_UNICAST:
+            return False
+    return address.is_global and not address.is_multicast and not any(address in net for net in _PUBLIC_SPECIAL)
+
+
+def _parse_public_endpoint(url, allowed_hosts=None, *, hostname_only=False):
+    require(isinstance(url, str), "OIDC_ENDPOINT_REJECTED", "Invalid public HTTPS endpoint", 503)
     try:
         parsed = urlparse(url)
-        valid_port = parsed.port is None or 1 <= parsed.port <= 65535
+        allowed_port = parsed.port is None or 1 <= parsed.port <= 65535
     except ValueError:
-        raise Problem(503, "OIDC_ENDPOINT_REJECTED", "Invalid identity provider endpoint") from None
-    allowed = {s.strip().lower() for s in settings.oidc_allowed_hosts.split(",") if s.strip()}
-    require(valid_port and not any(c.isspace() or ord(c) < 32 for c in url) and "\\" not in url
-            and parsed.scheme == "https" and parsed.hostname and parsed.hostname.lower() in allowed
-            and valid_oidc_host(parsed.hostname.lower())
+        raise Problem(503, "OIDC_ENDPOINT_REJECTED", "Invalid public HTTPS endpoint") from None
+    host = parsed.hostname
+    try:
+        valid_host = bool(host and (valid_oidc_host(host) or (not hostname_only and _public_address(host))))
+    except ValueError:
+        valid_host = False
+    require(allowed_port and valid_host and not any(ch.isspace() or ord(ch) < 32 for ch in url) and chr(92) not in url
+            and parsed.scheme == "https" and (allowed_hosts is None or host in allowed_hosts)
             and parsed.username is None and parsed.password is None and not parsed.fragment,
-            "OIDC_ENDPOINT_REJECTED", "Identity provider endpoint is outside the configured HTTPS host allowlist", 503)
+            "OIDC_ENDPOINT_REJECTED", "The endpoint is outside the allowed public HTTPS hosts", 503)
     return parsed
 
 
-def _allowed_endpoint(settings, url):
-    parsed = _parse_endpoint(settings, url)
+def _oidc_hosts(settings):
+    return {host.strip().lower() for host in settings.oidc_allowed_hosts.split(",") if host.strip()}
+
+
+def _parse_endpoint(settings, url):
+    return _parse_public_endpoint(url, _oidc_hosts(settings), hostname_only=True)
+
+
+def _resolve_public(parsed):
     try:
         addresses = list(dict.fromkeys(result[4][0] for result in socket.getaddrinfo(
             parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)))
-        public = bool(addresses) and all("%" not in value and ip_address(value).is_global
-                                        and not ip_address(value).is_multicast for value in addresses)
+        public = bool(addresses) and all(_public_address(value) for value in addresses)
     except (OSError, ValueError):
         public = False
-    require(public, "OIDC_ENDPOINT_REJECTED", "Identity provider endpoints must resolve only to public network addresses", 503)
-    return parsed, addresses
+    require(public, "OIDC_ENDPOINT_REJECTED", "Endpoints must resolve only to public network addresses", 503)
+    return addresses
 
 
 def allowed_url(settings, url):
-    _allowed_endpoint(settings, url)
+    _resolve_public(_parse_endpoint(settings, url))
     return url
 
 
-def _request_json(settings, method, url, **kwargs):
-    parsed, addresses = _allowed_endpoint(settings, url)
+def _remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise httpx.ReadTimeout("Public JSON request deadline expired")
+    return seconds
+
+
+def _fetch_public_json(parsed, method, url, deadline, kwargs):
+    addresses = _resolve_public(parsed)
     target = httpx.URL(url)
-    headers = dict(kwargs.pop("headers", {})) | {"Host": target.netloc.decode("ascii")}
-    # Pin the validated address while retaining the provider's HTTP host and TLS certificate name.
-    with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
+    headers = httpx.Headers(kwargs.pop("headers", {}))
+    headers["Host"] = target.netloc.decode("ascii")
+    headers["Accept-Encoding"] = "identity"
+    with httpx.Client(follow_redirects=False, trust_env=False) as client:
         for index, address in enumerate(addresses):
             try:
-                response = getattr(client, method)(target.copy_with(host=address), headers=headers,
-                                                   extensions={"sni_hostname": parsed.hostname}, **kwargs)
+                with client.stream(method.upper(), target.copy_with(host=address), headers=headers,
+                                   extensions={"sni_hostname": parsed.hostname}, timeout=_remaining(deadline), **kwargs) as response:
+                    response.raise_for_status()
+                    content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                    require(response.status_code == 200 and (content_type == "application/json" or content_type.endswith("+json"))
+                            and response.headers.get("content-encoding", "identity").lower() == "identity",
+                            "OIDC_ENDPOINT_REJECTED", "The endpoint must return an uncompressed JSON document", 503)
+                    value = bytearray()
+                    for chunk in response.iter_bytes(chunk_size=1024):
+                        _remaining(deadline)
+                        require(len(value) + len(chunk) <= MAX_REMOTE_JSON_BYTES,
+                                "OIDC_ENDPOINT_REJECTED", "The endpoint returned too much data", 503)
+                        value.extend(chunk)
+                    _remaining(deadline)
+                    return json.loads(value), response.headers.get("cache-control", "")
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 if index == len(addresses) - 1:
                     raise
-                continue
-            response.raise_for_status()
-            return response.json()
+
+
+def public_json(method, url, *, allowed_hosts=None, hostname_only=False, **kwargs):
+    parsed = _parse_public_endpoint(url, allowed_hosts, hostname_only=hostname_only)
+    deadline = time.monotonic() + _REMOTE_JSON_SECONDS
+    call = _PUBLIC_FETCHES.submit(_fetch_public_json, parsed, method, url, deadline, kwargs)
+    try:
+        return call.result(timeout=_remaining(deadline))
+    except TimeoutError:
+        call.cancel()
+        raise httpx.ReadTimeout("Public JSON request deadline expired") from None
+
+
+def _request_json(settings, method, url, **kwargs):
+    value, _ = public_json(method, url, allowed_hosts=_oidc_hosts(settings), hostname_only=True, **kwargs)
+    return value
 
 
 # An in-app address only: "#page/part?query" with URL-safe characters. It is put after "/" on this origin, so it can

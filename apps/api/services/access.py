@@ -229,11 +229,15 @@ def department_settings(db, actor, command, settings):
     score_check_enabled = (value.score_check_enabled if value.score_check_enabled is not None
                            else department.score_check_enabled)
     changed_score_check = department.score_check_enabled != score_check_enabled
-    if changed_score_check and score_check_enabled:
+    agent_access_enabled = (value.agent_access_enabled if value.agent_access_enabled is not None
+                            else department.agent_access_enabled)
+    changed_agent_access = department.agent_access_enabled != agent_access_enabled
+    if (changed_score_check and score_check_enabled) or (changed_agent_access and agent_access_enabled):
         require_role(actor, *s.PERMISSIONS['access.system_roles'])
     # What Undo puts back (the client sends it with the new revisions).
     previous = {'department_name': department.name, 'organisation_name': organisation.name, 'timezone': organisation.timezone,
                 'score_check_enabled': department.score_check_enabled,
+                'agent_access_enabled': department.agent_access_enabled,
                 'week_start': organisation.week_start, 'weekend_days': department.weekend_days,
                 'operating_calendar_id': department.operating_calendar_id,
                 'leave_reason_display': department.leave_reason_display,
@@ -266,8 +270,9 @@ def department_settings(db, actor, command, settings):
                 'ORGANISATION_ADMIN_REQUIRED', 'Organisation-wide settings require admin access to every affected department', 403)
         organisation.name, organisation.timezone, organisation.week_start = value.organisation_name, value.timezone, value.week_start
         organisation.revision += 1
-    if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_score_check:
+    if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_score_check or changed_agent_access:
         department.score_check_enabled = score_check_enabled
+        department.agent_access_enabled = agent_access_enabled
         department.name = value.department_name
         if changed_score_settings:
             score_settings.sync_projection(db, actor, department, generation_defaults, value.reason)

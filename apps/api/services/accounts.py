@@ -99,6 +99,8 @@ def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None)
     for session in ended:
         session_event(db, session, person_id, "auth.session_revoke",
                       actor_id=actor.identity_id if actor else identity_id, correlation_id=correlation_id)
+    from .agent_grants import revoke_identity_grants
+    revoke_identity_grants(db, identity_id, actor=actor, correlation_id=correlation_id)
     return len(ended)
 
 
@@ -186,17 +188,24 @@ def session_command(db, actor, command, settings):
     value = s.SessionSettingsInput.model_validate(command.payload)
     department = db.get(m.Department, actor.department_id)
     expected(department, command.expected_revision)
+    agent_limits = {key: getattr(value, key) if key in value.model_fields_set else getattr(department, key)
+                    for key in ("agent_idle_days", "agent_max_days")}
     # Validate the effective pair too: inherited values must still fit when both timeouts are finite.
     s.DeploymentSessionSettingsInput(
         idle_minutes=value.idle_minutes if value.idle_minutes is not None else settings.session_idle_minutes,
         max_hours=value.max_hours if value.max_hours is not None else settings.session_hours,
-        idle_unlimited=value.idle_unlimited, max_unlimited=value.max_unlimited)
+        idle_unlimited=value.idle_unlimited, max_unlimited=value.max_unlimited,
+        **{key: val if val is not None else getattr(settings, key) for key, val in agent_limits.items()})
     previous = {"idle_minutes": department.session_idle_minutes, "max_hours": department.session_max_hours,
-                "idle_unlimited": department.session_idle_unlimited, "max_unlimited": department.session_max_unlimited}
+                "idle_unlimited": department.session_idle_unlimited, "max_unlimited": department.session_max_unlimited,
+                **{key: getattr(department, key) for key in agent_limits}}
     old_limits = session_limits(department, settings)
     if (department.session_idle_minutes, department.session_max_hours,
         department.session_idle_unlimited, department.session_max_unlimited) != (
-            value.idle_minutes, value.max_hours, value.idle_unlimited, value.max_unlimited):
+            value.idle_minutes, value.max_hours, value.idle_unlimited, value.max_unlimited) or any(
+                getattr(department, key) != val for key, val in agent_limits.items()):
+        for key, val in agent_limits.items():
+            setattr(department, key, val)
         department.session_idle_minutes, department.session_max_hours = value.idle_minutes, value.max_hours
         department.session_idle_unlimited, department.session_max_unlimited = value.idle_unlimited, value.max_unlimited
         department.revision += 1
@@ -209,13 +218,20 @@ def session_command(db, actor, command, settings):
 def session_view(department, settings):
     from apps.api.settings import new_department_session_limits
     defaults = new_department_session_limits()
-    return {"idle_minutes": department.session_idle_minutes if department.session_idle_minutes is not None else settings.session_idle_minutes,
+    from .agent_tokens import grant_limits
+    idle_days, max_days = grant_limits(department, settings)
+    return {"agent_idle_days": idle_days, "agent_max_days": max_days,
+            "agent_limits": s.AGENT_GRANT_LIMITS,
+            "idle_minutes": department.session_idle_minutes if department.session_idle_minutes is not None else settings.session_idle_minutes,
             "max_hours": department.session_max_hours if department.session_max_hours is not None else settings.session_hours,
             "idle_unlimited": department.session_idle_unlimited, "max_unlimited": department.session_max_unlimited,
             "inherited": {"idle_minutes": department.session_idle_minutes is None,
-                          "max_hours": department.session_max_hours is None},
+                          "max_hours": department.session_max_hours is None,
+                          "agent_idle_days": department.agent_idle_days is None,
+                          "agent_max_days": department.agent_max_days is None},
             "defaults": {"idle_minutes": defaults["session_idle_minutes"] if defaults["session_idle_minutes"] is not None
-                                          else settings.session_idle_minutes, "max_hours": defaults["session_max_hours"]},
+                                          else settings.session_idle_minutes, "max_hours": defaults["session_max_hours"],
+                         "agent_idle_days": settings.agent_idle_days, "agent_max_days": settings.agent_max_days},
             "limits": s.SESSION_LIMITS}
 
 

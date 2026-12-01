@@ -41,6 +41,7 @@ class Actor:
     roles: frozenset[str]
     person_id: str | None
     session_id: str
+    agent_grant_id: str | None = None
 
     def permits(self, *roles: str) -> bool:
         return bool(self.roles.intersection(roles))
@@ -209,10 +210,22 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
     if write:
         require(bool(csrf) and secrets.compare_digest(session.csrf_hash, digest(csrf)),
                 "CSRF_FAILED", "Refresh your session before saving", 403)
-    roles = _session_roles(db, identity.id, session.department_id, moment)
+    return build_actor(db, identity, department, session.id, moment)
+
+
+def agent_roles(db, identity_id, department, moment):
+    """Agents use active department roles and their usual inheritance."""
+    from packages.contracts.schemas import SYSTEM_ROLES
+    day = moment.astimezone(ZoneInfo(db.get(Organisation, department.organisation_id).timezone)).date()
+    return _effective(held_roles(db, identity_id, department.id, day=day)) - {*SYSTEM_ROLES, INSTALLATION_ADMIN_ROLE}
+
+
+def build_actor(db, identity, department, session_id, moment, *, agent_grant_id=None):
+    roles = (_session_roles(db, identity.id, department.id, moment) if agent_grant_id is None
+             else agent_roles(db, identity.id, department, moment))
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
-                  roles, identity.person_id, session.id)
+                  roles, identity.person_id, session_id, agent_grant_id)
     from .services import workspace_access  # registers the shared graph visibility policy
     db.info['workspace_actor'] = actor
     return actor

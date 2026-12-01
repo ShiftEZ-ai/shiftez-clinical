@@ -2298,6 +2298,7 @@ class DepartmentCreatePreview(Schema):
 class DepartmentSettingsInput(Schema):
     generation_controls: GenerationControls | None = None
     score_check_enabled: bool | None = Field(default=None, strict=True)
+    agent_access_enabled: bool | None = Field(default=None, strict=True)
     autoschedule_animation: AutoscheduleAnimationSettings | None = None
     bulk_settings: BulkSettings | None = None
     generation_defaults: GenerationOptions | None = Field(default=None,
@@ -6764,12 +6765,19 @@ SESSION_LIMITS = {"idle_minutes": {"min": SESSION_IDLE_MINUTES_MIN, "max": SESSI
                   "max_hours": {"min": SESSION_MAX_HOURS_MIN, "max": SESSION_DURATION_MAX_HOURS}}
 
 
+AGENT_GRANT_DEFAULTS = {"idle_days": 14, "max_days": 90}
+AGENT_GRANT_LIMITS = {"min": 1, "max": 3650}
+AgentGrantDays = Annotated[int, Field(ge=AGENT_GRANT_LIMITS["min"], le=AGENT_GRANT_LIMITS["max"], strict=True)]
+
+
 class SessionSettingsInput(Schema):
     """Numeric overrides use admin minimums; null retains deployment inheritance."""
     idle_minutes: int | None = Field(ge=SESSION_IDLE_MINUTES_MIN, le=SESSION_LIMITS["idle_minutes"]["max"], strict=True)
     max_hours: int | None = Field(ge=SESSION_MAX_HOURS_MIN, le=SESSION_DURATION_MAX_HOURS, strict=True)
     idle_unlimited: bool = Field(default=False, strict=True)
     max_unlimited: bool = Field(default=False, strict=True)
+    agent_idle_days: AgentGrantDays | None = None
+    agent_max_days: AgentGrantDays | None = None
     reason: Reason = "Session settings"
 
     @model_validator(mode="after")
@@ -6777,6 +6785,8 @@ class SessionSettingsInput(Schema):
         if not self.idle_unlimited and not self.max_unlimited and self.idle_minutes is not None \
                 and self.max_hours is not None and self.idle_minutes > self.max_hours * 60:
             raise ValueError("The idle timeout cannot be longer than the maximum session length")
+        if self.agent_idle_days is not None and self.agent_max_days is not None and self.agent_idle_days > self.agent_max_days:
+            raise ValueError("The agent idle timeout cannot be longer than the maximum connection length")
         return self
 
 
@@ -6784,6 +6794,42 @@ class DeploymentSessionSettingsInput(SessionSettingsInput):
     """Existing operator configuration permits 1–4 minute idle limits; admin overrides still start at five."""
     idle_minutes: int = Field(ge=1, le=SESSION_LIMITS["idle_minutes"]["max"], strict=True)
     max_hours: int = Field(ge=SESSION_MAX_HOURS_MIN, le=SESSION_DURATION_MAX_HOURS, strict=True)
+
+
+class AgentConsentDetails(Schema):
+    client_name: str
+    client_host: str | None
+    redirect_host: str
+    redirect_loopback: bool
+    scopes: list[str]
+    department_name: str
+    display_name: str
+
+
+class AgentConsentDecision(Schema):
+    allow: bool = Field(strict=True)
+
+
+class AgentConsentResult(Schema):
+    redirect_to: str
+
+
+class AgentGrantRow(Schema):
+    id: ID
+    revision: int
+    person_id: ID
+    display_name: str
+    client_name: str
+    client_host: str | None
+    scopes: list[str]
+    connected_at: datetime
+    last_used_at: datetime | None
+    can_revoke: bool
+
+
+class AgentGrantList(Schema):
+    enabled: bool
+    grants: list[AgentGrantRow]
 
 
 class PasswordSet(Schema):

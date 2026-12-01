@@ -64,7 +64,7 @@ from packages.contracts.schemas import (EVENT_HORIZON_MAX_DAYS, FEEDBACK_KINDS, 
                                         DraftConfigEditors, DraftConfigApproval, DraftConfigSource,
                                         DraftDefaultChange, DraftConfigReason, DraftSettingsStatus,
                                         MAX_APPROVALS_REQUIRED, MAX_WISH_POINTS, ROLE_NAMES, SWAP_KINDS, TAG_KINDS, WISH_KINDS,
-                                        SESSION_IDLE_MINUTES_MIN, SESSION_MAX_HOURS_MIN,
+                                        AGENT_GRANT_LIMITS, SESSION_IDLE_MINUTES_MIN, SESSION_MAX_HOURS_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT)
 
 class Record:
@@ -124,6 +124,9 @@ class Department(Record, Base):
     display_settings: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     ai_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     score_check_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    agent_access_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    agent_idle_days: Mapped[int | None] = mapped_column(Integer)
+    agent_max_days: Mapped[int | None] = mapped_column(Integer)
     bulk_settings: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     # Weekend days (Monday 0 … Sunday 6): the one department setting calendars shade (0056).
     weekend_days: Mapped[list] = mapped_column(JSON, default=lambda: [4, 5], server_default="[4, 5]")
@@ -151,11 +154,17 @@ class Department(Record, Base):
     event_receipt_window_days: Mapped[int] = mapped_column(Integer, default=14, server_default="14")
     events_checked_on: Mapped[date | None] = mapped_column(Date)
     email_settings: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
-    __table_args__ = (CheckConstraint("leave_reason_display IN ('none','type','details')"),
+    __table_args__ = (Index("uq_departments_organisation_id_id", "organisation_id", "id", unique=True),
+                      CheckConstraint("leave_reason_display IN ('none','type','details')"),
                       CheckConstraint(f"session_idle_minutes IS NULL OR session_idle_minutes >= {SESSION_IDLE_MINUTES_MIN}",
                                       name="ck_departments_session_idle"),
                       CheckConstraint(f"session_max_hours IS NULL OR session_max_hours >= {SESSION_MAX_HOURS_MIN}",
                                       name="ck_departments_session_max"),
+                      CheckConstraint(f"agent_idle_days BETWEEN {AGENT_GRANT_LIMITS['min']} AND {AGENT_GRANT_LIMITS['max']}",
+                                      name="ck_departments_agent_idle"),
+                      CheckConstraint(f"agent_max_days BETWEEN {AGENT_GRANT_LIMITS['min']} AND {AGENT_GRANT_LIMITS['max']}",
+                                      name="ck_departments_agent_max"),
+                      CheckConstraint("agent_idle_days <= agent_max_days", name="ck_departments_agent_order"),
                       CheckConstraint("swap_offer_window_days BETWEEN 1 AND 2147483647", name="ck_departments_swap_offer_window_days"),
                       CheckConstraint("swap_open_offer_cap BETWEEN 1 AND 2147483647", name="ck_departments_swap_open_offer_cap"),
                       CheckConstraint(f"policy_retire_approvals_required BETWEEN 1 AND {MAX_APPROVALS_REQUIRED}",
@@ -238,6 +247,80 @@ class Session(InsertionOrdered, Record, Base):
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+
+
+class AgentClient(Base):
+    __tablename__ = "agent_clients"
+    id: Mapped[str] = mapped_column(String(2048), primary_key=True)
+    name: Mapped[str] = mapped_column(String(160))
+    redirect_uris: Mapped[list] = mapped_column(JSON)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class AgentConsent(Base):
+    __tablename__ = "agent_consents"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    client_id: Mapped[str] = mapped_column(ForeignKey("agent_clients.id"))
+    redirect_uri: Mapped[str] = mapped_column(String(2048))
+    resource: Mapped[str] = mapped_column(String(2048))
+    scopes: Mapped[list] = mapped_column(JSON)
+    challenge: Mapped[str] = mapped_column(String(43))
+    state: Mapped[str | None] = mapped_column(Text)
+    session_id: Mapped[str | None] = mapped_column(String(36))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AgentGrant(Record, Base):
+    __tablename__ = "agent_grants"
+    organisation_id: Mapped[str] = mapped_column(String(36))
+    department_id: Mapped[str] = mapped_column(String(36), index=True)
+    identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id"), index=True)
+    person_id: Mapped[str] = mapped_column(String(36))
+    client_id: Mapped[str] = mapped_column(ForeignKey("agent_clients.id"))
+    resource: Mapped[str] = mapped_column(String(2048))
+    scopes: Mapped[list] = mapped_column(JSON)
+    last_refresh_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"], ["departments.organisation_id", "departments.id"]),
+        ForeignKeyConstraint(["organisation_id", "person_id"], ["people.organisation_id", "people.id"]),
+        UniqueConstraint("organisation_id", "id", name="uq_agent_grants_organisation_id_id"),
+        Index("uq_agent_grants_active_person_client_department", "person_id", "client_id", "department_id", unique=True,
+              postgresql_where=text("revoked_at IS NULL"), sqlite_where=text("revoked_at IS NULL")),
+    )
+
+
+class AgentToken(Base):
+    __tablename__ = "agent_tokens"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    organisation_id: Mapped[str] = mapped_column(String(36))
+    grant_id: Mapped[str] = mapped_column(String(36), index=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    redirect_uri: Mapped[str | None] = mapped_column(String(2048))
+    challenge: Mapped[str | None] = mapped_column(String(43))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "grant_id"], ["agent_grants.organisation_id", "agent_grants.id"]),
+        CheckConstraint("kind IN ('code', 'access', 'refresh')", name="ck_agent_tokens_kind"),
+    )
+
+
+class AgentCall(Base):
+    __tablename__ = "agent_calls"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    organisation_id: Mapped[str] = mapped_column(String(36))
+    grant_id: Mapped[str] = mapped_column(String(36), index=True)
+    client_id: Mapped[str] = mapped_column(String(2048))
+    tool: Mapped[str] = mapped_column(String(128))
+    outcome: Mapped[str] = mapped_column(String(80))
+    correlation_id: Mapped[str] = mapped_column(String(64))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "grant_id"], ["agent_grants.organisation_id", "agent_grants.id"]),
+    )
 
 
 class AuthConfiguration(Record, Base):
@@ -533,6 +616,8 @@ class Person(Record, Base):
     rota_aliases: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     tags: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     colour: Mapped[str] = mapped_column(String(16), default="", server_default="")
+
+    __table_args__ = (Index("uq_people_organisation_id_id", "organisation_id", "id", unique=True),)
 
 
 class Tag(Record, DepartmentRecord, Base):

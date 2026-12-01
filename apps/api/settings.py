@@ -13,7 +13,7 @@ from typing import Literal
 from urllib.parse import urlparse
 from pydantic import ValidationError
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
-from packages.contracts.schemas import (BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
+from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
                                         SESSION_IDLE_MINUTES_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
                                         valid_feedback_github_repo)
@@ -211,6 +211,22 @@ class Settings:
     memory_reclaim_threshold_mb: int = 512  # Reclaim once RSS grows this much since the last reclaim; 0 disables.
     # Abuse ceilings far above normal use; 0 disables one. Commands/exports per identity per minute, feeds per hour.
     rate_commands_per_minute: int = 120
+    agent_access_enabled: bool = False
+    agent_clients_file: str = ""
+    agent_client_hosts: str = ""
+    agent_access_minutes: int = 10
+    agent_idle_days: int = AGENT_GRANT_DEFAULTS["idle_days"]
+    agent_max_days: int = AGENT_GRANT_DEFAULTS["max_days"]
+    rate_agent_authorize_identity_per_minute: int = 20
+    rate_agent_authorize_peer_per_minute: int = 30
+    rate_agent_authorize_deployment_per_minute: int = 600
+    rate_agent_token_client_per_minute: int = 30
+    rate_agent_token_identity_per_minute: int = 30
+    rate_agent_token_peer_per_minute: int = 30
+    rate_agent_token_deployment_per_minute: int = 600
+    rate_agent_metadata_host_per_minute: int = 10
+    rate_agent_metadata_peer_per_minute: int = 20
+    rate_agent_metadata_deployment_per_minute: int = 120
     bulk_max_items: int = 2000
     bulk_direct_max: int = 50
     bulk_staged_days: int = 14
@@ -261,6 +277,9 @@ class Settings:
             oidc_client_secret=secret_from_env("OIDC_CLIENT_SECRET"),
             oidc_redirect_uri=os.getenv("OIDC_REDIRECT_URI", ""),
             oidc_allowed_hosts=os.getenv("OIDC_ALLOWED_HOSTS", ""),
+            agent_access_enabled=os.getenv("ROTA_AGENT_ACCESS_ENABLED", "false") == "true",
+            agent_clients_file=os.getenv("ROTA_AGENT_CLIENTS_FILE", ""),
+            agent_client_hosts=os.getenv("ROTA_AGENT_CLIENT_HOSTS", ""),
             forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", ""),
             identity_users_file=os.getenv("ROTA_IDENTITY_USERS_FILE", ""),
             password_login_enabled=os.getenv("ROTA_PASSWORD_LOGIN_ENABLED", "false") == "true",
@@ -279,7 +298,14 @@ class Settings:
             monitor_events_per_minute=int(os.getenv("FMUC_MONITOR_EVENTS_PER_MINUTE", "60")),
             status_directory=os.getenv("FMUC_STATUS_DIRECTORY", "/data/status"),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
-               for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute", "rate_feed_per_hour", "rate_feed_address_per_hour",
+               for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
+                            "agent_access_minutes", "agent_idle_days", "agent_max_days",
+                            "rate_agent_authorize_identity_per_minute", "rate_agent_authorize_peer_per_minute",
+                            "rate_agent_authorize_deployment_per_minute", "rate_agent_token_client_per_minute",
+                            "rate_agent_token_identity_per_minute", "rate_agent_token_peer_per_minute",
+                            "rate_agent_token_deployment_per_minute", "rate_agent_metadata_host_per_minute",
+                            "rate_agent_metadata_peer_per_minute", "rate_agent_metadata_deployment_per_minute",
+                            "rate_feed_per_hour", "rate_feed_address_per_hour",
                             "bulk_max_items", "bulk_direct_max", "bulk_staged_days", "rate_bulk_preview_per_minute",
                             "generation_resume_days", "feasibility_second_pass_seconds", "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
                             "worker_projection_retry_seconds", "worker_projection_retry_max_seconds",
@@ -386,7 +412,10 @@ class Settings:
             raise RuntimeError("FMUC_PUBLISH_TEST_PEOPLE_ONLY must be absent in production")
         refuse_test_flags(self.environment)
         try:
-            DeploymentSessionSettingsInput(idle_minutes=self.session_idle_minutes, max_hours=self.session_hours)
+            DeploymentSessionSettingsInput(idle_minutes=self.session_idle_minutes, max_hours=self.session_hours,
+                                           agent_idle_days=self.agent_idle_days, agent_max_days=self.agent_max_days)
+            if not 1 <= self.agent_access_minutes <= 60:
+                raise RuntimeError("ROTA_AGENT_ACCESS_MINUTES must be from 1 to 60")
         except ValidationError as exc:
             raise RuntimeError("ROTA_SESSION_IDLE_MINUTES / ROTA_SESSION_HOURS: " + exc.errors()[0]["msg"]) from None
         if require_authentication and self.identity_users_file and not (Path(self.identity_users_file).is_absolute() and Path(self.identity_users_file).is_file()):
