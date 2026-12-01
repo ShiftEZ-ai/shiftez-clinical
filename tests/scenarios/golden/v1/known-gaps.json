@@ -156,7 +156,6 @@
     "kind.maximum_participants.maximum",
     "kind.maximum_participants.overflow_category_ids",
     "kind.maximum_participants.overflow_maximum",
-    "kind.minimum_cover.aggregation",
     "kind.minimum_cover.credit_conditions",
     "kind.minimum_cover.credit_minimum_others",
     "kind.minimum_cover.selection_order",
