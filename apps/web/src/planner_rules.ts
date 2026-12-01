@@ -121,7 +121,7 @@ let openRules=new Set<string>(),openFor='';  // openFor: whose session panel the
 let opener:WeakRef<HTMLElement>|null=null;
 /** Phones: the panel that stepped aside for a highlight, reopened from the highlight bar. */
 let lastPinned:Pinned|null=null;
-let lock:{workspace:string;rule:string}|null=null,preview='';
+let lock:{workspace:string;rule:string}|null=null,preview='',previewRow:Element|null=null;
 /** "Show on the schedule" from the Rules page: locked once the planner has its map. */
 let pending='';
 // Read when used, not at load: record_text pulls this module into Node-run logic tests, which have no matchMedia.
@@ -526,6 +526,7 @@ function drawPanel(focus=false){
   // nothing holding the panel (focus, a screen reader, a test) loses it.
   const keep=old&&pinned&&panelOf.get(old)===pinned?old:null;
   if(!keep)old?.remove();
+  endGonePreview();
   document.querySelector('.rules-pill')?.setAttribute('aria-expanded',String(!!pinned&&pinned.target.kind==='rota'));
   if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){old?.remove();return;}
   const t=pinned.target,state=pinned;
@@ -642,6 +643,7 @@ function drawPanel(focus=false){
       if(!shown.length)out.push(el('p',{class:'rk-none muted'},q?'No rule matches that search.':t.kind==='rota'?'No department rules apply to this rota. Basic staffing and overlap checks still apply.':'No rule applies to '+targetWords(t)+'.'));
     }
     list.replaceChildren(...out);
+    endGonePreview();
   }
   renderList();
   markSelection();
@@ -734,10 +736,13 @@ export const answerApplies=(pinnedNow:object|null,state:object,data:WorkspaceDat
 /** Hovering (or focusing) a rule previews its highlight; leaving restores the locked one. */
 function previewOn(node:HTMLElement,r:MapRule){
   if(touch.matches)return;
-  const on=()=>{if(preview!==r.id){preview=r.id;applyHighlight();}},off=()=>{if(preview===r.id){preview='';applyHighlight();}};
+  const on=()=>{previewRow=node;if(preview!==r.id){preview=r.id;applyHighlight();}},off=()=>{if(preview===r.id){preview='';applyHighlight();}};
   node.addEventListener('mouseenter',on);node.addEventListener('mouseleave',off);
   node.addEventListener('focusin',on);node.addEventListener('focusout',off);
 }
+/** A preview ends with the row that started it. A redrawn panel replaces its rows: the old row never gets its mouseleave
+ *  or focusout and the new one was never entered, so its preview would hide the locked highlight until another hover. */
+function endGonePreview(){if(preview&&!previewRow?.isConnected){preview='';previewRow=null;applyHighlight();}}
 /** A row's words (CONTRACT §10): one sentence for the rule here, then its status in words; nothing else when folded (no
  *  rule name, number chip or pill: those are the opened row's and the rule's own page). `changed`: a rota change, an
  *  exception here or a proposal waiting, which keeps the row above the fold. */

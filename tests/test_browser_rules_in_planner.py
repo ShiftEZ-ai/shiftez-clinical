@@ -116,6 +116,31 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         context.close()
 
 
+def test_a_rule_preview_ends_when_its_row_is_drawn_again(browser, live_server, h):
+    """A rule previewed from a panel row whose rows are then drawn again (a view switch, a live refresh, the fold) gives
+    the highlight back to the locked rule: the old row never gets its mouseleave and the new one was never entered."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_planner(page, w)
+        planner_tool(page, 'Rules in this rota')
+        panel = page.get_by_role('dialog', name='Rules in this rota')
+        rule_row(panel, 'Review clinic hours').locator('.rk-row-head').click()
+        expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+        page.locator('.planner-toolbar').hover()  # the pointer leaves the panel
+        # The pointer enters another rule's row: its preview shows over the locked rule.
+        rule_row(panel, 'Weekly duty limit').dispatch_event('mouseenter')
+        expect(page.locator('.rk-spot:not(.locked)')).to_contain_text('Weekly duty limit')
+        # The panel's rows are drawn again (its fold, from the keyboard) before any mouseleave reaches that row.
+        fold = panel.locator('.rk-fold')
+        fold.focus()
+        page.keyboard.press('Enter')
+        expect(fold).to_have_attribute('aria-expanded', 'false')
+        expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+    finally:
+        context.close()
+
+
 def test_rules_panel_has_no_views_or_switches(browser, live_server, h):
     """Why panel v2 (slice 4): the list orders itself (what needs fixing, what changed, the rest folded), so the panel
     has no views picker, no List | Explained and no This selection | All rules; only Search, when the list is long."""
