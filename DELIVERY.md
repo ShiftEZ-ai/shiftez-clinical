@@ -119,7 +119,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   re-parameterise away a failing assertion.
 - A fixed bug in rule resolution, rule checking or auto-scheduling that a small rota reproduces adds or extends a
   golden scenario (`tests/scenarios/golden/v1/`: manifest, scenarios, known gaps, seeded through public API commands)
-  with its expected outcome and check, in the same pull request. When the pack cannot state it (no binding rule,
+  with its expected outcome and check, in the same pull request; `scripts/golden_scenarios.py` seeds the pack and
+  `tests/golden_checks.py` holds its acceptance checks. When the pack cannot state it (no binding rule,
   outside the CP-SAT path), the pull request says so and the regression test sits with the code it fixes.
   It is the one rule-and-scheduling scenario pack: extend it, never start a second. Department-scale fixtures stay in
   `tests/scheduler_departments.py`.
@@ -169,10 +170,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 ## Environments
 - **ci**: per change, on the runner; synthetic data only.
 - **dev**: deploys every green build of `main` automatically through the dev admission gate. Test accounts have
-  names ending "(test)". Migrations follow the non-production migration rule in § Deploys.
+  names ending "(test)". Migrations follow the non-production migration rule in § Deploys. A pseudonymised
+  department copy may sit in a dedicated install (below).
 - **staging**: deploys every release-candidate tag automatically once its CI gate and image build are green, with
   no per-candidate approval. The owner's testing and the speed gates run there with separate identities and keys.
-  Migrations follow the non-production migration rule in § Deploys.
+  Migrations follow the non-production migration rule in § Deploys. A pseudonymised department copy may sit in a
+  dedicated install (below).
 - **Pseudonymised department copy**: two dedicated installs, one for dev and one for staging, each its own
   organisation, built by the Servers Lead. The copy never goes into the shared dev or staging organisation.
 - **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
