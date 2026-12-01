@@ -248,18 +248,23 @@ def _wish_reservation_changes(row, name, old, new):
     return old is NO_VALUE or new is NO_VALUE or _wish_reservation(old) != _wish_reservation(new)
 
 
-def _unread_status_change(session, row, changed, *, include_archived=False):
+def _unread_status_change(session, row, changed):
     """Other rotas read a rota's status only in snapshot_wishes' settled reservation, over each reader's wish-budget
     window: [period start of its first day, period end of its last day), as snapshot_wishes computes it. A status-only
     write that meets no such window changes no other rota's snapshot. The rota's own status change is covered by its
     workspace revision and draft policy basis in its stamps, not by the input revision."""
-    from datetime import timedelta
-    from types import SimpleNamespace
     from . import models as m
     # A reflected DML row loads only scope columns; without its dates, advance (fail safe) rather than load more.
     if (not isinstance(row, m.Workspace) or set(changed) != {'status'}
             or {'starts_on', 'ends_on'} & inspect(row).unloaded):
         return False
+    return _wish_budget_has_no_readers(session, row)
+
+
+def _wish_budget_has_no_readers(session, row, *, include_archived=False):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from . import models as m
     from .services.wishes import period_of, scoring
     from .workspace_baselines import latest_many
     W = m.Workspace.__table__.c if include_archived else m.Workspace
@@ -298,6 +303,7 @@ def isolated_publication(session, workspace, inputs):
     from . import models as m
     from .snapshots import snapshot_department_ids, snapshot_window
     from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES, entry_kinds
+    from packages.contracts.schemas import BLOCK_QUOTA_MAX_DAYS
     from packages.domain.overlap import overlap_dates
 
     if workspace.base_publication_id or workspace.replaces_publication_id or inputs['wishes']:
@@ -318,8 +324,7 @@ def isolated_publication(session, workspace, inputs):
         first, last = overlap_dates(lo, hi, organisation.timezone)
         return workspace.starts_on < last and first < workspace.ends_on
 
-    # Quotas can read outside the ordinary window. BlockQuota limits these intervals to 366 days.
-    quota_reach = timedelta(days=366)
+    quota_reach = timedelta(days=BLOCK_QUOTA_MAX_DAYS)
     quota_readers = set()
     try:
         for reader in readers:
@@ -328,7 +333,7 @@ def isolated_publication(session, workspace, inputs):
                 return False
             if reaches_publication(lo - quota_reach, hi + quota_reach):
                 quota_readers.add(reader.department_id)
-        if not _unread_status_change(session, workspace, {'status'}, include_archived=True):
+        if not _wish_budget_has_no_readers(session, workspace, include_archived=True):
             return False  # Even a publication with no funded wishes can close days in another budget.
     except OverflowError:
         return False  # A legacy date outside the representable range cannot prove isolation.
@@ -340,18 +345,23 @@ def isolated_publication(session, workspace, inputs):
                      if 'block_quota' in entry_kinds(entry)}
     ordinary_entries = sorted(set().union(*CATALOGUE_REGISTRIES.values()) - quota_entries)
 
-    def may_set_quota(rule):
+    def quota_catalogue(ident):
+        return func.coalesce(ident.as_string(), '').not_in(ordinary_entries)
+
+    def rule_may_set_quota(rule):
         kind = rule['kind'].as_string()
-        return or_(kind == 'block_quota',
-                   and_(kind == 'catalogue', func.coalesce(rule['id'].as_string(), '').not_in(ordinary_entries)))
+        return or_(kind == 'block_quota', and_(kind == 'catalogue', quota_catalogue(rule['id'])))
+
+    def fact_may_set_quota(data):
+        return or_(quota_catalogue(data['catalogue_id']), data['overtime_duty_cap'].as_string().is_not(None))
 
     # Captured definitions and saved proposals can still be checked.
     return not session.scalar(select(or_(
-        exists().where(P.department_id.in_(quota_readers), may_set_quota(P.definition['rule'])),
-        exists().where(H.department_id.in_(quota_readers), H.kind == 'policy',
-                       may_set_quota(H.snapshot['definition']['rule'])),
-        exists().where(F.department_id.in_(quota_readers), F.kind == 'overtime_offer',
-                       F.data['overtime_duty_cap'].as_integer().is_not(None)))))
+        exists().where(P.department_id.in_(quota_readers), rule_may_set_quota(P.definition['rule'])),
+        exists().where(H.department_id.in_(quota_readers), or_(
+            and_(H.kind == 'policy', rule_may_set_quota(H.snapshot['definition']['rule'])),
+            and_(H.kind == 'scheduling_fact', fact_may_set_quota(H.snapshot['data'])))),
+        exists().where(F.department_id.in_(quota_readers), fact_may_set_quota(F.data)))))
 
 
 def _event_audience_input_organisations(session, organisation_ids):
@@ -378,6 +388,8 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
     general, availability, audience, related = set(), set(), set(), {}
     publication_id, publishing_workspace = session.info.get('_isolated_publication', (None, None))
     for row in (*session.new, *session.dirty, *session.deleted):
+        if publication_id and isinstance(row, m.Publication) and row in session.new and row.id == publication_id:
+            continue
         if isinstance(row, (m.Department, m.Organisation, m.RoleBinding, m.SelfApprovalPermission)):
             session.info.get('_request_parents', {}).clear()
             session.info.get('_request_authority', {}).clear()
@@ -390,8 +402,6 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         if _notice_receipt(row):
             continue
         category, exclusions = spec
-        if publication_id and isinstance(row, m.Publication) and row in session.new and row.id == publication_id:
-            continue
         state = inspect(row)
         if row in session.dirty and row not in session.deleted:
             changed = [attribute.key for attribute in state.attrs
@@ -399,10 +409,10 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
                        if attribute.history.has_changes() and (
                            _snapshot_attribute_changes(row, attribute.key, old, getattr(row, attribute.key), exclusions)
                            or _wish_reservation_changes(row, attribute.key, old, getattr(row, attribute.key)))]
+            if not changed or _unread_status_change(session, row, changed):
+                continue
             if (isinstance(row, m.Workspace) and row.id == publishing_workspace
                     and set(changed) <= {'status', 'validation'} and row.status == 'published'):
-                continue
-            if not changed or _unread_status_change(session, row, changed):
                 continue
         if isinstance(row, m.Organisation) and row in session.new and row.id is None:
             row.id = m.uid()

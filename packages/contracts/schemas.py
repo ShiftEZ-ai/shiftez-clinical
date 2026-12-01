@@ -3050,6 +3050,7 @@ def quota_target_amount(metric, amount):
 
 
 QUOTA_AMOUNT_MAX = 100_000
+BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
@@ -3073,7 +3074,7 @@ class BlockQuota(Schema):
     assignment_type_ids: list[ID] = Field(default_factory=list, max_length=32)
     participation: list[Literal["staff", "trainee", "supervisor"]] = Field(default_factory=list, max_length=3)
     overtime: Literal["include", "exclude", "only"] = "include"
-    window_days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
     window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month"] = "rolling"
@@ -3090,8 +3091,8 @@ class BlockQuota(Schema):
     @model_validator(mode="after")
     def bounded_meaning(self):
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
-        if not self.repeat and (length is None or not 0 < length <= 366):
-            raise ValueError("A quota block must be an explicit 1–366-day interval")
+        if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
+            raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
         if self.repeat and (length is not None and length <= 0 or self.prorate_department_days or not (
                 self.window_alignment in ('fixed', 'calendar_week', 'calendar_month') or self.window_days)):
             raise ValueError('Repeating quotas need a counting window and valid dates, without department-day proration')
@@ -3588,7 +3589,7 @@ PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0]
 
 class WorkloadPeriod(Schema):
     kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block']
-    days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     starts_on: date | None = None
     ends_on: date | None = None
     anchor_on: date | None = None
