@@ -437,6 +437,12 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
     own = defaultdict(list)  # person -> [weight, cost, text, rule, provenance]
     medium = settings['strengths']['medium']
     from .allocation_score import allocation_score_items, SCALE as ALLOCATION_SCALE
+    from .fill_priority import allocation_order_rules, trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
+    order_rules = allocation_order_rules(rules)
+    has_trainee_places = assigned and any(p['definition']['rule'].get('first_trainee_places') for p in order_rules)
+    if has_trainee_places and '_supervision_commitments' not in data:
+        from .validation import supervision_commitments
+        data['_supervision_commitments'] = supervision_commitments(data)
     for item in allocation_score_items(data, strengths=settings['strengths']):
         if not item['active']:
             continue
@@ -480,9 +486,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
             spent = sum(w * c for w, c, _, _, _ in own[pid])
             instances += [('preferences', loss * w * c / spent, text, pid, None, rid, source) for w, c, text, rid, source in own[pid] if loss and w * c]
 
-    from .fill_priority import allocation_order_rules, trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
-    order_rules = allocation_order_rules(rules)
-    if assigned and any(p['definition']['rule'].get('first_trainee_places') for p in order_rules):
+    if has_trainee_places:
         place_rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), order_rules)
         place_items = [(policy, available, filled, strength(policy, settings))
                        for policy, available, filled in weighted_trainee_place_rows(

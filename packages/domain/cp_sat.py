@@ -1906,13 +1906,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     tier_list = [tier for stage in STAGE_ORDER for tier in stage_tiers[stage]]
     # Fix demand before choosing who fills it, so minimum-seat credits cannot block requested extra seats.
     tier_list.extend(fill_priority.objectives())
+    if staffing_choices and staffing_targets:
+        tier_list.append(('staffing_targets', staffing_targets, 0))
+    tier_list.extend(first_trainee_place_objectives(place_rows, options.allocation_order, model, editable))
     if staffing_choices:
-        if staffing_targets:
-            tier_list.append(('staffing_targets', staffing_targets, 0))
         # Independent requests may require extra places. Find the smallest roster
         # that meets those requests before sharing the work by weighted score.
         tier_list.append(('staffing', staffing_choices, 0))
-    tier_list.extend(first_trainee_place_objectives(place_rows, options.allocation_order, model, editable))
     # Cost each movable placement once, even if it conflicts with more than one protected duty.
     protection = list(transition_costs.values())
     if protection:

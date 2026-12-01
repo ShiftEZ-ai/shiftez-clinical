@@ -35,13 +35,28 @@ def check_first_place_choices(data, ids, spec):
         line['who'] = {'conditions': [{'field': 'person_ids', 'values': people}]}
         line['settings']['allocation_preference']['supervisor_ids'] = [eligible_supervisor]
 
-    def candidates(snapshot):
-        for result in (greedy(snapshot, 5, deterministic=True), solve(snapshot, seed)):
+    def candidates(snapshot, filled=((10, 1),), *, staffing_order=False):
+        basic, solver = greedy(snapshot, 5, deterministic=True), solve(snapshot, seed)
+        for result in (basic, solver):
             draft = feasible(snapshot, result)
             check = evaluate(draft)
-            assert check['trainee_places'][0]['filled'] == 1
+            assert sorted((row['rank'], row['filled']) for row in check['trainee_places']) == list(filled)
             assert all(f['severity'] == 'warning' for f in check['findings'] if f['code'] == 'OPEN_TRAINEE_PLACE')
             yield draft
+        if staffing_order:
+            names = [row['name'] for row in solver['objectives']]
+            assert names.index('fill:trainee_places:10') < names.index('staffing')
+
+    def with_fair_share(snapshot):
+        fair = deepcopy(policy(snapshot, ids['prefer_first']))
+        fair.update(id=str(uuid5(NAMESPACE_URL, fair['id'] + ':equal-share')), kind='balance_goal',
+                    name='Fair share')
+        fair['definition'] = PolicyDefinition.model_validate({
+            'severity': 'advisory', 'scope': {},
+            'rule': {'kind': 'balance_goal', 'aim': 'equal_share', 'metric': 'duties', 'period': 'rota'},
+        }).model_dump(mode='json')
+        snapshot['policies'].append(fair)
+        snapshot['generation_options']['scoring']['weights']['fairness'] = 1
 
     base = deepcopy(original)
     base['focus_ids'] = [first]
@@ -67,6 +82,29 @@ def check_first_place_choices(data, ids, spec):
     for draft in candidates(repeat):
         [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == ranked]
         assert trainee['supervisor_person_id'] == supervisor
+    tiered_repeat = deepcopy(repeat)
+    with_fair_share(tiered_repeat)
+    tiered_repeat['generation_options']['allocation_order'] = 'tiered'
+    for draft in candidates(tiered_repeat, staffing_order=True):
+        [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == ranked]
+        assert trainee['supervisor_person_id'] == supervisor
+
+    for mixed in (True, False):
+        load = deepcopy(repeat)
+        load['generation_options']['allocation_order'] = 'tiered'
+        order(load, [incumbent], supervisor)
+        lines = policy(load, ids['order'])['definition']['rule']['lines']
+        if mixed:
+            line = deepcopy(lines[0])
+            line['id'] = str(uuid5(NAMESPACE_URL, line['id'] + ':lower-rank'))
+            line['who']['conditions'][0]['values'] = [ranked]
+            line['numbers']['session_priority']['value'] = 5
+            lines.append(line)
+        expected = ((5, 1), (10, 1)) if mixed else ((10, 1),)
+        for draft in candidates(load, expected):
+            pairs = {p['person_id']: p.get('supervisor_person_id') for p in shift(draft, first)['participants']}
+            assert {pid: pair for pid, pair in pairs.items() if pair} == {incumbent: supervisor, ranked: supervisor}
+            assert not any(f['code'] == 'OPEN_TRAINEE_PLACE' for f in evaluate(draft)['findings'])
 
     competition = deepcopy(base)
     capacity(competition, first, 4, 4)
@@ -74,6 +112,13 @@ def check_first_place_choices(data, ids, spec):
     for draft in candidates(competition):
         people = {p['person_id'] for p in shift(draft, first)['participants']}
         assert ranked in people and unranked not in people
+    tiered_competition = deepcopy(competition)
+    capacity(tiered_competition, first, 4, 5)
+    with_fair_share(tiered_competition)
+    tiered_competition['generation_options']['allocation_order'] = 'tiered'
+    for draft in candidates(tiered_competition, staffing_order=True):
+        people = {p['person_id'] for p in shift(draft, first)['participants']}
+        assert people == {supervisor, other, incumbent, ranked}
 
     another_duty = disabled(deepcopy(original), ids['prefer_first'])
     capacity(another_duty, first, 3, 3)
@@ -81,11 +126,17 @@ def check_first_place_choices(data, ids, spec):
     capacity(another_duty, second, 1, 2)
     place(another_duty, second, [{'person_id': other, 'participation': 'supervisor', 'fixed': True}])
     order(another_duty, [ranked], other)
-    for mode in ('weighted', 'tiered'):
-        another_duty['generation_options']['allocation_order'] = mode
-        for draft in candidates(another_duty):
-            [trainee] = [p for p in shift(draft, second)['participants'] if p['person_id'] == ranked]
-            assert trainee['supervisor_person_id'] == other
+    another_duty['generation_options']['allocation_order'] = 'tiered'
+    for draft in candidates(another_duty):
+        [trainee] = [p for p in shift(draft, second)['participants'] if p['person_id'] == ranked]
+        assert trainee['supervisor_person_id'] == other
+    with_fair_share(another_duty)
+    for draft in candidates(another_duty, staffing_order=True):
+        [trainee] = [p for p in shift(draft, second)['participants'] if p['person_id'] == ranked]
+        assert trainee['supervisor_person_id'] == other
+    another_duty['generation_options']['allocation_order'] = 'weighted'
+    for draft in candidates(another_duty, ((10, 0),)):
+        assert {p['person_id'] for p in shift(draft, second)['participants']} == {other}
 
 
 def check_distinct_trainee_reach(data, ids, spec):
