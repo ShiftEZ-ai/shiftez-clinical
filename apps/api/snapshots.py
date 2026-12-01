@@ -66,9 +66,9 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('resource_pools', m.ResourcePool, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured_safety', ('duties',), live_validity=True, overlay='operational')),
     SnapshotInputSpec('categories', m.Category, 'general', 'department', 'keyed', frozenset(),
-        SnapshotInputBaseline('captured', ('duties',))),
+        SnapshotInputBaseline('captured', ('duties',), overlay='qualification')),
     SnapshotInputSpec('capabilities', m.Capability, 'general', 'department', 'keyed', frozenset(),
-        SnapshotInputBaseline('captured', ('duties',))),
+        SnapshotInputBaseline('captured', ('duties',), overlay='qualification')),
     SnapshotInputSpec('location_types', m.LocationType, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured', ('duties',), live_validity=True)),
     SnapshotInputSpec('locations', m.Location, 'general', 'department', 'keyed', frozenset(),
@@ -78,11 +78,11 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('types', m.AssignmentType, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured_safety', ('duties',), live_validity=True)),
     SnapshotInputSpec('programmes', m.Programme, 'general', 'department', 'keyed', frozenset(),
-        SnapshotInputBaseline('captured', ('calendars',))),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('rotation_types', m.RotationType, 'general', 'department', 'keyed', frozenset(),
-        SnapshotInputBaseline('captured', ('calendars',))),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('cohorts', m.Cohort, 'general', 'department', 'keyed', frozenset(),
-        SnapshotInputBaseline('captured', ('calendars',))),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('memberships', m.Membership, 'general', 'department', 'listed', frozenset(),
         SnapshotInputBaseline('live', ('people',), overlay='qualification')),
     SnapshotInputSpec('eligibilities', m.Eligibility, 'general', 'department', 'listed', frozenset(),
@@ -114,7 +114,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('date_sets', m.DateSet, 'general', 'department', 'date_set', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), overlay='openings')),
     SnapshotInputSpec('tags', m.Tag, 'general', 'department', 'tag', frozenset(),
-        SnapshotInputBaseline('captured', ('calendars',))),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('tag_members', m.TagMember, 'general', 'department', 'tag_member', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), live_member_kinds=frozenset({'people'}))),
     SnapshotInputSpec('people', m.Person, 'general', 'organisation', 'people', frozenset(),
@@ -1415,7 +1415,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
                                               validity_baseline=validity_baseline, current_openings=current_openings,
-                                              policies_captured=policies_captured)
+                                              policies_captured=policies_captured, operational=operational)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -2081,6 +2081,7 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
 
 def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_shifts: list[dict] | None = None,
                          data: dict | None = None) -> dict:
+    from .auth import department_person
     result = {"workspace": record(workspace, exclude=("validation", "submitted_fingerprint")),
               "shifts": workspace_shifts(db, workspace.id) if own_shifts is None else own_shifts}
     org = db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)
@@ -2136,7 +2137,8 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result["input_revision"] = org.input_revision
     person_ids = {a["person_id"] for s in result["shifts"] for a in s["participants"]}
     result["people"] = {pid: {"id": pid, "display_name": name} for pid, name in db.execute(
-        select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids)))}
+        select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids),
+            department_person(org.id, workspace.department_id)))}
     # Keep issued evidence on the checked catalogue basis and scoped to this rota.
     from packages.domain.validation import ancestor_ids, place_capacity_inputs
     location_ids = {ident for shift in result['shifts'] for ident in ancestor_ids(data, shift['location_id'])}

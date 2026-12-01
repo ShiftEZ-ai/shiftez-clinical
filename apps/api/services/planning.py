@@ -18,7 +18,7 @@ from packages.domain.rule_serialization import stored_definition
 from packages.domain.assignment_override import assignment_reason_allowed, ZERO_LIMIT_FINDING_CODES
 
 from apps.api import models as m, snapshots
-from apps.api.auth import require_role, person_access, current_roles, require_catalogue_read
+from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
 from apps.api.errors import Problem, require
 from apps.api.serialization import record, job_progress_record
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation, retain_job_reconciliation
@@ -1248,10 +1248,17 @@ def prime_shift_batch(db, actor, batch, references):
     known = batch.setdefault('inputs', {})
     for cls, ids in references:
         for chunk in chunks(sorted(ids)):
-            for row in db.scalars(select(cls).where(cls.id.in_(chunk))):
+            query = select(cls).where(cls.id.in_(chunk))
+            if cls is m.Person:
+                people = {row.id: row for row in db.scalars(query.where(
+                    department_person(actor.organisation_id, actor.department_id)))}
+                require(people.keys() == set(chunk), "NOT_FOUND", "Person not found", 404)
+                known.update({(cls, ident): row for ident, row in people.items()})
+                continue
+            for row in db.scalars(query):
                 known[cls, row.id] = row
             for object_id in chunk:
-                known[cls, object_id] = person_access(db, actor, object_id) if cls is m.Person else scoped(db, cls, object_id, actor)
+                known[cls, object_id] = scoped(db, cls, object_id, actor)
 
 
 def prime_series_batch(db, actor, batch, series_rows):

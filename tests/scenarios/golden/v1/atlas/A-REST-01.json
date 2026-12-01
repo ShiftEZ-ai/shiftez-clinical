@@ -222,7 +222,8 @@
       "payload": {
         "name": "A-REST-01 (golden intent)",
         "starts_on": "2027-01-02",
-        "ends_on": "2027-01-05"
+        "ends_on": "2027-01-05",
+        "baseline": {"mode": "custom", "sources": ["calendars"]}
       }
     },
     {
@@ -386,6 +387,7 @@
     }
   },
   "inputs": {
+    "refresh_baseline": false,
     "generation_options": {
       "mode": "rebalance",
       "shortlist_width": 0,

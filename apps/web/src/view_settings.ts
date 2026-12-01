@@ -46,7 +46,8 @@ export interface ViewSettingsSpec{
   /** What each session card shows, in order, and how (the calendar honours it). */
   properties:{value:()=>ViewProperty[];set:(props:ViewProperty[])=>void;
     /** Whether this layout and account can draw a property (person tags need the tag lists); others keep their saved place. */supports?:(key:ViewProperty['key'])=>boolean;
-    /** What the layout's items draw (schedule_item.ts ITEM_DRAWS): offered only where drawn. */drawn?:(key:ViewProperty['key'])=>boolean};
+    /** What the layout's items draw (schedule_item.ts ITEM_DRAWS): offered only where drawn. */drawn?:(key:ViewProperty['key'])=>boolean;
+    /** Whether the layout draws the property's forms (People draws Supervision teams as ↳, with no Tree or Box). */forms?:(key:ViewProperty['key'])=>boolean};
   /** Your own duties, read-only (S-12): each chip is labelled by its time and place, so Time, Location, Service and Hours
    *  only add row details there, and the copy says so. */
   personal?:boolean;
@@ -260,7 +261,7 @@ export function viewSettings(spec:ViewSettingsSpec,panel:HTMLElement,close:()=>v
       orderRows(b,keys.filter(k=>k!=='label'),{on:k=>!!of(k).on,name:k=>PROPERTY_NAMES[k]+(rowDetail(k)?' · row detail':''),example:k=>PROPERTY_EXAMPLES[k],locked:()=>false,
         move:(k,to)=>set(['label' as const,...moved(keys.filter(x=>x!=='label'),k,to)].map(of),`[data-part="${k}"] .grip`),
         toggle:k=>set(now.map(p=>p.key===k?{...p,on:!p.on}:p),`[data-part="${k}"] .vs-eye`),
-        control:k=>{const forms=PROPERTY_FORMS[k];if(forms.length<2)return null;
+        control:k=>{const forms=PROPERTY_FORMS[k];if(forms.length<2||spec.properties.forms?.(k)===false)return null;
           // The shared dropdown (dom.ts select, opened by the picker); its label is read by screen readers only.
           const f=select(`Show ${PROPERTY_NAMES[k]} as`,forms.map(x=>({value:x,label:FORM_NAMES[x]})),of(k).form||forms[0]);f.input.classList.add('vs-as');f.wrap.classList.add('vs-as-field');
           f.input.addEventListener('change',()=>set(now.map(p=>p.key===k?{...p,form:f.input.value as ViewProperty['form']}:p),`[data-part="${k}"] select`));return f.wrap;}});

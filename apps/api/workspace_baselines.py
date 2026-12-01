@@ -46,6 +46,9 @@ ZERO_LIMIT_KINDS = frozenset({"max_duties", "max_hours", "max_consecutive_days",
 LIVE_DRIFT_KEYS = frozenset(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.classification == "live")
 LIVE_QUALIFICATION_KEYS = tuple(key for key, spec in SNAPSHOT_INPUT_BASELINE.items()
                                 if key in LIVE_DRIFT_KEYS and spec.overlay == "qualification")
+_ISSUED_QUALIFICATION_DEFINITIONS = tuple(
+    key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if key not in LIVE_DRIFT_KEYS and spec.overlay == "qualification"
+)
 _OPERATIONAL_KEYS = tuple(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.overlay == "operational")
 _OPENING_KEYS = tuple(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.overlay == "openings")
 LIVE_OPERATIONAL_KEYS = tuple(key for key in _OPERATIONAL_KEYS if key in LIVE_DRIFT_KEYS)
@@ -741,7 +744,8 @@ def _current_safety_inputs(db, workspace, organisation, current):
 
 
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
-                       current_mandatory=False, validity_baseline=None, current_openings=False, policies_captured=True):
+                       current_mandatory=False, validity_baseline=None, current_openings=False, policies_captured=True,
+                       operational=False):
     """Overlay live facts; rows can share nested values, so callers must copy before writing."""
     def rows(value):
         return value.values() if isinstance(value, dict) else value or []
@@ -767,7 +771,16 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     for key in operational_keys:
         if current.get(key) is not None:
             result[key] = current[key]
+    if captured_state or operational:
+        for key in LIVE_QUALIFICATION_KEYS:
+            value = current.get(key, result.get(key, []))
+            # The shared projection already orders clinic eligibility by creation.
+            result[key] = value if key == "eligibilities" else sorted_rows(value)
     if not captured_state:
+        if operational:
+            # Rechecks of issued rotas resolve current qualifications against their current definitions.
+            result.update({key: value for key in _ISSUED_QUALIFICATION_DEFINITIONS
+                           if (value := current.get(key)) is not None})
         result["_live_safety_staleness"] = {
             key: sorted_rows(current.get(key, []))
             for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
@@ -981,10 +994,6 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         result["policy_seed_lines"] = []
     if "team_lead_requirement" in kinds:
         result["type_lead_ownership"] = current.get("type_lead_ownership", [])
-    for key in LIVE_QUALIFICATION_KEYS:
-        value = current.get(key, result.get(key, []))
-        # The shared projection already orders clinic eligibility by creation.
-        result[key] = value if key == "eligibilities" else sorted_rows(value)
     # Tag definitions and rota configuration memberships travel together in the projection.
     live_tags = current.get("tags") or {}
     result["tags"] = {ident: {**tag, "members": {**_tag_members(tag, live=False),
