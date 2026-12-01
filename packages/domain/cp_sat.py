@@ -2180,10 +2180,8 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
                      diagnostic_proposal, deterministic, hint=state.get('hint', []),
                      has_solution=state.get('has_solution', bool(state.get('hint'))),
                      hint_repaired=hint_repaired,
-                     strict_probe_seconds=(options.diagnostic_seconds
-                                           if options.on_conflict == 'report' and not feasibility_only
-                                           and not diagnostic_proposal and not _diagnostic_continuation else None),
-                     _diagnostic_continuation=_diagnostic_continuation, **prepared)
+                     strict_search=(options.on_conflict == 'report' and not feasibility_only
+                                    and not diagnostic_proposal and not _diagnostic_continuation), **prepared)
     if result['status'] == 'requirements_conflict' and checkpoint is not None and not _diagnostic_continuation:
         # A stopped strict proof keeps its prepared model and explanation so
         # "Continue anyway" can switch to diagnostic mode without rebuilding.
@@ -2205,8 +2203,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         if checkpoint is not None:
             checkpoint(state)
         result = _search(snapshot, diagnostic_budget, workers, control, options, feasibility_only,
-                         True, deterministic, hint=[], has_solution=False,
-                         strict_probe_seconds=None, **prepared)
+                         True, deterministic, hint=[], has_solution=False, **prepared)
     result.pop('_deterministic_search_seconds', None)
     if result['status'] in {'candidate_feasible', 'candidate_with_gaps'} and checkpoint is not None:
         checkpoint({**state, 'search_elapsed_seconds': control.search_spent,
@@ -2222,7 +2219,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
-            coverage_floor_rows, strict_probe_seconds=None, _diagnostic_continuation=False, score_program=None):
+            coverage_floor_rows, strict_search=False, score_program=None):
     from .cp_sat_score import SCORE_SCALE
     from .score import publication_baseline, schedule_score
     if not deterministic:
@@ -2275,19 +2272,15 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     deadline = clock() + time_budget_seconds if deterministic else None
     remaining_search = (lambda: deadline - clock()) if deterministic else control.remaining
     values, outcome, status, incumbent = None, {}, cp_model.UNKNOWN, []
-    # Shortlisting and model setup must leave the probe's native solve allowance intact.
-    probe_clock = clock if deterministic else lambda: control.search_spent
-    strict_probe_end = probe_clock() + strict_probe_seconds if strict_probe_seconds is not None else None
-    if strict_probe_end is not None:
+    # Shortlisting and model setup must leave first-candidate search time intact.
+    strict_clock = clock if deterministic else lambda: control.search_spent
+    if strict_search:
         control.phase_timings['strict_probe_attempts'] = []
 
     def available_search():
         if control.stopped:
             return 0
-        remaining = remaining_search()
-        if strict_probe_end is not None and values is None:
-            remaining = min(remaining, strict_probe_end - probe_clock())
-        return remaining
+        return remaining_search()
     strict_constraint_count = len(model.proto.constraints)
     names = ['feasibility'] if feasibility_only else objective_order
     warning_keys = set()
@@ -2569,15 +2562,15 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                                      'proven_optimal': False, 'stopped_without_improvement': False,
                                      'search_status': 'NOT_RUN'}
                     continue  # The incumbent bound above preserves this tier while quality uses the reserve.
-            strict_probe = strict_probe_end is not None and values is None
-            slice_clock = probe_clock if strict_probe else clock
+            strict_attempt = strict_search and values is None
+            slice_clock = strict_clock if strict_attempt else clock
             until = slice_clock() + limit
             attempted = False
             for core in ([True] if shortlist and not deterministic else [True, False]) if deficit and values is None else [deficit]:
                 trial_solver = new_solver(core)
                 budget = max(0, limit / 2 if core and values is None and (not shortlist or deterministic)
                              else until - slice_clock())
-                if strict_probe and not deterministic and budget <= 0:
+                if strict_attempt and not deterministic and budget <= 0:
                     break
                 if deterministic:
                     # Work units decide; the wall-clock cap only guards against a runaway (never reached in practice).
@@ -2618,14 +2611,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 solver = trial_solver
                 attempted = True
                 solve_started = clock()
-                if strict_probe:
+                if strict_attempt:
                     attempt_started = time.monotonic() if deterministic else control.search_spent
-                control.strict_probe_end = strict_probe_end if strict_probe and not deterministic else None
-                try:
-                    status = control.solve(solver, search_model, tier)
-                finally:
-                    control.strict_probe_end = None
-                if strict_probe:
+                status = control.solve(solver, search_model, tier)
+                if strict_attempt:
                     attempt_ended = time.monotonic() if deterministic else control.search_spent
                     control.phase_timings['strict_probe_attempts'] = [
                         *control.phase_timings['strict_probe_attempts'],

@@ -12,15 +12,16 @@ from packages.domain.solver_diagnostics import explain_conflict
 
 
 @pytest.mark.parametrize('confirmed', [cp_model.FEASIBLE, cp_model.UNKNOWN, cp_model.INFEASIBLE])
-def test_generation_reports_only_confirmed_infeasibility(h, monkeypatch, confirmed):
+def test_generation_reports_only_confirmed_infeasibility(h, clock, monkeypatch, confirmed):
     # Safety kinds are always mandatory. Keep a scored workload cap in the feasible cases.
     if confirmed == cp_model.INFEASIBLE:
         h.policy({'kind': 'restriction'})
     else:
         h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, severity='advisory')
     data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
-    data['generation_options'] = {'shortlist_width': 0, 'on_conflict': 'report'}
+    data['generation_options'] = {'shortlist_width': 0, 'on_conflict': 'report', 'diagnostic_seconds': 1}
     original, calls = SolverControl._solve_once, []
+    confirmation_seconds = 12
 
     def solve(control, solver, model, tier, *, extend_slice=True):
         if not isinstance(tier, int):
@@ -28,24 +29,33 @@ def test_generation_reports_only_confirmed_infeasibility(h, monkeypatch, confirm
         calls.append(solver.parameters.cp_model_presolve)
         if solver.parameters.cp_model_presolve:
             return cp_model.INFEASIBLE
-        if confirmed == cp_model.UNKNOWN:
-            return confirmed
+        elapsed = min(solver.parameters.max_time_in_seconds, confirmation_seconds)
+        clock[0] += elapsed
+        control.search_spent += elapsed
+        if elapsed < confirmation_seconds or confirmed == cp_model.UNKNOWN:
+            return cp_model.UNKNOWN
         status = original(control, solver, model, tier, extend_slice=extend_slice)
         assert status == (cp_model.INFEASIBLE if confirmed == cp_model.INFEASIBLE else cp_model.OPTIMAL)
         return confirmed
 
     monkeypatch.setattr(SolverControl, '_solve_once', solve)
-    result = generate(data, 5)
+    result = generate(data, 45)
     assert calls[:2] == [True, False]
+    assert result['search_elapsed_seconds'] >= confirmation_seconds
     assert result['weighted_status'] == result['solver_status'] == confirmed.name
     if confirmed == cp_model.INFEASIBLE:
         assert result['status'] == 'requirements_conflict'
         assert result['generation_outcome']['strict_status'] == 'INFEASIBLE'
+        assert result['conflict']['timing']['budget_seconds'] == 1
     else:
         assert result['status'] != 'requirements_conflict'
         assert result['generation_outcome']['strict_status'] != 'INFEASIBLE'
         assert (result.get('conflict') or {}).get('strict_status') != 'INFEASIBLE'
         assert not result['optimality_proven']
+        if confirmed == cp_model.FEASIBLE:
+            assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        else:
+            assert result['status'] == 'needs_more_time' and 'conflict' not in result
 
 
 @pytest.fixture
@@ -211,13 +221,17 @@ def test_confirmation_charges_both_calls_to_the_live_search_budget(clock):
     assert len(solver.calls) == 2
 
 
-@pytest.mark.parametrize('extension, confirmation_limit', [(0, 0.5), (60, 0.75)])
+@pytest.mark.parametrize('extension, wall, confirmation_limit', [
+    pytest.param(0, 0.75, 0.5, id='0-0.5'),
+    pytest.param(60, 0.75, 60.5, id='60-0.75'),
+    pytest.param(0, 2, 0.75, id='search-budget'),
+])
 def test_strict_confirmation_counts_only_native_time_and_respects_probe_limit(
-        clock, monkeypatch, extension, confirmation_limit):
+        clock, monkeypatch, extension, wall, confirmation_limit):
     control = SolverControl()
     control.search_budget = 60
-    control.strict_probe_end = 1
-    solver = ScriptedSolver(clock, [], wall=0.75)
+    control.search_spent = 59
+    solver = ScriptedSolver(clock, [], wall=wall)
     limits = []
 
     def solve_once(solver, model, tier, *, extend_slice=True):
@@ -231,7 +245,7 @@ def test_strict_confirmation_counts_only_native_time_and_respects_probe_limit(
 
     monkeypatch.setattr(control, '_solve_once', solve_once)
     assert control.solve(solver, None, 0) == cp_model.UNKNOWN
-    assert limits == [0.75, confirmation_limit]
+    assert limits == [wall, confirmation_limit]
 
 
 def test_confirmation_does_not_consume_exhausted_search_budget_for_diagnostics(clock):
@@ -241,6 +255,17 @@ def test_confirmation_does_not_consume_exhausted_search_budget_for_diagnostics(c
     assert control.solve(solver, None, 'diagnostics') == cp_model.UNKNOWN
     assert control.search_spent == 5
     assert solver.calls[1]['max_time_in_seconds'] == 3
+
+
+def test_confirmation_uses_remaining_diagnostic_deadline(clock):
+    solver = ScriptedSolver(clock, [cp_model.INFEASIBLE, cp_model.UNKNOWN], wall=60)
+    control = SolverControl()
+    control.search_budget = control.search_spent = 5
+    control.diagnostic_deadline = clock[0] + 15
+
+    assert control.solve(solver, None, 'diagnostics') == cp_model.UNKNOWN
+    assert [call['max_time_in_seconds'] for call in solver.calls] == [15, 13]
+    assert control.search_spent == 5
 
 
 def test_unbounded_diagnostic_confirmation_is_capped(clock):
@@ -289,19 +314,20 @@ def test_live_budget_extension_does_not_renew_confirmation_cap(clock):
     update, interrupted, calls = {}, threading.Event(), []
     control = SolverControl(search_control=lambda: update)
     control.search_budget = 60
-    solver = ScriptedSolver(clock, [], wall=60)
+    solver = ScriptedSolver(clock, [], wall=40)
 
     def solve(model, callback):
         calls.append(solver.parameters.cp_model_presolve)
         solver.response_proto = SimpleNamespace(deterministic_time=0)
         if len(calls) == 1:
+            clock[0] += 5
             return cp_model.INFEASIBLE
         update['minutes'] = 2
-        clock[0] += 11
-        assert interrupted.wait(2), 'Confirmation ignored its own ten-second cap'
+        clock[0] += 36
+        assert interrupted.wait(2), 'Confirmation ignored the remaining slice'
         return cp_model.UNKNOWN
 
     solver.solve, solver.stop_search = solve, interrupted.set
     assert control.solve(solver, None, 0) == cp_model.UNKNOWN
     assert calls == [True, False]
-    assert control.search_budget == 120 and control.search_spent == 11
+    assert control.search_budget == 120 and control.search_spent == 41

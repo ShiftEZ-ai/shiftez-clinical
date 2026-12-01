@@ -53,7 +53,6 @@ class SolverControl:
             raise ValueError('Persisted search duration must be finite and nonnegative')
         self.phase_timings['search_seconds'] = self.search_spent
         self._solve_started = None
-        self.strict_probe_end = None
         self.completion_budget = None
         self.completion_spent = 0
         self.diagnostic_deadline = None
@@ -262,27 +261,26 @@ class SolverControl:
             parameters.max_time_in_seconds = min(parameters.max_time_in_seconds, remaining)
         wall_limit = getattr(parameters, 'max_time_in_seconds', float('inf'))
         deterministic_limit = getattr(parameters, 'max_deterministic_time', float('inf'))
-        strict_probe_end = self.strict_probe_end if isinstance(tier, int) else None
+        managed = self.search_budget is not None and isinstance(tier, int)
+        clock = (lambda: self.search_spent) if managed else time.monotonic
         initial_budget = self.search_budget
-        started = self.search_spent if strict_probe_end is not None else time.monotonic()
+        started = clock()
         status = self._solve_once(solver, model, tier)
         if status != cp_model.INFEASIBLE:
             return status
         # OR-Tools 9.15 may falsely reject even an assumption model with default probing.
-        # Deterministic confirmation uses work units; wall-clock calls retain their slice and 10-second cap.
-        managed = self.search_budget is not None and isinstance(tier, int)
+        # Confirmation shares the original solve slice, including extensions observed during the first solve.
         extension = max(0, self.search_budget - initial_budget) if managed else 0
         deterministic = self.search_budget is None and isfinite(deterministic_limit)
-        elapsed = (self.search_spent if strict_probe_end is not None else time.monotonic()) - started
-        remaining = float('inf') if deterministic else min(10.0, wall_limit + extension - elapsed)
-        if strict_probe_end is not None:
-            remaining = min(remaining, strict_probe_end - self.search_spent)
+        remaining = float('inf') if deterministic else wall_limit + extension - (clock() - started)
         if tier == 'diagnostics' and self.diagnostic_deadline is not None:
             remaining = min(remaining, self.diagnostic_deadline - time.monotonic())
         if managed or self.search_budget is None:
             remaining = min(remaining, self.remaining(self.reserve_seconds))
         if tier is None:
             remaining = min(remaining, max(0, self.completion_budget - self.completion_spent))
+        if not deterministic and not isfinite(remaining):
+            remaining = 10.0  # Keep confirmation bounded for callers with no solve allowance.
         deterministic_remaining = deterministic_limit - self.last_solve_deterministic_time
         if remaining <= 0 or deterministic_remaining <= 0:
             return cp_model.UNKNOWN
@@ -315,7 +313,6 @@ class SolverControl:
         searching = isinstance(tier, int)
         managed = self.search_budget is not None and searching
         slice_seconds = solver.parameters.max_time_in_seconds if managed else None
-        slice_cap = self.strict_probe_end - self.search_spent if self.strict_probe_end is not None else float('inf')
         initial_budget = self.search_budget
         if managed:
             if self.remaining() <= 0:
@@ -427,8 +424,8 @@ class SolverControl:
                         stopped_by.append(reason)
                         control.mark_stop(reason)
                     solver.stop_search()
-                elif managed and time.monotonic() - solve_started >= min(slice_cap, slice_seconds + (
-                        max(0, self.search_budget - initial_budget) if extend_slice else 0)):
+                elif managed and time.monotonic() - solve_started >= slice_seconds + (
+                        max(0, self.search_budget - initial_budget) if extend_slice else 0):
                     if not stopped_by:
                         stopped_by.append('slice_limit')
                         control.mark_stop('slice_limit')

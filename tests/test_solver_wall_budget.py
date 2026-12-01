@@ -284,7 +284,7 @@ def test_strict_probe_charges_native_attempts_only(h, clock, monkeypatch, search
     monkeypatch.setattr(SolverControl, 'solve', solve)
     result = cp_sat.generate(data, search_seconds, progress=progress)
 
-    allowance = min(search_seconds, 1)
+    allowance = search_seconds
     expected = [('shortlist', True, allowance / 2), ('all', True, allowance / 4), ('all', False, allowance / 4)]
     assert attempts == expected
     assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
@@ -295,6 +295,44 @@ def test_strict_probe_charges_native_attempts_only(h, clock, monkeypatch, search
     assert timings['strict_probe_attempts'] == [
         {'candidates': candidates, 'core': core, 'seconds': budget, 'status': 'UNKNOWN'}
         for candidates, core, budget in expected]
+
+
+@pytest.mark.parametrize('outcome', ['candidate', 'exhausted', 'cancelled'])
+def test_first_strict_candidate_uses_search_allowance(h, clock, monkeypatch, outcome):
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    data['generation_options'] = {'shortlist_width': 0, 'diagnostic_seconds': 1}
+    original = SolverControl.solve
+    search_seconds = 6
+    required = search_seconds + 1 if outcome == 'exhausted' else 2
+    found = cancelled = False
+
+    def solve(control, solver, model, tier):
+        nonlocal found, cancelled
+        if isinstance(tier, int) and not found:
+            elapsed = min(required, solver.parameters.max_time_in_seconds)
+            clock[0] += elapsed
+            control.search_spent += elapsed
+            if elapsed < required:
+                return cp_model.UNKNOWN
+            cancelled = outcome == 'cancelled'
+            control.check()
+            found = True
+        return original(control, solver, model, tier)
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = cp_sat.generate(data, search_seconds, cancelled=lambda: cancelled)
+
+    if outcome == 'candidate':
+        assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'}
+        assert result['phase_timings']['first_solution_seconds'] == required
+        assert result['search_elapsed_seconds'] == required
+    else:
+        assert result['status'] == ('cancelled' if outcome == 'cancelled' else 'needs_more_time')
+        assert result['solver_status'] == 'UNKNOWN'
+        assert result['search_stop']['reason'] == ('cancelled' if outcome == 'cancelled' else 'time_limit')
+        assert result['search_elapsed_seconds'] == (required if cancelled else search_seconds)
+        assert result['additions'] == result['removals'] == []
 
 
 def test_shortlist_infeasibility_still_searches_every_candidate(h, clock, monkeypatch):
