@@ -922,7 +922,7 @@ def test_real_quarantine_plugin_junit_reaches_trusted_verdict(tmp_path, trusted_
     tests.mkdir()
     (tests / "test_sample.py").write_text("def test_red():\n    assert False\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("CI_CASE_", "PYTEST_")) and k != "FMUC_CLOUD_TEST_REPORTS"}
+           if not k.startswith(("CI_CASE_", "PYTEST_"))}
     env.update(PYTHONPATH=os.pathsep.join((str(ROOT), str(ROOT / ".github/scripts"))),
                PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", TMP=str(tmp_path), TEMP=str(tmp_path))
     report = tmp_path / "quarantined.xml"

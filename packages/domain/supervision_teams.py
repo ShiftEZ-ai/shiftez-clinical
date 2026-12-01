@@ -88,8 +88,7 @@ def with_duty_ranks(data, shifts):
 
 
 def own_and_paired(participants, person_id):
-    """What a staff member sees of a session: their own participation and the people paired with them on it (their named
-    supervisor, the trainees who name them). The one rule for the published rota, the Schedule and exports."""
+    """Project the selected person's own participation and their supervision pairs, without override reasons."""
     if person_id is None:
         return []
     mine = next((p for p in participants if p["person_id"] == person_id), None)

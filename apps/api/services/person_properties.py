@@ -4,6 +4,7 @@ from datetime import timedelta
 from sqlalchemy import func, select
 
 from apps.api import models as m
+from apps.api.auth import department_person
 from apps.api.serialization import record
 from packages.contracts import schemas as s
 from . import contacts, fairness
@@ -11,7 +12,7 @@ from . import contacts, fairness
 
 def read(db, actor, value):
     people = [record(row) for row in db.scalars(select(m.Person).where(
-        m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(value.person_ids)))]
+        department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(value.person_ids)))]
     result = {row['id']: {} for row in people}
     keys = set(value.keys)
     if not people:
