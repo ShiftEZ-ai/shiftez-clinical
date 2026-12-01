@@ -1154,10 +1154,10 @@ def test_a_list_waiting_for_its_saved_views_shows_its_toolbar_disabled_and_its_p
             expect(tools.locator('button.dt-saved')).to_be_disabled()
             expect(tools.locator('button, input, select')).not_to_have_count(0)
             expect(tools.locator('button:not(:disabled), input:not(:disabled), select:not(:disabled)')).to_have_count(0)
-            # The house disabled look: no pointer, and an icon muted with its words (an active tool's accent icon too).
+            # The house disabled look: the not-allowed cursor, and an icon muted with its words (an active tool's accent icon too).
             assert page.evaluate("""() => [...document.querySelectorAll('#main .dt-toolbar .dt-tool:disabled')].every(b => {
                 const i = b.querySelector(':scope > .icon'), s = getComputedStyle(b);
-                return s.cursor === 'default' && (!i || getComputedStyle(i).color === s.color);})"""), 'a disabled tool looks usable'
+                return s.cursor === 'not-allowed' && (!i || getComputedStyle(i).color === s.color);})"""), 'a disabled tool looks usable'
             expect(body).to_have_attribute('aria-busy', 'true')
             expect(body).to_contain_text('Loading saved views…')
             main.get_by_role('button', name='New service', exact=True).click()
