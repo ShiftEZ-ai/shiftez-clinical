@@ -853,12 +853,19 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
   place();ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
   return {place,dispose};
 }
+/** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force). It ends
+ *  only on a reason to: the person's input, another view, the next draw, or the client's own scroll of the planner. */
+export const plannerPutBack={end:()=>{}};
+/** The client's own scroll of anything in the Schedule's planner (a session or cell brought into view): the put-back ends
+ *  first, or the next size change would put the older place back. Every such scroll goes through here. */
+export function scrollPlannerTo(n:Element|null|undefined,how:ScrollIntoViewOptions){
+  if(!n?.isConnected)return;if(n.closest('#main .planner-main'))plannerPutBack.end();n.scrollIntoView(how);}
 let explained:Element[]=[];
 /** Side panels: the item a panel explains stays highlighted (where it is drawn) while the panel is open. */
 export const panelHighlight={
   /** `scroll`: bring the first one into view (a side panel's ↑ ↓ moving through a list). Rows and cards are outlined. */
   highlight(elements:Iterable<Element>,scroll=false){panelHighlight.clear();explained=[...elements];for(const n of explained)n.classList.add('is-explained');
-    if(scroll)explained[0]?.scrollIntoView({block:'nearest'});},
+    if(scroll)scrollPlannerTo(explained[0],{block:'nearest'});},
   clear(){for(const n of explained)n.classList.remove('is-explained');explained=[];},
 };
 /** Anchored popover. Closes on Escape, outside click or when another opens; focus returns to the anchor.

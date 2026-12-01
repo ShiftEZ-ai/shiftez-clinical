@@ -147,6 +147,7 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
 import {couldntLoad,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
+import {plannerPutBack,scrollPlannerTo} from './dom.js';  // the client's own scroll of the planner ends its put-back
 
 applyTheme();
 const root=document.querySelector('#app')!;
@@ -4029,7 +4030,7 @@ function showAffected(data:WorkspaceData,found:Row[]){
   setLayoutRange('people',VIEW_RANGE.people);if(view!=='schedule'||schedSubPage())navigate(routeHash('schedule',[schedView,planDay],{edit:data.workspace.id}).slice(1));
   void renderPage().then(()=>requestAnimationFrame(()=>{
     const spots=people.flatMap(id=>[...document.querySelectorAll<HTMLElement>(`.pg-name[data-rk*='"person":"${CSS.escape(id)}"']`)]);
-    spots[0]?.scrollIntoView({block:'center',inline:'nearest'});spots[0]?.focus({preventScroll:true});
+    scrollPlannerTo(spots[0],{block:'center',inline:'nearest'});spots[0]?.focus({preventScroll:true});
     for(const n of spots){n.classList.remove('issue-spot');void n.offsetWidth;n.classList.add('issue-spot');}}));
 }
 /** A cause's fixes from the server's fix hints, each opening the existing form or screen with its context: the first is
@@ -4292,7 +4293,7 @@ function ringCause(at:{cause:FixCause;shift:Row|null}|null,scroll=false){
   if(!document.querySelector('.cause-bar'))for(const n of document.querySelectorAll('#main .cause-ring'))n.classList.remove('cause-ring');
   if(!at)return;
   for(const id of causeShifts(at.cause))for(const n of document.querySelectorAll(`#main [data-session~="${CSS.escape(id)}"]`))n.classList.add(id===at.shift?.id?'cause-ring':'cause-near');
-  if(scroll&&at.shift)drawnSession(at.shift.id)?.scrollIntoView({block:'nearest',inline:'nearest'});
+  if(scroll&&at.shift)scrollPlannerTo(drawnSession(at.shift.id),{block:'nearest',inline:'nearest'});
 }
 const chipDay=(s:Row)=>formatDay(s.start,zone()).split(' ').slice(0,2).join(' ');  // "Fri 11": the month is in its name and tip
 /** Where a cause is: its sessions (open, and those its edits fixed) as the one session-chip model (issue_marker.ts
@@ -4652,7 +4653,7 @@ function markShift(id:string,person=''){
   if(!spots.length){notify('That session is not shown with the current view, search or filters.','info');return;}
   // A link naming a person on the session (G-05) focuses their chip, not the session's first.
   const first=spots.find(n=>person&&n.dataset.person===person)||spots[0];
-  first.scrollIntoView({block:'center',inline:'nearest'});first.focus({preventScroll:true});
+  scrollPlannerTo(first,{block:'center',inline:'nearest'});first.focus({preventScroll:true});
   for(const n of spots){n.classList.remove('issue-spot');void n.offsetWidth;n.classList.add('issue-spot');}
 }
 /** The current absence warnings on the published sessions in view, one per duty (publication, session and person). */
@@ -4785,38 +4786,31 @@ function myLeave():Promise<Span[]>{
  *  swaps the view in (not when it starts: a scroll made while it loads is the one kept); the result puts it back when
  *  the redrawn view is the same one (rota, saved view, layout and layer: its viewKey), so another rota or view starts
  *  at the top. The list's table keeps its own (table_view). */
-let stopScrollRestore=()=>{};
-// The put-back in force: where it aims, and where it last left each scroller (short of the aim until the grid has its height).
-let scrollKept:{view:string,kept:(number[]|undefined)[],left:(number[]|undefined)[]}|null=null;
-// Still where the put-back left it, or as near as its content now allows (a collapsed grid clamps its scroll): nothing else moved it.
-const scrollHeld=(n:HTMLElement,p:number[])=>[[n.scrollTop,p[0],n.scrollHeight-n.clientHeight],[n.scrollLeft,p[1],n.scrollWidth-n.clientWidth]]
-  .every(([now,was,max])=>Math.abs(now-was)<=1||Math.abs(now)<Math.abs(was)&&Math.abs(now)>=max-1);
+// The put-back in force: the view it is for and where it aims each scroller.
+let scrollKept:{view:string,kept:number[][]}|null=null;
 function plannerScroll(){
   const at=()=>[...document.querySelectorAll<HTMLElement>('#main .planner-main,#main .planner-main .wk-scroller')];
-  const key=()=>document.querySelector<HTMLElement>('#schedule-view')?.dataset.viewKey,view=key(),was=scrollKept?.view===view?scrollKept:null;
-  // A scroller the last put-back is still bringing to its place keeps that aim (read now, it would say the clamped place).
-  const kept=at().map((n,i)=>{const l=was?.left[i];return l&&scrollHeld(n,l)?was?.kept[i]:[n.scrollTop,n.scrollLeft];}),left:(number[]|undefined)[]=[];
-  stopScrollRestore();  // the previous draw's put-back must not fight this one
-  const put=()=>at().forEach((n,i)=>{const k=kept[i];if(k){n.scrollTop=k[0];n.scrollLeft=k[1];left[i]=[n.scrollTop,n.scrollLeft];}});
-  // Each scroller only while it is where the put-back left it, or clamped short of it (its clamped place is then where it
-  // stands): a scroll made since (the page's own too, which fires no input event) is newer than its aim and ends that
-  // scroller's put-back, never the other's (the planner column moving on its own ended the grid's too).
-  const judge=()=>at().forEach((n,i)=>{const l=left[i];if(!l)return;if(scrollHeld(n,l))left[i]=[n.scrollTop,n.scrollLeft];else kept[i]=left[i]=undefined;});
+  const key=()=>document.querySelector<HTMLElement>('#schedule-view')?.dataset.viewKey,view=key(),was=scrollKept?.view===view?scrollKept.kept:null;
+  // A put-back still in force is the latest place chosen (whatever moves a scroller on purpose ends it): its aim is kept,
+  // not where the scroller stands now (a grid still fitting is clamped short of it).
+  const kept=at().map((n,i)=>was?.[i]??[n.scrollTop,n.scrollLeft]);
+  plannerPutBack.end();  // the previous draw's put-back must not fight this one
+  const put=()=>at().forEach((n,i)=>{const k=kept[i];if(k){n.scrollTop=k[0];n.scrollLeft=k[1];}});
   return ()=>{if(!view||key()!==view)return;put();
     // The grid's fitting (observeSize: pill names, toolbar rows) changes its height after the draw, however many frames
     // later a loaded machine takes, which clamps the scroll just put back: each size change of what scrolls puts it back
-    // again, until the person moves it, another view is shown or the next draw reads it afresh. A clamp is judged by its
-    // own scroll event, while the range is still short: read only at the next size run, a clamp landing after the run
-    // that put it back (the range back by then) looked like a page scroll and ended the grid's put-back at the top.
-    const off=new AbortController(),signal=off.signal;
-    for(const n of at()){for(const e of ['wheel','pointerdown','keydown','touchstart'])n.addEventListener(e,()=>stopScrollRestore(),{once:true,passive:true,signal});
-      n.addEventListener('scroll',()=>{judge();if(!kept.some(Boolean))stopScrollRestore();},{passive:true,signal});}
+    // again. It ends only on a reason to, never on where a scroller stands: the person's input (here; keys with nothing
+    // focused scroll too), another view (below), the next draw (above) or the client's own scroll (dom.ts
+    // scrollPlannerTo). A position cannot tell a clamp from a scroll: a clamp's scroll event comes a rendering update
+    // later, after its range may be back, so reading it ended the grid's put-back at the top.
+    const off=new AbortController(),signal=off.signal,end=()=>plannerPutBack.end();
+    for(const n of at())for(const e of ['wheel','pointerdown','keydown','touchstart'])n.addEventListener(e,end,{passive:true,signal});
+    document.body.addEventListener('keydown',e=>{if(e.target===document.body)end();},{passive:true,signal});
     // A scroller's range is its content's size and its own: each is watched, so room given to the grid (the page around
     // it laid out later) that clamps it is put back too.
-    const stops=at().flatMap(n=>[n,...n.children]).map(c=>observeSize(c,()=>{if(key()!==view)return stopScrollRestore();
-      judge();if(kept.some(Boolean))put();else stopScrollRestore();}));
-    scrollKept={view,kept,left};
-    stopScrollRestore=()=>{off.abort();stops.forEach(s=>s());scrollKept=null;stopScrollRestore=()=>{};};};
+    const stops=at().flatMap(n=>[n,...n.children]).map(c=>observeSize(c,()=>{if(key()===view)put();else end();}));
+    scrollKept={view,kept};
+    plannerPutBack.end=()=>{off.abort();stops.forEach(s=>s());scrollKept=null;plannerPutBack.end=()=>{};};};
 }
 // A published session (the published layer) opens read-only; set by the Schedule for the sessions it draws.
 let readOnlySession:(s:Row)=>void=()=>{};

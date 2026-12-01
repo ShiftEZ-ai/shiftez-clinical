@@ -34,6 +34,7 @@ import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
+import {scrollPlannerTo} from './dom.js';  // the client's own scroll of the planner ends its put-back
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 const nameOf=(c:Row)=>String(c.display_name||'');
 const say=(f:Row)=>f.leave?leaveText(f.leave):FINDING_WORDS[f.code]||f.message;
@@ -314,7 +315,7 @@ function highlightFocus(root:HTMLElement,workspace:string){
   for(const n of current)n.setAttribute('aria-current','true');
   // Brought into view once each time the panel's subject changes, not on every redraw.
   const key=on?[panel!.shift,panel!.tab,panel!.why?.mode,person].join('|'):'';
-  if(key!==scrolledFor){scrolledFor=key;if(nodes[0])requestAnimationFrame(()=>nodes[0].isConnected&&nodes[0].scrollIntoView({block:'nearest',inline:'nearest'}));}
+  if(key!==scrolledFor){scrolledFor=key;if(nodes[0])requestAnimationFrame(()=>scrollPlannerTo(nodes[0],{block:'nearest',inline:'nearest'}));}
 }
 export function toggleHelp(workspace:string,onOpen?:()=>void){panel=panel?.kind==='help'?null:{workspace,kind:'help'};if(panel)onOpen?.();redrawCurrent?.(undefined,true);}
 export const helpOpen=()=>panel?.kind==='help';
@@ -1432,7 +1433,7 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
   let queued=false;const later=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;settle();});};
   later();
   new MutationObserver(later).observe(grid,{childList:true,subtree:true});
-  const reveal=(n:HTMLElement)=>n.scrollIntoView({block:'nearest',inline:'nearest'});
+  const reveal=(n:HTMLElement)=>scrollPlannerTo(n,{block:'nearest',inline:'nearest'});
   grid.addEventListener('focusin',e=>{
     const t=e.target as HTMLElement;if(t.closest('.wk-more')||grip(t))return;
     // Tab can return to a cell covered by a sticky heading. A redraw restoring focus keeps its scroll position.
