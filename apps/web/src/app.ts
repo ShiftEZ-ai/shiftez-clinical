@@ -1571,7 +1571,8 @@ let shownStep=0;
 /** The calendar link just made (shown once), or the note that it cannot be shown again: it outlives a live redraw of
  *  Exports (one follows calendar_feed.create), not a visit (openPage clears it). */
 let feedShown:{path?:string;recovered:boolean}|null=null;
-/** The connected Exports panel's draw: a reply to New link or Subscribe draws there, even if a live redraw replaced the panel that asked. */
+/** The draw of the subscription panel made last (Exports, Home or its window): a reply to New link or Subscribe draws
+ *  there when a live redraw replaced the panel that asked. */
 let feedDraw:((next?:typeof feedShown)=>Promise<void>)|null=null;
 /** A ?shift= link's session as it is now (Show on schedule from the Issues page, Home, a profile): said in the session's
  *  own words whenever the view moves for it, never a silent jump (Design Lead, f7). */
@@ -7289,8 +7290,9 @@ async function subscriptionPanel(){
       el('a',{class:'button secondary',href:'https://calendar.google.com/calendar/r?cid='+encodeURIComponent(webcal),target:'_blank',rel:'noopener noreferrer'},'Google Calendar'),
       el('a',{class:'button secondary',href:`https://outlook.office.com/calendar/0/addfromweb?url=${encodeURIComponent(url)}&name=Rota`,target:'_blank',rel:'noopener noreferrer'},'Outlook on the web')):null;
     // Focus follows the change: the new link, or Subscribe once sharing stopped (not dropped to the page).
-    // This panel while shown (a window too); else the page's panel a live redraw put in its place.
-    const settle=()=>(box.isConnected?box:document.querySelector<HTMLElement>('#main .subscription'))?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
+    // This panel while shown (a window too); else the page's panel a live redraw put in its place. A window closed while
+    // the request ran keeps its panel inside it: the focus then stays where the person put it, never on the page behind.
+    const settle=()=>(box.isConnected?box:box.closest('dialog')?null:document.querySelector<HTMLElement>('#main .subscription'))?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
     const renew=()=>command<Row>('calendar_feed.create',{}).then(r=>(box.isConnected||!feedDraw?draw:feedDraw)({path:r.path,recovered:!r.path})).then(settle);
     const more=state.active?opens(el('button',{type:'button',class:'icon-button','aria-label':'More link actions','data-tip':'More link actions'},icon('dots')),'menu'):null;
     // Each item carries its consequence as help, so they are built here (menuItem) and handed to the shared menu.
