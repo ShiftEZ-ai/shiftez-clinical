@@ -746,11 +746,44 @@ def test_links_show_their_issuer_and_are_reconfirmed_when_it_changes(browser, li
         context.close()
 
 
-@pytest.mark.parametrize("method", ["password", "provider", "provider-department"])
+RECOVERY_DRAFT = "Unsaved synthetic settings"
+CLEARED_NOTICE = "You signed in to a different account or department, so the unsaved entries were cleared."
+
+
+def expire_editor(context, page, live_server):
+    page.goto(live_server + "/#configuration/department")
+    editor = page.get_by_label("Department name", exact=True)
+    editor.fill(RECOVERY_DRAFT)
+    context.clear_cookies()
+    page.evaluate("async () => {const api=await window.importBundle('api.js');await api.request('/api/me').catch(()=>{});}")
+    recovery = page.get_by_role("dialog", name="Sign in", exact=True)
+    expect(recovery).to_be_visible()
+    return editor, recovery
+
+
+def return_to_recovery(page, events):
+    return page.evaluate("""events => {
+      const fetchPage = window.fetch;
+      let reads = 0;
+      window.fetch = (...args) => {
+        if (args[0] === '/api/me') reads++;
+        return fetchPage(...args);
+      };
+      try {
+        window.dispatchEvent(new Event('blur'));
+        for (const event of events)
+          (event === 'focus' ? window : document).dispatchEvent(new Event(event));
+        return reads;
+      } finally {
+        window.fetch = fetchPage;
+      }
+    }""", events)
+
+
+@pytest.mark.parametrize("method", ["password", "provider", "provider-department", "focus"])
 @pytest.mark.parametrize("account", ["same", "different"])
 def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_server, method, account):
     context, page = sign_in(browser, live_server, "admin")
-    draft = "Unsaved synthetic settings"
     next_account = "admin" if account == "same" else "staff"
     provider = "https://idp.test/sign-in"
     started = []
@@ -769,7 +802,7 @@ def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_se
         route.fulfill(status=303, headers={"location": "/" + started[-1]["next"][0]})
 
     try:
-        if method != "password":
+        if method.startswith("provider"):
             routed(context)
             context.route("**/auth/identify", lambda route: route.fulfill(json={"method": "institutional"}))
             if method == "provider-department":
@@ -780,14 +813,8 @@ def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_se
                 body=f'<title>Institutional sign-in</title><a href="{live_server}/auth/callback">Return to app</a>'))
             context.route("**/auth/callback", callback)
 
-        page.goto(live_server + "/#configuration/department")
-        editor = page.get_by_label("Department name", exact=True)
-        editor.fill(draft)
+        editor, recovery = expire_editor(context, page, live_server)
         before = page.url
-        context.clear_cookies()
-        page.evaluate("async () => {const api=await window.importBundle('api.js');await api.request('/api/me').catch(()=>{});}")
-        recovery = page.get_by_role("dialog", name="Sign in", exact=True)
-        expect(recovery).to_be_visible()
 
         if method == "password":
             if account == "different":
@@ -796,6 +823,19 @@ def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_se
             recovery.get_by_role("button", name="Continue", exact=True).click()
             recovery.get_by_label("Password", exact=True).fill(TEST_PASSWORD)
             recovery.get_by_role("button", name="Sign in", exact=True).click()
+        elif method == "focus":
+            with page.expect_response("**/api/me") as expired:
+                assert return_to_recovery(page, ["focus", "visibilitychange"]) == 1
+            assert expired.value.status == 401
+            expect(recovery).to_be_visible()
+
+            # Sign-in completed in another surface, without a message to this tab.
+            reply = context.request.post(live_server + "/auth/login",
+                                         data={"username": next_account, "password": TEST_PASSWORD},
+                                         headers={"origin": live_server})
+            assert reply.ok, reply.text()
+            events = ["focus", "visibilitychange"] if account == "same" else ["visibilitychange", "focus"]
+            assert return_to_recovery(page, events) == 1
         else:
             link = recovery.get_by_role("link", name=re.compile(r"^Continue with institution"))
             recovery.get_by_label("Remember me", exact=True).check()
@@ -810,7 +850,7 @@ def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_se
             expect(page).to_have_url(before)
             expect(recovery).to_be_visible()
             assert started[0]["remember_me"] == ["true"]
-            assert draft not in page.evaluate("JSON.stringify({...localStorage, ...sessionStorage})")
+            assert RECOVERY_DRAFT not in page.evaluate("JSON.stringify({...localStorage, ...sessionStorage})")
             tab.get_by_role("link", name="Return to app", exact=True).click(no_wait_after=True)
             if method == "provider-department":
                 chooser = tab.get_by_label("Department", exact=True)
@@ -818,15 +858,92 @@ def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_se
                 expect(recovery).to_be_visible()
                 chooser.select_option(DEPARTMENTS[0]["id"])
                 tab.get_by_role("button", name="Continue", exact=True).click(no_wait_after=True)
+            expect(tab.get_by_role("status")).to_have_text(
+                "Signed in. Go back to your earlier tab to carry on; you can close this one.")
 
         expect(recovery).to_have_count(0)
         if account == "same":
             expect(page).to_have_url(before)
-            expect(editor).to_have_value(draft)
+            expect(editor).to_have_value(RECOVERY_DRAFT)
+            expect(page.get_by_text(CLEARED_NOTICE, exact=True)).to_have_count(0)
             expect(page.get_by_role("button", name="Save settings", exact=True)).to_be_enabled()
         else:
             expect_loaded(page, "home")
             expect(editor).to_have_count(0)
-            assert draft not in page.locator("body").inner_text()
+            assert RECOVERY_DRAFT not in page.locator("body").inner_text()
+            notice = page.get_by_text(CLEARED_NOTICE, exact=True)
+            expect(notice).to_be_visible()
+            if method == "focus":
+                # The notice is consumed on this load and carries no editor data.
+                assert page.evaluate("history.state?.signinEntriesCleared === undefined")
+                page.reload()
+                expect_loaded(page, "home")
+                expect(notice).to_have_count(0)
+    finally:
+        context.close()
+
+
+
+@pytest.mark.parametrize("feature", ["BroadcastChannel", "randomUUID"])
+def test_same_tab_sign_in_requires_confirming_unsaved_entries_will_clear(browser, live_server, feature):
+    context, page = sign_in(browser, live_server, "admin")
+    started = []
+
+    def start(route):
+        started.append(parse_qs(urlparse(route.request.url).query))
+        route.fulfill(content_type="text/html", body="<title>Institutional sign-in</title>")
+
+    try:
+        routed(context)
+        context.route("**/auth/start**", start)
+        page.evaluate("""feature => {
+          const owner = feature === 'BroadcastChannel' ? window : crypto;
+          Object.defineProperty(owner, feature, {value: undefined});
+        }""", feature)
+        editor, recovery = expire_editor(context, page, live_server)
+        alternative = recovery.get_by_role("button", name="Continue with institution", exact=True)
+        clear = recovery.get_by_role("button", name="Sign in here and clear entries", exact=True)
+        cancel = recovery.get_by_role("button", name="Cancel", exact=True)
+        alternative.click()
+        expect(recovery.get_by_text("Signing in here clears your unsaved entries.", exact=True)).to_be_visible()
+        expect(clear).to_be_visible()
+        expect(cancel).to_be_focused()
+        cancel.click()
+        expect(alternative).to_be_focused()
+        expect(clear).to_have_count(0)
+        expect(editor).to_have_value(RECOVERY_DRAFT)
+        assert not started
+
+        recovery.get_by_label("Remember me", exact=True).check()
+        alternative.click()
+        clear.click()
+        expect(page).to_have_title("Institutional sign-in")
+        assert started == [{"next": ["#home"], "remember_me": ["true"]}]
+        assert len(context.pages) == 1
+        expect(editor).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("outcome", ["denied", "storage"])
+def test_institutional_recovery_tab_directs_the_user_back_after_a_problem(browser, live_server, outcome):
+    context = new_context(browser)
+    attempt = "10000000-0000-4000-8000-000000000001"
+    try:
+        if outcome == "denied":
+            context.add_init_script("sessionStorage.setItem('rota.signin-recovery'," + json.dumps(attempt) + ")")
+            query = "?signin_error=provider_denied"
+            message = "Your organisation’s sign-in was cancelled. Go back to your earlier tab to try again."
+        else:
+            context.add_init_script("""const set = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(key, value) {
+              if (key === 'rota.signin-recovery') throw new DOMException('Storage denied', 'SecurityError');
+              return set.call(this, key, value);
+            };""")
+            query = "?signin_recovery=" + attempt
+            message = "Allow this site to use tab storage, then go back to your earlier tab and try again."
+        page = context.new_page()
+        page.goto(live_server + "/" + query)
+        expect(page.get_by_role("status")).to_have_text(message)
     finally:
         context.close()

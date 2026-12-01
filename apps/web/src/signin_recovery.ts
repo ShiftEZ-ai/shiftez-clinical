@@ -31,6 +31,7 @@ export type ProviderRecoveryResult=true|string;
 export function providerRecoveryChannel(id:string){return new BroadcastChannel(KEY+'.'+id);}
 export function finishProviderRecovery(id:string,result:ProviderRecoveryResult){
   try{sessionStorage.removeItem(KEY);}catch{/* the result can still reach the editor */}
+  if(typeof BroadcastChannel==='undefined')return;
   const channel=providerRecoveryChannel(id);
   channel.postMessage(result);
   channel.close();
