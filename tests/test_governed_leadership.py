@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from apps.api import models as m
 from apps.api.db import transaction
@@ -205,18 +206,18 @@ def test_conversion_discovery_tracks_only_unowned_legacy_sources(h):
 
 
 @pytest.mark.parametrize('conflict', ['primary_key', 'department_type'])
-def test_sqlite_replace_cannot_rewrite_approved_ownership(h, conflict):
-    if h.app.state.engine.dialect.name != 'sqlite':
-        pytest.skip('SQLite conflict replacement semantics')
+def test_conflict_cannot_rewrite_approved_ownership(h, conflict):
     from apps.api.services.leadership import conversion_plan
     typ = legacy_type(h)
     with transaction(h.app.state.engine) as db:
         plan = conversion_plan(db, SimpleNamespace(department_id=typ['department_id']), '2026-10-04')
     activate(h, proposal(h, plan['lines'], legacy_lead_conversion=plan['legacy_lead_conversion']))
+    sqlite = h.app.state.engine.dialect.name == 'sqlite'
     with transaction(h.app.state.engine) as db:
         table = m.TypeLeadOwnership.__table__
         original = dict(db.execute(select(table)).mappings().one())
-        assert db.connection().exec_driver_sql('PRAGMA recursive_triggers').scalar_one() == 0
+        if sqlite:
+            assert db.connection().exec_driver_sql('PRAGMA recursive_triggers').scalar_one() == 0
     changed = {**original, 'source_lead_hash': 'c' * 64}
     if conflict == 'primary_key':
         other = h.configure('assignment_types', {'name': 'Other provenance source',
@@ -228,9 +229,16 @@ def test_sqlite_replace_cannot_rewrite_approved_ownership(h, conflict):
         changed.update(assignment_type_id=other['id'], source_history_id=history_id, source_type_revision=other['revision'])
     else:
         changed['id'] = str(uuid.uuid4())
+    if sqlite:
+        statement = table.insert().prefix_with('OR REPLACE').values(**changed)
+    else:
+        attempt = pg_insert(table).values(**changed)
+        conflict_columns = ('id',) if conflict == 'primary_key' else ('department_id', 'assignment_type_id')
+        statement = attempt.on_conflict_do_update(
+            index_elements=conflict_columns, set_={column: attempt.excluded[column] for column in changed})
     with pytest.raises(DBAPIError, match='invalid leadership provenance'):
         with transaction(h.app.state.engine, write=True) as db:
-            db.execute(table.insert().prefix_with('OR REPLACE').values(**changed))
+            db.execute(statement)
     with transaction(h.app.state.engine) as db:
         assert dict(db.execute(select(table)).mappings().one()) == original
 

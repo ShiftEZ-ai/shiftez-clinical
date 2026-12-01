@@ -15,7 +15,7 @@ from apps.api.errors import integrity_problem, unique_violation
 from apps.api.services import jobs
 from apps.worker import main as worker
 from scripts import manage
-from .conftest import ROLES, TEST_PASSWORD, seed_demo
+from .migration_support import historical_seed
 from .test_accounts import invite, users_file, with_users_file
 from .test_data_safety import session_limits_database  # noqa: F401
 
@@ -54,7 +54,7 @@ def test_catalogue_uniqueness_preflight_preserves_retained_rows(session_limits_d
     read_rows = select(table).order_by(table.c.id)
     try:
         with transaction(engine, write=True) as db:
-            seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
+            seed = historical_seed(db)  # reads the 0161 schema; current models may have later columns
             distinct = {'short_code': ''} if model is m.Person else {'status': 'retired'}
             db.execute(table.insert(), [row(seed), row(seed, **distinct)])
             if duplicate:
@@ -65,7 +65,7 @@ def test_catalogue_uniqueness_preflight_preserves_retained_rows(session_limits_d
             with pytest.raises(SystemExit, match=revision + '.*duplicate rows'):
                 manage.check_migrations(url)
         else:
-            assert manage.check_migrations(url) == [revision]
+            assert manage.check_migrations(url)[0] == revision
             command.upgrade(config, revision)
         with engine.connect() as db:
             assert MigrationContext.configure(db).get_current_revision() == (previous if duplicate else revision)
@@ -153,7 +153,7 @@ def test_seeded_upgrade_preflights_retained_rows(session_limits_database, duplic
     engine = make_engine(url)
     try:
         with transaction(engine, write=True) as db:
-            seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
+            seed = historical_seed(db)  # reads the 0157 schema; current models may have later columns
             owner = seed['identities']['coordinator']
             workspace_id = m.uid()
             workspaces = Table('workspaces', MetaData(), autoload_with=db.connection())
