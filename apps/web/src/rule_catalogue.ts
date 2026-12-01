@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
@@ -1069,7 +1069,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         let settingsSection=lineSettings();
         // A new line is kept only once it has a number: until then Keep change says what it needs.
         const numbered=()=>Object.keys(w.numbers||{}).length>0;
-        const keepBtn=button('Keep change',()=>{const invalid=[...d.body.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].find(x=>!x.disabled&&!x.closest('[hidden]')&&!x.checkValidity());
+        const keepBtn=button('Keep change',()=>{const invalid=[...d.body.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].find(x=>!x.disabled&&!x.closest('[hidden]')&&!probeValidity(x));
           if(invalid){invalid.reportValidity();return;}for(const r of read)r();if(fresh&&!numbered())return;keep(w,read);d.close();open(next,fresh?undefined:position);},'primary');
         const paintKeep=()=>{const off=fresh&&!numbered();keepBtn.setAttribute('aria-disabled',String(off));keepBtn.classList.toggle('is-disabled',off);
           if(off)keepBtn.dataset.tip='Add a minimum, maximum or target';else delete keepBtn.dataset.tip;};
@@ -1081,7 +1081,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // B4: the justification, required (reviewed with the rota, or with the department rule change).
         const rota=s.relax?.rota;
         const why=s.relax?area(rota?'Justification':'Reason','',2):null;if(why){why.input.required=true;why.input.minLength=3;why.input.maxLength=500;why.wrap.querySelector('label')?.classList.add('sr-only');}
-        const valid_=()=>{const invalid=[...d.body.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('input,select,textarea')].find(x=>!x.disabled&&!x.closest('[hidden]')&&!x.checkValidity());
+        const valid_=()=>{const invalid=[...d.body.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('input,select,textarea')].find(x=>!x.disabled&&!x.closest('[hidden]')&&!probeValidity(x));
           if(invalid){invalid.reportValidity();return false;}for(const r of read)r();return numbered();};
         const applyBtn:HTMLButtonElement|null=rota?button('Apply to this rota',()=>applyLine(applyBtn!),'primary'):null;
         const proposeBtn:HTMLButtonElement|null=s.relax?button(rota?'Change the department rule…':'Propose',()=>rota?confirmAction(`Change ${e.name}`,
@@ -1683,7 +1683,7 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         else panel.querySelector('.rc-settings-actions')!.before(msg);  // a setting this popover does not show
         first??=slot&&!slot.hidden?slot:msg;}
       first?.scrollIntoView({block:'nearest'});}
-    async function keepNow(){const bad=[...panel.querySelectorAll<HTMLInputElement>('input')].find(x=>!x.closest('[hidden]')&&!x.checkValidity());if(bad){bad.reportValidity();return;}
+    async function keepNow(){const bad=[...panel.querySelectorAll<HTMLInputElement>('input')].find(x=>!x.closest('[hidden]')&&!probeValidity(x));if(bad){bad.reportValidity();return;}
       const out:Settings={};for(const r of read){const [kind,f,v]=r();if(v!==undefined&&!slots.get(`${kind}.${f}`)?.hidden)(out[kind]??={})[f]=v;}
       // Settings the editor does not show (block dates written by the server) stay as they were.
       for(const [kind,v] of Object.entries(current))for(const [f,x] of Object.entries(v))if(!settingFields(kind,e,forLine).includes(f))(out[kind]??={})[f]=x;

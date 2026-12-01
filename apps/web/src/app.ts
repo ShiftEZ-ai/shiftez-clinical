@@ -8,7 +8,7 @@ import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverLines,type Impact,type Impacts} from './configuration_impact.js';
-import {bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget} from './dom.js';
+import {probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -5153,7 +5153,7 @@ async function autoScheduleSettingsPage(target:HTMLElement){
   // Its words and help are the contract's (GENERATION_TIME_FIELDS), in the "?" beside its label like the other times.
   const step=timeField('extension_minutes',savedStep);
   // A wrong step with Timing not shown: open that tab so the browser can point at it.
-  const stepValid=()=>step.input.checkValidity()||(target.querySelector<HTMLElement>('[role=tab][id$="-timing-tab"]')?.click(),step.input.reportValidity());
+  const stepValid=()=>probeValidity(step.input)||(target.querySelector<HTMLElement>('[role=tab][id$="-timing-tab"]')?.click(),step.input.reportValidity());
   const save=button('Save defaults',()=>{if(!options.valid()||!animation.valid()||!stepValid()||!value&&!kindsChanged&&!motion&&!controlsChanged)return;
     confirmAction('Save auto-schedule defaults',[value?'New auto-schedule runs start from these.':'',kindsChanged?'New wishes follow the kinds of wish set here.':'',motion?'Auto-schedule shows its changes this way from the next run.':'',
       controlsChanged?`Add time suggests ${duration(step.value()*60)}.`:'',
@@ -8053,7 +8053,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     stopMore.hidden=!stopOpen;stopToggle.hidden=changed;stopToggle.setAttribute('aria-expanded',String(stopOpen));stopToggle.textContent=stopOpen?'Done':'Change';
     stopWarn.hidden=stops.conflict.input.value!=='continue_flagged';};
   stopToggle.addEventListener('click',()=>{stopOpen=!stopOpen;paintStops();});
-  for(const f of stops.inputs)f.input.addEventListener(f===stops.conflict?'change':'input',()=>{if(f.input.checkValidity())st().stops=stops.read();paintStops();});
+  for(const f of stops.inputs)f.input.addEventListener(f===stops.conflict?'change':'input',()=>{if(probeValidity(f.input))st().stops=stops.read();paintStops();});
   minutes.input.addEventListener('input',paintStops);paintStops();
   const stopGroup=cpSat?el('fieldset',{class:'auto-stops'},el('legend',{},'Stop when'),el('div',{class:'rl-done'},stopLine,stopToggle),stopMore,stopWarn):'';
   const fill=el('div',{class:'auto-fill'},el('div',{class:'form-grid'},dateRange('Dates',from,to)),clinics,people?.wrap||'',scope.wrap,keep.wrap,groupNote,leaveRoom?el('div',{class:'g-leave'},leaveRoom.wrap,el('small',{class:'muted'},'Slower')):'',recorded?.root||'',stopGroup,
@@ -8131,8 +8131,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(active||st().starting){showRun();return;}
     let ids:string[]=[];
     if(kind==='generation'){
-      const bad=cpSat?[minutes,fairness].find(f=>!f.input.checkValidity()):undefined;if(bad){st().step=1;drawStep();bad.input.reportValidity();return;}
-      const badStop=cpSat?stops.inputs.find(f=>!f.input.checkValidity()):undefined;if(badStop){st().step=1;st().editing=stopOpen=true;paintStops();drawStep();badStop.input.reportValidity();return;}
+      const bad=cpSat?[minutes,fairness].find(f=>!probeValidity(f.input)):undefined;if(bad){st().step=1;drawStep();bad.input.reportValidity();return;}
+      const badStop=cpSat?stops.inputs.find(f=>!probeValidity(f.input)):undefined;if(badStop){st().step=1;st().editing=stopOpen=true;paintStops();drawStep();badStop.input.reportValidity();return;}
       if(!from.input.validity.valid||!to.input.validity.valid){st().step=1;st().editing=true;drawStep();from.input.reportValidity()&&to.input.reportValidity();return;}
       const t=runScope();if(typeof t==='string')throw new Error(t);ids=t;
     }

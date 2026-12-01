@@ -3,7 +3,7 @@
  *  changed in place through the governed rule proposal (rule.propose: another person approves it; its Undo withdraws
  *  it); Must lines are listed, not editable here. The numbers are the server's (GET …/score-review): the same score,
  *  lines and contributions as the footer. */
-import {el,select,field,badge,plural,notify,confirmAction,helpButton,type Child} from './dom.js';
+import {probeValidity,el,select,field,badge,plural,notify,confirmAction,helpButton,type Child} from './dom.js';
 import {get,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {conditionsSummary} from './conditions.js';
@@ -81,7 +81,7 @@ export async function scoreReview(hooks:ScoreReviewHooks,reload:()=>void):Promis
     if(l.kind!=='balance_goal'||!hooks.canPropose||!r.entry||!r.rule||r.entry.proposed)return el('span',{'data-tip':'The tier’s value times the line’s own weight'},`×${round(l.weight)}`);
     const f=field('Weight','number',was,{min:0,step:'any'});
     f.input.classList.add('sr-weight');f.input.setAttribute('aria-label',`Weight of ${r.name}${r.scope?' · '+r.scope:''}`);
-    f.input.addEventListener('change',()=>{const n=Number(f.input.value);if(!f.input.checkValidity()||!Number.isFinite(n)){f.input.value=was;return;}f.input.value=was;
+    f.input.addEventListener('change',()=>{const n=Number(f.input.value);if(!probeValidity(f.input)||!Number.isFinite(n)){f.input.value=was;return;}f.input.value=was;
       confirmAction(`Propose weight ${n} for ${r.name}`,'One new version of the rule, applied once another authorised person approves it.',async reason=>{
         await proposeLine(r.entry!,r.rule!.id,x=>{x.settings={...(x.settings||{}),balance_goal:{...(x.settings?.balance_goal||{}),weight:n}};},reason);
         notify('Proposed; it applies once another authorised person approves it.');reload();},'Propose');});

@@ -1,4 +1,4 @@
-import {el,button,icon,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone} from './dom.js';
+import {probeValidity,el,button,icon,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone} from './dom.js';
 import {request,command} from './api.js';
 import type {Command,CatalogueConflictDetails,TimelineConflict} from './generated.js';
 import {routeHash} from './routes.js';
@@ -85,7 +85,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   // asks again on demand. Save stays refused until the impact shown matches the current values.
   let running:Promise<void>|null=null,timer=0;
   const run=async(asked:boolean)=>{
-    if(!(asked?form.reportValidity():form.checkValidity()))return;
+    if(!(asked?form.reportValidity():probeValidity(form)))return;
     if(running){await running;if(captured===JSON.stringify(many()))return;}
     // An automatic run keeps the completed impact for these values; Calculate again still refreshes it.
     if(!asked&&captured===JSON.stringify(many()))return;
