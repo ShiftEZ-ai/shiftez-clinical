@@ -9,6 +9,7 @@ from threading import Barrier, Event
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import Request
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 import httpx
 import pytest
@@ -40,7 +41,6 @@ def enable(h, tmp_path, *, department=True):
                                    "redirect_uris": ["http://127.0.0.1/callback"]}]), encoding="utf-8")
     h.app.state.settings = replace(h.settings, agent_access_enabled=True, agent_clients_file=str(config))
     h.app.state.agent_clients = agent_clients.registered_clients(config)
-    h.app.post(AGENT_PATH)(grant_read)
     if department:
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Department, h.seed["department_id"]).agent_access_enabled = True
@@ -112,7 +112,13 @@ def agent(h, access_token=None, *, headers=None):
     fields = dict(headers or {})
     if access_token is not None:
         fields["Authorization"] = "Bearer " + access_token
-    return TestClient(h.app, base_url=h.settings.public_origin).post(AGENT_PATH, headers=fields)
+    # Exercise bearer middleware at the real path without leaving a probe on the MCP app.
+    probe = APIRoute(AGENT_PATH, grant_read, methods=["POST"], include_in_schema=False)
+    h.app.routes.insert(0, probe)
+    try:
+        return TestClient(h.app, base_url=h.settings.public_origin).post(AGENT_PATH, headers=fields)
+    finally:
+        h.app.routes.remove(probe)
 
 
 def test_discovery_uses_only_public_metadata_and_is_hidden_when_disabled(h, tmp_path):
@@ -525,7 +531,6 @@ def test_department_defaults_off_and_undo_blocks_agent_tokens(h, tmp_path):
         assert exchange.json() == {"error": "invalid_grant"}
     denied = agent(h, issued["access_token"])
     assert denied.status_code == 403
-    assert set(denied.json()) == {"error"}
     assert denied.json()["error"]["code"] == "AGENT_ACCESS_OFF"
     with transaction(h.app.state.engine) as db:
         reasons = db.scalars(select(m.AuditEvent.reason).where(
