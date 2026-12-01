@@ -381,7 +381,7 @@ def generate(run):
     panel = page.locator("#auto-panel")
     reply = run.commit("job.create", panel.get_by_role("button", name="Run auto-schedule", exact=True).click)
     run.job_id = reply["job"]["id"]
-    panel.get_by_role("button", name="Review latest result", exact=True).click(timeout=60_000)
+    panel.get_by_role("button", name="Review latest result", exact=True).click()
     results = page.get_by_role("dialog", name="Auto-schedule results", exact=True)
     expect(results.get_by_text(re.compile(r"^Solver status: (OPTIMAL|FEASIBLE)\b"))).to_be_visible()
     job = run.h.get("coordinator", "/api/jobs/" + run.job_id)["job"]
