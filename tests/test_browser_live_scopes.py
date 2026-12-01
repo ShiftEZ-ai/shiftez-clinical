@@ -1,4 +1,5 @@
 """Scoped live updates: a pushed change refreshes only the open pages that show what it touched (onPulse, paths[].live)."""
+import re
 import uuid
 from collections import Counter
 from urllib.parse import urlsplit
@@ -7,7 +8,8 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in, navigate  # noqa: F401
-from .test_browser import whole_list
+from .test_browser import route_fetch, wait_held, whole_list
+from .test_browser_audit_rules_layout import populated_catalogue
 
 pytestmark = pytest.mark.browser
 
@@ -154,5 +156,69 @@ def test_an_open_request_form_is_not_reset_by_a_related_live_change(browser, liv
         page.clock.run_for(1000)
         expect(dialog).to_be_visible()
         expect(reason).to_have_value('Keep this unsaved text')
+    finally:
+        context.close()
+
+
+def test_your_own_acknowledge_and_undo_never_read_the_rules_again(browser, live_server, h):
+    """Issue 2435: the page draws its own write from the reply, so that write's live change reads nothing, whatever order
+    or merge it arrives in. Here each write's pulse is applied before its reply (the reply is held until the stream has
+    pushed the change and its 300 ms merge window has passed), and the 10 s live tick that replays a kept update runs
+    after both. Before, the first pulse was kept (not matched yet), the second merged into it, and the tick read the
+    Rules page again: the background rebuild that moved its scroll and raced the issue-list scroll test."""
+    populated_catalogue(h, ends_on='2026-10-20')
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1100, 'height': 900})
+    try:
+        context.add_init_script(RECORD_PULSES)
+        page.reload()
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        navigate(page, 'rules')
+        page.locator('#main button.dt-saved').click()
+        page.get_by_role('menuitemradio', name=re.compile(r'^Needs attention\b')).click()
+        rows = page.locator('.rt-issue')
+        expect(rows).to_have_count(24)
+        page.wait_for_function('() => window.livePulses.length > 0', timeout=15000)  # the stream's starting point
+        # No live tick until both writes are done (a hidden tab skips it; pushed pulses are still applied).
+        page.evaluate("() => Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'})")
+        reads = Reads(page)
+
+        def pushed_before_its_reply(write):
+            held, since = [], page.evaluate('window.livePulses.length')
+            page.route('**/api/commands', lambda route: held.append((route, route_fetch(route))))  # committed, reply held
+            write()
+            wait_held(page, held)
+            page.wait_for_function("""since => window.livePulses.slice(since)
+                .some(p => (p.changes || []).some(c => c.scope === 'rules'))""", arg=since, timeout=15000)
+            page.clock.run_for(1000)  # past the merge window: the pulse is applied while the write is still on its way
+            page.unroute('**/api/commands')
+            route, reply = held[0]
+            route.fulfill(response=reply)
+
+        issue = rows.nth(11).get_attribute('data-issue')
+
+        def acknowledge():
+            rows.nth(11).get_by_role('button', name='Let it end · acknowledge…', exact=True).click()
+            page.get_by_role('dialog', name='Acknowledge 1 issue', exact=True).get_by_role(
+                'button', name='Acknowledge', exact=True).click()
+        pushed_before_its_reply(acknowledge)
+        expect(page.locator(f'[data-issue="{issue}"]')).to_have_count(0)
+        pushed_before_its_reply(lambda: page.get_by_role('button', name='Undo', exact=True).click())
+        expect(page.locator(f'[data-issue="{issue}"]')).to_have_count(1)
+        expect(rows).to_have_count(24)
+        for _ in range(1000):  # bounded: each round is two frames; the Undo's own reads finish
+            page.evaluate(SETTLE)
+            if not reads.pending:
+                break
+        assert not reads.pending, [r.url for r in reads.pending]
+        reads.seen.clear()
+        page.evaluate("() => Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'visible'})")
+        page.clock.run_for(11_000)  # the live tick: it replays an update kept for later, if any
+        for _ in range(1000):
+            page.evaluate(SETTLE)
+            if not reads.pending:
+                break
+        again = [r for r in reads.seen if r.startswith(('/api/me', '/api/catalogues', '/api/rules/catalogue'))]
+        assert not again, f'your own acknowledge and Undo read the page again: {reads.seen}'
+        expect(rows).to_have_count(24)
     finally:
         context.close()

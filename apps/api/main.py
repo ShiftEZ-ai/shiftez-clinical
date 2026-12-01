@@ -926,12 +926,13 @@ def create_app(settings: Settings | None = None, engine=None):
             build = available_bundle_version(WEB)
             # Rotas, swaps and requests changed by someone else: open pages refresh when this moves.
             activity = live_updates.activity(db, actor.department_id)
-            if changes is not None and not actor.permits(*s.TEAM_READER_ROLES):
-                # Workspace edit payloads are planner data.  Staff retain the
-                # existing compact invalidation hint and its full-read fallback.
-                changes = [{key: value for key, value in change.items()
-                            if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta'}}
-                           for change in changes]
+            if changes is not None:
+                changes = live_updates.changes_for_reader(changes, actor.identity_id)
+                if not actor.permits(*s.TEAM_READER_ROLES):
+                    # Workspace edit payloads are planner data. Staff keep the compact invalidation hint.
+                    changes = [{key: value for key, value in change.items()
+                                if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta'}}
+                               for change in changes]
             progress = {}
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),

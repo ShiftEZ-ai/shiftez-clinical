@@ -243,7 +243,8 @@ def _bump(topic, change=None):
         event.set()
 
 
-def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=None, health=None, fix_list_delta=None):
+def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=None, health=None, fix_list_delta=None,
+            command=None, writer_id=None):
     if scope is None:
         return None
     if delta is not None and scope == 'workspace':
@@ -260,22 +261,25 @@ def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=No
     try:
         value = LiveChange(scope=scope, id=id, job_id=job_id, delta=delta, workspace=workspace,
                            validation=validation, health=health, fix_list_delta=fix_list_delta).model_dump(mode='json')
-        for key in ('job_id', 'delta', 'workspace', 'validation', 'health', 'fix_list_delta'):
+        for key in ('job_id', 'delta', 'workspace', 'validation', 'health', 'fix_list_delta', 'command'):
             if value.get(key) is None:
                 value.pop(key, None)
+        # Keep the exact client key only with its trusted writer. A legacy notification without a writer is untagged.
+        if isinstance(command, str) and isinstance(writer_id, str) and writer_id:
+            value.update(command=command, writer_id=writer_id)
         return value
     except ValidationError:
         return None
 
 
 def changed(department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
-            health=None, fix_list_delta=None):
+            health=None, fix_list_delta=None, command=None, writer_id=None):
     """Wake this process after commit; unknown scope requests the existing full refresh."""
     if not department_id:
         return
     loop, lifetime = _loop, _stop
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
-                     health=health, fix_list_delta=fix_list_delta)
+                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id)
     _schedule(loop, lifetime, _bump, department_id, change)
     # A generation workspace topic also wakes the coordinator's generation view,
     # while retaining the workspace-specific history and never touching staff's department topic.
@@ -293,7 +297,8 @@ def receive(payload):
     if isinstance(value, dict) and isinstance(value.get('department_id'), str):
         changed(value['department_id'], scope=value.get('scope'), id=value.get('id'), job_id=value.get('job_id'),
                 delta=value.get('delta'), workspace=value.get('workspace'), validation=value.get('validation'),
-                health=value.get('health'), fix_list_delta=value.get('fix_list_delta'))
+                health=value.get('health'), fix_list_delta=value.get('fix_list_delta'), command=value.get('command'),
+                writer_id=value.get('writer_id'))
     elif isinstance(value, str):
         changed(value)
     else:
@@ -342,12 +347,12 @@ def activity(db, department_id):
 
 
 def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
-           health=None, fix_list_delta=None):
+           health=None, fix_list_delta=None, command=None, writer_id=None):
     """Queue a compact committed notification on the reader topic for its place."""
     if not department_id:
         return
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
-                     health=health, fix_list_delta=fix_list_delta)
+                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id)
     # Writers must name a contract scope. Legacy/unrecognised writes are
     # recovered by the periodic pulse; they must never publish an unknown
     # change that widens every reader's refresh.
@@ -362,7 +367,7 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
     if len(payload.encode()) >= 8000:
         # Keep the wake-up when the bounded patch cannot fit; the reader then
         # uses its existing authoritative workspace read.
-        change = _change(scope, id, job_id)
+        change = _change(scope, id, job_id, command=command, writer_id=writer_id)
         if change is None:
             return
         payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
@@ -372,11 +377,19 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
 
 
 def _deduplicate(changes):
-    whole = {change['scope'] for change in changes if change.get('id') is None}
+    # Keys are unique per writer. An equal key from another writer must retain a separate invalidation.
+    def command_scope(change):
+        return change['scope'], change.get('writer_id'), change.get('command')
+
+    whole = {command_scope(change) for change in changes if change.get('id') is None}
     deduped = {}
     for change in changes:
-        key = (change['scope'], change.get('id'))
-        if change.get('id') is None or change['scope'] not in whole:
+        scope = command_scope(change)
+        record_id = change.get('id')
+        if record_id is None or scope not in whole:
+            key = (*scope, record_id)
+            # Keep the latest occurrence in order for per-reader deduplication after keys are removed.
+            deduped.pop(key, None)
             deduped[key] = change
     return list(deduped.values())
 
@@ -400,6 +413,15 @@ def changes_since(topics, seen, through=None):
                     return None
                 changes.append(change)
     return _deduplicate(changes)
+
+
+def changes_for_reader(changes, identity_id):
+    """Remove internal writer IDs and give each reader only their own command keys."""
+    return _deduplicate([
+        {key: value for key, value in change.items()
+         if key != 'writer_id' and (key != 'command' or change.get('writer_id') == identity_id)}
+        for change in changes
+    ])
 
 
 async def wait(department_id, seen, timeout):
