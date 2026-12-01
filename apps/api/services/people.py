@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 
 from apps.api import models as m
+from apps.api.auth import department_person
 from apps.api.serialization import record
 from packages.domain.people import current_people as project_people
 from packages.domain.validation import person_active_on
@@ -37,7 +38,7 @@ def current_people(db, actor, day, *, person_ids=(), people=None):
     org = db.get(m.Organisation, actor.organisation_id)
     if people is None:
         people = {p.id: record(p) for p in db.scalars(select(m.Person).where(
-            m.Person.organisation_id == actor.organisation_id,
+            department_person(actor.organisation_id, actor.department_id),
             m.Person.id.in_(person_ids)))}
     data = {'organisation': {'timezone': org.timezone}, 'people': people}
     for name, cls in (('categories', m.Category), ('programmes', m.Programme),
@@ -54,7 +55,7 @@ def current_people(db, actor, day, *, person_ids=(), people=None):
 
 
 def current_people_counts(db, actor, day=None):
-    """Count active organisation people and those without an effective rank here."""
+    """Count active department people and those without an effective rank here."""
     day = day or m.now().astimezone(ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)).date()
     membership, category = m.Membership, m.Category
     has_rank = select(membership.id).join(category, category.id == membership.category_id).where(
@@ -69,7 +70,8 @@ def current_people_counts(db, actor, day=None):
         category.ends_on.is_(None) | (category.ends_on > day),
     ).exists()
     active, unranked = db.execute(select(func.count(), func.count().filter(~has_rank))
-        .select_from(m.Person).where(m.Person.organisation_id == actor.organisation_id, active_people_on(day))).one()
+        .select_from(m.Person).where(department_person(actor.organisation_id, actor.department_id),
+                                     active_people_on(day))).one()
     return {"active_people": active, "people_without_current_rank": unranked}
 
 

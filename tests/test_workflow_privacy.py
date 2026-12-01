@@ -150,28 +150,21 @@ class WorkflowPrivacyTests(unittest.TestCase):
 
 class DefaultBranchTests(unittest.TestCase):
     REPO = Path(__file__).resolve().parents[1]
-    TRIGGER = ["    branches:", "    # shortcut: dev is removed after the default branch is renamed to main.",
-               "    - dev", "    - main"]
 
     def test_no_workflow_or_trusted_script_hard_codes_the_integration_branch(self):
         paths = [*sorted((self.REPO / ".github/workflows").glob("*.y*ml")), *sorted((self.REPO / ".github/scripts").glob("*.py")),
                  *sorted((self.REPO / "ci").glob("*.py")), self.REPO / "scripts/affected_tests.py"]
         self.assertGreater(len(paths), 10)
-        offenders, triggers = [], 0
+        offenders = []
         for path in paths:
             lines = path.read_text(encoding="utf-8").splitlines()
             for number, line in enumerate(lines):
                 where = path.relative_to(self.REPO).as_posix() + ":" + str(number + 1)
-                if "refs/heads/dev" in line or "branch=dev" in line or "queue/dev/" in line:
+                if "refs/heads/dev" in line or "branch=dev" in line or "queue/dev/" in line or line.strip() == "- dev":
                     offenders.append(where)
-                if line.strip() == "- dev":
-                    triggers += 1
-                    if lines[number - 2:number + 2] != self.TRIGGER:
-                        offenders.append(where)
         self.assertEqual(offenders, [])
-        self.assertEqual(triggers, 2)
-        for name, branches in (("ci.yml", ["dev", "main", "release/*"]),
-                               ("dependency-graph.yml", ["dev", "main"]), ("image.yml", ["main"])):
+        for name, branches in (("ci.yml", ["main", "release/*"]),
+                               ("dependency-graph.yml", ["main"]), ("image.yml", ["main"])):
             doc = yaml.load((self.REPO / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
             self.assertEqual(doc["on"]["push"]["branches"], branches)
         ci = yaml.load((self.REPO / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)

@@ -699,6 +699,7 @@ and a desktop window narrowed below it gets the same rule at once.
   → actions. On a phone (≤ 720 px) the same toolbar is: row 1 the saved view (its name truncates, never
   wraps) and the tools as named icons (Filter, Group, Sort, View settings; a tool in use shows its count or a dot);
   row 2 the period navigation where present (a compound control, never squeezed); then Search alone, full width.
+  A person keeps one default view per list for a desktop and one for a phone: Set as my default sets the one for the screen in use, and the menu marks it Desktop default or Phone default; the department default is the same on every screen.
   Same outline popovers; a control is accent (with a
   count) only when it differs from the collection's defaults — a default sort or grouping is
   neither highlighted nor announced as a change. A free-text search is never stored (a reload starts empty); when a
@@ -1096,6 +1097,10 @@ and a desktop window narrowed below it gets the same rule at once.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
+- Supervisors on paper: People prints "↳ name" on its own line under a paired duty's code (Supervision teams is its
+  switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
+  taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the
+  supervisor's line repeated, never shrunk.
 - The Rules page's *Print or export…* uses the same dialog for the rules its toolbar shows, in force for the day and
   source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
   with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule

@@ -243,6 +243,7 @@ REQUEST_SORT_FIELDS: tuple[str, ...] = get_args(RequestSortField)
 MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
+SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
 # The one list of decisions a self-approval permission may cover (see apps/api/services/independence.py).
 IndependentAction = Literal["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"]
@@ -3050,6 +3051,7 @@ def quota_target_amount(metric, amount):
 
 
 QUOTA_AMOUNT_MAX = 100_000
+BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
@@ -3073,7 +3075,7 @@ class BlockQuota(Schema):
     assignment_type_ids: list[ID] = Field(default_factory=list, max_length=32)
     participation: list[Literal["staff", "trainee", "supervisor"]] = Field(default_factory=list, max_length=3)
     overtime: Literal["include", "exclude", "only"] = "include"
-    window_days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
     window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month"] = "rolling"
@@ -3090,8 +3092,8 @@ class BlockQuota(Schema):
     @model_validator(mode="after")
     def bounded_meaning(self):
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
-        if not self.repeat and (length is None or not 0 < length <= 366):
-            raise ValueError("A quota block must be an explicit 1–366-day interval")
+        if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
+            raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
         if self.repeat and (length is not None and length <= 0 or self.prorate_department_days or not (
                 self.window_alignment in ('fixed', 'calendar_week', 'calendar_month') or self.window_days)):
             raise ValueError('Repeating quotas need a counting window and valid dates, without department-day proration')
@@ -3230,6 +3232,7 @@ class AllocationPreference(Schema):
     kind: Literal["allocation_preference"]
     priority: int = Field(ge=-100, le=MAX_SCORE_INPUT, strict=True)
     session_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
+    lead_priority: int = Field(default=0, ge=0, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value == 0)
     first_trainee_places: bool = Field(default=False, strict=True)
     overtime_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     supervisor_relationship: Literal['any', 'mentor'] = 'any'
@@ -3587,7 +3590,7 @@ PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0]
 
 class WorkloadPeriod(Schema):
     kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block']
-    days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     starts_on: date | None = None
     ends_on: date | None = None
     anchor_on: date | None = None
@@ -3616,7 +3619,7 @@ class RuleSourceReference(Schema):
 
 class RuleSourceBinding(RuleSourceReference):
     """Immutable identity/slot metadata; clinical values stay in the destination line."""
-    number_key: Literal['min', 'max', 'target', 'priority', 'session_priority', 'apply']
+    number_key: Literal['min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply']
     primitive_kind: PrimitiveKind
     precedence_partition: str = Field(min_length=1, max_length=200)
     source_order: int = Field(default=0, ge=0, strict=True)
@@ -4405,7 +4408,7 @@ class RuleAdjustmentInput(Schema):
     mode: Literal["off", "set", "clear"]
     amount: float | None = Field(default=None, ge=0, le=100000)
     line_id: ID | None = None
-    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'apply'] | None = None
+    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply'] | None = None
     person_id: ID | None = None
     starts_on: date | None = None
     ends_on: date | None = None
@@ -10006,6 +10009,8 @@ class TableViewInput(Schema):
 class TableViewDefaultInput(Schema):
     table_key: ViewTableKey
     scope: ViewScope = "personal"
+    # A person keeps one default per screen size; the department's is the same on every screen.
+    screen: Literal["desktop", "phone"] = "desktop"
     view_id: ID | None = None
     clear: bool = False
 
@@ -10013,6 +10018,8 @@ class TableViewDefaultInput(Schema):
     def valid_choice(self):
         if self.clear and self.view_id is not None:
             raise ValueError("Clearing a default cannot select a view")
+        if self.scope == "department" and self.screen == "phone":
+            raise ValueError("The department default is the same on every screen")
         if not self.clear and "view_id" not in self.model_fields_set:
             raise ValueError("Select a saved view or null for the built-in default")
         return self
@@ -10023,6 +10030,9 @@ class TableViewDefaults(Schema):
     department_set: bool = False
     personal_view_id: ID | None = None
     personal_set: bool = False
+    # The viewer's own default on a phone (personal_* is the desktop one).
+    phone_view_id: ID | None = None
+    phone_set: bool = False
 
 
 class PlannerViewInput(Schema):
@@ -10071,7 +10081,7 @@ class RuleRelaxInput(Schema):
     workspace_id: ID
     person_id: ID
     binding_line_id: ID
-    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'apply'] | None = None
+    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply'] | None = None
     starts_on: date
     ends_on: date
 

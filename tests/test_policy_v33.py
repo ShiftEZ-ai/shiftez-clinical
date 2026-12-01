@@ -133,7 +133,7 @@ class V33Tests(unittest.TestCase):
                                 "${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', "
                                 "'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}"})
         doc = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(doc['on']['push']['branches'], ['dev', 'main', 'release/*'])
+        self.assertEqual(doc['on']['push']['branches'], ['main', 'release/*'])
         ordinary = "always() && !cancelled() && needs.checks.result == 'success'"
         no_scope = " && needs.checks.outputs.quota_scope == ''"
         self.assertEqual(doc['jobs']['static']['if'], ordinary + no_scope)
