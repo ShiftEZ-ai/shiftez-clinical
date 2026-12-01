@@ -10,7 +10,7 @@ from apps.api import models as m, oidc
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import auth_configuration as config
-from packages.contracts.schemas import AuthSettings
+from packages.contracts.schemas import AuthSettings, INSTALLATION_ADMIN_ROLE
 from .test_signin_config import PATH, provider as configuration
 from .test_signin_oidc import bind_staff, isolated_keys, provider, signing_material  # noqa: F401
 
@@ -161,7 +161,7 @@ def test_subject_link_without_the_exact_current_issuer_cannot_authenticate(h, pr
 
 
 def test_existing_ui_new_links_are_scoped_and_provider_switch_cannot_retarget_them(h):
-    admin = h.client("admin")
+    admin = h.client(INSTALLATION_ADMIN_ROLE)
     saved = admin.put(PATH, json=configuration(h))
     assert saved.status_code == 200
     link = saved.json()["institutional_bindings"][0]
@@ -178,7 +178,7 @@ def test_existing_ui_new_links_are_scoped_and_provider_switch_cannot_retarget_th
 
 
 def test_legacy_unscoped_database_link_requires_explicit_reconfirmation(h):
-    admin = h.client("admin")
+    admin = h.client(INSTALLATION_ADMIN_ROLE)
     legacy = AuthSettings(
         mode="both", institutional_enabled=True, issuer="https://idp.test", client_id="rota-test", allowed_hosts=["idp.test"],
         institutional_bindings=[{"identity_id": h.seed["identities"]["staff"], "subject": "hospital-staff-subject"}])

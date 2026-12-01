@@ -16,7 +16,7 @@ import sys
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / "ci")]
 import node_census
 import hardening
-from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, decode_retired
+from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, SAFE_NODE, decode_retired
 
 from agent_names import AGENT_FILES, AGENT_DIRECTORIES, AGENT_PREFIXES, private_ignore_content
 from agent_names import private_agent_path as agent_name_path
@@ -152,8 +152,9 @@ def moved_failure_classes(before, after):
     return {node: cls for node, cls in known_failure_classes(before).items() if node not in after}
 
 
-def quarantine_change(before_raw, after_raw, known_before_raw, known_after_raw, *, retired=frozenset()):
-    """Keep or remove existing quarantine entries; add only entries MOVED from known failures or recovered FLAKES."""
+def quarantine_change(before_raw, after_raw, known_before_raw, known_after_raw, *,
+                      retired=frozenset(), repository=None, check_history=True):
+    """Keep or remove existing rows, or add verified flakes and classified known-failure moves."""
     def encoded(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
     before = decode(before_raw) if before_raw is not None else []
@@ -191,17 +192,17 @@ def quarantine_change(before_raw, after_raw, known_before_raw, known_after_raw, 
             days = (date.fromisoformat(entry["expires"]) - date.fromisoformat(entry["added"])).days
         except (KeyError, TypeError, ValueError):
             days = None
-        # The bound counts from 'added'; the quarantine validity test refuses a future 'added', so it cannot be stretched.
-        if days is None or not 0 <= days <= QUARANTINE_DAYS:
-            raise ValueError(QUARANTINE + " additions need an expiry at most 30 days after added: " + node)
         cls = reason.split(":", 1)[0].strip()
-        flake = cls == "unstable" and node not in moved
-        if flake or "recovered_runs" in entry:
-            runs = entry.get("recovered_runs")
-            if (not isinstance(runs, list) or not runs
-                    or not all(isinstance(run, str) and re.fullmatch(r"[0-9]+", run) for run in runs)):
-                raise ValueError(QUARANTINE + " flake additions need the run ids where they recovered: " + node)
-        if moved.get(node) == cls and node in source_expiry:
+        limit, subject = (7, "product causes") if cls == "product" else (QUARANTINE_DAYS, "additions")
+        # The registry reader refuses a future added date.
+        if days is None or not 0 <= days <= limit:
+            raise ValueError(f"{QUARANTINE} {subject} need an expiry at most {limit} days after added: {node}")
+        moved_same_class = moved.get(node) == cls
+        flake = cls in {"unstable", "product"}
+        if not (moved_same_class or flake and node not in moved):
+            raise ValueError(QUARANTINE + " may only add entries moved from " + KNOWN
+                             + " with their class, or recovered flakes with run evidence: " + node)
+        if moved_same_class and node in source_expiry:
             try:
                 later = date.fromisoformat(entry["expires"]) > date.fromisoformat(source_expiry[node])
             except ValueError:
@@ -209,10 +210,19 @@ def quarantine_change(before_raw, after_raw, known_before_raw, known_after_raw, 
             if later:
                 raise ValueError(QUARANTINE + " moved entries may not expire later than their " + KNOWN
                                  + " entry: " + node)
-        if moved.get(node) == cls or flake:
-            continue
-        raise ValueError(QUARANTINE + " may only add entries moved from " + KNOWN
-                         + " with their class, or recovered flakes with run evidence: " + node)
+        if flake or "recovered_runs" in entry:
+            runs = entry.get("recovered_runs")
+            if (not isinstance(runs, list) or len(runs) < 2
+                    or not all(isinstance(run, str) and re.fullmatch(r"[1-9][0-9]*", run) for run in runs)
+                    or len(runs) != len(set(runs))):
+                raise ValueError(QUARANTINE + " flake evidence needs at least two distinct CI run IDs: " + node)
+            if not SAFE_NODE.fullmatch(node):
+                raise ValueError(QUARANTINE + " flake evidence needs an anonymous test identity")
+            if check_history:
+                if not repository:
+                    raise ValueError(QUARANTINE + " CI repository is required to verify run evidence")
+                from quarantine_evidence import require_recovery
+                require_recovery(repository, node, runs)
 
 
 def quarantine_retired_change(before_raw, after_raw, registry_before, registry_after):
@@ -910,7 +920,12 @@ def guard():
             else:
                 if not initial and path == QUARANTINE:
                     _, retired = retired_at_revision(base)
-                    quarantine_change(old, new, read_file(base, KNOWN), read_file(candidate, KNOWN), retired=retired)
+                    repository = data["repository"].get("full_name")
+                    workflow = os.getenv("GITHUB_WORKFLOW_REF", "").split("@", 1)[0]
+                    # The standalone findings job has contents read. Required CI Checks verifies history.
+                    standalone = workflow == f"{repository}/.github/workflows/working-policy.yml"
+                    quarantine_change(old, new, read_file(base, KNOWN), read_file(candidate, KNOWN),
+                                      retired=retired, repository=repository, check_history=not standalone)
                 if not initial and path in SHRINK_ONLY and not removal_only(old, new, SHRINK_ONLY[path]):
                     raise ValueError(path + " may only remove existing entries")
                 level, reason = tier(path, old, new, inventory)
