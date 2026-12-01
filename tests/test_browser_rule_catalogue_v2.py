@@ -717,7 +717,11 @@ def test_overtime_offer_review_survives_a_panel_rebuild_while_its_rota_read_wait
     review_overtime_offer(browser, live_server, h, redraw_during_review=True)
 
 
-def review_overtime_offer(browser, live_server, h, redraw_during_review):
+def test_overtime_approval_redraws_the_person_panel_rebuilt_while_save_waits(browser, live_server, h):
+    review_overtime_offer(browser, live_server, h, redraw_during_review=False, redraw_during_approval=True)
+
+
+def review_overtime_offer(browser, live_server, h, redraw_during_review, redraw_during_approval=False):
     flag(h, legacy=False)
     person = h.seed['people'][1]
     context, page = themed(browser, live_server, 'coordinator', 390, 'dark')
@@ -733,23 +737,39 @@ def review_overtime_offer(browser, live_server, h, redraw_during_review):
         expect(panel.locator('.ph-section').filter(has_text='Waiting for approval')).to_contain_text('Continuity clinic')
         rpanel = facts_panel(review, person)
         approve = rpanel.get_by_role('button', name=re.compile('^Approve'))
+        waiting = rpanel.locator('.ph-section').filter(has_text='Waiting for approval')
+
+        def rebuild(original):
+            review.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+            review.wait_for_function("section => !section.isConnected", arg=original)
+            expect(approve).to_be_visible()
+
         if redraw_during_review:
             # The review's rota read can still be open when the person panel is rebuilt.
             pending = []
             path = '/api/workspaces?limit=100&current_only=true'
             review.route(re.compile(re.escape(path) + '$'), lambda route: pending.append(route), times=1)
-            original = rpanel.locator('.ph-section').filter(has_text='Waiting for approval').element_handle()
+            original = waiting.element_handle()
             with review.expect_request(lambda r: r.url.endswith(path)):
                 approve.click()
-            review.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
-            review.wait_for_function("section => !section.isConnected", arg=original)
-            expect(approve).to_be_visible()
+            rebuild(original)
             pending.pop().continue_()
         else:
             approve.click()
-        with review.expect_response(lambda r: r.url.endswith('/api/commands') and
-                                    (r.request.post_data_json or {}).get('kind') == 'person.overtime.activate') as approved:
-            reason(review, 'Independent offer review', 'Approve')
+        with holding(review) as held:
+            commands = '**/api/commands'
+            if redraw_during_approval:
+                original = waiting.element_handle()
+                held.hold(commands)
+            with review.expect_response(lambda r: r.url.endswith('/api/commands') and
+                                        (r.request.post_data_json or {}).get('kind') == 'person.overtime.activate') as approved:
+                reason(review, 'Independent offer review', 'Approve')
+                if redraw_during_approval:
+                    # The rebuilt panel has read the proposal while the decision is still waiting to be written.
+                    wait_held(review, held[commands])
+                    assert held[commands][0].request.post_data_json['kind'] == 'person.overtime.activate'
+                    rebuild(original)
+                    held.release(commands)
         assert approved.value.ok, approved.value.text()
         assert approved.value.json()['fact']['status'] == 'active'
         facts = h.get('auditor', f'/api/people/{person}/scheduling-facts')
