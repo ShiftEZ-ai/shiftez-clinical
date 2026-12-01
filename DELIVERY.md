@@ -60,7 +60,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 ## Checks
 - A pull request runs static checks plus the tests its diff against the target base can reach, proven by hiding a
   change on purpose. An unresolved diff or test owner runs both full suites. When the protected planner matches
-  the PR base, a change confined to ordinary test modules or Markdown may yield no browser tests. In that case
+  the PR base, a change confined to ordinary test modules or root Markdown may yield no browser tests. In that case
   Checks skips browser setup and the gate independently verifies the empty browser selection against the diff and
   the committed test inventory. The protected affected-unit pilot verifies a qualifying unit fixture change and its node coverage
   without the static or browser jobs. Merge groups and release-branch pushes run the full unit and browser suites.

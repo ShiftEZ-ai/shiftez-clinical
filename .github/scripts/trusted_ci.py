@@ -151,7 +151,7 @@ def affected_files(changed, files, *, exact_base=False):
     selected = required | owners
     # The owner graph comes from the protected checkout, which must match the diff base for this decision.
     narrow = exact_base and all(TOP_LEVEL_TEST.fullmatch(path) or
-                               (path.endswith(".md") and ("/" not in path or path.startswith("docs/")))
+                               (path.endswith(".md") and "/" not in path)
                                for path in changed)
     if not narrow or any(Path(path).name.startswith("test_browser") for path in selected):
         selected.add(PR_BROWSER_SMOKE)

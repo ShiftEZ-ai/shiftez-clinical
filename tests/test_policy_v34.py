@@ -334,6 +334,8 @@ class ImporterV34Tests(unittest.TestCase):
             ('pull_request', dict(success, browser='failure'), '0', False),
             ('pull_request', dict(success, browser='skipped', unit='skipped'), '0', False),
             ('merge_group', dict(success, browser='skipped'), '0', False),
+            ('push', dict(success, browser='skipped'), '0', False),
+            ('workflow_dispatch', dict(success, browser='skipped'), '0', False),
         ]
         all_cases = [('', 'refs/heads/main', *case) for case in cases] + list(reuse_cases + invalid_selection_cases)
         all_cases += [('', 'refs/heads/main', event, 'skipped', None, results, verdict, False, '', False, pr_base, count)

@@ -280,6 +280,76 @@ class TwoObservationGateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not on the target branch"):
                 policy.pr_test_base(payload(event_base), candidate)
 
+    def test_real_plan_and_verdict_agree_on_a_root_markdown_change(self):
+        import trusted_ci
+        import trusted_verdict
+
+        protected = self.folder / "protected"
+        repo = self.folder / "candidate"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), *args]).decode().strip()
+
+        git("init", "-q")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.invalid")
+        doc = "example.md"
+        owner = "tests/test_document_input.py"
+        sources = dict.fromkeys(trusted_ci.PR_SMOKE, "def test_case(): pass\n")
+        sources.update({
+            doc: "Initial text\n",
+            owner: f"from pathlib import Path\ndef test_text():\n    assert Path({doc!r}).read_text()\n",
+            "scripts/affected_tests.py": (ROOT / "scripts/affected_tests.py").read_text(encoding="utf-8"),
+            "ci/known-failures.json": maker.encoded(self.current),
+            "ci/bootstrap-settings.json": (ROOT / "ci/bootstrap-settings.json").read_text(encoding="utf-8"),
+            "ci/hosted-durations.json": json.dumps({
+                "schema": 1,
+                "suites": {suite: {"files": {owner: 1}, "junit_sha256": "a" * 64} for suite in ("unit", "browser")},
+            }),
+        })
+        for path, body in sources.items():
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(body, encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", "Protected input")
+        base = git("rev-parse", "HEAD")
+        git("update-ref", "refs/remotes/origin/main", base)
+        git("worktree", "add", "-q", "--detach", str(protected), base)
+        (repo / doc).write_text("Changed text\n", encoding="utf-8")
+        git("commit", "-qam", "Edit root Markdown")
+        head = git("rev-parse", "HEAD")
+        candidate = git("commit-tree", git("rev-parse", "HEAD^{tree}"), "-p", base, "-p", head, "-m", "Merge PR")
+        git("update-ref", "HEAD", candidate)
+        event = {
+            "pull_request": {"base": {"sha": base, "ref": "main"}, "head": {"sha": head}, "labels": []},
+            "repository": {"id": trusted_ci.policy.REPOSITORY, "full_name": "ShiftEZ-ai/shiftez-clinical",
+                           "default_branch": "main"},
+        }
+        event_path = self.folder / "event.json"
+        event_path.write_text(json.dumps(event), encoding="utf-8")
+        with chdir(repo), patch.object(trusted_ci, "TRUSTED", protected), \
+                patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": candidate,
+                                        "GITHUB_EVENT_PATH": str(event_path), "TRUSTED_BOOTSTRAP": "false",
+                                        "CI_ALLOWANCE_DATE": date.today().isoformat()}), \
+                patch("quarantine_registry.utc_calendar_date", return_value=date.today()):
+            plan = trusted_ci.plan(base, False)
+            scope = trusted_ci.pr_scope(event, trusted_ci.policy.git, base, plan["base_sha"], plan["sha"])
+            inventory = trusted_ci.policy.git("ls-tree", "-r", "-z", candidate, "--", "tests")
+            config = trusted_ci.settings(plan=plan)
+            counts = {suite: config[suite + "_shards"] for suite in ("unit", "browser")}
+            self.assertEqual(plan["suites"]["browser"]["shards"], [])
+            expected = (trusted_ci.PR_SMOKE - {trusted_ci.PR_BROWSER_SMOKE}) | {owner}
+            self.assertEqual(trusted_verdict.assert_inventory(plan, inventory, counts, scope, exact_base=True), expected)
+            results = {job: {"result": "success"} for job in ("checks", "static", "unit")}
+            results["browser"] = {"result": "skipped"}
+            trusted_verdict.required_producers(json.dumps(results), plan)
+            unit = plan["suites"]["unit"]
+            unit["shards"] = [{"files": sorted(expected - {owner})}]
+            with self.assertRaisesRegex(ValueError, "omits required test files"):
+                trusted_verdict.assert_inventory(plan, inventory, counts, scope, exact_base=True)
+
     def test_plan_and_reader_use_event_replica_counts(self):
         import trusted_ci
         from tests import test_cpu_budget
@@ -453,7 +523,7 @@ class TwoObservationGateTests(unittest.TestCase):
                         else:
                             expected = {owner}
                         expected |= trusted_ci.PR_SMOKE
-                        if exact_base:
+                        if exact_base and path != linked_doc:
                             expected.remove(trusted_ci.PR_BROWSER_SMOKE)
                         self.assertEqual(actual, expected)
                         self.assertEqual(trusted_ci.census_files(plan, files), actual)
