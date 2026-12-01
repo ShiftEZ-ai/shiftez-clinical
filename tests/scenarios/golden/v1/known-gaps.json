@@ -69,7 +69,6 @@
     "kind.allocation_preference.supervisor_ids",
     "kind.allocation_preference.supervisor_relationship",
     "kind.balance_goal",
-    "kind.balance_goal.aim",
     "kind.balance_goal.amount",
     "kind.balance_goal.assignment_type_ids",
     "kind.balance_goal.distribution",
