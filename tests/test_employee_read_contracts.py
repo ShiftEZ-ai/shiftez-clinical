@@ -118,6 +118,9 @@ def test_employee_reads_match_strict_contracts_for_each_role(request, monkeypatc
     assert item["receipt"]["read_at"] and item["name"] == stored_name
     assert responses["staff", 4]["history"]
     assert responses["unlinked_staff", 0]["error"]["code"] == "PERSON_REQUIRED"
+    assert responses["unlinked_staff", 1]["shifts"] == []
+    assert responses["unlinked_staff", 1]["people"] == {}
+    assert "colleague_people" not in responses["unlinked_staff", 1]
     leave_entry = next(row for row in responses["coordinator", 0]["events"] if row["id"] == recorded["id"])
     assert leave_entry["note"] == "Synthetic time away"
     for role in ("staff", "coordinator"):
@@ -201,11 +204,15 @@ def test_calendar_duty_id_filters_sessions_inside_the_viewers_scope(h, monkeypat
     selected = client.get("/api/schedule/sessions", params=requested, headers={"If-None-Match": window.headers["etag"]})
     assert selected.status_code == 200, selected.text
     assert selected.headers["etag"] != window.headers["etag"]
-    shown, = selected.json()["shifts"]
+    s.TypeAdapter(s.ScheduleWindow).validate_json(selected.content, strict=True, extra="forbid")
+    selected_body = selected.json()
+    shown, = selected_body["shifts"]
     assert shown["id"] == duty["shift_id"] != duty["id"]
     assert shown in window.json()["shifts"]
     assert {person["person_id"] for person in shown["participants"]} == {staff, supervisor}
-    assert unrelated not in selected.json()["people"]
+    assert set(selected_body["people"]) == {staff, supervisor}
+    assert set(selected_body["colleague_people"]) == {unrelated}
+    assert [person["person_id"] for person in shown["colleagues"]] == [unrelated]
     assert client.get("/api/schedule/sessions", params=requested,
                       headers={"If-None-Match": selected.headers["etag"]}).status_code == 304
     assert client.get("/api/schedule/sessions", params={

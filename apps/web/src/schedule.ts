@@ -138,7 +138,7 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
 }
 
 /** The render layer also accepts a stored publication, whose rows use the snapshot format. */
-export type ScheduleLayer=Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'> & Pick<WorkspaceData,'date_set_markers'|'shifts'> &
+export type ScheduleLayer=Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'|'colleague_people'> & Pick<WorkspaceData,'date_set_markers'|'shifts'> &
   {sources:Array<Row|ScheduleWindow['sources'][number]>;coverage:ScheduleWindow['coverage']|Row[];
     findings:ScheduleWindow['findings']|Row[];people:ScheduleWindow['people']|Record<string,Row>;
     locations:ScheduleWindow['locations']|Record<string,Row>;services:ScheduleWindow['services']|Record<string,Row>};

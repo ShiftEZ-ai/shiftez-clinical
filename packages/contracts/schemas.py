@@ -3050,6 +3050,7 @@ def quota_target_amount(metric, amount):
 
 
 QUOTA_AMOUNT_MAX = 100_000
+BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
@@ -3073,7 +3074,7 @@ class BlockQuota(Schema):
     assignment_type_ids: list[ID] = Field(default_factory=list, max_length=32)
     participation: list[Literal["staff", "trainee", "supervisor"]] = Field(default_factory=list, max_length=3)
     overtime: Literal["include", "exclude", "only"] = "include"
-    window_days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
     window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month"] = "rolling"
@@ -3090,8 +3091,8 @@ class BlockQuota(Schema):
     @model_validator(mode="after")
     def bounded_meaning(self):
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
-        if not self.repeat and (length is None or not 0 < length <= 366):
-            raise ValueError("A quota block must be an explicit 1–366-day interval")
+        if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
+            raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
         if self.repeat and (length is not None and length <= 0 or self.prorate_department_days or not (
                 self.window_alignment in ('fixed', 'calendar_week', 'calendar_month') or self.window_days)):
             raise ValueError('Repeating quotas need a counting window and valid dates, without department-day proration')
@@ -3230,6 +3231,7 @@ class AllocationPreference(Schema):
     kind: Literal["allocation_preference"]
     priority: int = Field(ge=-100, le=MAX_SCORE_INPUT, strict=True)
     session_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
+    lead_priority: int = Field(default=0, ge=0, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value == 0)
     first_trainee_places: bool = Field(default=False, strict=True)
     overtime_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     supervisor_relationship: Literal['any', 'mentor'] = 'any'
@@ -3587,7 +3589,7 @@ PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0]
 
 class WorkloadPeriod(Schema):
     kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block']
-    days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     starts_on: date | None = None
     ends_on: date | None = None
     anchor_on: date | None = None
@@ -3616,7 +3618,7 @@ class RuleSourceReference(Schema):
 
 class RuleSourceBinding(RuleSourceReference):
     """Immutable identity/slot metadata; clinical values stay in the destination line."""
-    number_key: Literal['min', 'max', 'target', 'priority', 'session_priority', 'apply']
+    number_key: Literal['min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply']
     primitive_kind: PrimitiveKind
     precedence_partition: str = Field(min_length=1, max_length=200)
     source_order: int = Field(default=0, ge=0, strict=True)
@@ -4405,7 +4407,7 @@ class RuleAdjustmentInput(Schema):
     mode: Literal["off", "set", "clear"]
     amount: float | None = Field(default=None, ge=0, le=100000)
     line_id: ID | None = None
-    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'apply'] | None = None
+    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply'] | None = None
     person_id: ID | None = None
     starts_on: date | None = None
     ends_on: date | None = None
@@ -10064,7 +10066,7 @@ class RuleRelaxInput(Schema):
     workspace_id: ID
     person_id: ID
     binding_line_id: ID
-    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'apply'] | None = None
+    number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply'] | None = None
     starts_on: date
     ends_on: date
 
@@ -11457,6 +11459,18 @@ class PublishedScheduleStaffing(ReadProjection):
     places_open: int
 
 
+class PublishedScheduleColleague(ReadProjection):
+    id: str
+    person_id: str
+    start: str
+    end: str
+    segments: list[ScheduleReadSegment]
+    participation: Literal['staff', 'trainee', 'supervisor']
+    team_lead: bool
+    overtime: bool
+    rank: str
+
+
 class PublishedScheduleShift(ReadRecord):
     workspace_id: str
     publication_id: str
@@ -11479,6 +11493,7 @@ class PublishedScheduleShift(ReadRecord):
     template_skipped: list[dict[str, Any]] | None = None
     service_ids: list[str]
     participants: list[PublishedScheduleParticipant]
+    colleagues: list[PublishedScheduleColleague] = Field(default_factory=list)
     closed: bool | None = None
     closure_reason: str | None = None
     series_state_frozen: bool = False
@@ -11511,6 +11526,7 @@ class ScheduleWindow(ReadProjection):
     events: list[ScheduleEventRow]
     summary: PublishedScheduleSummary | None = None
     people: dict[str, ScheduleContactLabel]
+    colleague_people: dict[str, ScheduleContactLabel] = Field(default_factory=dict)
     locations: dict[str, SchedulePlace]
     services: dict[str, SchedulePlace]
     date_set_markers: dict[str, list[DateSetMarker]]

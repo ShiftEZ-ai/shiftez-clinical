@@ -370,29 +370,36 @@ def registry_at_revision(revision):
             start = separators.match(text, end).end()
             _, end = decoder.raw_decode(text, start)
             entries[node] = (row, text[start:end])
-        return entries
+        return raw, entries
     except (OSError, subprocess.CalledProcessError):
         raise ValueError("Cannot read trusted quarantine registry: " + QUARANTINE) from None
     except (ValueError, RecursionError) as error:
         raise ValueError(f"Invalid quarantine registry {QUARANTINE}: {error}") from None
 
 
-def quarantine_policy(base, candidate, known_before, known_after):
-    base_raw, base_retired = policy.retired_at_revision(base)
+def quarantine_policy(base, candidate, known_before, known_after, *,
+                      allow_new_flakes, repository, check_history=True):
+    base_retired_raw, base_retired = policy.retired_at_revision(base)
     retired = set(base_retired)
     if candidate != base:
-        _, candidate_retired = policy.retired_at_revision(candidate, allow_legacy=base_raw is None)
+        _, candidate_retired = policy.retired_at_revision(candidate, allow_legacy=base_retired_raw is None)
         retired.update(candidate_retired)
-    entries = registry_at_revision(candidate)
+    after_raw, entries = registry_at_revision(candidate)
     current = policy.known_failure_classes(known_after)
     overlap = current.keys() & entries.keys()
     if overlap:
         raise ValueError("Known-failure and quarantine entries must be disjoint: " + ", ".join(sorted(overlap)))
-    before = entries if base == candidate else registry_at_revision(base)
+    before_raw, before = (after_raw, entries) if base == candidate else registry_at_revision(base)
     moved = policy.moved_failure_classes(known_before, current)
+    new_flakes = set()
+    if (allow_new_flakes and entries.keys() - before.keys()
+            and pr_changed_files(base, candidate, policy.git) == {QUARANTINE}):
+        new_flakes = policy.quarantine_change(before_raw, after_raw, known_before, known_after,
+                                             retired=retired, repository=repository, check_history=check_history)
     honoured = {node: row for node, (row, source) in entries.items()
                 if node not in retired and ((node in before and source == before[node][1])
-                                            or moved.get(node) == row["reason"].split(":", 1)[0].strip())}
+                                            or moved.get(node) == row["reason"].split(":", 1)[0].strip()
+                                            or node in new_flakes)}
     return {node: row for node, (row, _) in entries.items()}, honoured
 
 

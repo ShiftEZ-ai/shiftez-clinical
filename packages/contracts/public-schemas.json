@@ -4081,6 +4081,13 @@
             "title": "Session Priority",
             "type": "integer"
           },
+          "lead_priority": {
+            "default": 0,
+            "maximum": 1000000,
+            "minimum": 0,
+            "title": "Lead Priority",
+            "type": "integer"
+          },
           "first_trainee_places": {
             "default": false,
             "title": "First Trainee Places",
@@ -6849,6 +6856,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -17558,6 +17566,13 @@
             "title": "Session Priority",
             "type": "integer"
           },
+          "lead_priority": {
+            "default": 0,
+            "maximum": 1000000,
+            "minimum": 0,
+            "title": "Lead Priority",
+            "type": "integer"
+          },
           "first_trainee_places": {
             "default": false,
             "title": "First Trainee Places",
@@ -19993,6 +20008,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -31487,6 +31503,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -33783,6 +33800,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -57405,6 +57423,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -58666,6 +58685,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -69769,6 +69789,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "type": "string"
@@ -69854,6 +69875,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "type": "string"
@@ -69974,6 +69996,7 @@
                   "target",
                   "priority",
                   "session_priority",
+                  "lead_priority",
                   "apply"
                 ],
                 "type": "string"
@@ -84640,6 +84663,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -85814,6 +85838,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -93362,6 +93387,68 @@
         "title": "PublishedOperationalWarning",
         "type": "object"
       },
+      "PublishedScheduleColleague": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/$defs/ScheduleReadSegment"
+            },
+            "title": "Segments",
+            "type": "array"
+          },
+          "participation": {
+            "enum": [
+              "staff",
+              "trainee",
+              "supervisor"
+            ],
+            "title": "Participation",
+            "type": "string"
+          },
+          "team_lead": {
+            "title": "Team Lead",
+            "type": "boolean"
+          },
+          "overtime": {
+            "title": "Overtime",
+            "type": "boolean"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "person_id",
+          "start",
+          "end",
+          "segments",
+          "participation",
+          "team_lead",
+          "overtime",
+          "rank"
+        ],
+        "title": "PublishedScheduleColleague",
+        "type": "object"
+      },
       "PublishedScheduleParticipant": {
         "additionalProperties": false,
         "properties": {
@@ -93677,6 +93764,13 @@
               "$ref": "#/$defs/PublishedScheduleParticipant"
             },
             "title": "Participants",
+            "type": "array"
+          },
+          "colleagues": {
+            "items": {
+              "$ref": "#/$defs/PublishedScheduleColleague"
+            },
+            "title": "Colleagues",
             "type": "array"
           },
           "closed": {
@@ -94446,6 +94540,13 @@
           "$ref": "#/$defs/ScheduleContactLabel"
         },
         "title": "People",
+        "type": "object"
+      },
+      "colleague_people": {
+        "additionalProperties": {
+          "$ref": "#/$defs/ScheduleContactLabel"
+        },
+        "title": "Colleague People",
         "type": "object"
       },
       "locations": {
@@ -100396,6 +100497,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
