@@ -200,6 +200,7 @@ Set `ROTA_WORKER_INTERACTIVE_SLOTS`, `ROTA_WORKER_LONG_SOLVE_SLOTS` and `ROTA_WO
 and all workers sharing a database. The defaults are in `apps/api/settings.py`. Drain job workers before changing
 these limits together. Each interactive slot reserves one CPU unit. The remaining CPU units are divided among
 long-solve slots and bound CP-SAT's worker count. Multiple job workers can use additional long-solve slots.
+A catalogue proof runs exclusively of other long solves, feasibility, fill options and swap audience jobs.
 Operations reports current-department live leases and the shared limits. The limits govern job admission.
 
 ### Bootstrap a new installation

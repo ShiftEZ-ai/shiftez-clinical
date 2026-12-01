@@ -724,6 +724,14 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         queued = queued.where(m.Job.kind.not_in(SHORT_KINDS))
     if long_solve_used >= settings.worker_long_solve_slots:
         queued = queued.where(m.Job.kind.in_(SHORT_KINDS))
+    # Catalogue proofs retain exclusive use of the shared heavy-job slot.
+    proof_slot = or_(m.Job.kind.not_in(SHORT_KINDS), m.Job.kind.in_(('feasibility', 'swap_audience', 'fill_options')))
+    live_proof_slot = select(m.Job.id).where(proof_slot, m.Job.status == 'running',
+                                          lease_expired.is_not(True)).correlate(None)
+    queued = queued.where(
+        or_(~proof_slot, ~live_proof_slot.where(m.Job.kind == 'catalogue_proof').exists()),
+        or_(m.Job.kind != 'catalogue_proof', ~live_proof_slot.exists()),
+    )
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
     job = db.scalar(queued.order_by(m.Job.created_at, m.Job.id).limit(1)
