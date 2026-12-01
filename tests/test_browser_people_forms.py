@@ -68,10 +68,11 @@ def test_relationship_forms_speak_the_page_and_say_what_is_missing(browser, live
         db.flush()
         dept_id = dept.id
     identity(h, "forms-coordinator", ["coordinator"], department=dept_id)
+    scoped_person = h.configure("people", {"display_name": "Synthetic local person"}, role="forms-coordinator")["record"]
     context, page = sign_in(browser, live_server, "forms-coordinator")
     try:
         navigate(page, "people")
-        row(page, "Staff 01(test)").get_by_role("button", name=re.compile("^Open ")).click()
+        row(page, scoped_person["display_name"]).get_by_role("button", name=re.compile("^Open ")).click()
         panel = page.locator(".dock-panel.person-panel")
         panel.get_by_role("button", name="Add rank", exact=True).click()
         form = page.get_by_role("dialog", name="Add rank")
@@ -95,10 +96,11 @@ def test_a_retired_rank_still_records_its_history(browser, live_server, h):
         db.flush()
         dept_id, retired_id = dept.id, rank.id
     identity(h, "retired-coordinator", ["coordinator"], department=dept_id)
+    scoped_person = h.configure("people", {"display_name": "Synthetic local person"}, role="retired-coordinator")["record"]
     context, page = sign_in(browser, live_server, "retired-coordinator")
     try:
         navigate(page, "people")
-        row(page, "Staff 01(test)").get_by_role("button", name=re.compile("^Open ")).click()
+        row(page, scoped_person["display_name"]).get_by_role("button", name=re.compile("^Open ")).click()
         page.locator(".dock-panel.person-panel").get_by_role("button", name="Add rank", exact=True).click()
         form = page.get_by_role("dialog", name="Add rank")
         expect(form.locator(".missing-setup")).to_have_count(0)

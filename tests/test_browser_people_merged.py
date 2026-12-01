@@ -2,7 +2,6 @@
 per person, role-filtered contacts (staff read /api/directory), and the journeys that run through it."""
 import re
 import time
-import uuid
 from datetime import date
 
 import pytest
@@ -12,7 +11,8 @@ from sqlalchemy import insert
 from apps.api import models as m
 from apps.api.auth import effective_roles
 from apps.api.db import transaction
-from .governance_support import identity
+from packages.contracts.schemas import ROLE_LABELS
+from .governance_support import add_department_people, identity, second_department
 from .test_browser import TEST_PASSWORD, browser, live_server, sign_in, navigate, filter_by, save_dialog, pick, wait_held, wait_until  # noqa: F401
 from .test_browser_access_page import sign_out
 from .test_browser_catalogue_hydration import held_app
@@ -164,6 +164,42 @@ def test_staff_directory_search_preserves_contact_privacy(browser, live_server, 
         # No management action anywhere for staff.
         expect(page.locator('.topbar .page-actions .button')).to_have_count(0)
         expect(page.get_by_role('button', name=re.compile('^(Edit|More actions for)'))).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width', [1440, 390], ids=['desktop', 'phone'])
+def test_staff_people_lists_only_department_colleagues_and_opens_every_card(browser, live_server, h, width):
+    staff_label = ROLE_LABELS['staff']
+    local = h.command('admin', 'catalogue.create', {'catalogue': 'people',
+        'value': {'display_name': f'{staff_label} 04(test)'}, 'reason': 'Add synthetic colleague'})['record']
+    expected = {*h.seed['people'], local['id']}
+    second_department(h)
+    outside = h.command('separate-admin', 'catalogue.create', {'catalogue': 'people',
+        'value': {'display_name': f'{staff_label} 05(test)'}, 'reason': 'Add synthetic colleague'})['record']
+
+    context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 844})
+    try:
+        navigate(page, 'people')
+        records = page.locator('#main .dt-body tbody tr[data-row], #main .dt-body .dt-card[data-row]')
+        expect(records).to_have_count(len(expected))
+        expect(records.filter(has_text=outside['display_name'])).to_have_count(0)
+        for person_id in sorted(expected):
+            colleague = page.locator(f'#main .dt-body [data-row="{person_id}"]')
+            with page.expect_response(lambda reply: reply.url.endswith(f'/api/people/{person_id}/card?upcoming=1')) as loaded:
+                colleague.locator('strong').first.click()
+            assert loaded.value.ok
+            person = loaded.value.json()['person']
+            assert person['id'] == person_id
+            panel = page.get_by_role('region', name=person['display_name'], exact=True)
+            open_contact_details(panel)
+            expect(panel).not_to_contain_text('Person not found')
+            expect(panel.get_by_role('button', name='Retry', exact=True)).to_have_count(0)
+            page.keyboard.press('Escape')
+            expect(panel).to_have_count(0)
+
+        page.get_by_role('searchbox', name='Search people', exact=True).fill(outside['display_name'])
+        expect(page.get_by_role('heading', name='No matching people', exact=True)).to_be_visible()
     finally:
         context.close()
 
@@ -345,8 +381,10 @@ def department_scale_people(browser, live_server, h):
     """150+ people: People opens without reading people again (saved views and, on its first open, the deferred lists)."""
     org = h.seed['organisation_id']
     with transaction(h.app.state.engine, write=True) as db:
-        db.execute(insert(m.Person), [{'id': str(uuid.uuid4()), 'organisation_id': org, 'display_name': f'Scale Person {k:03}',
-                                       'title': 'Resident', 'work_phone': f'5550{k:03}', 'tags': ['night'] if k % 3 else []} for k in range(160)])
+        add_department_people(h, db, [
+            m.Person(organisation_id=org, display_name=f'Scale Person {k:03}', title='Resident',
+                     work_phone=f'5550{k:03}', tags=['night'] if k % 3 else []) for k in range(160)
+        ])
     context, page = sign_in(browser, live_server, 'coordinator')
     calls = []
     page.on('request', lambda r: calls.append(r.url) if '/api/' in r.url else None)
