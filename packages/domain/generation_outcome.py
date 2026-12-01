@@ -55,3 +55,47 @@ def generation_outcome(result):
     return {'status': ('OPTIMAL' if optimal else 'FEASIBLE') if candidate == 'valid' else
                      'INFEASIBLE' if strict == 'INFEASIBLE' else 'UNKNOWN',
             'candidate': candidate, 'strict_status': strict, 'optimality_proven': optimal}
+
+
+def safety_count_conflict(data, findings):
+    """An empty numeric range is a proof of infeasibility before searching."""
+    from .time import now
+
+    causes = []
+    for finding in findings:
+        detail, message = finding['detail'], finding['message']
+        session_ids = detail['affected_shift_ids']
+        requirements = [{'kind': 'policy', 'name': 'Team leads', 'rule_kind': 'team_lead_requirement',
+                         'rule_id': bound['policy_id'], 'revision': bound.get('revision'),
+                         'line_id': bound['line_id'], 'line': bound['line_index'], 'slot': bound['slot'],
+                         'comparison': comparison, 'amount': bound['value'],
+                         'safety': True, 'person_ids': [], 'session_ids': session_ids}
+                        for pair in detail['bounds'] for comparison, bound in pair.items()]
+        pair = detail['bounds'][0]
+        causes.append({'key': finding['rule_id'], 'message': message, 'requirements': requirements,
+                       'session_ids': session_ids,
+                       'evidence': {'required_places': pair['minimum']['value'],
+                                    'maximum_possible': pair['maximum']['value'], 'complete': True,
+                                    'basis': 'confirmed_capacity_upper_bound', 'person_ids': [],
+                                    'session_ids': session_ids, 'message': message},
+                       'decisions': [{'kind': 'open_rule', 'rule_id': target['policy_id'],
+                                      'line_id': target['line_id'], 'line': target['line_index'],
+                                      'slot': target['slot'], 'requires_approval': False,
+                                      'person_ids': [], 'session_ids': session_ids}
+                                     for target in detail['rule_lines']]})
+    affected = {sid for cause in causes for sid in cause['session_ids']}
+    explanation = {'code': 'CONFLICTING_REQUIREMENTS', 'strict_status': 'INFEASIBLE',
+                   'explanation_status': 'INFEASIBLE', 'solver_status': 'INFEASIBLE',
+                   'implementation_error': False, 'proven': True, 'basis': 'capacity_relaxation',
+                   'proof_kind': 'sufficient_set_with_background', 'minimal': False, 'exhaustive': False,
+                   'input_fingerprint': data['fingerprint'], 'checked_at': now().isoformat(), 'elapsed_seconds': 0,
+                   'timing': {'budget_seconds': 0, 'elapsed_seconds': 0, 'stop_reason': 'completed'},
+                   'requirements': [r for cause in causes for r in cause['requirements']], 'people': [],
+                   'sessions': [{'id': s['id'], 'name': s['type_snapshot']['name'], 'start': s['start'], 'end': s['end']}
+                                for s in data['shifts'] if s['id'] in affected],
+                   'causes': causes, 'message': findings[0]['message'],
+                   'boundary': 'Resolving the conflicting counts may still leave other findings.'}
+    result = {'status': 'requirements_conflict', 'solver_status': 'INFEASIBLE', 'weighted_status': 'INFEASIBLE',
+              'input_fingerprint': data['fingerprint'], 'issues': findings, 'message': explanation['message'],
+              'conflict': explanation, 'diagnostics': [explanation], 'additions': [], 'removals': []}
+    return {**result, 'generation_outcome': generation_outcome(result)}

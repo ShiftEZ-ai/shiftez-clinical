@@ -1,5 +1,6 @@
 """One dated interpretation of the named leader role, including frozen legacy inputs."""
 from datetime import date
+import json
 
 from .conditions import active_rules, change_points, scope_matches_throughout, scope_segments
 from .time import aware, local_midnight
@@ -229,6 +230,93 @@ def segments(data, shift, a, b, *, people=()):
     points = sorted(points)
     return [(lo, hi, [r for r in rules if r['start'] <= lo and hi <= r['end']])
             for lo, hi in zip(points, points[1:])]
+
+
+LEAD_COUNT_CONFLICT = 'LEAD_COUNT_CONFLICT'
+
+
+def _count_group(requirement):
+    policy = requirement['policy']
+    if not _concurrent(requirement):
+        return policy['id'], 'duty'
+    from .validation import session_scope
+    # Concurrent bounds can be compared only when they count the same duties.
+    where = session_scope(policy['definition']['scope'])
+    return (policy['id'], 'concurrent_duties', json.dumps(where, sort_keys=True),
+            policy.get('starts_on'), policy.get('ends_on'), requirement['continuity'])
+
+
+def _count_source(requirement, slot):
+    policy = requirement['policy']
+    citation = {**source(requirement), 'slot': slot}
+    projected = policy.get('_lead_count_sources', {}).get(citation['line_id'], {}).get(slot)
+    if projected:
+        return projected['bound'], projected['target']
+    return citation, {k: citation[k] for k in ('policy_id', 'line_id', 'line_index', 'slot')}
+
+
+def count_conflicts(data, shifts):
+    """Prove empty safety ranges from the applicable lines, independently of assignments."""
+    by_rule, blocked = {}, {}
+    floors, ceilings = {}, {}
+    for policy in _policies(data):
+        rule_id, rule = policy['id'], policy['definition']['rule']
+        floors[rule_id] = max(floors.get(rule_id, 0), rule['minimum'])
+        if rule['maximum'] is not None:
+            ceilings[rule_id] = min(ceilings.get(rule_id, rule['maximum']), rule['maximum'])
+    possible = {rule_id for rule_id, ceiling in ceilings.items() if floors[rule_id] > ceiling}
+    if not possible:
+        return [], blocked
+    for shift in shifts:
+        data.get('_check_budget', lambda: None)()
+        for a, b, requirements in segments(data, shift, shift['start'], shift['end']):
+            groups = {}
+            for requirement in requirements:
+                if (requirement.get('policy') or {}).get('id') in possible:
+                    groups.setdefault(_count_group(requirement), []).append(requirement)
+            for group, rows in groups.items():
+                if len(rows) < 2:
+                    continue
+                lower = max(rows, key=lambda r: r['minimum'])
+                upper = min((r for r in rows if r['maximum'] is not None),
+                            key=lambda r: r['maximum'], default=None)
+                if upper is None or lower['minimum'] <= upper['maximum']:
+                    continue
+                minimum, min_target = _count_source(lower, 'min')
+                maximum, max_target = _count_source(upper, 'max')
+                rule_id = min_target['policy_id']
+                evidence = by_rule.setdefault(rule_id, {'pairs': {}, 'shift_ids': set(), 'targets': {}})
+                pair = {'minimum': {**minimum, 'value': lower['minimum']},
+                        'maximum': {**maximum, 'value': upper['maximum']}}
+                evidence['pairs'][json.dumps(pair, sort_keys=True)] = pair
+                evidence['shift_ids'].add(shift['id'])
+                for target in (min_target, max_target):
+                    evidence['targets'].setdefault(target['line_id'], target)
+                blocked.setdefault(shift['id'], []).append((a, b, group))
+
+    def label(citation, refresh):
+        prefix = 'Captured line' if citation.get('captured') else 'Department line' if refresh else 'Line'
+        return f"{prefix} {citation['line_index'] + 1}" if citation.get('line_index') is not None else 'The rule'
+
+    findings = []
+    for rule_id, evidence in sorted(by_rule.items()):
+        pairs = [evidence['pairs'][key] for key in sorted(evidence['pairs'])]
+        refresh = any(source.get('captured') for pair in pairs for source in pair.values())
+        bounds = ' '.join(f"{label(pair['minimum'], refresh)} requires at least {pair['minimum']['value']} team leads. "
+                          f"{label(pair['maximum'], refresh)} allows at most {pair['maximum']['value']}."
+                          for pair in pairs)
+        fix = 'Refresh the draft baseline or change the department rule line.' if refresh else 'Change the rule lines.'
+        findings.append({'code': LEAD_COUNT_CONFLICT, 'severity': 'error', 'rule_id': rule_id,
+                         'shift_id': None, 'person_id': None, 'start': None, 'end': None, 'outside_rota': False,
+                         'message': f'Team lead counts conflict. {bounds} {fix}',
+                         'detail': {'bounds': pairs, 'affected_shift_ids': sorted(evidence['shift_ids']),
+                                    'rule_lines': list(evidence['targets'].values()), 'refresh_baseline': refresh}})
+    return findings, blocked
+
+
+def count_conflict_at(blocked, shift_id, requirement, a, b):
+    return 'policy' in requirement and any(lo <= a and b <= hi and group == _count_group(requirement)
+                                          for lo, hi, group in blocked.get(shift_id, ()))
 
 
 def matches(data, pid, shift, requirement, a, b):

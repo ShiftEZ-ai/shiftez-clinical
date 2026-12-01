@@ -2110,6 +2110,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     boundary_inputs = (data['_trial_boundary_inputs'] if '_trial_boundary_inputs' in data else
                        coverage_boundary_inputs(data)) if checked_sessions else None
     definitions = {}
+    lead_conflicts, blocked_lead_counts = leadership.count_conflicts(
+        data, (s for s in (shifts if partial is None or complete_partial else checked_sessions) if s['id'] in focus))
+    findings.extend(lead_conflicts)
+
     for shift in shifts if person_shifts is None else checked_sessions:
         definitions[shift["id"]] = effective_type_definition(data, shift)
 
@@ -2570,6 +2574,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if lead:
                 count = lead['available']
                 for requirement in lead['_requirements']:
+                    if leadership.count_conflict_at(blocked_lead_counts, sid, requirement, a, b):
+                        continue
                     if requirement.get('count_scope', 'duty') == 'concurrent_duties':
                         groups = [g for g in lead.get('_groups', ())
                                   if g['key'] == leadership._requirement_key(requirement)

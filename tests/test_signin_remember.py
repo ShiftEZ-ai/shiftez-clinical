@@ -7,13 +7,14 @@ from sqlalchemy import select
 from apps.api import auth, models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
 from tests.test_signin_config import PATH, payload
 from tests.test_signin_password import attempt
 from tests.conftest import TEST_PASSWORD
 
 
 def test_remember_duration_defaults_validates_audits_and_undoes(h):
-    admin = h.client("admin")
+    admin = h.client(INSTALLATION_ADMIN_ROLE)
     assert admin.get(PATH).json()["remember_me_days"] == 30
     for invalid in (0, 91):
         assert admin.put(PATH, json=payload(remember_me_days=invalid)).status_code == 422
@@ -28,7 +29,7 @@ def test_remember_duration_defaults_validates_audits_and_undoes(h):
 
 @pytest.mark.parametrize("days", [1, 7, 90])
 def test_remembered_session_honors_setting_across_idle_rotation_and_policy_changes(h, monkeypatch, days):
-    admin = h.client("admin")
+    admin = h.client(INSTALLATION_ADMIN_ROLE)
     assert admin.put(PATH, json=payload(remember_me_days=days)).status_code == 200
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])
