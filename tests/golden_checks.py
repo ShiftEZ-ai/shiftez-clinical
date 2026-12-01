@@ -662,7 +662,8 @@ def check_lead_count_conflict(data, ids, spec):
     data = {**data, 'generation_options': {**data['generation_options'], **spec['inputs']['generation_options']}}
     check = evaluate(data)
     [conflict] = [f for f in check['findings'] if f['code'].startswith('LEAD')]
-    assert conflict['code'] == outcome['code'] and conflict['shift_id'] is None
+    assert (conflict['code'], conflict['severity'], conflict['shift_id']) == (outcome['code'], 'error', None)
+    assert conflict['detail']['refresh_baseline'] is True
     [bounds] = conflict['detail']['bounds']
     assert not check['valid']
     assert {slot: bound['line_id'] for slot, bound in bounds.items()} == outcome['lines']

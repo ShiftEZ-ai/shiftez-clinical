@@ -141,20 +141,29 @@ def test_restored_preparation_keeps_lead_count_conflict_outside_selection(monkey
 
     data['policies'] = _strictest_policy(exact_leads(1), exact_leads(2), 'team_lead_requirement')
     prepared = []
-    fresh = cp_sat.generate(data, 3, deterministic=True, checkpoint=prepared.append)
+
+    def checkpoint(state):
+        if 'model' in state:
+            prepared.append(solver_resume.compress_state(state))
+
+    fresh = cp_sat.generate(data, 3, deterministic=True, checkpoint=checkpoint)
     assert fresh['status'] in {'candidate_feasible', 'candidate_with_gaps'}, fresh
     [conflict] = [f for f in validation.evaluate(data)['findings'] if f['code'] == leadership.LEAD_COUNT_CONFLICT]
     assert conflict['detail']['refresh_baseline'] is True
-    state = solver_resume.compress_state(prepared[0])
-    restored = solver_resume.restore(solver_resume.decompress_state(state), state['key'])
+    [state] = prepared
+    raw = solver_resume.decompress_state(state)
+    options = GenerationOptions.model_validate(fresh['effective_options'])
+    key = solver_resume.resume_key(data, options, False, False)
+    restored = solver_resume.restore(raw, key)
+    assert restored is not None
     for view in (restored['data'], restored['before_data']):
         [same_conflict] = [f for f in validation.evaluate(view)['findings'] if f['code'] == leadership.LEAD_COUNT_CONFLICT]
         assert generation.citation_finding_key(same_conflict) == generation.citation_finding_key(conflict)
 
     with monkeypatch.context() as old:
         old.setattr(solver_resume, 'PREPARATION_FORMAT', 15)
-        old_key = solver_resume.resume_key(data, GenerationOptions(), False, False)
-    assert solver_resume.restore(prepared[0], old_key) is None
+        old_key = solver_resume.resume_key(data, options, False, False)
+    assert solver_resume.restore(raw, old_key) is None
     resumed = cp_sat.generate(data, 3, deterministic=True, resume_state=state)
     assert resumed['status'] == fresh['status'] and resumed['preparation_reused'], resumed
     assert resumed['outside_scope_issues'] == fresh['outside_scope_issues']

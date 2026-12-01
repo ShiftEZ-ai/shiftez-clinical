@@ -1,7 +1,7 @@
 {
   "id": "A-LEAD-COUNT-CONFLICT-01",
   "check": "check_lead_count_conflict",
-  "revision": 1,
+  "revision": 2,
   "title": "Captured team lead ceiling and later department floor",
   "intent": "Keep both approved safety bounds when a department raises its required team lead count.",
   "pressure": "Two duties must each keep the captured ceiling of one and the department floor of two, even with two eligible people.",
@@ -56,7 +56,8 @@
         "where": {"conditions": [{"field": "assignment_type_ids", "op": "any", "values": ["$duty_type"]}]},
         "numbers": {"min": {"value": 2, "level": "mandatory"}, "max": {"value": 2, "level": "mandatory"}}}]}},
     {"key": "second_approved", "role": "approver", "kind": "policy.activate", "target": "$second_rule", "revision": "$second_rule.revision",
-     "payload": {"reason": "Independent synthetic approval"}}
+     "payload": {"reason": "Independent synthetic approval acknowledging lead gaps on the unstaffed duties",
+      "acknowledge_unresolved": true}}
   ],
   "expect": {
     "binding_rules": ["minimum", "maximum"],
