@@ -18,8 +18,7 @@ from .rule_serialization import stored_definition
 # 41: keep relative fair share within staffing demand.
 # 42: keep weighted service-mode balance within staffing demand.
 # 43: scope staffing exemptions to duties that can meet the demand.
-# 45: distinguish pooled cover policy copies in constraints and objective receipts.
-COMPILER_VERSION = 'cp-sat-45'
+COMPILER_VERSION = 'cp-sat-43'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

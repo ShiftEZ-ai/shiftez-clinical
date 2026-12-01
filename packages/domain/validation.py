@@ -33,8 +33,7 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 50: bind conflict-aware supervision and its trial-cache dependencies to validation results.
 # 53: invalidate checks made without both parent capacity chains.
 # 54: invalidate checks made without overtime permission for extra-cover placements.
-# 55: retain independently resolved scoped cover findings.
-ENGINE_VERSION = "manual-core-55"
+ENGINE_VERSION = "manual-core-54"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
