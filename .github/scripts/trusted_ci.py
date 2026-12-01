@@ -319,7 +319,9 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
         if capture:
             coverage_data = folder / "coverage"
             env["COVERAGE_FILE"] = str(coverage_data)
-            command += ["--cov", "--cov-context=test", "--cov-report="]
+            command += ["--cov=apps", "--cov=packages", "--cov=migrations", "--cov-context=test", "--cov-report="]
+            if suite == "browser":
+                env["CI_IMPACT_ASSET_DIR"] = str(folder)
         code = subprocess.call([*command, "-n", workers, "--dist", "worksteal", "--hosted-deselected-output=" + str(deselected),
                                 "--junitxml=" + str(raw)], env=env)
         if flags['canaries'] and code != 1:
@@ -347,7 +349,11 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
 
             try:
                 passed = {canaries.node(c) for c in parsed.getroot().iter("testcase") if canaries.outcome(c) == "passed"}
-                impact = impact_coverage.observations(coverage_data, Path.cwd(), set(selected))
+                observed = set(selected)
+                impact = impact_coverage.observations(coverage_data, Path.cwd(), observed)
+                if suite == "browser":
+                    impact_coverage.add_browser_observations(impact, folder, Path.cwd(), observed,
+                                                             TRUSTED / "scripts/affected_tests.py")
                 impact["incomplete"] = sorted({node.split("::", 1)[0] for node in set(selected) - passed})
                 report.with_suffix(".impact.json").write_text(json.dumps(impact) + "\n", encoding="utf-8")
             except (CoverageException, OSError, ValueError) as error:

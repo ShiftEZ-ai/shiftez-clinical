@@ -97,9 +97,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
-- Full first-attempt default-branch push and nightly shards can record per-test-file Python coverage in their
+- Full first-attempt default-branch push and nightly shards can record per-test-file Python and browser coverage in their
   receipts. After the normal verdict, the gate retains a combined test-impact artifact when the entire shard
-  inventory has verified coverage receipts. It records unattributed source and incomplete test observations.
+  inventory has verified coverage receipts. Browser coverage follows assets requested by the test and their TypeScript
+  dependencies. The artifact records unattributed source and incomplete test observations.
   Pull requests still use the existing protected selector. Main pushes that reuse merge-group proof use its retained reports.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
 - `python scripts/generate_contracts.py` must leave no diff.

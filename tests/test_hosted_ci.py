@@ -199,13 +199,22 @@ def test_shard_records_attributed_and_unattributed_python_coverage(tmp_path, mon
     (tmp_path / "apps/api/__init__.py").touch()
     (tmp_path / "apps/api/shared.py").write_text("SETTING = 1\n", encoding="utf-8")
     (tmp_path / "apps/api/worker.py").write_text("def work():\n    return 2\n", encoding="utf-8")
+    (tmp_path / "packages/contracts").mkdir(parents=True)
+    (tmp_path / "packages/__init__.py").touch()
+    (tmp_path / "packages/contracts/__init__.py").touch()
+    (tmp_path / "packages/contracts/sample.py").write_text("CONTRACT = 2\n", encoding="utf-8")
+    (tmp_path / "migrations").mkdir()
+    (tmp_path / "migrations/__init__.py").touch()
+    (tmp_path / "migrations/sample.py").write_text("REVISION = 2\n", encoding="utf-8")
     (tmp_path / "tests").mkdir()
     path = "tests/test_covered.py"
     (tmp_path / path).write_text(
         "from apps.api.shared import SETTING\n"
         "def test_worker():\n"
         "    from apps.api.worker import work\n"
-        "    assert work() == SETTING + 1\n",
+        "    from packages.contracts.sample import CONTRACT\n"
+        "    from migrations.sample import REVISION\n"
+        "    assert work() == SETTING + 1 == CONTRACT == REVISION\n",
         encoding="utf-8",
     )
     (tmp_path / "pyproject.toml").write_text(
@@ -229,6 +238,8 @@ def test_shard_records_attributed_and_unattributed_python_coverage(tmp_path, mon
     captured = json.loads(data.read_bytes())
     assert captured["observed"] == [path]
     assert captured["owners"]["apps/api/worker.py"] == [path]
+    assert captured["owners"]["packages/contracts/sample.py"] == [path]
+    assert captured["owners"]["migrations/sample.py"] == [path]
     assert "apps/api/shared.py" in captured["unattributed"]
     assert captured["incomplete"] == []
     assert not captured["outside_checkout"]
@@ -249,6 +260,33 @@ def test_shard_records_attributed_and_unattributed_python_coverage(tmp_path, mon
     data.write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="Missing or changed test impact observations"):
         trusted_ci.impact_coverage.merge_observations(plan, artifacts, "fixture")
+
+
+def test_browser_impact_follows_the_requested_assets_and_their_imports(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    (tmp_path / "apps/web/src").mkdir(parents=True)
+    (tmp_path / "apps/web/src/page.ts").write_text('import "./shared.js"\n', encoding="utf-8")
+    (tmp_path / "apps/web/src/shared.ts").touch()
+    (tmp_path / "apps/web/src/unrelated.ts").touch()
+    (tmp_path / "apps/web/public/assets").mkdir(parents=True)
+    (tmp_path / "apps/web/public/assets/page.css").touch()
+    (tmp_path / "apps/web/public/index.html").touch()
+    covered = "tests/test_browser_covered.py"
+    unresolved = "tests/test_browser_without_assets.py"
+    observed = {covered + "::test_covered", unresolved + "::test_unknown"}
+    assets = [f"/assets/{'a' * 64}/page.js", "/assets/page.css", "/assets/../private.css"]
+    (tmp_path / "browser-assets-fixture.jsonl").write_text(
+        json.dumps([covered + "::test_covered", assets]) + "\n", encoding="utf-8",
+    )
+    impact = {"owners": {}}
+    trusted_ci.impact_coverage.add_browser_observations(
+        impact, tmp_path, tmp_path, observed, trusted_ci.TRUSTED / "scripts/affected_tests.py",
+    )
+    assert impact["owners"] == dict.fromkeys(("apps/web/src/page.ts", "apps/web/src/shared.ts",
+                                             "apps/web/public/assets/page.css", "apps/web/public/index.html"), [covered])
+    assert impact["frontend_incomplete"] == [unresolved]
 
 
 def test_browser_retry_enables_tracing_for_failed_nodes(tmp_path, monkeypatch):
