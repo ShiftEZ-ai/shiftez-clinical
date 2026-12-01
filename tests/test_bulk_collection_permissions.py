@@ -44,6 +44,9 @@ def test_bulk_sign_in_choices_share_access_issuers_and_protect_system_maintenanc
         allowed = m.Identity(issuer=h.settings.oidc_issuer, subject="synthetic-allowed-issuer", display_name="Allowed sign-in")
         hidden = m.Identity(issuer="urn:synthetic:another-provider", subject="synthetic-hidden-issuer", display_name="Hidden provider")
         db.add_all([allowed, hidden]); db.flush()
+        db.add_all(m.AuditEvent(department_id=h.seed["department_id"], actor_id=h.seed["identities"]["admin"],
+            action="identity.bind", target_id=identity.id, reason="Synthetic registration", detail={},
+            correlation_id="synthetic-registration") for identity in (allowed, hidden))
         maintenance = db.scalar(select(m.Identity).where(m.Identity.issuer == MAINTENANCE_ISSUER))
         allowed_id, hidden_id, maintenance_id = allowed.id, hidden.id, maintenance.id
     listed = {row["id"] for row in h.get("admin", "/api/access")["identities"]}
@@ -73,6 +76,27 @@ def test_bulk_administrative_reads_match_list_endpoint_grants(h, collection, act
     selected = bulk_ids(h, actor, collection, status=expected)
     if allowed:
         assert selected == {row["id"] for row in listed[key]}
+
+
+def test_bulk_identity_samples_and_rows_keep_sign_in_details_admin_only(h):
+    target = h.seed["identities"]["staff"]
+    selection = {"collection": "identities", "include_ids": [target]}
+    for role in ("operator", "admin"):
+        client = h.client(role)
+        resolved = client.post("/api/bulk/resolve", json=selection)
+        page = client.post("/api/bulk/rows", json={"selection": selection})
+        assert resolved.status_code == page.status_code == 200
+        sample, rows = resolved.json()["sample"], page.json()["rows"]
+        assert sample == rows and [row["id"] for row in rows] == [target]
+        if role == "operator":
+            assert set(rows[0]) == {"id", "display_name", "disabled", "person_id", "revision", "status"}
+        else:
+            assert {"issuer", "subject", "last_sign_in_at"} <= rows[0].keys()
+
+    client = h.client("operator")
+    assert client.post("/api/bulk/rows", json={"selection": selection, "columns": ["last_sign_in_at"]}).status_code == 422
+    assert client.post("/api/bulk/resolve", json={"collection": "identities", "where": {
+        "filters": {"subject": "staff"}}}).status_code == 422
 
 
 @pytest.mark.parametrize("actor", ["admin", "operator", "auditor", "staff"])
@@ -141,10 +165,10 @@ def test_developer_bulk_reads_preserve_list_department_and_provisioning_scope(h,
         db.add_all([binding, audit, outbox, feedback]); db.flush()
         foreign = {"identities": identity.id, "roles": binding.id, "history": audit.id,
                    "outbox": outbox.id, "feedback": feedback.id}[collection]
-    selected = bulk_ids(h, "operator", collection, include=[foreign])
     if collection == "identities":
-        # Access intentionally includes same-organisation sign-ins so they can receive a department binding.
+        local = h.seed["identities"]["staff"]
         listed = {row["id"] for row in h.get("operator", "/api/access")["identities"]}
-        assert foreign in listed and selected == {foreign}
+        assert local in listed and foreign not in listed
+        assert bulk_ids(h, "operator", collection, include=[local, foreign]) == {local}
     else:
-        assert selected == set()
+        assert bulk_ids(h, "operator", collection, include=[foreign]) == set()

@@ -201,14 +201,14 @@ def _active(cls, day):
 
 
 def _entities(db, actor, kind):
-    from .bulk_selection import _base_query
+    from .bulk_selection import _base_query, _people_query
     try:
         return _base_query(db, actor, kind)
     except Problem as error:
         if error.status != 403:
             raise
         if kind == 'people' and actor.person_id:
-            return select(m.Person).where(m.Person.organisation_id == actor.organisation_id, m.Person.id == actor.person_id)
+            return _people_query(actor).where(m.Person.id == actor.person_id)
         return None
 
 
@@ -292,9 +292,10 @@ def predicate(db, actor, collection, q, options, *, as_of=None, columns=None, pe
         columns if columns is not None else [getattr(cls, key) for key in meta['text_fields']], q, options)
     related = _related(cls, collection, actor, found, day)
     if people:
+        from .bulk_selection import _people_query
         # These columns belong to the caller's already-authorized source (including public open offers).
         # Match only the public person name here; private directory fields never become a count oracle.
-        named = select(m.Person.id).where(m.Person.organisation_id == actor.organisation_id)
+        named = _people_query(actor).with_only_columns(m.Person.id)
         if options.reference:
             named = named.where(m.Person.id == options.reference.id) if options.reference.kind == 'people' else named.where(false())
         else:

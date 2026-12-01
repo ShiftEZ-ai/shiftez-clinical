@@ -10,6 +10,7 @@ from apps.api.auth import Actor, current_roles
 from apps.api.db import transaction
 from apps.api.services.timeline import LAYER_KEYS, list_data
 from packages.contracts import schemas as s
+from tests.governance_support import second_department
 
 
 START, END = date(2026, 10, 1), date(2026, 11, 1)
@@ -123,6 +124,21 @@ def test_timeline_all_layers_share_the_contract_and_leave_rule(h):
     layer_counts = {layer["kind"]: layer["count"] for layer in result["layers"]}
     assert layer_counts["conflict"] == len(person["conflicts"]) and layer_counts["rotation"] == 1
     assert all(layer["source"] and layer["style_key"] for layer in result["layers"])
+
+
+def test_timeline_attachment_keeps_history_without_the_other_department_name(h):
+    ids = timeline_records(h)
+    second_department(h)
+    label = f"{s.ROLE_LABELS['staff']} 04(test)"
+    outside = h.configure('people', {'display_name': label}, role='separate-admin')['record']['id']
+    with transaction(h.app.state.engine, write=True) as db:
+        attachment = db.scalars(select(m.Mentorship).where(m.Mentorship.person_id == ids['person'])).one()
+        attachment.mentor_id = outside
+
+    result = h.get('coordinator', f"/api/timeline?start={START}&end={END}&layers=attachment&person_ids={ids['person']}")
+    item = next(row for row in result['people'][0]['items'] if row['kind'] == 'attachment')
+    assert item['label'] == 'Attached person' and item['details']['mentor_id'] == outside
+    assert label not in json.dumps(result)
 
 
 def test_timeline_filter_group_sort_and_page_before_loading_person_layers(h):
