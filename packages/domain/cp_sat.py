@@ -13,7 +13,6 @@ from fractions import Fraction
 from collections import defaultdict
 from functools import cache
 from datetime import date, timedelta
-from itertools import combinations
 from zoneinfo import ZoneInfo
 
 from ortools import __version__ as solver_version
@@ -41,6 +40,7 @@ from .solver_provenance import policy_name
 from .generation_scope import pooled_anchor, population_allows, protects_existing, scope_receipt, selected_session_ids
 from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, safety_count_conflict
 from .cp_sat_score import ScorePrecisionError
+from .cp_sat_weekly_spread import add_weekly_spread
 from .recurrence import inactive, with_series_state, series_candidate_allowed, series_definition
 from .fill_priority import STAGE_ORDER, allocation_order_rules, stage_label
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
@@ -49,64 +49,6 @@ from .staffing_combinations import union_requirements, membership_classes
 CHECKPOINT_INTERVAL_SECONDS = 60
 OBJECTIVE_BOUNDARY = 'Coverage first, then the score-weighted'
 DIAGNOSTIC_BOUNDARY = 'Coverage first, then the number and total depth of mandatory minimum shortfalls, then the score-weighted'
-
-
-def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start, end, check):
-    """Bound loads when both supervisors have the same active pairing opportunities."""
-    pairs = set()
-    for _, holders in opportunities:
-        profiles = defaultdict(list)
-        for pid, (capacity, _) in holders.items():
-            profiles[capacity].append(pid)
-        for peers in profiles.values():
-            pairs.update(combinations(sorted(peers), 2))
-
-    def index(literal):
-        return -literal - 1 if isinstance(literal, int) else literal.index
-
-    guards = {}
-    for left, right in sorted(pairs):
-        check()
-        mismatches = {}
-        impossible = False
-        for member, holders in opportunities:
-            lhs_profile, lhs = holders.get(left, (None, 0))
-            rhs_profile, rhs = holders.get(right, (None, 0))
-            same = lhs_profile == rhs_profile or lhs_profile is None or rhs_profile is None
-            if same and index(lhs) == index(rhs):
-                continue
-            if isinstance(lhs, int) and isinstance(rhs, int):
-                if isinstance(member, int):
-                    impossible = True
-                    break
-                mismatches[member.index] = member
-                continue
-            key = (same, index(lhs), index(rhs), index(member))
-            mismatch = guards.get(key)
-            if mismatch is None:
-                different = model.new_bool_var('weekly_spread_opportunity_differs')
-                expression = lhs - rhs if same else lhs + rhs
-                model.add(expression != 0).only_enforce_if(different)
-                model.add(expression == 0).only_enforce_if(different.Not())
-                mismatch = different
-                if not isinstance(member, int):
-                    mismatch = model.new_bool_var('weekly_spread_active_opportunity_differs')
-                    model.add_min_equality(mismatch, [member, different])
-                guards[key] = mismatch
-            mismatches[mismatch.index] = mismatch
-        if impossible:
-            continue
-        difference = sum(loads[left].values()) - sum(loads[right].values())
-        gap = spread_gap(policy)
-        if isinstance(difference, int):
-            if abs(difference) <= gap:
-                continue
-            constraint = model.add_bool_or(list(mismatches.values()))
-        else:
-            constraint = model.add_linear_constraint(difference, -gap, gap)
-            constraint.only_enforce_if([term.Not() for term in mismatches.values()])
-        constraint.with_name(policy_name(
-            policy, data=data, person_ids=[left, right], session_ids=sorted(sessions), start=start, end=end))
 
 
 def _coverage_floor_key(row):
