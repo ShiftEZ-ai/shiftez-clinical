@@ -1104,7 +1104,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
-            require(start < end and (end - start).days <= 92, "VALUE_INVALID", "Ask for 1 to 92 days (end is the day after the last)")
+            require(start < end and (end - start).days <= s.SCHEDULE_SESSIONS_MAX_DAYS, "VALUE_INVALID",
+                    f"Ask for 1 to {s.SCHEDULE_SESSIONS_MAX_DAYS} days (end is the day after the last)")
             tag, body = schedule_view.sessions(db, actor, start, end, {i for i in (exclude or "").split(",") if i},
                                                request.headers.get("if-none-match"), collection_filter=collection_filter)
         if body is None:
