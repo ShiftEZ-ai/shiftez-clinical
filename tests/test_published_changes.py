@@ -2,6 +2,7 @@
 import copy
 from datetime import timedelta
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -696,6 +697,84 @@ def test_absence_report_serializer_uses_planning_roles_and_legacy_other_fallback
     assert leave_wording(department, operator, row) == {}
     coordinator = SimpleNamespace(person_id='other', permits=lambda *roles: 'coordinator' in roles)
     assert leave_wording(department, coordinator, row) == {'absence_reason': 'Legacy private reason', 'note': 'Legacy note'}
+
+
+@pytest.mark.parametrize('mode', ['none', 'type', 'details'])
+def test_bulk_absence_decision_undo_and_receipts_follow_current_leave_display(h, mode):
+    from .test_bulk import preview
+
+    pub, shifts = issued(h)
+    leave_display(h, mode)
+    note, document = 'Confidential bulk absence wording', 'Confidential bulk document reference'
+    report = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'category': 'sick',
+        'note': note, 'document_reference': document, 'reason': 'Synthetic absence report'})['record']
+    change = {'item_kind': 'request.decide', 'reason': 'Approve the reported absence',
+        'items': [{'target_id': report['id'], 'expected_revision': report['revision'],
+                   'payload': {'decision': 'approve'}}]}
+    private_fields = {'reporter_category', 'absence_reason', 'note', 'document_reference'}
+
+    def assert_wording(reply, status, display):
+        assert (note in str(reply)) == (display == 'details')
+        assert (document in str(reply)) == (display == 'details')
+        assert 'reporter_category' not in str(reply)
+        reference = h.get('approver', '/api/requests/all?id=' + report['id'])['item']['details']
+        expected = {key: value for key, value in reference.items() if key in private_fields}
+        item = reply['items'][0]
+        for row in (item['record'], item['results'][0]['record']):
+            assert row['id'] == report['id'] and row['status'] == status
+            assert {key: value for key, value in row['details'].items() if key in private_fields} == expected
+
+    def assert_denied(reply):
+        assert note not in str(reply) and document not in str(reply)
+
+    def read(role, key, status=200):
+        return h.get(role, '/api/commands/' + key, status=status)
+
+    checked = preview(h, 'approver', change)
+    assert checked['counts']['ready'] == 1, checked
+    assert_wording(checked, 'approved', mode)
+    refused = preview(h, 'auditor', change)
+    assert refused['items'][0]['issues'][0]['code'] == 'FORBIDDEN'
+    assert_denied(refused)
+    assert_denied(h.command('auditor', 'bulk.apply', change, status=403))
+
+    apply_key, undo_key = str(uuid4()), str(uuid4())
+    applied = h.command('approver', 'bulk.apply', change, key=apply_key)
+    assert_wording(applied, 'approved', mode)
+    assert_wording(read('approver', apply_key)['result'], 'approved', mode)
+    inverse = applied['undo']['payload']
+    assert_wording(preview(h, 'approver', inverse), 'submitted', mode)
+    refused = h.client('auditor').post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': inverse})
+    assert refused.status_code == 403, refused.text
+    assert_denied(refused.json())
+    assert_denied(h.command('auditor', 'bulk.apply', inverse, status=403))
+
+    undone = h.command('approver', 'bulk.apply', inverse, key=undo_key)
+    assert_wording(undone, 'submitted', mode)
+    assert_wording(read('approver', undo_key)['result'], 'submitted', mode)
+    for key in (apply_key, undo_key):
+        assert_denied(read('auditor', key, status=404))
+
+    if mode == 'details':
+        with transaction(h.app.state.engine, write=True) as db:
+            receipt = db.get(m.CommandReceipt, applied['receipt_id'])
+            legacy = copy.deepcopy(receipt.result)
+            raw = db.get(m.RequestRecord, report['id']).details
+            for row in (legacy['items'][0], legacy['rows'][0]):
+                row['record']['details'] = raw
+                row['before']['details'] = raw
+                row['after']['details'] = raw
+            receipt.result = legacy
+
+    current_mode = 'none' if mode == 'details' else 'details'
+    leave_display(h, current_mode)
+    assert_wording(read('approver', apply_key)['result'], 'approved', current_mode)
+    assert_wording(read('approver', undo_key)['result'], 'submitted', current_mode)
+    assert_wording(h.command('approver', 'bulk.apply', change, key=apply_key), 'approved', current_mode)
+    if mode == 'details':
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.CommandReceipt, applied['receipt_id']).result == legacy
 
 
 @pytest.mark.parametrize(('mode', 'reason', 'expected'), [

@@ -54,6 +54,9 @@ def _payload(kind, payload, reason):
 
 
 def _source_record(row, actor, db):
+    if isinstance(row, m.RequestRecord) and row.kind == 'absence_report':
+        from .availability import absence_report_record
+        return absence_report_record(row, actor, db)
     if isinstance(row, m.Job):
         return record(row, exclude={'input_snapshot', 'result', 'resume_checkpoint', 'resume_state',
                                    'read_metadata', 'result_summary', 'progress', 'search_control'})
