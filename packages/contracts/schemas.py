@@ -6723,6 +6723,12 @@ class IdentityInput(Schema):
     reason: Reason
 
 
+class IdentityPersonLink(Schema):
+    """Link an existing sign-in to a person of the organisation, change the link, or remove it (no person)."""
+    person_id: ID | None = None
+    reason: Reason
+
+
 Username = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]{1,62}$")]
 Password = Annotated[str, StringConstraints(min_length=12, max_length=256, strip_whitespace=False)]
 
@@ -9864,6 +9870,22 @@ class TimelineViewSettings(Schema):
 PRINT_IMAGE_DPI = {96: "Screen", 150: "Medium", 200: "High", 300: "Print"}
 PRINT_IMAGE_DPI_DEFAULT = 200
 PRINT_WRAP_DEFAULT = True
+# Sets (view × date range × group) in one export download; a group bundle's groups and Everyone else stay within it.
+PRINT_SETS_LIMIT = 24
+
+
+class PrintGroups(Schema):
+    """People images by group: saved Schedule view ids in filing order, and one more set of everyone in none of them."""
+    view_ids: list[ID] = Field(default_factory=list, max_length=PRINT_SETS_LIMIT)
+    everyone_else: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def valid_print_groups(self):
+        if len(self.view_ids) != len(set(self.view_ids)):
+            raise ValueError("Each group view once")
+        if len(self.view_ids) + int(self.everyone_else) > PRINT_SETS_LIMIT:
+            raise ValueError(f"At most {PRINT_SETS_LIMIT} groups, Everyone else included")
+        return self
 
 
 class PrintSettings(Schema):
@@ -9885,6 +9907,7 @@ class PrintSettings(Schema):
     # Optional additions keep legacy preset JSON unchanged; renderers apply the generated defaults.
     image_dpi: Literal[tuple(PRINT_IMAGE_DPI)] | None = Field(default=None, exclude_if=lambda value: value is None)
     wrap: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
+    groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -9892,6 +9915,8 @@ class PrintSettings(Schema):
             raise ValueError("A scale percentage is required only for custom scale")
         if len(self.include) != len(set(self.include)):
             raise ValueError("Each print inclusion once")
+        if self.groups is not None and self.format != "png":
+            raise ValueError("Groups are only for the image format")
         return self
 
 

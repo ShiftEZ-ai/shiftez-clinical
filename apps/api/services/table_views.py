@@ -209,8 +209,11 @@ def view_command(db, actor, command):
     planner = value.definition.planner
     if planner:  # A saved planner view may only point at records this person can see.
         validate_planner_references(db, actor, planner)
-    if value.definition.print and value.definition.print.view_id:
-        view = referenced_view(db, actor, value.definition.print.view_id, "planner")
+    printed = value.definition.print
+    # The view printed and each group view: Schedule views this person can see, department-safe on a shared preset.
+    refs = [printed.view_id, *(printed.groups.view_ids if printed.groups else [])] if printed else []
+    for ref in filter(None, refs):
+        view = referenced_view(db, actor, ref, "planner")
         if scope == "department":
             definition = s.TableViewDefinition.model_validate(drop_removed_person_view_keys(view.definition))
             s.department_view_filters(definition.planner, definition.filters, definition.conditions)

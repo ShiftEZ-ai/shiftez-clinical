@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard v1.29.18. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard v1.29.27. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -281,16 +281,30 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 
 ## Backup and restore
 
+- Production targets: recovery point 5 minutes (continuous log archiving off the host, a log switch at least every
+  60 s), recovery time 1 hour from the decision to restore until health checks answer on the restored data.
+- Physical backups: a full backup weekly and a differential daily, kept by time so point-in-time recovery reaches at
+  least 14 days back.
 - Use `scripts/backup_job.py` for scheduled logical backups. It validates the archive inventory and checksum before
-  rotating archives and their manifests. Retention follows the backup job's daily, weekly and recent-archive
-  settings. Verify a fresh backup before each production deploy.
-- Once per quarter, run `python -m scripts.restore_drill` with an approved empty scratch database. Review the
-  migration head and table/count report. Record the date, result and evidence reference here without private
-  backup details.
+  rotating archives and their manifests. Keep its settings (7 daily, 4 weekly, every archive of the last 7 days).
+  Verify a fresh backup before each production deploy and keep it for 30 days after that release goes live. An
+  archive that can hold production data follows this retention.
+- Off-host copies: a deleted or overwritten backup stays recoverable for 7 days, write-once where it costs nothing
+  extra; backups are encrypted at rest. Deploy evidence without personal data is kept 400 days, append-only.
+- Alert the operator route on a failed backup job, log archiving over 5 minutes behind, no differential in 26 hours,
+  no full backup in 8 days, or a failed restore check. Delivery receives each alert on the production readiness item.
+- Before the first production deploy, run one point-in-time restore and one logical restore into an empty scratch
+  database, each within the recovery time, and record both below. Then, once per quarter, run
+  `python -m scripts.restore_drill` with an approved empty scratch database. Review the migration head and
+  table/count report. Record the date, result and evidence reference here without private backup details.
+- A new paid service or a larger paid plan for any of this is the owner's decision.
 
-| Quarterly production restore | Date | Result and evidence |
+| Restore record | Date | Result and evidence |
 | --- | --- | --- |
-| First recorded drill | Pending | See the production backup and restore deviation. |
+| Synthetic point-in-time restore after a forced loss of the database host | 2026-11-30 | Passed: recovery time 225 s, recovery point 8 s (issue 1198, Delivery receipt). |
+| Synthetic logical restore drill | 2026-11-30 | Passed in 21 s (issue 1198). |
+| Point-in-time and logical restore on the production receiving target | Pending | Before the first production deploy. |
+| First quarterly production drill | Pending | See the production backup and restore deviation. |
 
 ## Deviations
 
@@ -302,6 +316,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 | Non-production data | Dev and staging may hold the pseudonymised department copy, each in its own install (owner decision, 30 Nov 2026; § Environments). It is personal data: before a destructive migration on an install holding it, take a verified backup (§ Deploys) or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | Backup and drill tools exist. Production scheduling and a completed quarterly production drill await evidence. | 2026-12-01 |
 | Nightly full suite | The hosted schedule starts suites only when capacity allows. Separate nightly quarantine reporting is tracked in issue 1003. | 2026-12-01 |
+| Review verdict after the required checks | Independent reviews read the change before it is pushed, and the publisher arms auto-merge with that verdict, while GitHub still blocks the merge until every required check passes. The review does not yet confirm the check and code-scanning results at the reviewed head; issue 2354 moves it after them once v0.1.1 ships. | 2026-12-09 |
+| Zero failed or skipped tests before a v0.1.1 tag | v0.1.1 candidate and final tags may be cut while the release tree passes its checks only with the visible quarantine, on three conditions. No test of a hard limit (mandatory safety rules, CP-SAT generation, golden scenarios, organisation isolation, data safety) is quarantined, skipped or a known failure on the release tree. The count of quarantined tests failing now stays at or below 258, the v0.1.1-rc.12 gate count. Every quarantined test has an open issue with an owner and a due date. Before the first production deploy, no test in the safety, tenancy, privacy and data-safety areas stays quarantined and the rest are halved; the QA Lead owns the burn-down to at most 129 by v0.1.2. | Ends at the first production deploy; review 2026-12-09 |
 | First-attempt CI | The exception in Test policy remains until issue 1473 removes it. | 2026-12-01 |
 | CI job limits | Browser and ci-gate keep their limits while artifact download stalls in issue 856 and the install budget in issue 1458 remain open. The image job keeps its limit pending more runs of the new scanner, including a tag push. Include release-branch pushes once they run. | 2026-12-01 |
 | PR feedback and merge-queue duration | The hosted timing sample exceeds the feedback and full-suite targets. | 2026-12-01 |

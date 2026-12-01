@@ -1,5 +1,5 @@
 """Same-record reverses retain all source-handler checks and never approve a proposal."""
-from sqlalchemy import select
+from sqlalchemy import event, select
 import pytest
 import uuid
 
@@ -439,15 +439,27 @@ def test_bulk_restored_pending_fact_source_blocks_another_proposal(h):
 def test_bulk_decline_then_same_catalogue_proposal_uses_current_status(h):
     from .test_rule_catalogue_conflicts import line, most
     payload = {"catalogue_id": "duties_per_week", "lines": [line(numbers=most(5))], **REASON}
-    original = h.command("coordinator", "rule.propose", payload)["record"]
-    applied = h.command("coordinator", "bulk.apply", {"items": [
-        {"item_kind": "policy.decline", "target_id": original["id"], "expected_revision": original["revision"], "payload": REASON},
-        {"item_kind": "rule.propose", "payload": payload}], **REASON})
+    # Pin row order so a single flush would restore the original before releasing the replacement.
+    proposal_ids = iter(str(uuid.UUID(int=value)) for value in (1, 2))
+
+    def assign_id(_mapper, _connection, row):
+        row.id = next(proposal_ids)
+
+    event.listen(m.Policy, "before_insert", assign_id)
+    try:
+        original = h.command("coordinator", "rule.propose", payload)["record"]
+        applied = h.command("coordinator", "bulk.apply", {"items": [
+            {"item_kind": "policy.decline", "target_id": original["id"], "expected_revision": original["revision"], "payload": REASON},
+            {"item_kind": "rule.propose", "payload": payload}], **REASON})
+    finally:
+        event.remove(m.Policy, "before_insert", assign_id)
     assert applied["count"] == 2
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Policy, original["id"]).status == "retired"
         pending = list(db.scalars(select(m.Policy).where(m.Policy.kind == "catalogue", m.Policy.status == "proposed")))
         assert len(pending) == 1 and pending[0].id != original["id"]
+        replacement_id = pending[0].id
     h.command("coordinator", "bulk.apply", applied["undo"]["payload"])
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Policy, original["id"]).status == "proposed"
+        assert db.get(m.Policy, replacement_id).status == "retired"
