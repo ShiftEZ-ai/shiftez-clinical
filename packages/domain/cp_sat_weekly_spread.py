@@ -101,7 +101,7 @@ def _load(model, terms):
     total = sum(terms)
     if isinstance(total, int):
         return total, total
-    maximum = sum(term if isinstance(term, int) else term.proto.domain[-1] for term in terms)
+    maximum = sum(term if isinstance(term, int) else term.domain.max() for term in terms)
     load = model.new_int_var(0, maximum, 'weekly_spread_load')
     model.add(load == total)
     return load, maximum
@@ -160,8 +160,9 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
             model.add(a != b).only_enforce_if(equal.Not())
             equalities.append(equal)
         if isinstance(difference, int):
-            band = model.add_bool_or([])
+            band = model.add_bool_or([equal.Not() for equal in equalities])
         else:
             band = model.add_linear_constraint(difference, -gap, gap)
-        band.only_enforce_if(equalities).with_name(policy_name(
+            band.only_enforce_if(equalities)
+        band.with_name(policy_name(
             policy, data=data, person_ids=[left, right], session_ids=sessions, start=start, end=end))

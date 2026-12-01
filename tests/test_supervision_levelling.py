@@ -218,6 +218,7 @@ def test_dense_weekly_spread_model_size_is_bounded_at_department_scale():
 
     assert model.validate() == ''
     pairs = len(supervisors) * (len(supervisors) - 1) // 2
+    assert sum(row.name.startswith('policy:') for row in model.proto.constraints) == weeks * pairs
     linear = len(supervisors) * (sessions_per_week + chunks + 1) + sessions_per_week
     variables, constraints = weekly_additions
     assert 0 < variables <= weeks * (linear + pairs * chunks)
