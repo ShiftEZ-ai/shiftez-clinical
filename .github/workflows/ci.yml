@@ -788,7 +788,20 @@ jobs:
     - name: Typecheck
       run: npm run typecheck
     - name: Generated contracts
+      id: contracts
       run: python scripts/generate_contracts.py --check
+    # Agents may not run the generator on their machines, so a stale contract hands its regenerated files back here.
+    - name: Regenerate contracts for the author
+      if: failure() && steps.contracts.outcome == 'failure'
+      run: python scripts/generate_contracts.py
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: failure() && steps.contracts.outcome == 'failure'
+      with:
+        name: generated-contracts-${{ github.run_attempt }}
+        path: |
+          candidate/apps/web/src/generated.ts
+          candidate/packages/contracts/public-schemas.json
+        if-no-files-found: error
     - name: Require exactly one migration head
       run: |
         python - <<'PY'
