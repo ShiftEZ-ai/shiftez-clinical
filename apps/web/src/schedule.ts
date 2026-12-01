@@ -152,6 +152,7 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
 
 /** Published sessions of a window (GET /api/schedule/sessions). */
 export type ScheduleWindow={summary?:PublishedScheduleSummary;starts_on:string;ends_on:string;sources:Row[];shifts:PlannerSession[];coverage:Row[];findings:Row[];people:Record<string,Row>;locations:Record<string,Row>;services:Record<string,Row>;
+  /** Additional person labels for the duty panel. */colleague_people?:Record<string,Row>;
   /** Named department dates by day (holidays and dates off). */date_set_markers?:Record<string,DateSetMarker[]>};
 /** One data set for every renderer. With a draft: its sessions, plus published ones as read-only context (`context`) on
  *  the days around it (and under it in Overlay). Without one: the published sessions with their stored checks. */

@@ -228,6 +228,21 @@ def allocation_weight(policy, strengths):
     return Fraction(strengths[policy['definition'].get('strength', 'medium')], strengths['medium'])
 
 
+def lead_preference_rules(data):
+    return [policy for policy in data['policies']
+            if policy['definition']['rule']['kind'] == 'allocation_preference'
+            and policy['definition']['rule'].get('lead_priority')]
+
+
+def lead_priority_weight(policy, strengths):
+    return allocation_weight(policy, strengths) * policy['definition']['rule']['lead_priority']
+
+
+def lead_priority(data, rules, shift, person_id):
+    return sum(lead_priority_weight(policy, data['_allocation_strengths'])
+               for policy in rules if allocation_policy_matches(data, policy, shift, person_id))
+
+
 def overtime_cap_ids(data):
     """Required overtime limits in force, resolved without mutating caller-owned input."""
     policies = data.get('policies') or []
@@ -1097,6 +1112,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     data['_distribution_cache'] = {}
     data['_distribution_revision'] = 0
     lead_goals = [p for p in data['_distribution_goals'] if p['definition']['rule']['metric'] == 'lead_turns']
+    lead_preferences = lead_preference_rules(data)
     lead_turns = leadership.lead_turn_pairs(data)
     lead_turn_counts = defaultdict(int)
     for pid in (pid for _, pid in lead_turns):
@@ -1107,7 +1123,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         participant = next((p for p in shift['participants'] if p['person_id'] == pid),
                            {'person_id': pid, 'start': shift['start'], 'end': shift['end']})
         priority = marginal_priority(data, shift, {**participant, 'team_lead': True}, goals=lead_goals)
-        return (-priority, turns, pid)
+        return (-lead_priority(data, lead_preferences, shift, pid), -priority, turns, pid)
 
     def needs_leads(shift):
         return any(f['code'] == 'LEAD_GAP' and f['shift_id'] == shift['id'] and 'required' in f['detail']
@@ -1184,6 +1200,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 and qualified(data, pid, shift, definition, a, b)
                 and not rotation_blocks(data, pid, a, b) and not restriction_blocks(data, pid, shift, a, b)
                 and not any(overlaps(a, b, aware(r['start']), aware(r['end'])) for r in person_rows(data, 'availability', pid))]
+        single_seat = any(row.get('maximum') == 1 for row in definition['requirements'])
         for _seat in range(100):
             if interrupted():
                 timed_out = True
@@ -1220,8 +1237,13 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 settings[pid] = allocation_settings(data, shift, pid, history=history[pid])
             if timed_out:
                 break
-            ordered = sorted(pool, key=lambda x: (-quota_need.get(x, 0),
-                             -settings[x][0] - pattern_priority(x, shift), hours[x], x))
+            # A full-duty assignment can use the only seat before its required skills are covered.
+            skill_gaps = {(f['detail']['capability_id'], aware(f['start']), aware(f['end']))
+                          for f in coverage_needed if single_seat and f['code'] == 'CAPABILITY_GAP'
+                          and f['severity'] == 'error' and f['shift_id'] == shift['id']}
+            ordered = sorted(pool, key=lambda x: (
+                not all(skill in capabilities_for(data, x, shift, lo, hi) for skill, lo, hi in skill_gaps),
+                -quota_need.get(x, 0), -settings[x][0] - pattern_priority(x, shift), hours[x], x))
             # A session still short of its team lead fills a seat with someone who may lead first.
             lead = leadership.summary(data, shift)
             if lead and needs_leads(shift):
