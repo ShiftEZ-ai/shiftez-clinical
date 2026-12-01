@@ -1782,6 +1782,14 @@ def create_app(settings: Settings | None = None, engine=None):
             prepared = prepare()
         return evaluate_preview(build_preview(engine, prepared))
 
+    @app.get("/api/rules/duty-staffing-proposals")
+    def duty_staffing_proposals(request: Request, duty_type_id: s.ID | None = None):
+        from .services import duty_staffing
+
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return {"proposals": duty_staffing.pending(db, actor, duty_type_id)}
+
     @app.get("/api/catalogues/{kind}/{object_id}/history")
     def catalogue_history(kind: str, object_id: str, request: Request):
         with transaction(engine) as db:

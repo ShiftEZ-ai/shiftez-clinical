@@ -10,6 +10,7 @@ import {fillOptions} from './candidates.js';
 import {overlapChoice,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
 import {configurationImpact} from './configuration_impact.js';
+import {pendingDutyStaffing} from './duty_staffing.js';
 import {runBulk} from './bulk_change.js';
 import {leaveTypes,leaveTypeName} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
@@ -475,6 +476,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const training=field('Educational credits per scheduled hour','number',d.training_credit_per_hour??0,{step:'any',min:0,max:10,required:true});
         const sessionLength=()=>{const a=defaultStart.input.value,b=defaultEnd.input.value;if(a&&b){const [ah,am]=a.split(':').map(Number),[bh,bm]=b.split(':').map(Number);let m=bh*60+bm-(ah*60+am);if(m<=0)m+=1440;return m;}return Number(maximumDuration.input.value)||480;};
         const requirements=requirementsBuilder(ctx,d.requirements||[],sessionLength);
+        if(row)form.append(pendingDutyStaffing(row.id));
         const resources=resourceRequirementsBuilder(ctx,d.resources||[]);
         const supervise=check('Require continuous supervision for selected trainee groups',Boolean(d.supervision));
         const traineeCategories=multi('Trainee ranks · labels never imply seniority',rankOptions(ctx),d.supervision?.trainee_category_ids||[]);
@@ -599,7 +601,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     return async()=>{
       if(people&&!people.values().length)throw new Error('Choose at least one person.');
       await clashes?.ready();
-      const n=await save().catch(e=>{throw clashes?.stale(e)?new Error('The double bookings changed meanwhile. Review them below and tick again.'):e;});
+      const {count:n,staffingMessage}=await save().catch(e=>{throw clashes?.stale(e)?new Error('The double bookings changed meanwhile. Review them below and tick again.'):e;});
+      if(staffingMessage){notify(staffingMessage);await ctx.refresh();return;}
       const saved={...row,...value()} as Row;
       if(kind==='people'&&row)notify(`${isolate(fullNameOf(saved))} saved and is live.`);else notify(n>1?`${n} records saved, one for each person. Published rotas stay as they were.`:`${saved.name||saved.display_name?isolate(labelOf(saved))+' '+(row?'saved':'created'):row?'Saved':'Created'}. Published rotas stay as they were.`);
       await ctx.refresh();

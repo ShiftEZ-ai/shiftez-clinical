@@ -368,6 +368,9 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- Duty types show the reason when a staffing change is waiting for approval. The fields show the current version.
+  Rules › Duty staffing approvals shows the current and proposed values. A different authorised person can approve
+  and activate the complete version with a reason.
 - Short codes (Places & services): a service or location may carry an optional short code by the duty type's rule (A–Z
   and 0–9, up to 6; `ShortCode` in the contracts), set in its form or in place on one row or many, with Undo; a grid
   chip says the code while its tip and accessible name keep the name, a schedule image copies the drawn grid, and a

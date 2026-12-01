@@ -43,9 +43,11 @@ function leaveClashes(found:TimelineConflict[]){
 export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],names?:()=>string[],finalize:(c:Command)=>Command=c=>c){
   const output=el('div',{class:'configuration-impact-output','aria-live':'polite'});
   const many=()=>{const r=read();return Array.isArray(r)?r:[r];};
-  let captured='',fingerprints:string[]=[],harmless=false;
+  let captured='',fingerprints:string[]=[],proposals:boolean[]=[],harmless=false;
   const show=(result:any,into:HTMLElement)=>{
     if(result.rank_cover){into.append(...coverLines(result.rank_cover));return;}
+    if(result.staffing_approval_required)
+      into.append(note('This change reduces a staffing limit. Saving sends the complete version for independent approval.','warning'));
     const scope=iconButton('What this preview checks','help',()=>popover(scope,panel=>{
       panel.append(el('p',{},result.scope),el('p',{},result.message));
       if(result.inventory_only)panel.append(el('p',{},'Saving this configuration does not create or update duties.'));
@@ -96,7 +98,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   const calculate=button('Calculate again',()=>run(true),'secondary',{class:'icon-button bare','aria-label':'Calculate again','data-tip':'Calculate again'});
   calculate.replaceChildren(icon('reset'));
   async function calculateNow(){
-    const values=many(),body=JSON.stringify(values),labels=names?.()||[];calculate.disabled=true;captured='';fingerprints=[];harmless=false;
+    const values=many(),body=JSON.stringify(values),labels=names?.()||[];calculate.disabled=true;captured='';fingerprints=[];proposals=[];harmless=false;
     if(!values.length){output.replaceChildren(note('Choose at least one person first.','warning'));calculate.disabled=false;return;}
     // The result never shrinks the form under the pointer (an armed button above would move away): the space it
     // took is kept until the values change. Checking is one line, like the plainest result.
@@ -108,7 +110,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       if(JSON.stringify(many())!==body){output.replaceChildren(note('Calculating again for the values just changed. Nothing has been saved.'));soon();return;}
       if(results.some(r=>r.rank_cover&&r.partial)){
         output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));return;}
-      captured=body;fingerprints=results.map(r=>r.source_fingerprint);
+      captured=body;fingerprints=results.map(r=>r.source_fingerprint);proposals=results.map(r=>!!r.staffing_approval_required);
       // Nothing to read: no rota checked partly, no new conflict or warning. Save may go ahead on the click that asked.
       harmless=results.every(r=>!r.partial&&(r.rank_cover
         ?!r.rank_cover.published_impact.count&&!r.rank_cover.draft_impact.count
@@ -143,16 +145,20 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       // Not worked out (the check itself says why, e.g. a server rule such as the one-year limit): no second, generic error.
       if(!current){output.scrollIntoView({block:'nearest'});throw new Error('');}
       if(!harmless)throw new Error('Check the configuration impact above, then save.');}
-    let n=0;const clashes:TimelineConflict[]=[];
+    let n=0;const clashes:TimelineConflict[]=[];let staffingMessage='';
     for(const [i,value] of values.entries()){
       // Each saved record changes the shared inputs, so later records are re-checked just before saving: the only
       // change since the reviewed preview is this same batch.
       try{const fp=i===0?fingerprints[0]:(await request<any>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)})).source_fingerprint;
-        const sent=finalize(value),saved:CatalogueConflictDetails=await command(sent.kind,sent.payload,sent.target_id??undefined,sent.expected_revision??undefined,fp);n++;
-        clashes.push(...saved?.rotation_leave_conflicts||[]);}
+        const sent=finalize(value);
+        const saved=await command<CatalogueConflictDetails & {staffing_proposal?:unknown;message?:string}>(
+          proposals[i]?'rule.propose':sent.kind,sent.payload,sent.target_id??undefined,sent.expected_revision??undefined,fp);
+        n++;
+        if(saved.staffing_proposal)staffingMessage=saved.message||'Staffing change sent for independent approval.';
+        clashes.push(...saved.rotation_leave_conflicts||[]);}
       catch(e){if(values.length===1)throw e;captured='';fingerprints=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);}
     }
     leaveClashes(clashes);
-    return n;
+    return {count:n,staffingMessage};
   };
 }

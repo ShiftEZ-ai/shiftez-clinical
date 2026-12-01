@@ -58,6 +58,7 @@ export type Options={parts:string[];openTag:(tag:Row)=>void;navigate:(view:strin
   /** The dirty-close guard: leaving asks first while this says there are changes not yet proposed. */setLeave?:(dirty:(()=>boolean|string)|null)=>void;
   /** Rules › Which rule applies? (app.ts), for one person when given. */whichRule?:(personId?:string)=>void;
   /** Existing dated exception requests and their independent approval. */exceptions?:()=>void;
+  staffing?:()=>void;
   /** Shared full rule detail, including source and history. */openRule?:(rule:Row)=>void;
   /** One row of a rule: a catalogue rule's line, or an older rule's person row. */openLine?:(ruleId:string,at:{lineId?:string;personId?:string})=>void;
   /** "In <draft>": how the rule in force fares in a draft being planned (app.ts draftHealth). */inDraft?:(rule:Row)=>HTMLElement;

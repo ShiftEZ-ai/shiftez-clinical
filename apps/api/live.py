@@ -172,6 +172,8 @@ def command_changes(kind, payload=None, result=None, *, target_id=None):
         scopes = COMMAND_SCOPES.get(kind.partition('.')[0])
     if scopes is None:
         return None
+    if result.get('staffing_proposal') or result.get('staffing_proposals') or result.get('staffing_decision'):
+        scopes = (*scopes, 'rules', 'catalogue')
     if isinstance(result.get('job'), dict):
         scopes = (*scopes, 'jobs')
     if kind.startswith(('notification.policy.', 'notification.preferences.')):

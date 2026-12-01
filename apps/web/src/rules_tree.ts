@@ -239,6 +239,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       // Print or export (rules_pack.ts): the rules this view (or a saved one) lists, as in force, on paper or in plain words.
       compact(button('Print or export…',()=>exportDialog(rulesPackHost({ctx,data,names,views:saved.map(v=>({id:v.id,name:v.name})),scope,sourceLabel})),'secondary'),'printer'),
       context,
+      ...(!captured&&o.staffing?[compact(button('Duty staffing approvals',o.staffing,'secondary'),'clock')]:[]),
       ...(!captured&&o.exceptions?[compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',o.exceptions,'secondary'),'shield')]:[]),
       simplify||''],(!captured&&o.exceptions?pendingExceptions:0)+(context?otherPending:0)),
     ...(canEdit&&v2?[addRule()]:[]),...(canEdit?[discardBtn,proposeBtn]:[])),

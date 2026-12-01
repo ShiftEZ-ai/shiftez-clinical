@@ -153,6 +153,20 @@ def content(h, prefix, service, location, typ, person, marker):
             "job": job["id"]}
 
 
+def test_staffing_proposal_access_is_department_scoped(tenants):
+    from .test_duty_staffing_approval import PENDING, decide, duty_type, edit, save
+
+    h, _, _, _ = tenants
+    duty = duty_type(h)
+    proposal = save(h, duty, edit(duty))['staffing_proposal']
+    assert h.get('b_approver', PENDING)['proposals'] == []
+    assert h.get('b_admin', f"{PENDING}?duty_type_id={duty['id']}", status=404)['error']['code'] == 'NOT_FOUND'
+    assert decide(h, proposal, 'b_approver', status=404)['error']['code'] == 'NOT_FOUND'
+    assert save(h, duty, edit(duty), kind='rule.propose', role='b_admin', status=404)['error']['code'] == 'NOT_FOUND'
+    assert h.get('staff', PENDING, status=403)['error']['code'] == 'FORBIDDEN'
+    assert h.get('approver', PENDING)['proposals'][0]['proposal'] == proposal
+
+
 def test_two_organisations_see_nothing_of_each_other_and_probes_change_nothing(tenants):
     h, owner, other, sibling = tenants
     seed = h.seed

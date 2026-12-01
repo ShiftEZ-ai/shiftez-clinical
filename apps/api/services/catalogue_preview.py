@@ -241,6 +241,7 @@ def prepare_preview(db, actor, command, before):
     output = {"preview": True, "committed": False, "contract": "catalogue-impact-v1",
         **({key: result[key] for key in ('conflicts', 'conflict_token')} if pattern else {}),
         "source_fingerprint": token, "before": before_record, "proposed": result["record"],
+        **({"staffing_approval_required": True} if result.get("staffing_approval_required") else {}),
         **totals,
         "scope_starts_on": day.isoformat(),
         "scope": "Ongoing/future workspaces and current publications in this department (period end after the organisation-local date). Completed periods, discarded drafts and other departments are outside this forward operational preview. Historical issued snapshots remain unchanged.",

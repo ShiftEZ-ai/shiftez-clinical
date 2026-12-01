@@ -234,12 +234,18 @@ def subjects(db, department_id, events):
 
 
 def event_action(kind, result):
+    if result.get('staffing_proposal'):
+        return 'rule.propose'
     approval = result.get("approval")
     return f"{kind}_pending" if kind in {"policy.retire", "policy.restore"} and approval and not approval["complete"] else kind
 
 
 def subject_detail(db, kind, result, *, department_id=None):
     """Persist only an access-event description, never account credentials or private request text."""
+    for key in ('staffing_proposal', 'staffing_decision', 'staffing_proposals'):
+        if value := result.get(key):
+            entries = value if isinstance(value, list) else [value]
+            return {key: [{k: v for k, v in entry.items() if k != 'reason'} for entry in entries]}
     if kind == 'department.leave_balance_settings' and result.get('leave_allowance_changes'):
         return {'leave_allowance_changes': result['leave_allowance_changes']}
     if kind == 'department.create':

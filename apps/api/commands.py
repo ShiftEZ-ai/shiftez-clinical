@@ -18,7 +18,7 @@ from .errors import Problem, require
 from .serialization import compact_reply, json_value, record
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
-from .services import staff_import
+from .services import duty_staffing, staff_import
 from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES
 
@@ -70,6 +70,11 @@ def logged_command_kind(kind):
 
 def command_roles(command):
     kind = command.kind
+    if duty_staffing.handles(kind, command.payload):
+        if kind == 'rule.propose':
+            return list(s.PERMISSIONS['catalogue.update'])
+        if kind == 'policy.decline':
+            return ['admin', 'approver']
     if kind == "person.contact.set":
         return ALL_ROLES
     if kind in {"push.subscribe", "push.rotate", "push.unsubscribe", "push.test", "notification.preferences.update", "notification.preferences.undo"}:
@@ -476,6 +481,10 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return planning.lifecycle(db, actor, command)
     if kind == "policy.create":
         return policies.create_policy(db, actor, command)
+    if duty_staffing.handles(kind, command.payload):
+        if kind == "rule.propose":
+            return catalogue.write_catalogue(db, actor, command, update=True, proposal_only=True)
+        return duty_staffing.transition(db, actor, command)
     if kind == "policy.decline":
         return policies.decline_policy(db, actor, command)
     if kind == "policy.group":
@@ -825,7 +834,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
     payload_hash = snapshot_hash(idempotency_hash_input(command))
-    activation_command = command.kind in {'policy.activate', 'policy.activate_many'}
+    activation_command = (command.kind in {'policy.activate', 'policy.activate_many'}
+                          and not duty_staffing.handles(command.kind, command.payload))
     fresh_activation = False
 
     def existing_receipt(db, actor):
@@ -911,7 +921,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     generation_plan = prepare(db, actor, command)
 
     activation_preparation = None
-    if command.kind in {'policy.activate', 'policy.activate_many'}:
+    if activation_command:
         # Admission evidence and impact are read-only work.  Prepare them from a
         # repeatable snapshot before retry_write acquires the serialized writer;
         # the writer verifies the compact stamp before making lifecycle changes.
@@ -1125,7 +1135,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             db.info['_activation_timing'] = True
             policies.activation_phase_timings(db)
         if command.kind != "bulk.apply":
-            planner_tools.assert_precondition(db, actor, command)
+            previewed = (command.model_copy(update={'kind': 'catalogue.update'})
+                         if command.kind == 'rule.propose' and duty_staffing.handles(command.kind, command.payload)
+                         else command)
+            planner_tools.assert_precondition(db, actor, previewed)
         receipt_id = m.uid()
         db.info["receipt_id"] = receipt_id
         if workspace_check is not None:
@@ -1150,13 +1163,14 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
         # The reply is no longer mutated below its root; retain ready branches instead of copying them again.
         result = {**json_value(compact_reply(reply), copy_containers=False)}
-        if command.kind in {'policy.activate', 'policy.activate_many', 'policy.retire'}:
+        if activation_command or command.kind == 'policy.retire':
             from .services.bulk import governed_policy_undo
             if undo := governed_policy_undo(db, actor, command, result, receipt_id):
                 result['undo'] = undo
         from .services.workspace_access import audit_envelope, private_operation
         private_operation(db, command, result)
-        if command.kind.startswith("catalogue.") or command.kind == "request.decide" or command.kind == "job.create":
+        if (command.kind.startswith("catalogue.") or command.kind in {"request.decide", "job.create"}
+                or duty_staffing.handles(command.kind, command.payload)):
             result["authorization_commands"] = [authorization_command(command)]
         authorization_kinds = [value["kind"] for value in result.get("authorization_commands", [])]
         if any(kind.startswith(('identity.', 'role.')) or kind == 'person.anonymise'
@@ -1195,7 +1209,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             reason = 'Absence reported'
         if command.kind == 'workspace.approve':
             reason = s.ReviewDecisionInput.model_validate(command.payload).recorded_reason
-        if command.kind in {'policy.activate', 'policy.activate_many'}:
+        if activation_command:
             approval_schema = s.PolicyManyActivation if command.kind == 'policy.activate_many' else s.PolicyActivationDecision
             reason = approval_schema.model_validate(command.payload).reason
         request_decisions = {'request.decide': s.RequestDecision, 'request.decide_many': s.RequestManyDecision,

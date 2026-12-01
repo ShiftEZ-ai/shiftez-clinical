@@ -435,7 +435,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
     ?back('catalogue.update',{catalogue:'tags',value:{...p.value,active:false},...(x.added?.length?{members:{add:[],remove:x.added}}:{}),reason:'Undo'},x.record)
     :[{kind:'catalogue.bulk_update',payload:{catalogue:p.catalogue,items:[{id:x.record.id,revision:x.record.revision}],active:false,reason:'Undo'}}]):[]}),
   // A tag's metadata and membership were one save: their inverse must also commit together.
-  'catalogue.update':(p,x)=>({said:'Saved',undo:x?.previous_value?back('catalogue.update',{catalogue:p.catalogue,value:x.previous_value,
+  'catalogue.update':(p,x)=>x?.staffing_proposal?staffingProposalUndo(x):({said:'Saved',undo:x?.previous_value?back('catalogue.update',{catalogue:p.catalogue,value:x.previous_value,
     ...(p.catalogue==='tags'&&(x.removed?.length||x.added?.length)?{members:{add:x.removed||[],remove:x.added||[]}}:{}),reason:'Undo'},x.record):[]}),
   // Many records: one bulk command puts them all back (one transaction, one rate-limit hit, refused as a whole if any
   // record changed since).
@@ -516,14 +516,16 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'policy.create':(p,x)=>({said:'Rule proposed',done:p?.definition?.replaces_id?'Change withdrawn.':'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Calendar entries added on the way stay (they are not rules): then only the proposals could be undone, so none is.
   'policy.group':(_,x)=>({said:'Rules proposed',done:(x?.records||[]).length===1?'Proposal withdrawn.':`${(x?.records||[]).length} proposals withdrawn.`,undo:x?.calendar_entries?[]:(x?.records||[]).flatMap((r:Row)=>back('policy.decline',{reason:WITHDRAWN},r))}),
-  'policy.activate':(_,x)=>activationUndo(x?.record?[x.record]:[],x?.replaced,served(x)),
+  'policy.activate':(_,x)=>x?.staffing_decision?{said:'Staffing change approved',undo:served(x)}
+    :activationUndo(x?.record?[x.record]:[],x?.replaced,served(x)),
   // SW3-B-16 (D42): a retirement is undone by retiring what it brought back, then restoring the rule (the server refuses
   // a restore while a rule it replaced is in force). One still waiting for other approvers changed nothing: no Undo.
   'policy.retire':(_,x)=>({said:'Rule retired',done:'Retirement undone: the rule applies again.',
     undo:x?.approval&&!x.approval.complete?[]:x?.undo?served(x):[...(x?.restored||[]).flatMap((r:Row)=>back('policy.retire',{reason:'Undo retirement'},r)),...back('policy.restore',{reason:'Undo retirement'},x?.record)]}),
   // A catalogue rule's proposal is withdrawn by Undo (as a legacy policy.create is); a declined or withdrawn proposal
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
-  'rule.propose':(_,x)=>({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
+  'rule.propose':(_,x)=>x?.staffing_proposal?staffingProposalUndo(x)
+    :({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Only a catalogue rule's: the legacy Rules page sends declines inside its own flows (a corrected proposal, its own
   // Undo), where a decline ends the undo batch rather than offering a second Undo.
   'policy.decline':(p,x)=>({said:p?.reason===WITHDRAWN?'Proposal withdrawn':'Proposal declined',done:'The proposal is waiting for approval again.',undo:x?.record?.kind==='catalogue'?back('policy.restore_proposal',{reason:'Undo'},x.record):[]}),
@@ -555,6 +557,11 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // Once a confirmed swap is prepared into a rota change (automatically), it is withdrawn or declined instead.
   ...Object.fromEntries(['swap.reject','swap.withdraw','swap.accept','swap.counteroffer','swap.confirm'].map(k=>[k,(_:unknown,x:any)=>({said:'Swap updated',undo:x?.swap?.workspace_id?[]:back('swap.undo',{reason:'Undo'},x?.swap)})])),
 };
+const staffingProposalUndo=(reply:unknown):Undo=>({said:'Staffing change sent for approval',done:'Staffing proposal withdrawn.',undo:served(reply)});
+export function staffingApprovalWaiting(reply:any):boolean{
+  return !!(reply?.staffing_proposal||reply?.staffing_proposals?.length||
+    reply?.items?.some((row:any)=>row.results?.some(staffingApprovalWaiting)));
+}
 // A rule's new version names the version it replaces (a catalogue version in merged_ids, a legacy one in replaces_id):
 // undoing it brings that one back.
 const replacesVersion=(r:Row)=>!!r.definition?.replaces_id||r.definition?.rule?.kind==='catalogue'&&!!r.definition?.merged_ids?.length;

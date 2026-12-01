@@ -23,10 +23,13 @@ def duty_type(h, requirement):
 def test_requirement_without_end_is_normalized_on_create_and_update(h):
     typ = duty_type(h, {'minimum': 1})
     assert typ['definition']['requirements'][0]['to_minute'] is None
-    typ = h.configure('assignment_types', {
+    from .test_duty_staffing_approval import decide
+
+    proposed = h.configure('assignment_types', {
         'name': typ['name'], 'starts_on': typ['starts_on'],
         'definition': {'requirements': [{'from_minute': 60, 'minimum': 2}]},
-    }, typ['id'], typ['revision'])['record']
+    }, typ['id'], typ['revision'])['staffing_proposal']
+    typ = decide(h, proposed)['record']
     with transaction(h.app.state.engine) as db:
         requirement = db.get(m.AssignmentType, typ['id']).definition['requirements'][0]
         assert requirement['from_minute'] == 60

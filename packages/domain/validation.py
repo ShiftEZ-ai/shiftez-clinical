@@ -1744,6 +1744,38 @@ def is_open_extra_cover(definition):
     return definition.get('extra_cover', False) and definition.get('extra_cover_unfilled', 'open') == 'open'
 
 
+def weakens_type_staffing(before, after):
+    """Test the binding headcount limits between consecutive elapsed-time boundaries."""
+    from math import inf
+    from packages.contracts.schemas import RequirementSegment
+
+    def spans(definition):
+        end_of_duty = definition.get('maximum_duration_minutes',
+                                     TypeDefinition.model_fields['maximum_duration_minutes'].default)
+        open_cover = is_open_extra_cover(definition)
+        defaults = RequirementSegment.model_fields
+        return [(row.get('from_minute', defaults['from_minute'].default),
+                 min(row.get('to_minute') or end_of_duty, end_of_duty),
+                 0 if open_cover else row.get('minimum', defaults['minimum'].default),
+                 inf if row.get('maximum') is None else row['maximum'])
+                for row in definition.get('requirements') or ()]
+
+    def bounds(rows, minute):
+        active = [(floor, cap) for start, end, floor, cap in rows if start <= minute < end]
+        return (max((floor for floor, _ in active), default=0),
+                min((cap for _, cap in active), default=inf))
+
+    old, new = spans(before), spans(after)
+    if old == new:
+        return False
+    for minute in {point for start, end, _, _ in old + new for point in (start, end)}:
+        old_floor, old_cap = bounds(old, minute)
+        new_floor, new_cap = bounds(new, minute)
+        if new_floor < old_floor or new_cap > old_cap:
+            return True
+    return False
+
+
 def check_contracts():
     """Contracts binding complete stored checks and their read projections."""
     from .quotas import METRIC_VERSION

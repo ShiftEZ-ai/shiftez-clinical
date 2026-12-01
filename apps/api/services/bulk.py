@@ -103,6 +103,10 @@ def _target(db, actor, cls, target, kind=None, payload=None, *, include_withdraw
 
 
 def _model(kind, payload):
+    from . import duty_staffing
+
+    if duty_staffing.handles(kind, payload):
+        return m.AssignmentType if kind == 'rule.propose' else None
     if not kind:
         return CATALOGUES.get(payload.get("catalogue"))
     if kind.startswith("shift.") or kind == "issues.resolve":
@@ -1081,6 +1085,8 @@ def _reverse(command, before, reply, reason):
         return [{"item_kind": undo["kind"], "target_id": undo.get("target_id", after.get("id")),
                  "expected_revision": undo.get("expected_revision", after.get("revision")),
                  "payload": undo.get("payload", {})}]
+    if reply.get('staffing_decision'):
+        return []
     kind, payload = command.kind, command.payload
     base = {"target_id": after.get("id", command.target_id), "expected_revision": after.get("revision")}
     reverse, data = None, {"reason": reason}
@@ -1442,7 +1448,8 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                and before.get(k) != current.get(k)}
     status = "unchanged" if (not (reversible_count or irreversible_count) or
                              before and not changed and not related) else "ready"
-    if any(_public_row(reply).get("status") == "proposed" and command.kind.endswith(".propose")
+    if any(reply.get('staffing_proposal') or reply.get('staffing_proposals')
+           or _public_row(reply).get("status") == "proposed" and command.kind.endswith(".propose")
            or reply.get("approval") and not reply["approval"]["complete"] for command, reply in zip(commands, result)):
         status = "waiting"
     return {"target_id": item.get("target_id") or current.get("id"), "result": status,
@@ -1718,6 +1725,7 @@ def _prepare_approval_context(db, actor, value, plan, settings):
         return
     from apps.api.commands import authorization_command, authorize_command_context
     from packages.domain.rule_lines import fact_policy
+    from . import duty_staffing
     from .policies import require_context_receipts, RULE_CHECK_REQUIRED_MESSAGE
     state = db.info["bulk"]
     state["max_items"] = _limits(db, actor, settings)["bulk_max_items"]
@@ -1730,14 +1738,16 @@ def _prepare_approval_context(db, actor, value, plan, settings):
         for item in [*entry["extra"], entry["item"]]:
             expanded, _ = _expand(db, actor, item, value)
             commands.extend((index, command) for command in expanded)
-    activations = [(index, command) for index, command in commands if _approval(command.kind)]
+    activations = [(index, command) for index, command in commands if _approval(command.kind)
+                   and not duty_staffing.handles(command.kind, command.payload)]
     indexes = sorted({index for index, _ in activations})
     if not activations:
         return
     contains_facts = False
     checking_feasibility = False
     try:
-        require(not any(_unchecked_input(c) for _, c in commands if not _approval(c.kind)),
+        require(not any(_unchecked_input(c) for _, c in commands
+                        if not _approval(c.kind) or duty_staffing.handles(c.kind, c.payload)),
                 "RULE_CHECK_REQUIRED", RULE_CHECK_REQUIRED_MESSAGE, 409, {"unchecked_bulk_inputs": True})
         pending, decisions, source_records, checked_records = [], [], {}, {}
         sources = state.setdefault("approval_sources", {})
