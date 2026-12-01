@@ -116,23 +116,28 @@ def test_inbox_read_replies_and_receipts_use_the_visible_notification(h, publica
     assert (changed['title'], changed['message']) == (
         ('Rota published', raw_message) if publication else (raw_title, UNKNOWN_AUDIENCE_REASON))
     assert changed['revision'] == 2 and changed['read_at']
+    legacy_key, legacy_id = key + '-legacy', m.uid()
     with transaction(h.app.state.engine, write=True) as db:
         receipt = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.key == key))
         assert receipt.result['notification'] == receipt.result['notifications'][0] == changed
         saved_note = db.get(m.Notification, note_id)
         raw = record(saved_note)
         assert (raw['title'], raw['message']) == (raw_title, raw_message)
-        # Older receipts can retain the unprojected member. Leave the evidence stored as it was.
-        receipt.result = {**receipt.result, 'notification': raw}
+        # Seed the old receipt shape as new evidence, since committed receipts are immutable.
+        legacy_result = {**receipt.result, 'notification': raw, 'receipt_id': legacy_id}
+        db.add(m.CommandReceipt(id=legacy_id, department_id=receipt.department_id, actor_id=receipt.actor_id,
+                                private_owner_id=receipt.private_owner_id, command_kind=receipt.command_kind,
+                                required_roles=receipt.required_roles, key=legacy_key,
+                                payload_hash=receipt.payload_hash, result=legacy_result))
         saved_note.revision += 1
 
-    recovered = h.get('staff', '/api/commands/' + key)['result']
-    retried = h.command('staff', 'notification.ack', target=note_id, revision=1, key=key)
+    recovered = h.get('staff', '/api/commands/' + legacy_key)['result']
+    retried = h.command('staff', 'notification.ack', target=note_id, revision=1, key=legacy_key)
     for result in (recovered, retried):
+        assert result['receipt_id'] == legacy_id
         assert result['notification'] == result['notifications'][0] == changed
     with transaction(h.app.state.engine) as db:
-        receipt = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.key == key))
-        assert (receipt.result['notification']['title'], receipt.result['notification']['message']) == (raw_title, raw_message)
+        assert db.get(m.CommandReceipt, legacy_id).result == legacy_result
 
 
 @pytest.mark.parametrize("query", ["offset=-1", "limit=101", "limit=0", "kind=" + "x" * 41, "search=" + "x" * 201])
