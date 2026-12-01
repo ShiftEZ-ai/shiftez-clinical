@@ -179,6 +179,27 @@ def test_pooled_cover_keeps_the_stricter_person_scope(shared_source):
     assert probe['solver_status'] == 'INFEASIBLE', probe
 
 
+def test_greedy_pooled_cover_fills_the_scope_that_reports_the_gap():
+    from packages.domain.generation import generate as generate_greedy
+
+    data = _pooled_receipt_fixture()
+    first, _, third = data['people']
+    numbers = {'min': {'value': 1, 'level': 'mandatory'}}
+    left, right = [line(numbers=numbers, who={
+        'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [pid]}]})
+        for pid in (first, third)]
+    right.update(_source_identity=left['id'], _source_index=0)
+    _catalogue_cover(data, left, right)
+    data['planning_population'] = {'pooled-a': [first], 'pooled-b': [third]}
+    assert _cover_gaps(data) == [('error', 1, 0), ('error', 1, 0)]
+
+    result = generate_greedy(data, 5)
+    assert result['status'] == 'candidate_feasible', result
+    assert 'required_cover_repair' not in result
+    assert evaluate(apply(data, result))['valid']
+    assert {row['participant']['person_id'] for row in result['additions']} == {first, third}
+
+
 def test_pooled_cover_fixed_seed_keeps_solver_receipt():
     data = _pooled_receipt_fixture()
 
