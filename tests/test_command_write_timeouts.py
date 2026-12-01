@@ -8,6 +8,7 @@ import sqlite3
 from threading import Event
 import time
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 import uuid
 
 from fastapi.testclient import TestClient
@@ -92,6 +93,56 @@ def test_command_advisory_lock_times_out_without_receipt_and_reads_stay_usable(a
 @pytest.mark.wall_benchmark
 def test_command_advisory_lock_timeout_cpu_budget(advisory_lock_timeout):
     assert advisory_lock_timeout[-1]<2
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("stage", ["savepoint", "query"])
+def test_command_cancelled_in_lock_diagnostic_is_retryable(pg, monkeypatch, caplog, stage):
+    pg.client("coordinator")
+    engine = pg.app.state.engine
+    engine.update_execution_options(rota_write_settings=replace(pg.settings, command_write_budget_ms=5000))
+    monkeypatch.setattr(db, "_lock_diagnostic_last_at", None)
+
+    def cancel_diagnostic(connection, cursor, statement, parameters, context, executemany):
+        target = statement.startswith("SAVEPOINT ") if stage == "savepoint" else "WITH blockers AS" in statement
+        if target and connection.info.get("rota_write", {}).get("serializing"):
+            cursor.execute("SET LOCAL lock_timeout = 0")
+            cursor.execute("SET LOCAL statement_timeout = '25ms'")
+            return "SELECT pg_advisory_xact_lock(%s)", (db.WRITE_LOCK_KEY,)
+        return statement, parameters
+
+    key = str(uuid.uuid4())
+    name = "Cancelled lock diagnostic fixture"
+    payload = {"name": name, "starts_on": "2026-10-04", "ends_on": "2026-10-11"}
+    with engine.begin() as holder:
+        holder.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": db.WRITE_LOCK_KEY})
+        event.listen(engine, "before_cursor_execute", cancel_diagnostic, retval=True)
+        try:
+            failure = pg.command("coordinator", "workspace.create", payload, key=key, status=503)
+        finally:
+            event.remove(engine, "before_cursor_execute", cancel_diagnostic)
+    assert failure["error"]["code"] == "COMMAND_WRITE_TIMEOUT"
+    assert any(record.message == "write_attempt_failed" and record.error_code == "57014" for record in caplog.records)
+    assert pg.committed("coordinator", key) is None
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM workspaces WHERE name=:name"), {"name": name}) == 0
+
+    saved = pg.command("coordinator", "workspace.create", payload, key=key)
+    replay = pg.command("coordinator", "workspace.create", payload, key=key)
+    assert replay["receipt_id"] == saved["receipt_id"]
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM workspaces WHERE name=:name"), {"name": name}) == 1
+
+
+def test_lock_diagnostic_rolls_back_and_propagates_statement_cancellation(monkeypatch):
+    monkeypatch.setattr(db, "_allow_lock_diagnostic", lambda _settings: (True, 0))
+    session = MagicMock()
+    cancelled = OperationalError("SELECT 1", {}, SimpleNamespace(sqlstate="57014"))
+    session.execute.side_effect = cancelled
+    with pytest.raises(OperationalError) as failure:
+        db._advisory_blockers(session, Settings())
+    assert failure.value is cancelled
+    session.begin_nested.return_value.__enter__.return_value.rollback.assert_called_once_with()
 
 
 @pytest.fixture(scope="module",params=[pytest.param("postgresql",marks=pytest.mark.postgres),"sqlite"])
@@ -237,6 +288,30 @@ def test_statement_timeout_rolls_back_and_does_not_leak_into_reads(statement_tim
 def test_statement_timeout_cpu_budget(statement_timeout):
     *_,elapsed=statement_timeout
     assert elapsed<2
+
+
+@pytest.mark.postgres
+def test_caught_statement_timeout_still_rolls_back_prior_writes(pg):
+    engine = pg.app.state.engine
+    engine.update_execution_options(rota_write_settings=replace(
+        pg.settings, command_statement_timeout_ms=50, command_lock_timeout_ms=1000, command_write_budget_ms=5000))
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE command_timeout_probe (id integer PRIMARY KEY)"))
+    lock = text("SELECT pg_advisory_xact_lock(:key)")
+    parameters = {"key": -db.WRITE_LOCK_KEY}
+
+    def operation(session):
+        session.execute(text("INSERT INTO command_timeout_probe VALUES (1)"))
+        with pytest.raises(OperationalError) as failure:
+            session.execute(lock, parameters)
+        assert failure.value.orig.sqlstate == "57014"
+
+    with engine.begin() as holder:
+        holder.execute(lock, parameters)
+        with pytest.raises(db.DatabaseWriteTimeout):
+            db.retry_write(engine, operation)
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM command_timeout_probe")) == 0
 
 
 @pytest.fixture

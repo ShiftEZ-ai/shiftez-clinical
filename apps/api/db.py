@@ -17,6 +17,7 @@ import time
 from sqlalchemy import and_, create_engine, event, exists, inspect, or_, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, load_only, with_loader_criteria
+from sqlalchemy.sql.expression import RollbackToSavepointClause
 from .errors import Problem
 from .settings import Settings
 
@@ -527,6 +528,9 @@ def is_transient_database_error(exc):
 
 
 def _write_timeouts(connection, cursor, state):
+    # A caught cancellation must not let this write continue or report a successful commit.
+    if state.get("statement_cancelled"):
+        raise DatabaseWriteTimeout()
     settings = state["settings"]
     if state["serializing"]:
         remaining = _remaining(state["deadline"] if state["deadline"] is not None else state["lock_deadline"])
@@ -572,8 +576,10 @@ def _describe_blockers(db, settings, source, parameters, diagnostic):
         return []
     if suppressed:
         log.warning("write_lock_diagnostic_suppressed", extra={"diagnostic": diagnostic, "count": suppressed})
-    try:
-        with db.begin_nested() as savepoint:
+    with db.begin_nested() as savepoint:
+        # SQLAlchemy opens the database savepoint on first use, which can itself fail.
+        db.connection()
+        try:
             timeout_ms = settings.command_lock_diagnostic_timeout_ms
             db.execute(text(f"SET LOCAL statement_timeout = '{int(timeout_ms)}ms'"))
             blockers = [dict(row) for row in db.execute(text("""
@@ -588,11 +594,14 @@ def _describe_blockers(db, settings, source, parameters, diagnostic):
         ORDER BY a.xact_start ASC NULLS LAST, b.pid, b.relation
         LIMIT 8
                 """.format(source=source)), parameters).mappings()]
-            savepoint.rollback()  # Restore the caller's timeout before its remaining writes.
             return blockers
-    except SQLAlchemyError as exc:
-        log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(exc).__name__})
-        return []
+        except SQLAlchemyError as exc:
+            if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":
+                raise
+            log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(exc).__name__})
+            return []
+        finally:
+            savepoint.rollback()  # Restore the caller's timeout before its remaining writes.
 
 
 def _advisory_blockers(db, settings=None):
@@ -669,17 +678,29 @@ def make_engine(url: str, *, settings: Settings | None = None):
                 cursor.execute(f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'")
             connection.commit()
 
+        @event.listens_for(engine, "handle_error")
+        def remember_write_cancellation(context):
+            if getattr(context.original_exception, "sqlstate", None) == "57014" and context.connection is not None:
+                if state := context.connection.info.get("rota_write"):
+                    state["statement_cancelled"] = True
+
     @event.listens_for(engine, "before_cursor_execute")
     def bound_statement(connection, cursor, statement, parameters, context, executemany):
         context._rota_started = time.monotonic()
         if state := connection.info.get("rota_write"):
-            _write_timeouts(connection, cursor, state)
+            if (connection.dialect.name == "postgresql"
+                    and isinstance(getattr(context.compiled, "statement", None), RollbackToSavepointClause)):
+                # An aborted transaction can roll back, but cannot run set_config first.
+                state.pop("limits", None)
+            else:
+                _write_timeouts(connection, cursor, state)
             kind = statement.lstrip().split(None, 1)[0].upper()
             state["statement_kind"] = kind if kind in {"SELECT", "INSERT", "UPDATE", "DELETE", "WITH"} else "OTHER"
             if kind in {"INSERT", "UPDATE", "DELETE", "WITH"}:
                 state["snapshot_epoch"] = state.get("snapshot_epoch", 0) + 1
             state["statement_started"] = time.monotonic()
-            state["statement_deadline"] = state["statement_started"] + state["limits"][1] / 1000
+            if limits := state.get("limits"):
+                state["statement_deadline"] = state["statement_started"] + limits[1] / 1000
 
     @event.listens_for(engine, "after_cursor_execute")
     def slow_statement(connection, cursor, statement, parameters, context, executemany):
@@ -844,7 +865,12 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                         "duration_ms": round((time.monotonic() - started) * 1000, 2),
                         "error_code": getattr(getattr(exc, "orig", None), "sqlstate", None) or type(exc).__name__})
         elif isinstance(exc, DatabaseWriteTimeout) and engine.dialect.name == "postgresql":
-            log.warning("write_timeout_diagnostic", extra={**state["context"], "blockers": _advisory_blockers(session, settings)})
+            try:
+                blockers = _advisory_blockers(session, settings)
+            except SQLAlchemyError as diagnostic_error:
+                log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(diagnostic_error).__name__})
+                blockers = []
+            log.warning("write_timeout_diagnostic", extra={**state["context"], "blockers": blockers})
         session.rollback()
         raise
     finally:
