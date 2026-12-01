@@ -176,7 +176,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The **release-candidate install** deploys each candidate tag automatically through its gate in § Deploys.
   It holds a pseudonymised department copy and uses its own identities and keys.
 - **Pseudonymised department copy**: the dedicated dev install and the release-candidate install, each its own
-  organisation, built by the Servers Lead. The copy never goes into the shared dev or staging organisation.
+  organisation, built by the Shared Resources Lead. The copy never goes into the shared dev or staging organisation.
 - **production** starts as a small alpha with no public address. Agents may operate the alpha production host.
   Each deploy requires the owner's explicit yes after the owner tests the candidate on the release-candidate install.
   Use real accounts only. The owner creates the production administrator account.
@@ -257,7 +257,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   recorded decision. Thereafter, each passing deploy records an audit row.
 - **Production deploy gate.** Use exactly the digest the release-candidate install qualified for the same commit.
   The Delivery Lead puts the production deploy item in Waiting on owner with the release-candidate session report
-  and rollback instructions. The owner's explicit yes is required for each production deploy.
+  and rollback instructions. The deploy takes the pre-release snapshot first (§ Backup and restore). The owner's explicit yes is required for each production deploy.
 - **One department per organisation (v0.1.1).** The staff directory reads the whole organisation until issue 1392
   ships. Before each production deploy, the operator confirms that every organisation holding real data has exactly
   one department and records it in the deploy item. Department creation stays operator-only.
@@ -280,8 +280,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 
 ## Backup and restore
 
-- Production alpha has no scheduled backup and no restore test. The backup schedules, their targets and alerts,
-  and the restore tests below apply outside the alpha.
+- Production alpha (owner decision, 1 Dec 2026): no scheduled backup. The deploy step takes a full database snapshot
+  before each release and stops the deploy if the snapshot fails. It writes the snapshot to a second host and keeps
+  the last 3. On the first alpha release only, restore it once into a scratch database on the production host to
+  prove it works. A snapshot never goes to dev or the release-candidate install. The backup schedules, their targets
+  and alerts, and the restore tests below apply outside the alpha.
 - Production targets: recovery point 5 minutes (continuous log archiving off the host, a log switch at least every
   60 s), recovery time 1 hour from the decision to restore until health checks answer on the restored data.
 - Physical backups: a full backup weekly and a differential daily, kept by time so point-in-time recovery reaches at
