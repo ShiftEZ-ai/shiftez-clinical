@@ -2,7 +2,7 @@
 from alembic import op
 
 revision = '0162_catalogue_uniqueness'
-down_revision = '0160_seeded_pager_name'
+down_revision = '0161_phone_view_default'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'
 DUPLICATE_PRECHECKS = (

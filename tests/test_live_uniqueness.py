@@ -46,7 +46,7 @@ def reserved_code_row(seed, **overrides):
 def test_catalogue_uniqueness_preflight_preserves_retained_rows(session_limits_database, model, row, index_name, duplicate):
     url = session_limits_database
     config = manage.alembic_config(url)
-    previous = '0160_seeded_pager_name'
+    previous = '0161_phone_view_default'
     revision = '0162_catalogue_uniqueness'
     command.upgrade(config, previous)
     engine = make_engine(url)
