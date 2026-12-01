@@ -78,17 +78,32 @@ def test_static_start_up_wait_keeps_the_shared_timing():
     assert 'Taking longer than usual' not in loading + startup  # DL-045 retired those words
 
 
-def test_start_up_clock_matches_the_shared_clock(client_modules):
-    # The start-up copy of loading.ts clock (it cannot import) gives the same m:ss, past an hour too.
-    startup = (SRC / 'startup.ts').read_text(encoding='utf-8')
-    copy = re.search(r'const startupClock = (\(ms: number\) => \{.*?\});', startup).group(1).replace('(ms: number)', '(ms)')
-    script = (f"const m=await import({json.dumps((client_modules / 'loading.js').as_uri())});const c={copy};"
+def test_start_up_clock_matches_the_shared_clock(client_modules, tmp_path):
+    from scripts.preload_web import inline_loading_clock
+
+    startup = (client_modules / 'startup.js').read_text(encoding='utf-8')
+    live = client_modules / 'loading.js'
+    if startup.startswith('import '):
+        # The unit fixture may hold raw compiler output or the published artifact.
+        (tmp_path / 'startup.js').write_text(startup, encoding='utf-8')
+        (tmp_path / 'loading_clock.js').write_bytes((client_modules / 'loading_clock.js').read_bytes())
+        (tmp_path / 'loading.js').write_bytes(live.read_bytes())
+        (tmp_path / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
+        live = tmp_path / 'loading.js'
+        inline_loading_clock(tmp_path)
+        startup = (tmp_path / 'startup.js').read_text(encoding='utf-8')
+        assert not (tmp_path / 'loading_clock.js').exists()
+    script = (f"const m=await import({json.dumps(live.as_uri())});"
+              "const {runInNewContext}=await import('node:vm');"
               "const ms=[0,999,1000,18000,59999,60000,754000,3600000,3725000];"
-              "console.log(JSON.stringify({copy:ms.map(c),shared:ms.map(m.clock),limit:m.timedOutWords()}));")
+              f"const startup={json.dumps(startup)};"
+              "const boot=runInNewContext(startup+'\\nms.map(loadingClock)',"
+              "{ms,document:{querySelector:()=>null},setTimeout(){}});"
+              "console.log(JSON.stringify({boot,shared:ms.map(m.clock),limit:m.timedOutWords()}));")
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert run.returncode == 0, run.stderr
     out = json.loads(run.stdout)
-    assert out['copy'] == out['shared'] == ['0:00', '0:00', '0:01', '0:18', '0:59', '1:00', '12:34', '60:00', '62:05']
+    assert out['boot'] == out['shared'] == ['0:00', '0:00', '0:01', '0:18', '0:59', '1:00', '12:34', '60:00', '62:05']
     assert out['limit'] == 'Didn’t load in 1:00.'
 
 

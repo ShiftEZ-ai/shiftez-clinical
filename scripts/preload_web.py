@@ -26,11 +26,32 @@ def module_names(dist: Path) -> list[str]:
     return sorted(seen - {"app.js"})
 
 
+def inline_loading_clock(assets: Path) -> None:
+    # Keep the startup and live scripts on their existing loading paths.
+    module = assets / "loading_clock.js"
+    clock = module.read_text(encoding="utf-8")
+    declaration = "export const loadingClock = "
+    if clock.count(declaration) != 1:
+        raise ValueError("Compiled loading clock must export loadingClock")
+    clock = clock.replace(declaration, "const loadingClock = ", 1)
+    entry = "import { loadingClock } from './loading_clock.js';\n"
+    for name in ("startup.js", "loading.js"):
+        target = assets / name
+        source = target.read_text(encoding="utf-8")
+        if source.count(entry) != 1:
+            raise ValueError(f"{name} must import the shared loading clock exactly once")
+        target.write_text(source.replace(entry, clock), encoding="utf-8")
+    module.unlink()
+
+
 def add_preloads(dist: Path) -> None:
     """Run after copying public/index.html: retain its contents and add the required module links."""
-    links = "".join(f'<link rel="modulepreload" href="/assets/{name}">' for name in module_names(dist))
     index = dist / "index.html"
-    index.write_text(index.read_text(encoding="utf-8").replace('<script type="module"', links + "\n" + '<script type="module"', 1), encoding="utf-8")
+    html = index.read_text(encoding="utf-8")
+    if 'src="/assets/startup.js"' in html:
+        inline_loading_clock(dist / "assets")
+    links = "".join(f'<link rel="modulepreload" href="/assets/{name}">' for name in module_names(dist))
+    index.write_text(html.replace('<script type="module"', links + "\n" + '<script type="module"', 1), encoding="utf-8")
     stamp_commit(dist)
     version_assets(dist)
 

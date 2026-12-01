@@ -1,7 +1,10 @@
 /** Loading states: the one helper every screen uses. Nothing is shown for waits under 300 ms;
  *  once shown a state stays at least 400 ms (no flicker); content then fades in, rows ~80 ms apart. Waits are marked
  *  aria-busy and said once in one polite live region. Reduced motion keeps every state and drops the movement (CSS).
- *  No imports: api.ts and dom.ts both use it. */
+ *  api.ts and dom.ts both use it. */
+import {loadingClock} from './loading_clock.js';
+export const clock=loadingClock;
+
 // RETRY_AFTER: measured on dev under load (6 Nov 2026): reads p95 3.6 s; 15 s is about four times that. It bounds a
 // pressed Retry (flight) and is when a skeleton starts saying how long it has waited (STILL_LOADING).
 // READ_TIMEOUT: a read with no answer by then is abandoned (api.ts request aborts it) and its area says WAIT_WORDS.timedOut
@@ -194,8 +197,6 @@ export async function swap(host:Element,...content:Node[]){
 
 /** A spinner line for work being done (not data being read): "Checking 40 people against every active rule…". */
 export function working(text:string){const n=node('div','wk-loading',text);n.setAttribute('role','status');const s=node('span','spinner');s.setAttribute('aria-hidden','true');n.prepend(s);return n;}
-/** Elapsed time as m:ss ("1:12", "12:05"); never an estimate of what is left. */
-export const clock=(ms:number)=>{const s=Math.max(0,Math.floor(ms/1000));return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;};
 /** Long work (a rota check): "Checking the rota · 1:12", the time since `since` (epoch ms) ticking each second, and
  *  Cancel when given. No ETA. The status is said once; the ticking clock is not re-announced. */
 export function elapsed(text:string,since:number,cancel?:()=>void){
