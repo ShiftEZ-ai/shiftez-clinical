@@ -88,7 +88,7 @@ export function joinWindows(parts:ScheduleWindow[]):ScheduleWindow{
   return {starts_on:parts[0].starts_on,ends_on:parts.at(-1)!.ends_on,
     sources:once(parts.flatMap(p=>p.sources),r=>String(r.id)),shifts:once(parts.flatMap(p=>p.shifts),r=>String(r.id)),
     coverage:once(parts.flatMap(p=>p.coverage),json),findings:once(parts.flatMap(p=>p.findings),json),
-    people:Object.assign({},...parts.map(p=>p.people)),locations:Object.assign({},...parts.map(p=>p.locations)),
+    people:Object.assign({},...parts.map(p=>p.people)),colleague_people:Object.assign({},...parts.map(p=>p.colleague_people)),locations:Object.assign({},...parts.map(p=>p.locations)),
     services:Object.assign({},...parts.map(p=>p.services)),date_set_markers:Object.assign({},...parts.map(p=>p.date_set_markers))};
 }
 /** The anchor one period earlier (-1) or later (+1). */

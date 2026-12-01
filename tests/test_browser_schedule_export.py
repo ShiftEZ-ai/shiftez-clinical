@@ -366,6 +366,44 @@ def test_a_set_longer_than_one_read_is_read_in_pieces_and_saved(browser, live_se
         context.close()
 
 
+# A set whose read fails (here the second piece of the long set, with no connection, in every draw of it, Save's too):
+# nothing is saved, the set is Not drawn and says why, and Save waits for a set that can be drawn.
+@pytest.mark.parametrize('format_label,save,page_break', [('Data (CSV)', 'Save CSV (.zip)', None), ('Image (PNG)', 'Save images (.zip)', 'none')])
+def test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser, live_server, h, format_label, save, page_break):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    downloads = []
+    page.on('download', lambda download: downloads.append(download))
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, _ = open_export(page)
+        cut = later('2026-10-05', s.SCHEDULE_SESSIONS_MAX_DAYS)
+        page.route(re.compile(rf'/api/schedule/sessions\?start={cut}&'), lambda route: route.abort())
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=format_label, exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-05', '2027-02-01')  # 120 days: two reads of the sessions
+        if page_break:
+            dialog.get_by_label('Page break', exact=True).select_option(page_break)
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(2)
+        expect(sets.nth(1)).to_contain_text('120 days')
+        sets.nth(0).click()
+        expect(dialog.get_by_role('button', name=save, exact=True)).to_be_enabled()
+        dialog.get_by_role('button', name=save, exact=True).click()
+        expect(dialog.get_by_role('status')).to_contain_text('Nothing saved · set 2 of 2 could not be drawn')
+        expect(sets.nth(0)).to_contain_text('Ready')
+        expect(sets.nth(1)).to_contain_text('Not drawn')
+        expect(sets.nth(1)).to_contain_text('Couldn’t load the published sessions')
+        # The preview of that set says the same, and Save waits for a set that can be drawn.
+        expect(dialog.get_by_role('img', name='Preview of the pages', exact=True)).to_contain_text('Couldn’t load the published sessions')
+        expect(dialog.get_by_role('button', name=save, exact=True)).to_be_disabled()
+        assert downloads == []
+    finally:
+        context.close()
+
+
 # This rota is the rota's own days, not from its week start: here the longest rota (93 days) from a Wednesday, more
 # than one read of the sessions, read in pieces and saved.
 def test_this_rota_is_its_own_days_read_in_pieces(browser, live_server, h):
@@ -394,7 +432,7 @@ def test_this_rota_is_its_own_days_read_in_pieces(browser, live_server, h):
 
 # A failed read inside an export draw (here the rota's own read, with no connection) fails the set with that read's
 # words: never the page kept on screen, the failure note or a programming error.
-def test_a_draw_whose_rota_read_fails_is_not_drawn_and_says_why(browser, live_server, h):
+def test_a_draw_whose_rota_read_fails_says_why_and_cannot_be_saved(browser, live_server, h):
     checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     downloads = []
