@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, or_, select
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_person, require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import snapshot_hash, shift_records, frozen_series_states
@@ -37,8 +37,9 @@ def cancel_actions(db, actor, conflicts):
             m.Workspace.id.in_(workspace_ids)))} if workspace_ids else {}
     series = {row.id: row for row in db.execute(select(m.RecurringSeries.id, m.RecurringSeries.revision).where(
         m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.id.in_(series_ids)))} if series_ids else {}
-    current = dict(db.execute(select(m.Publication.workspace_id, m.Publication.effective_until).where(
-        m.Publication.current.is_(True), m.Publication.workspace_id.in_(workspace_ids))).all()) if virtual and workspace_ids else {}
+    current = dict(db.execute(current_publications(db, {w.department_id for w in workspaces.values()},
+        workspace_ids=workspace_ids, as_query=True).with_only_columns(
+        m.Publication.workspace_id, m.Publication.effective_until).order_by(None)).all()) if virtual and workspace_ids else {}
     zone = db.get(m.Organisation, actor.organisation_id).timezone if current else None
     by_occurrence, cancellable = {}, {}
     coordinator, admin = actor.permits('coordinator'), actor.permits('admin')
@@ -214,7 +215,7 @@ def preview_many(db, actor, items, *, disclose=True):
                 for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable'))}
     if frozen_ids:
         evidence = dict(db.execute(select(m.Publication.workspace_id, m.Publication.snapshot['shifts']).where(
-            m.Publication.current.is_(True), m.Publication.workspace_id.in_(frozen_ids))).all())
+            m.Publication.id.in_([pub.id for pub in pubs if pub.workspace_id in frozen_ids]))).all())
         by_workspace = {}
         for row in stored:
             by_workspace.setdefault(row['workspace_id'], []).append(row)
@@ -306,7 +307,7 @@ def validate_pending(db, actor, items, *, ignore_invalid=False):
     require(len(ids) == len(set(ids)), 'SERIES_PENDING_DUPLICATE', 'Send each pending series once')
     people = {pid for item in items for pid in item.value.definition.default_person_ids}
     context = {'people': set(db.scalars(select(m.Person.id).where(
-        m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(people)))) if people else set()}
+        department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(people)))) if people else set()}
     # Keep referenced rows alive so scoped db.get calls reuse the identity map throughout validation.
     context['rows'] = [row for cls, keys in (
         (m.RecurringSeries, ids), (m.AssignmentType, {item.value.assignment_type_id for item in items}),

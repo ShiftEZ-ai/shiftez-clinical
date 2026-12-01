@@ -378,7 +378,7 @@ def test_undo_reads_the_window_again_without_a_whole_read(browser, live_server, 
         before = page.locator(CHIP).count()
         grid = page.locator('#schedule-view').element_handle()
         reads.clear()
-        page.get_by_role('button', name='Undo last edit', exact=True).click()
+        page.get_by_role('button', name='Undo last edit').click()
         expect(page.locator('.toast', has_text='Undone.')).to_be_visible()
         # The toast offers Redo too: the planner's own control is the one asserted.
         expect(page.locator('.planner-bar').get_by_role('button', name='Redo', exact=True)).to_be_visible()

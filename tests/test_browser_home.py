@@ -70,6 +70,43 @@ def test_approver_home_uses_one_actionable_review_count(browser, live_server, h)
         context.close()
 
 
+def test_home_review_stays_current_until_a_publication_enters_its_check_window(browser, live_server, h):
+    from .test_later_month_submit_currency import month
+
+    today = local_today()
+
+    def rota(name, offset):
+        start = month_start(today, offset)
+        return month(h, name, start.isoformat(), month_start(today, offset + 1).isoformat(),
+                     (start + timedelta(days=4)).isoformat())
+
+    checked = rota('Rota waiting for review', 1)
+    neighbouring = rota('Neighbouring rota', 2)
+    distant = rota('Distant rota', 5)
+    h.lifecycle(checked, 'submit')
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'home')
+        cell = page.locator(f'.home-month[data-month="{checked["starts_on"][:7]}"]')
+        badge = cell.locator('.badge.warn')
+        resubmit = page.locator('.home-needs li[data-need=resubmit]')
+        expect(badge).to_have_text('Waiting for approval')
+        expect(resubmit).to_have_count(0)
+
+        h.publish(distant)
+        with page.expect_response(lambda response: response.url.endswith('/api/home') and response.ok):
+            page.reload()
+        expect(badge).to_have_text('Waiting for approval')
+        expect(resubmit).to_have_count(0)
+
+        h.publish(neighbouring)
+        page.reload()
+        expect(resubmit).to_contain_text('Rota waiting for review')
+    finally:
+        context.close()
+
+
 def populated(h):
     """A published rota from last month (today: a morning the staff member leads with a colleague, an afternoon on
     overtime, an evening; their next duties tomorrow and in three days), a draft after it with an open place, a leave
@@ -541,10 +578,13 @@ def test_my_duties_personal_read_is_scoped_and_detached_lookahead_stops(browser,
 
 
 def test_rota_month_with_an_empty_draft_says_there_is_nothing_to_fill(browser, live_server, h):
-    """D-161: a coordinator's unchecked draft is explained once in Needs you, not repeated in the month strip or footer."""
+    """An empty draft has no staffing progress or missing minimum to report, even when its check is current."""
     start = month_start(local_today(), 1)
-    h.workspace('Empty next-month draft', start.isoformat(), month_start(local_today(), 2).isoformat())
+    draft = h.workspace('Empty next-month draft', start.isoformat(), month_start(local_today(), 2).isoformat())
     h.workspace('Last month draft', month_start(local_today(), -1).isoformat(), month_start(local_today()).isoformat())
+    strip = h.get('coordinator', f'/api/home/rotas?start={start}&end={month_start(local_today(), 2)}')['workspaces']
+    health = next(row['health'] for row in strip if row['id'] == draft['id'])
+    assert health['fresh'] and health['summary']['session_count'] == 0
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'home')

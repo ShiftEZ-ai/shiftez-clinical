@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from packages.contracts import schemas as s
 from .. import models as m
-from ..auth import current_roles, require_permission, require_role
+from ..auth import current_roles, require_permission
 from ..data_crypto import decrypt_secret, encrypt_secret
 from ..errors import Problem, require
 from ..identity_store import IdentityStoreError, store_for
@@ -80,7 +80,7 @@ def protect_break_glass(db, settings):
 
 
 def status(db, actor, settings):
-    require_role(actor, "admin")
+    require_permission(actor, "access.installation_admin")
     row = db.get(m.AuthConfiguration, SINGLETON)
     return s.AuthConfigStatus(**current(db, settings).model_dump(), revision=row.revision if row else 0,
                               redirect_uri=settings.public_origin + "/auth/callback",
@@ -148,8 +148,7 @@ def _revision(row, revision):
 
 
 def change(db, actor, value, settings, *, action="update"):
-    # Any department admin may change shared settings; binding edits still require identity authority.
-    require_role(actor, "admin")
+    require_permission(actor, "access.installation_admin")
     row = db.scalar(select(m.AuthConfiguration).where(m.AuthConfiguration.id == SINGLETON).with_for_update())
     _revision(row, value.expected_revision)
     previous = {"data": row.data if row else s.AuthSettings().model_dump(mode="json"),
@@ -233,7 +232,7 @@ def change(db, actor, value, settings, *, action="update"):
 
 
 def prepare_test(db, actor, value, settings):
-    require_role(actor, "admin")
+    require_permission(actor, "access.installation_admin")
     row = db.get(m.AuthConfiguration, SINGLETON)
     _revision(row, value.expected_revision)
     configured = effective(db, settings, secret=True)

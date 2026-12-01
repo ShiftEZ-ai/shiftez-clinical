@@ -33,6 +33,7 @@ from apps.api.snapshots import DomainSnapshot, scheduling_inputs, tag_data
 from .common import scoped
 from .date_sets import data as date_set_data
 from .people import period_records
+from .schedule import current_publications, in_force_snapshot
 from apps.api.services.common import neutral_rota_name
 
 ALL_ROLES = ("coordinator", "approver", "admin")
@@ -191,9 +192,11 @@ def _write_ledger_rows(db, department_id, rows, *, delete_publication_ids=()):
         for chunk in (rows[k:k + 5000] for k in range(0, len(rows), 5000)):
             db.execute(m.FairnessLedger.__table__.insert(), chunk)
     from apps.api.db import bump_snapshot_input_revisions, snapshot_input_listener_classes
-    organisation_id = db.get(m.Department, department_id).organisation_id
-    bump_snapshot_input_revisions(db, [organisation_id],
-        availability=snapshot_input_listener_classes()[m.FairnessLedger] == 'availability')
+    isolated = db.info.get('_isolated_publication')
+    if not isolated or (set(delete_publication_ids) | {row['publication_id'] for row in rows}) != {isolated[0]}:
+        organisation_id = db.get(m.Department, department_id).organisation_id
+        bump_snapshot_input_revisions(db, [organisation_id],
+            availability=snapshot_input_listener_classes()[m.FairnessLedger] == 'availability')
     return len(rows)
 
 
@@ -213,7 +216,7 @@ def on_publish(db, publication, trimmed=None, *, own_shifts=None, data=None, sha
 
 
 def backfill(db, department_id=None):
-    """Rebuild the ledger from every current publication, oldest first (later goals read earlier history)."""
+    """Rebuild retained ledger facts oldest first, including archived publications for a later restore."""
     query = select(m.Publication).where(m.Publication.current.is_(True)).order_by(m.Publication.starts_on, m.Publication.sequence)
     stale = select(m.Publication.id).where(m.Publication.current.is_(False))
     if department_id:
@@ -263,8 +266,6 @@ def clinic_union(keys):
 
 
 def published_snapshots(db, department_id, start, end):
-    from .schedule import current_publications, in_force_snapshot
-
     return [(publication.id, in_force_snapshot(db, publication))
             for publication in current_publications(db, [department_id], start, end)]
 
@@ -345,8 +346,8 @@ def prepare_history_window(db, data):
         return
     P = m.Publication
     first, _ = f.rota_dates(data)
-    earliest = db.scalar(select(func.min(P.starts_on)).where(
-        P.department_id == data['workspace']['department_id'], P.current.is_(True), P.starts_on < first))
+    earliest = db.scalar(current_publications(db, [data['workspace']['department_id']], end=first, as_query=True)
+                         .with_only_columns(func.min(P.starts_on)).order_by(None))
     data['fairness_history_start'] = str(earliest or first)
 
 
@@ -360,8 +361,6 @@ def history(db, data, policies):
         return _legacy_history(db, data, policies)
     from packages.domain.validation import index_person_rows
     from packages.domain.fairness_distribution import counted_groups, numeric_groups
-    from .schedule import in_force_snapshot
-    from sqlalchemy.orm import defer
 
     prepare_history_window(db, data)
     data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_person_rows': index_person_rows(data),
@@ -387,9 +386,8 @@ def history(db, data, policies):
         return {}
     start, end = min(a for a, _ in bounds), max(b for _, b in bounds)
     P = m.Publication
-    query = (select(P).where(P.department_id == department, P.current.is_(True),
-        P.starts_on < end, func.coalesce(P.effective_until, P.ends_on) > start)
-        .options(defer(P.validation)).order_by(P.starts_on, P.sequence).execution_options(yield_per=1))
+    query = current_publications(db, [department], start, end, as_query=True)
+    query = query.options(defer(P.validation)).execution_options(yield_per=1)
     for publication in db.scalars(query):
         snapshot = in_force_snapshot(db, publication)
         context = {**data, **snapshot.get('fairness_qualification', {}),
@@ -445,7 +443,7 @@ def history(db, data, policies):
                     people[pid]['supervisable_sessions'] = people[pid].get('supervisable_sessions', 0) + value
                     if value:
                         request['eligible'].add(pid)
-    # The persisted daily availability is historical evidence, including leave and dated membership.
+    # Read persisted daily availability and work only from in-force publications.
     # Aggregate as it streams instead of retaining years of per-person/day ledger rows.
     audience = defaultdict(list)
     ledger_keys = {f.AVAILABLE}
@@ -459,9 +457,11 @@ def history(db, data, policies):
                     audience[pid].append((request, intervals, keys))
     L = m.FairnessLedger
     if audience:
+        publication_ids = current_publications(db, [department], as_query=True).with_only_columns(P.id).order_by(None)
         query = select(L.metric_key, L.person_id, L.bucket, func.sum(L.value)).where(
             L.department_id == department, L.metric_key.in_(ledger_keys), L.bucket >= start, L.bucket < end,
-            L.person_id.in_(audience)).group_by(L.metric_key, L.person_id, L.bucket).execution_options(yield_per=1000)
+            L.person_id.in_(audience), L.publication_id.in_(publication_ids)
+        ).group_by(L.metric_key, L.person_id, L.bucket).execution_options(yield_per=1000)
         for key, pid, day, value in db.execute(query):
             for request, intervals, keys in audience[pid]:
                 if not any(a <= day < b for a, b in intervals):
@@ -539,9 +539,12 @@ def _legacy_history(db, data, policies):
         ledger_people = {pid for _, _, requested in requests for pid, intervals in requested.items() if intervals}
         if ledger_keys:
             L = m.FairnessLedger
+            publication_ids = (current_publications(db, [department], as_query=True)
+                               .with_only_columns(m.Publication.id).order_by(None))
             for key, pid, other, day, value in db.execute(select(L.metric_key, L.person_id, L.other_person_id, L.bucket, func.sum(L.value))
                     .where(L.department_id == department, L.metric_key.in_(ledger_keys), L.person_id.in_(ledger_people),
-                           L.bucket >= min(start for start, _ in ledger_windows), L.bucket < max(end for _, end in ledger_windows))
+                           L.bucket >= min(start for start, _ in ledger_windows), L.bucket < max(end for _, end in ledger_windows),
+                           L.publication_id.in_(publication_ids))
                     .group_by(L.metric_key, L.person_id, L.other_person_id, L.bucket)):
                 indexed[key, pid].append((day, other, float(value)))
     cache = {}
@@ -777,8 +780,8 @@ def _published_goal_workspace(db, actor, first, last):
     end = func.coalesce(P.effective_until, P.ends_on)
     current = (P.starts_on <= today) & (end > today)
     upcoming = P.starts_on > today
-    latest = db.scalar(select(P.workspace_id).where(P.department_id == actor.department_id, P.current.is_(True),
-                                                    P.starts_on >= first, P.starts_on < last)
+    latest = db.scalar(current_publications(db, [actor.department_id], end=last, as_query=True)
+        .with_only_columns(P.workspace_id).where(P.starts_on >= first).order_by(None)
         .order_by(case((current, 0), (upcoming, 1), else_=2),
                   case((current, P.starts_on)).desc(), case((upcoming, P.starts_on)).asc(),
                   end.desc(), P.sequence.desc()).limit(1))

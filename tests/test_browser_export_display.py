@@ -28,7 +28,12 @@ pytestmark = pytest.mark.browser
 NAMES = ('Staff 01(test)', 'Staff 02(test)')
 
 
+PHONE_FORMATS = {'Print / PDF': 'PDF', 'Image (PNG)': 'Image', 'Data (CSV)': 'CSV'}
+
+
 def format_as(dialog, label):
+    if (dialog.page.viewport_size or {}).get('width', 1280) <= 720:  # the phone labels
+        label = PHONE_FORMATS[label]
     dialog.get_by_role('radiogroup', name='Format', exact=True).get_by_role('radio', name=label, exact=True).click()
 
 
@@ -407,9 +412,16 @@ def test_export_list_columns_wrap_and_order_restore_exact_screen_and_device(brow
             expect(preview.locator('th[data-col=service]')).to_have_count(1)
             assert screen_state(page) == before
         elif exit_path == 'what':
-            dialog.get_by_label('What', exact=True).select_option(other['id'])
+            # What is the one picker (several views allowed): swap Current view for the other view, then back.
+            def what(add, drop):
+                dialog.get_by_role('button', name=re.compile('^What:')).click()
+                choices = page.locator('.picker')
+                choices.get_by_role('option', name=add, exact=True).check()
+                choices.get_by_role('option', name=drop, exact=True).uncheck()
+                page.keyboard.press('Escape')
+            what(other['name'], 'Current view')
             expect(preview.locator('th[data-col=service]')).to_have_count(1)
-            dialog.get_by_label('What', exact=True).select_option('')
+            what('Current view', other['name'])
             expect(preview.locator('th[data-col=service]')).to_have_count(1)
             assert screen_state(page) == before
         if exit_path in ('reset', 'what', 'cancel-close'):
@@ -665,7 +677,7 @@ def test_preview_finishing_during_save_cannot_enable_duplicate_or_download_after
             const toBlob=HTMLCanvasElement.prototype.toBlob;
             HTMLCanvasElement.prototype.toBlob=function(callback,...args){p.encodes++;
                 toBlob.call(this,blob=>{window.releasePng=()=>{callback(blob);p.finished=true;};},...args);};
-            exportDialog({views:[],rota:true,canShare:true,restore:()=>p.restores++,draw:()=>{
+            exportDialog({views:[],days:['2026-10-05','2026-10-11'],rota:true,canShare:true,restore:()=>p.restores++,draw:()=>{
                 p.draws++;return new Promise(resolve=>window.finishPreview=()=>resolve([source]));}});}''')
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
         page.wait_for_function('() => exportRace.draws===1')
@@ -900,8 +912,8 @@ def small_clinics(h, clinic='Fictional small clinic'):
 
 
 def test_clinics_flow_onto_the_first_page(browser, live_server, h):
-    """maintenance: page 1 is not kept to two clinics. Pagination keeps nothing together but one duty row (never split
-    across sheets) and a clinic heading with its first row (never last on a page), so short clinics flow and fill the
+    """maintenance: page 1 is not kept to two clinics. Pagination keeps nothing together but one duty row (split only
+    when taller than a sheet) and a clinic heading with its first row (never last on a page), so short clinics flow and fill the
     page."""
     w = small_clinics(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})

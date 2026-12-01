@@ -1,9 +1,11 @@
 """Partial lower bounds use configured working days, preserving nominal counting windows."""
 import copy
+import json
 
 import pytest
 
 from packages.contracts.schemas import DateSetInput, OperatingCalendarInput, PolicyDefinition
+from packages.domain.serialization import json_default
 from packages.domain.validation import evaluate
 from .test_finding_causes import cause_data, cause_snapshot, type_definition, uid
 
@@ -76,12 +78,62 @@ def test_session_basis_counts_distinct_matching_days_and_the_effective_overlap(w
                 'end': '2026-09-28T12:00:00+03:00', 'assignment_type_id': other_type,
                 'type_snapshot': data['types'][other_type]}
     data['shifts'] += [earlier, repeated, excluded]
-    data['workspace']['starts_on'] = '2026-10-01'
-    add_quota(data, pid, proration_basis='countable_session_days', comparison='target',
+    add_quota(data, pid, starts_on='2026-10-01', proration_basis='countable_session_days', comparison='target',
               assignment_type_ids=[current['assignment_type_id']])
     _, row = checked_row(data)
     assert (row['amount'], row['proration']['basis'], row['proration']['working_days'],
             row['proration']['full_working_days']) == (3, 'countable_session_days', 1, 2)
+
+
+def test_session_day_cache_separates_live_zero_effective_dates(working_data):
+    from datetime import date
+    from packages.domain.quotas import countable_session_days
+
+    data, pid = working_data
+    policy = add_quota(data, pid, proration_basis='countable_session_days')
+    policy['starts_on'] = '2026-10-02'
+    present = (date(2026, 10, 1),)
+    first, last = date(2026, 9, 27), date(2026, 10, 4)
+    cache, budget = {}, [10]
+    assert countable_session_days(data, policy, pid, present, first, last, cache, budget) == (1, 1)
+    assert countable_session_days(data, {**policy, '_live_zero': True}, pid, present, first, last, cache, budget) == (0, 0)
+
+
+def test_session_day_person_cache_keeps_a_dated_participation_change(working_data):
+    from datetime import date
+    from packages.domain.quotas import countable_session_days
+    from packages.domain.validation import index_person_rows
+
+    data, pid = working_data
+    [membership] = [row for row in data['memberships'] if row['person_id'] == pid]
+    trainee_rank = next(rank for rank in data['categories'] if rank != membership['category_id'])
+    membership['ends_on'] = '2026-10-02'
+    data['memberships'].append({**membership, 'id': uid('later-proration-rank'), 'starts_on': '2026-10-02',
+                                'ends_on': None, 'category_id': trainee_rank})
+    type_definition(data, supervision={'capability_id': next(iter(data['capabilities'])),
+                                       'trainee_category_ids': [trainee_rank], 'trainees_per_supervisor': 2})
+    first_duty = data['shifts'][0]
+    data['shifts'].append({**first_duty, 'id': uid('later-proration-session'),
+                           'start': '2026-10-02T08:00:00+03:00', 'end': '2026-10-02T12:00:00+03:00'})
+    data['_person_rows'] = index_person_rows(data)
+    policy = add_quota(data, pid, proration_basis='countable_session_days', participation=['trainee'])
+    present = (date(2026, 10, 1), date(2026, 10, 2))
+    first, last = date(2026, 9, 27), date(2026, 10, 4)
+    assert countable_session_days(data, policy, pid, present, first, last, {}, [10]) == (1, 2)
+
+
+@pytest.mark.parametrize('stored', [False, True])
+def test_session_basis_includes_empty_planned_publications(working_data, stored):
+    data, pid = working_data
+    add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
+              proration_basis='countable_session_days')
+    # The published ranges overlap each other and the draft, and can contain zero matching sessions.
+    data['quota_context']['planned_publication_intervals'] = [('2026-09-30', '2026-10-07'), ('2026-10-05', '2026-10-11')]
+    if stored:
+        data = json.loads(json.dumps(data, default=json_default))
+    _, row = checked_row(data)
+    assert row['amount'] == 4, row
+    assert (row['proration']['planned_days'], row['proration']['window_days']) == (14, 21), row
 
 
 @pytest.mark.parametrize('first,last,days,amount', [
