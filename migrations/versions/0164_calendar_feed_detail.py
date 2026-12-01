@@ -2,8 +2,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = '0162_calendar_feed_detail'
-down_revision = '0161_phone_view_default'
+revision = '0164_calendar_feed_detail'
+down_revision = '0163_service_location_codes'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'
 
