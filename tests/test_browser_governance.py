@@ -623,6 +623,42 @@ def test_self_approval_is_marked_in_review_strip(browser, live_server, h, scheme
         context.close()
 
 
+def test_submitter_needs_a_grant_and_a_named_reason_in_the_planner(browser, live_server, h):
+    submitter = identity(h, 'submitter', ['coordinator', 'approver'])
+    w = h.shift(h.workspace())['workspace']
+    w = h.lifecycle(w, 'submit', role='submitter')['workspace']
+    context, page = sign_in(browser, live_server, 'submitter')
+    try:
+        navigate(page, 'planner/' + w['id'])
+        waiting = page.get_by_text('Waiting for another approver', exact=True)
+        expect(waiting).to_be_visible()
+        expect(waiting).to_have_attribute('data-tip', 'You were involved in this rota, so another approver must review it.')
+        expect(page.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+    permission = h.command('admin', 'self_approval.grant', {
+        'identity_id': submitter, 'actions': ['rota.approve'], 'starts_on': '2026-10-01',
+        'reason': 'Temporary review cover',
+    })['permission']
+    context, page = sign_in(browser, live_server, 'submitter')
+    try:
+        navigate(page, 'planner/' + w['id'])
+        page.get_by_role('button', name='Approve rota', exact=True).click()
+        form = page.get_by_role('dialog', name='Approve rota', exact=True)
+        expect(form.get_by_text('Self-approved', exact=True)).to_be_visible()
+        reason = form.get_by_label('Reason', exact=True)
+        expect(reason).to_have_attribute('required', '')
+        expect(form.get_by_label('Note', exact=True)).to_have_count(0)
+        reason.fill('Reviewed the handover')
+        save_dialog(form, 'Approve rota')
+        expect(page.locator('.review-strip').get_by_text('Self-approved', exact=True)).to_be_visible()
+        decision, = h.detail(w)['review_progress']['steps'][0]['reviewers']
+        assert (decision['reason'], decision['self_approval_id']) == ('Reviewed the handover', permission['id'])
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('broken', [False, True], ids=['opens', 'fails-visibly'])
 def test_approve_rota_is_never_silent_for_a_sole_approver(browser, live_server, h, broken):
     """A sole approver under a self-approval permission pressed Approve rota on their own submitted rota and nothing

@@ -374,6 +374,30 @@ def test_every_grouped_cover_line_must_be_resolved(h):
     assert row['status'] in {'ok', 'warn'} and row['resolves'] is False
 
 
+@pytest.mark.parametrize('phase', ['selected', 'trial'])
+def test_empty_measure_does_not_certify_targeted_cover_resolution(h, monkeypatch, phase):
+    w, target, selected = companion_case(h)
+    data = h.snapshot(w)
+    shift = next(t for t in data['shifts'] if t['id'] == target['id'])
+    candidate = h.seed['people'][1]
+    incomplete = {**selected, 'severity': 'error', 'detail': {**selected['detail'], 'available': None}}
+
+    if phase == 'trial':
+        def checked(trial, **kwargs):
+            result = evaluate(trial, **kwargs)
+            if not trial.get('skip_coverage') and any(
+                    p['person_id'] == candidate for duty in trial['shifts'] for p in duty['participants']):
+                result = {**result, 'findings': [*result['findings'], incomplete]}
+            return result
+
+        monkeypatch.setattr(staffing, 'evaluate', checked)
+    [row], _ = staffing.check_people(data, shift, None, {candidate},
+                                     finding=incomplete if phase == 'selected' else selected)
+
+    assert row['resolves'] is None
+    assert row['status'] == ('blocked' if phase == 'trial' else 'ok')
+
+
 def test_warning_cover_line_in_a_mixed_policy_uses_its_matched_severity(h):
     from .test_rule_catalogue_guard import catalogue, line
     from .test_rule_catalogue_api import person

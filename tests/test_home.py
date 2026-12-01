@@ -13,7 +13,7 @@ from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS
 from apps.api.db import transaction
 from packages.domain.quotas import METRIC_VERSION
-from .governance_support import identity, swap_automation, transition
+from .governance_support import add_department_people, identity, swap_automation, transition
 from .test_staff_swaps import source_pair
 
 # What each role may be told about (the union for a person holding several roles).
@@ -439,7 +439,8 @@ def big_department(h, people=160, months=12, per_day=18, today_sessions=0):
     today = clock_now().date()
     first = date(today.year - 1, today.month, 1)
     with transaction(h.app.state.engine, write=True) as db:
-        db.execute(insert(m.Person), [{'id': p, 'organisation_id': s['organisation_id'], 'display_name': f'Person {k:03}'} for k, p in enumerate(ids)])
+        add_department_people(h, db, (m.Person(id=p, organisation_id=s['organisation_id'],
+                              display_name=f'Person {k:03}') for k, p in enumerate(ids)))
         db.execute(insert(m.Membership), [{'person_id': p, 'department_id': s['department_id'], 'starts_on': date(2020, 1, 1),
                                            'category_id': s['category']} for p in ids[:-5]])
         db.execute(insert(m.Eligibility), [{'person_id': p, 'department_id': s['department_id'], 'starts_on': date(2020, 1, 1),

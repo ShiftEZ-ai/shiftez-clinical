@@ -12,7 +12,7 @@ from apps.api.db import transaction
 from apps.api.snapshots import publication_snapshot
 from packages.contracts.schemas import MAX_DUTY_DURATION_MINUTES, PERMISSIONS, ROLE_NAMES
 from packages.domain.time import aware
-from tests.governance_support import identity
+from tests.governance_support import add_department_people, identity
 from tests.test_leave_disclosure import setting
 from tests.test_schedule_window import _big_month
 from tests.test_series_overlap_leave_flags import absence, leave_values, NOTE
@@ -170,8 +170,7 @@ def test_publication_overlap_flags_are_batched_at_department_scale(h):
     contracts = h.detail(workspace)['workspace']['validation']['contracts']
     with transaction(h.app.state.engine, write=True) as db:
         extra = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Synthetic person {n}') for n in range(147)]
-        db.add_all(extra)
-        db.flush()
+        add_department_people(h, db, extra)
         people = list(h.seed['people']) + [row.id for row in extra]
         db.get(m.Workspace, workspace['id']).validation = {**_big_month(db, workspace['id'], people,
             db.get(m.AssignmentType, h.seed['type']), h.seed['locations'], h.seed['services'],

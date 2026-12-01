@@ -16,6 +16,7 @@ from packages.domain import cp_sat
 from packages.domain.solver_rules import COMPILER_VERSION
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.domain.solver_resume import decompress_state
+from tests.test_autoschedule_budget_api import budget_h
 
 
 def generation_job(h):
@@ -48,6 +49,37 @@ def expire(db, job_id, *, exhausted=False):
 def saved_state(row):
     state = decompress_state(row.resume_state)
     return {**state, **(row.resume_checkpoint or {})} if state is not None else None
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_late_worker_checkpoint_preserves_cancelled_run_for_continue(budget_h, monkeypatch):
+    h = budget_h
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']['id']
+    engine = h.app.state.engine
+    state = {'key': 'saved-checkpoint', 'model': 'synthetic model', 'hint': [1]}
+    stopped = []
+
+    def solving(snapshot, *, checkpoint, cancelled, **kwargs):
+        checkpoint(state)
+        # The API commits the cancellation in its own session before the worker opens its next write.
+        job = h.command('coordinator', 'job.cancel', {'reason': 'Cancel this attempt'}, job_id)['job']
+        assert job['status'] == 'cancelled'
+        with transaction(engine) as db:
+            assert saved_state(db.get(m.Job, job_id)) == state
+        checkpoint({**state, 'hint': [0]})
+        stopped.append(cancelled())
+        return {'status': 'cancelled', 'additions': [], 'removals': []}
+
+    monkeypatch.setattr(cp_sat, 'generate', solving)
+    assert worker.process_one(engine, settings=h.settings, kinds={'generation'})
+    assert stopped == [True]
+
+    continued = h.command('coordinator', 'job.continue', {'reason': 'Continue the saved checkpoint'}, job_id)['job']
+    assert continued['status'] == 'queued'
+    with transaction(engine) as db:
+        assert saved_state(db.get(m.Job, continued['id'])) == state
 
 
 @pytest.mark.parametrize('recovery', ['expired', 'owned'])

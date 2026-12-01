@@ -286,15 +286,16 @@ def test_preview_lists_org_settings_holders_lost_before_confirmation(department_
     value = payload(h)
     h.client('operator')
     admin, other = (h.seed['identities'][role] for role in ('admin', 'coordinator'))
+    new_person = h.configure('people', {'display_name': 'Synthetic administrator'})['record'] if new_first_admin else None
     with transaction(h.app.state.engine, write=True) as db:
         second = m.Department(organisation_id=h.seed['organisation_id'], name='Second department (test)')
         db.add(second)
         db.flush()
         for who, department_id in ((admin, second.id), (other, second.id), (other, h.seed['department_id'])):
             db.add(m.RoleBinding(identity_id=who, department_id=department_id, role='admin', starts_on=date(2020, 1, 1)))
-        if new_first_admin:
+        if new_person is not None:
             identity = m.Identity(issuer='local-development', subject='new-admin', display_name='New administrator (test)',
-                                  password_hash=db.get(m.Identity, admin).password_hash)
+                                  password_hash=db.get(m.Identity, admin).password_hash, person_id=new_person['id'])
             db.add(identity)
             db.flush()
             db.add(m.Account(identity_id=identity.id, username='new-admin', email='new@example.test', accepted_at=m.now()))

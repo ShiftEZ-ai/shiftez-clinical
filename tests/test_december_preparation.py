@@ -2,6 +2,7 @@
 from collections import Counter
 from copy import deepcopy
 import json
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +12,7 @@ from apps.api.logging_setup import JsonFormatter
 from apps.worker.main import process_one
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.cp_sat import generate
+from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from tests.scheduler_departments import apply
 from tests.test_governed_leadership import line
@@ -76,11 +78,15 @@ def test_worker_records_code_location_without_exception_or_rota_data(h, caplog):
     def fail(cause):
         raise TypeError(private) from cause
 
+    class InvalidTimestamp(str):
+        def replace(self, *args):
+            try:
+                raise ValueError(private)
+            except ValueError as cause:
+                fail(cause)
+
     def scheduler(snapshot, **kwargs):
-        try:
-            raise ValueError(private)
-        except ValueError as cause:
-            fail(cause)
+        aware(InvalidTimestamp(private))
 
     process_one(h.app.state.engine, scheduler=scheduler, solver_workers=1)
     record, = [record for record in caplog.records if record.getMessage() == 'job_failed']
@@ -88,8 +94,22 @@ def test_worker_records_code_location_without_exception_or_rota_data(h, caplog):
     assert logged['error_code'] == logged['exception_type'] == 'TypeError'
     assert logged['error_location'] == {'module': __name__, 'function': 'fail',
                                       'line': fail.__code__.co_firstlineno + 1}
+    frames = logged['error_frames']
+    assert [(frame['file'], frame['function']) for frame in frames] == [
+        ('apps/worker/main.py', 'process_one'), ('packages/domain/time.py', 'aware'),
+        ('packages/domain/time.py', '_parsed')]
+    root = Path(__file__).resolve().parents[1]
+    for frame, call in zip(frames, ('scheduler(', 'return _parsed(value)', 'value.replace('), strict=True):
+        assert set(frame) == {'file', 'line', 'function'}
+        source = (root / frame['file']).read_text(encoding='utf-8').splitlines()
+        assert call in source[frame['line'] - 1]
+    assert sum(hasattr(item, 'error_frames') for item in caplog.records) == 1
     assert record.exc_info is None and 'stack' not in logged
     assert private not in json.dumps(logged) and __file__ not in json.dumps(logged)
+    assert all(private not in JsonFormatter().format(item) for item in caplog.records)
     with transaction(h.app.state.engine) as db:
         job = db.get(m.Job, job_id)
         assert job.status == 'failed' and job.error_code == 'TypeError' and job.result is None
+    public_job = h.get('coordinator', f'/api/jobs/{job_id}/status')['job']
+    assert public_job['status'] == 'failed' and public_job['error_code'] == 'TypeError'
+    assert 'error_frames' not in json.dumps(public_job) and private not in json.dumps(public_job)

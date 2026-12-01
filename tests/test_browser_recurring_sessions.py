@@ -10,6 +10,7 @@ from datetime import date
 from playwright.sync_api import expect
 
 from apps.api import models as m
+from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from packages.contracts.schemas import SeriesDefinition
 
@@ -51,7 +52,7 @@ def department(h, clinics=25):
     made = 0
     with transaction(h.app.state.engine, write=True) as db:
         people = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Dr Fictional Person {n:02d}') for n in range(30)]
-        db.add_all(people); db.flush()
+        add_department_people(h, db, people)
         for c in range(clinics):
             name = 'Poly Urgent Clinic' if c == 0 else f'Fictional Clinic {c:02d}'
             service = m.Service(name=name, description='', **effective)
@@ -376,7 +377,8 @@ def test_save_straight_after_typing_waits_for_the_check_and_saves_on_the_same_cl
 def test_collection_tables_reach_down_to_the_footer(browser, live_server, h):
     duty_types(h)
     with transaction(h.app.state.engine, write=True) as db:
-        db.add_all([m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Fictional Long List Person {n:02d}') for n in range(80)])
+        add_department_people(h, db, (m.Person(organisation_id=h.seed["organisation_id"],
+            display_name=f"Fictional Long List Person {n:02d}") for n in range(80)))
     for size in ({'width': 1440, 'height': 900}, {'width': 1920, 'height': 1080}):
         context, page = sign_in(browser, live_server, 'admin', viewport=size)
         try:

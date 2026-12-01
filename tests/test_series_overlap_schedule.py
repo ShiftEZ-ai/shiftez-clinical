@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import event, select
 
 from apps.api import models as m
+from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from apps.api.services import schedule_view
 from apps.api.services.schedule_view import staff_shift
@@ -250,7 +251,8 @@ def test_published_schedule_flags_both_sessions_and_obeys_staff_identity_scope(h
     assert len(staff['shifts']) == 2
     assert all({flag['person_id'] for flag in row['double_booking_conflicts']} == {own}
                for row in staff['shifts'])
-    assert other not in staff['people']
+    assert set(staff['people']) == {own}
+    assert set(staff['colleague_people']) == {other}
 
 
 @pytest.fixture
@@ -274,8 +276,7 @@ def department_schedule_overlaps(h, monkeypatch):
     with transaction(h.app.state.engine, write=True) as db:
         extra = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Synthetic overlap person {n}')
                  for n in range(147)]
-        db.add_all(extra)
-        db.flush()
+        add_department_people(h, db, extra)
         people = list(h.seed['people']) + [row.id for row in extra]
         typ = db.get(m.AssignmentType, h.seed['type'])
         row = db.get(m.Workspace, workspace['id'])
@@ -360,7 +361,8 @@ def test_filtered_published_schedule_keeps_hidden_peer_overlap_flags(h, role):
         assert result['shifts'] == expected
         assert set(result['services']) == set(services)
         if role == 'staff':
-            assert other not in result['people']
+            assert set(result['people']) == ({own} if expected else set())
+            assert set(result.get('colleague_people', {})) == ({other} if expected else set())
             assert all(flag['person_id'] == own for row in result['shifts']
                        for flag in row['double_booking_conflicts'])
 
@@ -401,5 +403,8 @@ def test_day_limited_schedule_flags_overnight_peers_without_returning_them(h, ro
         assert h.get(role, path + '&exclude=' + peer_workspace['id'])['shifts'][0].get(
             'double_booking_conflicts', []) == []
     if role == 'staff':
-        assert other not in result['people']
-        assert [participant['person_id'] for participant in result['shifts'][0]['participants']] == [own]
+        assert set(result['people']) == {own}
+        assert set(result['colleague_people']) == {other}
+        # The overlapping peer is hidden, and the visible duty's colleague is available only to the panel.
+        assert [p['person_id'] for p in result['shifts'][0]['participants']] == [own]
+        assert [p['person_id'] for p in result['shifts'][0]['colleagues']] == [other]

@@ -1,4 +1,4 @@
-"""AGENTS §3: exceptions and rota adjustments never relax protected safety kinds.
+"""AGENTS.md hard limit 1: exceptions and rota adjustments never relax protected safety kinds.
 
 Historical flags and exception records are deliberately inserted without new-input validation: old data must remain
 readable, but cannot authorize a safety violation. The normal Harness uses a migrated disposable SQLite database.

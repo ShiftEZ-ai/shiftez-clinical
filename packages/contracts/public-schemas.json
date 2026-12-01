@@ -4081,6 +4081,13 @@
             "title": "Session Priority",
             "type": "integer"
           },
+          "lead_priority": {
+            "default": 0,
+            "maximum": 1000000,
+            "minimum": 0,
+            "title": "Lead Priority",
+            "type": "integer"
+          },
           "first_trainee_places": {
             "default": false,
             "title": "First Trainee Places",
@@ -6849,6 +6856,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -17558,6 +17566,13 @@
             "title": "Session Priority",
             "type": "integer"
           },
+          "lead_priority": {
+            "default": 0,
+            "maximum": 1000000,
+            "minimum": 0,
+            "title": "Lead Priority",
+            "type": "integer"
+          },
           "first_trainee_places": {
             "default": false,
             "title": "First Trainee Places",
@@ -19993,6 +20008,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -31487,6 +31503,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -33783,6 +33800,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -57405,6 +57423,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -58666,6 +58685,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -60357,6 +60377,28 @@
         "title": "PlannerViewSettings",
         "type": "object"
       },
+      "PrintGroups": {
+        "additionalProperties": false,
+        "description": "People images by group: saved Schedule view ids in filing order, and one more set of everyone in none of them.",
+        "properties": {
+          "view_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "View Ids",
+            "type": "array"
+          },
+          "everyone_else": {
+            "default": false,
+            "title": "Everyone Else",
+            "type": "boolean"
+          }
+        },
+        "title": "PrintGroups",
+        "type": "object"
+      },
       "PrintSettings": {
         "additionalProperties": false,
         "properties": {
@@ -60539,6 +60581,17 @@
             ],
             "default": null,
             "title": "Wrap"
+          },
+          "groups": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrintGroups"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "PrintSettings",
@@ -62675,6 +62728,28 @@
         "title": "PlannerViewSettings",
         "type": "object"
       },
+      "PrintGroups": {
+        "additionalProperties": false,
+        "description": "People images by group: saved Schedule view ids in filing order, and one more set of everyone in none of them.",
+        "properties": {
+          "view_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "View Ids",
+            "type": "array"
+          },
+          "everyone_else": {
+            "default": false,
+            "title": "Everyone Else",
+            "type": "boolean"
+          }
+        },
+        "title": "PrintGroups",
+        "type": "object"
+      },
       "PrintSettings": {
         "additionalProperties": false,
         "properties": {
@@ -62857,6 +62932,17 @@
             ],
             "default": null,
             "title": "Wrap"
+          },
+          "groups": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrintGroups"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "PrintSettings",
@@ -63587,6 +63673,15 @@
         "title": "Scope",
         "type": "string"
       },
+      "screen": {
+        "default": "desktop",
+        "enum": [
+          "desktop",
+          "phone"
+        ],
+        "title": "Screen",
+        "type": "string"
+      },
       "view_id": {
         "anyOf": [
           {
@@ -63649,6 +63744,24 @@
       "personal_set": {
         "default": false,
         "title": "Personal Set",
+        "type": "boolean"
+      },
+      "phone_view_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Phone View Id"
+      },
+      "phone_set": {
+        "default": false,
+        "title": "Phone Set",
         "type": "boolean"
       }
     },
@@ -69769,6 +69882,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "type": "string"
@@ -69854,6 +69968,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "type": "string"
@@ -69974,6 +70089,7 @@
                   "target",
                   "priority",
                   "session_priority",
+                  "lead_priority",
                   "apply"
                 ],
                 "type": "string"
@@ -84640,6 +84756,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -85814,6 +85931,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",
@@ -92689,6 +92807,7 @@
               "target",
               "priority",
               "session_priority",
+              "lead_priority",
               "apply"
             ],
             "title": "Number Key",

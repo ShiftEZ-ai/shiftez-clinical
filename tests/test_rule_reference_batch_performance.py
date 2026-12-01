@@ -1,5 +1,6 @@
 """Catalogue proposals resolve a department's references together without bypassing object access."""
 from collections import Counter
+import re
 
 import pytest
 from sqlalchemy import event
@@ -10,6 +11,7 @@ from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import policies
 from packages.contracts import schemas as s
+from .governance_support import second_department
 from .test_backend_scale import measure, scale_department
 from .test_rule_catalogue_api import line, person, propose
 
@@ -47,15 +49,24 @@ def test_department_proposal_batches_reference_reads(proposal_measurement):
     assert not result['check']['issues'] and not result['check']['duplicates'] and not result['check']['overlaps']
 
 
-@pytest.mark.parametrize('invalid', ['person_organisation', 'tag_department', 'tag_kind'])
+@pytest.mark.parametrize('invalid', ['person_organisation', 'person_department', 'tag_department', 'tag_kind'])
 def test_batched_reference_reads_keep_each_object_authorization(h, invalid):
     client = h.client('coordinator')
+    if invalid == 'person_department':
+        department_id = second_department(h)
     with transaction(h.app.state.engine, write=True) as db:
         if invalid == 'person_organisation':
             organisation = m.Organisation(timezone='Etc/GMT-2', name='Other synthetic organisation')
             db.add(organisation)
             db.flush()
             row = m.Person(organisation_id=organisation.id, display_name='Other organisation person')
+        elif invalid == 'person_department':
+            row = m.Person(organisation_id=h.seed['organisation_id'], display_name='Other department person')
+            db.add(row)
+            db.flush()
+            db.add(m.DefinitionHistory(department_id=department_id, kind='people', object_id=row.id,
+                object_revision=row.revision, snapshot={}, actor_id=h.seed['identities']['separate-admin'],
+                reason='Synthetic fixture affiliation'))
         elif invalid == 'tag_department':
             department = m.Department(organisation_id=h.seed['organisation_id'], name='Other synthetic department')
             db.add(department)
@@ -99,12 +110,13 @@ def test_reference_union_chunks_bind_parameters_and_preserves_first_refusal(scal
     tree = s.Conditions.model_validate({'conditions': [
         {'field': 'person_ids', 'values': identifiers[start:start + 500]} for start in range(0, len(identifiers), 500)]})
     batches, authorized = {}, []
-    def counted(_connection, _cursor, statement, parameters, _context, _many):
+    def counted(_connection, _cursor, statement, _parameters, _context, _many):
         normalized = ' '.join(statement.split())
-        if ' IN (' in normalized:
-            for table in ('people', 'tags'):
-                if ' FROM ' + table + ' ' in normalized:
-                    batches.setdefault(table, []).append(len(parameters))
+        for table in ('people', 'tags'):
+            # Named PostgreSQL placeholders contain parentheses, unlike SQLite's question marks.
+            match = re.search(rf'\b{table}\.id IN \(((?:[^()]|\([^()]*\))*)\)', normalized)
+            if match:
+                batches.setdefault(table, []).append(match[1].count(',') + 1)
     scoped = policies.scoped
     def checked(db, cls, ident, actor, **kwargs):
         authorized.append(ident)

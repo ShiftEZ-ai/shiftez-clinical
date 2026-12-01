@@ -317,6 +317,55 @@ def test_optional_and_null_only_leadership_and_conflicting_safety_lines(h):
     assert leadership.summary(data,shift)['minimum']==2
     assert leadership.summary(data,shift)['maximum']==1
     assert errors(data)
+    [conflict] = errors(data)
+    assert conflict['code'] == leadership.LEAD_COUNT_CONFLICT
+    assert conflict['shift_id'] is None
+    assert not conflict['detail']['refresh_baseline']
+    [bounds] = conflict['detail']['bounds']
+    assert {slot: bound['line_id'] for slot, bound in bounds.items()} == {
+        'minimum': policy['definition']['rule']['lines'][0]['id'],
+        'maximum': policy['definition']['rule']['lines'][1]['id']}
+    for engine in (generate, greedy):
+        outcome = engine(data, 10)
+        assert outcome['solver_status'] == 'INFEASIBLE'
+        assert not outcome['additions'] and not outcome['removals']
+        assert outcome['conflict']['causes'][0]['message'] == conflict['message']
+
+
+@pytest.mark.parametrize('captured,live', [(1, 2), (2, 1)])
+def test_draft_lead_count_conflict_offers_current_line_and_refresh(h, captured, live):
+    typ = h.configure('assignment_types', {'name': 'Leadership revision duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0, 'maximum': 3}]}})['record']
+    old_line = line(typ['id'], minimum=captured, maximum=captured)
+    old = activate(h, proposal(h, [old_line]))
+    draft = h.workspace()
+    first = h.shift(draft, typ=typ['id'], people=[])
+    second = h.shift(first['workspace'], typ=typ['id'], people=[],
+                     start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
+    draft = second['workspace']
+    new_line = line(typ['id'], minimum=live, maximum=live)
+    current = activate(h, proposal(h, [new_line], expected_policy_id=old['id'], expected_revision=old['revision']))
+    reply = h.lifecycle(draft, 'validate')
+    [conflict] = [f for f in reply['validation']['findings'] if f['code'].startswith('LEAD')]
+    assert (conflict['code'], conflict['rule_id'], conflict['shift_id']) == (
+        leadership.LEAD_COUNT_CONFLICT, current['id'], None)
+    assert set(conflict['detail']['affected_shift_ids']) == {first['shift_id'], second['shift_id']}
+    [bounds] = conflict['detail']['bounds']
+    assert (bounds['minimum']['value'], bounds['maximum']['value']) == (2, 1)
+    assert {b['line_id'] for b in bounds.values()} == {old_line['id'], new_line['id']}
+    assert conflict['detail']['refresh_baseline'] is True
+    [cause] = [c for c in reply['fix_list']['causes']
+               if any(f['code'] == leadership.LEAD_COUNT_CONFLICT for f in c['evidence'])]
+    assert cause['checks'] == 1 and not cause['acknowledgeable']
+    assert cause['action']['kind'] == 'open_line'
+    assert {(r['rule_id'], r['line_id']) for r in cause['action']['scope']['rule_lines']} == {
+        (current['id'], new_line['id'])}
+    refused = h.lifecycle(draft, 'submit', status=422)
+    assert refused['error']['code'] == 'VALIDATION_FAILED'
+    assert refused['error']['details']['refresh_baseline'] is True
+    refreshed = h.refresh_draft_baseline(draft)
+    findings = h.lifecycle(refreshed, 'validate')['validation']['findings']
+    assert not any(f['code'] == leadership.LEAD_COUNT_CONFLICT for f in findings)
 
 
 def test_leadership_dates_clock_cutover_and_strict_qualification(h):

@@ -9,6 +9,62 @@ from packages.domain.validation import evaluate
 from .test_schedule_window import published_rota
 
 
+def draft_with_late_qualifications(h):
+    person = h.seed['people'][0]
+    rank = h.configure('categories', {'name': 'Duty rank', 'starts_on': '2020-01-01'})['record']
+    clinic = h.configure('services', {'name': 'Duty clinic', 'starts_on': '2020-01-01'})['record']
+    duty = h.configure('assignment_types', {'name': 'Qualified duty', 'starts_on': '2020-01-01',
+        'definition': {'allowed_category_ids': [rank['id']], 'requirements': [{'minimum': 1}]}})['record']
+    draft = h.workspace('Draft before qualifications')
+    h.command('admin', 'membership.create', {'person_id': person, 'category_id': rank['id'], 'starts_on': '2026-10-01'})
+    credential = h.command('credentialer', 'eligibility.create', {
+        'person_id': person, 'service_id': clinic['id'], 'starts_on': '2026-10-01'})['record']
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    saved = h.command('coordinator', 'shift.create', {
+        'workspace_id': draft['id'], 'assignment_type_id': duty['id'], 'location_id': h.seed['locations'][0],
+        'service_ids': [clinic['id']], 'start': start, 'end': end,
+        'participants': [{'person_id': person, 'start': start, 'end': end}]}, revision=draft['revision'])
+    assert saved['validation']['valid']
+    return saved, credential
+
+
+def end_clinic_authorisation(h, credential):
+    return h.command('credentialer', 'eligibility.end', {
+        'ends_on': '2026-10-04', 'reason': 'Authorisation ends before the duty'}, credential['id'], credential['revision'])
+
+
+def test_publication_rechecks_dated_qualifications_added_after_draft_capture(h):
+    saved, credential = draft_with_late_qualifications(h)
+    issued = h.publish(saved['workspace'])
+    path = '/api/publications/' + issued['publication_id']
+    original = h.get('coordinator', path)['original_validation']
+    live = h.get('coordinator', path + '/coverage')['evaluation']
+    assert live['valid'] and live['error_count'] == original['error_count'] == 0
+    assert [row['places_filled'] for row in live['coverage']] == [1]
+    assert live['coverage'] == original['coverage']
+
+    end_clinic_authorisation(h, credential)
+    live = h.get('coordinator', path + '/coverage')['evaluation']
+    assert not live['valid']
+    assert any(row['code'] == 'NOT_ELIGIBLE' and row['severity'] == 'error' and row['shift_id'] == saved['shift_id']
+               for row in live['findings'])
+    assert [row['places_filled'] for row in live['coverage']] == [0]
+    assert h.get('coordinator', path)['original_validation'] == original
+
+
+def test_approval_refuses_a_submitted_check_when_clinic_authorisation_ends(h):
+    saved, credential = draft_with_late_qualifications(h)
+    submitted = h.lifecycle(saved['workspace'], 'submit')['workspace']
+    end_clinic_authorisation(h, credential)
+    failed = h.lifecycle(submitted, 'approve', 'approver', status=409)
+    assert failed['error']['code'] == 'STALE_INPUTS'
+    detail = h.detail(submitted)
+    assert detail['workspace']['status'] == 'submitted' and not detail['approvals']
+    current = h.lifecycle(detail['workspace'], 'validate')['validation']
+    assert any(row['code'] == 'NOT_ELIGIBLE' and row['severity'] == 'error' and row['shift_id'] == saved['shift_id']
+               for row in current['findings'])
+
+
 def test_publication_coverage_preserves_operator_and_staff_rows_without_copying_the_snapshot(h, monkeypatch):
     publication = published_rota(h)
     visible = {row["id"] for row in h.get("staff", f"/api/publications/{publication}")["snapshot"]["shifts"]}

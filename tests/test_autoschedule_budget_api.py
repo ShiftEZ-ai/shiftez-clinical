@@ -410,7 +410,8 @@ def test_continue_refuses_changed_model_inputs(budget_h, change, code):
             db.get(m.Workspace, workspace['id']).content_revision += 1
         elif change == 'compiler':
             row = db.get(m.Job, job['id'])
-            row.input_snapshot = {**row.input_snapshot, 'compiler_version': 'old-compiler'}
+            row.input_snapshot = {**row.input_snapshot, 'compiler_version': 'cp-sat-43'}
+            row.result = {**row.result, 'algorithm_version': 'cp-sat-43'}
         elif change == 'result_compiler':
             row = db.get(m.Job, job['id'])
             row.result = {**row.result, 'algorithm_version': 'old-compiler'}
@@ -423,11 +424,50 @@ def test_continue_refuses_changed_model_inputs(budget_h, change, code):
         job['id'], status=409 if code else 200)
     if code:
         assert reply['error']['code'] == code
+        if change == 'compiler':
+            assert 'start a fresh run' in reply['error']['message']
+            with transaction(h.app.state.engine) as db:
+                assert list(db.scalars(select(m.Job.id).where(m.Job.workspace_id == workspace['id'],
+                                                            m.Job.kind == 'generation'))) == [job['id']]
     else:
         assert reply['job']['input_fingerprint'] == job['input_fingerprint']
         with transaction(h.app.state.engine) as db:
             previous, continued = db.get(m.Job, job['id']), db.get(m.Job, reply['job']['id'])
             assert continued.input_snapshot['generation_defaults'] == previous.input_snapshot['generation_defaults']
+
+
+@pytest.mark.parametrize('attempt', ['queued', 'queued_without_checkpoint', 'expired_lease'])
+def test_worker_refuses_frozen_run_from_before_strict_lead_counts(budget_h, monkeypatch, attempt):
+    from apps.worker import main as worker
+
+    h = budget_h
+    _, job = start(h)
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job['id'])
+        row.input_snapshot = {**row.input_snapshot, 'compiler_version': 'cp-sat-43'}
+        if attempt != 'queued_without_checkpoint':
+            row.resume_state = {'key': 'old-preparation', 'model': 'old prepared model'}
+            row.resume_checkpoint = {'key': 'old-preparation', 'hint': [1]}
+            row.result = {'status': 'candidate_with_gaps', 'checkpointed': True,
+                          'input_fingerprint': row.input_fingerprint}
+        if attempt == 'expired_lease':
+            row.status, row.attempts = 'running', 1
+            row.started_at = row.heartbeat_at = m.now() - timedelta(seconds=worker.JOB_LEASE_SECONDS + 1)
+
+    def rejected(*_args, **_kwargs):
+        pytest.fail('The worker reused an old snapshot or checkpoint')
+
+    monkeypatch.setattr(worker, 'recover_checkpoint_candidate', rejected)
+    if attempt != 'expired_lease':
+        assert process_one(engine, settings=h.settings, scheduler=rejected)
+    else:
+        with transaction(engine, write=True) as db:
+            assert claim_job(db, kinds={'generation'}) is None
+    with transaction(engine) as db:
+        row = db.get(m.Job, job['id'])
+        assert (row.status, row.error_code) == ('failed', 'STALE_SCHEDULER')
+        assert row.result is None and row.resume_state is None and row.resume_checkpoint is None
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

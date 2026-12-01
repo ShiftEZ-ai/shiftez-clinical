@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
-from tests.governance_support import identity
+from tests.governance_support import identity, second_department
 from tests.test_alpha_calendar import programme
 from tests.test_series_reconciliation import materialise
 
@@ -301,3 +301,13 @@ def test_foreign_series_and_catalogue_references_are_not_addressable(h):
     value = candidate(h)
     value['definition']['service_ids'] = [foreign_service_id]
     assert preview(h, value, status=404)['error']['message'] == 'Record not found'
+
+
+def test_other_department_person_cannot_be_a_usual_assignee(h):
+    second_department(h)
+    label = f"{s.ROLE_LABELS['staff']} 04(test)"
+    outside = h.configure('people', {'display_name': label}, role='separate-admin')['record']['id']
+    value = candidate(h)
+    value['definition']['default_person_ids'] = [outside]
+    assert preview(h, value, status=404)['error']['code'] == 'NOT_FOUND'
+    assert save(h, value, status=404)['error']['code'] == 'NOT_FOUND'

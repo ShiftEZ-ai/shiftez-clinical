@@ -37,11 +37,17 @@ def test_return_resubmit_approve_is_not_contribution_and_home_uses_step_authorit
     assert data['review_progress']['decision_role'] == 'approver'
     assert any(i['key'] == 'reviews' and i['rota_id'] == w['id'] for i in h.get('approver', '/api/home')['attention'])
     assert not h.get('programme_lead', '/api/workspaces/' + w['id'])['review_progress']['can_decide']
-    assert h.lifecycle(w, 'approve', role='approver')['workspace']['status'] == 'approved'
+    approved = h.command('approver', 'workspace.approve', {'note': 'OK'}, w['id'], w['revision'])
+    assert approved['workspace']['status'] == 'approved'
+    reviewer, = h.detail(w)['review_progress']['steps'][0]['reviewers']
+    assert reviewer['reason'] == 'OK' and reviewer['self_approval_id'] is None
     with transaction(h.app.state.engine) as db:
         workspace = db.get(m.Workspace, w['id'])
         assert not reviews.contributed(db, workspace, h.seed['identities']['approver'])
         assert reviews.contributed(db, workspace, h.seed['identities']['coordinator'])
+        event = db.scalar(select(m.AuditEvent).where(
+            m.AuditEvent.target_id == workspace.id, m.AuditEvent.action == 'workspace.approve'))
+        assert event.reason == 'OK'
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

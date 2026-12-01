@@ -7,6 +7,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from packages.contracts.schemas import ROLE_LABELS
+from .governance_support import second_department
 from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
 from .test_browser_configuration_shell import expect_coordinator_sections
 from .test_browser_w3_setup_today import finish_required_steps, empty_department, waiting_rule
@@ -74,6 +76,32 @@ def test_health_lists_no_problem_whose_setup_step_is_not_done(browser, live_serv
                   dataHealth(ctx({people: [person], categories: [{id: 'r'}], services: [{id: 's', name: 'Clinic', calendar_id: 'c'}]}), open).map(i => i.title)]; }""")
         assert titles[0] == []  # no ranks or clinics yet: those steps say so, not Data health
         assert titles[1] == ['People without a current rank', 'People not eligible for any clinic']
+    finally:
+        context.close()
+
+
+def test_setup_and_data_health_counts_follow_the_department_directory(browser, live_server, h):
+    staff_label = ROLE_LABELS['staff']
+    second_department(h)
+    for index in range(4, 7):
+        h.command('separate-admin', 'catalogue.create', {'catalogue': 'people',
+            'value': {'display_name': f'{staff_label} {index:02}(test)'}, 'reason': 'Add synthetic colleague'})
+    local_name = f'{staff_label} 07(test)'
+    h.command('admin', 'catalogue.create', {'catalogue': 'people',
+        'value': {'display_name': local_name}, 'reason': 'Add synthetic colleague'})
+    directory_count = len(h.get('staff', '/api/directory')['people'])
+    assert directory_count == len(h.seed['people']) + 1
+
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        navigate(page, 'configuration/setup')
+        people_step = page.locator('.setup-step').filter(has=page.get_by_text('People & eligibility', exact=True))
+        expect(people_step.get_by_text(f'{directory_count} people', exact=True)).to_be_visible()
+        health = page.locator('.setup-health')
+        for title in ('People without a current rank', 'People not eligible for any clinic'):
+            item = health.get_by_role('listitem').filter(has_text=title)
+            expect(item.locator('strong')).to_have_text(re.compile(f'^1 .* {title}$'))
+            expect(item).to_contain_text(local_name)
     finally:
         context.close()
 

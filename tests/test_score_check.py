@@ -416,6 +416,9 @@ def test_department_scope_blocks_batch_decision_source_and_made_by_ids(h):
     refused = change(h, batch, 'decide', gap_id=gap_for(batch, 'Unlisted Visitor')['id'],
         action='match', target_id=foreign['person_id'], status=422)
     assert refused['error']['code'] == 'IMPORT_PERSON'
+    missing = change(h, batch, 'decide', gap_id=gap_for(batch, 'Unlisted Visitor')['id'],
+        action='match', target_id=m.uid(), status=422)
+    assert missing['error'] == refused['error']
     refused = change(h, batch, 'update', files=[{'source_id': batch['files'][0]['id'],
         'made_by': [foreign['person_id']]}], status=422)
     assert refused['error']['code'] == 'IMPORT_PERSON'
