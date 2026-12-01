@@ -1,9 +1,12 @@
 """Schedule › Print or export: one dialog with a live paged preview (the pages that print), presets (built-in and saved,
 shared, defaults) and page settings; PDF through the print window on the chosen paper, PNG and CSV. Light colours in
 either theme. See docs/design/schedule-views.md (Export) and docs/design/view-defaults-and-print-presets.md."""
+import csv
+import io
 import os
 from pathlib import Path
 import re
+import zipfile
 
 import pypdfium2
 import pytest
@@ -237,4 +240,152 @@ def test_range_page_breaks_and_csv(browser, live_server, h):
         assert head.startswith('When,') and 'Actions' not in head
         assert 'Staff 01(test)' in text and 'Staff 02(test)' in text
     finally:
+        context.close()
+
+
+def test_several_views_and_date_ranges_save_one_zip_with_its_contents(browser, live_server, h):
+    checked_rota(h)
+    for name, extra in (('Every day', {}), ('Weekdays only', {'weekdays': [0, 1, 2, 3, 4]})):
+        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name,
+            'definition': {'planner': {'mode': 'week', 'range': 'week', 'week_start': 0, **extra}}})
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        # What: two saved views, in the order picked; Range › Choose dates: two weeks.
+        dialog.get_by_role('button', name=re.compile('^What:')).click()
+        choices = page.locator('.picker')
+        choices.get_by_role('option', name='Every day', exact=True).check()
+        choices.get_by_role('option', name='Weekdays only', exact=True).check()
+        choices.get_by_role('option', name='Current view', exact=True).uncheck()
+        page.keyboard.press('Escape')
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+
+        def dates(label, first, last):
+            group = dialog.get_by_role('group', name=label, exact=True)
+            for field, day in (('First day', first), ('Last day', last)):
+                group.get_by_label(field, exact=True).fill(day)
+                group.get_by_label(field, exact=True).press('Tab')
+        dates('Dates', '2026-10-05', '2026-10-11')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates('Dates 2', '2026-10-12', '2026-10-18')
+        # A row per set (view × dates), each with every day asked for and those the view hides.
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(4)
+        expect(sets.nth(0)).to_contain_text('Every day')
+        expect(sets.nth(0)).to_contain_text('7 days')
+        expect(sets.nth(2)).to_contain_text('Weekdays only')
+        expect(sets.nth(2)).to_contain_text('5 of 7 days')
+        expect(sets.nth(2)).to_contain_text('Saturdays and Sundays hidden by this view')
+        expect(dialog.get_by_role('status')).to_contain_text('4 sets · 2 views × 2 date ranges')
+        # The selected row is the one previewed.
+        sets.nth(3).click()
+        expect(sets.nth(3)).to_have_attribute('aria-selected', 'true')
+        expect(preview.locator('.export-page').first).to_be_visible()
+        with page.expect_download() as download:
+            dialog.get_by_role('button', name='Save images (.zip)', exact=True).click()
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            names = bundle.namelist()
+            assert names[0] == '00 Contents.csv'
+            rows = list(csv.DictReader(io.StringIO(bundle.read(names[0]).decode('utf-8-sig'))))
+            assert [r['File'] for r in rows] == names[1:]
+            # A draft says so in its file's name and status, and in the ZIP's name.
+            draft = any(r['Status'] == 'Draft, not published' for r in rows)
+            assert download.value.suggested_filename.endswith('5–18 Oct 2026' + (' (includes draft)' if draft else '') + '.zip')
+            for n, (name, row) in enumerate(zip(names[1:], rows), 1):
+                assert name.startswith(f'{n:02d} {row["View"]} · ') and name.endswith('.png')
+                assert name.endswith(' (draft, not published).png') == (row['Status'] == 'Draft, not published')
+                assert bundle.read(name)[:8] == b'\x89PNG\r\n\x1a\n'
+        # Every day of both weeks is accounted for in each view, in the order chosen; the weekend the view hides is said so.
+        assert sorted({(r['View'], r['First day'], r['Last day'], r['Days not shown']) for r in rows}) == [
+            ('Every day', '2026-10-05', '2026-10-11', ''), ('Every day', '2026-10-12', '2026-10-18', ''),
+            ('Weekdays only', '2026-10-05', '2026-10-11', '2026-10-10 2026-10-11 hidden by the view'),
+            ('Weekdays only', '2026-10-12', '2026-10-18', '2026-10-17 2026-10-18 hidden by the view')]
+        assert [r['View'] for r in rows] == sorted((r['View'] for r in rows), key=['Every day', 'Weekdays only'].index)
+        assert {r['Group'] for r in rows} == {''}
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_choosing_adding_and_removing_dates_are_settings_so_escape_closes(browser, live_server, h):
+    # Range, Add dates and Remove these dates redraw the settings; none of them is an unsaved edit.
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        expect(dialog.get_by_role('group', name='Dates 2', exact=True)).to_have_count(1)
+        dialog.get_by_role('button', name='Remove these dates').last.click()
+        expect(dialog.get_by_role('group', name='Dates', exact=True)).to_have_count(1)
+        dialog.get_by_label('Range', exact=True).select_option('week')
+        expect(dialog.get_by_role('group', name='Dates', exact=True)).to_have_count(0)
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_text('Not saved.')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_picking_another_set_while_one_draws_shows_the_set_picked(browser, live_server, h):
+    # Issue 2242: a set of two weekly pages still drawing when another set is picked stops before its next page,
+    # so its redraw never replaces the picked set's (which then copied no view).
+    checked_rota(h)
+    for name, extra in (('Every day', {}), ('Weekdays only', {'weekdays': [0, 1, 2, 3, 4]})):
+        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name,
+            'definition': {'planner': {'mode': 'week', 'range': 'week', 'week_start': 0, **extra}}})
+    held, hold = [], [True]
+
+    def release(match=lambda url: True):
+        for route in [r for r in held if match(r.request.url)]:
+            held.remove(route)
+            route.continue_()
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('button', name=re.compile('^What:')).click()
+        choices = page.locator('.picker')
+        choices.get_by_role('option', name='Every day', exact=True).check()
+        choices.get_by_role('option', name='Weekdays only', exact=True).check()
+        choices.get_by_role('option', name='Current view', exact=True).uncheck()
+        page.keyboard.press('Escape')
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dialog.get_by_label('Page break', exact=True).select_option(label='Each week')
+
+        def dates(label, first, last):
+            group = dialog.get_by_role('group', name=label, exact=True)
+            for field, day in (('First day', first), ('Last day', last)):
+                group.get_by_label(field, exact=True).fill(day)
+                group.get_by_label(field, exact=True).press('Tab')
+        dates('Dates', '2026-10-05', '2026-10-18')
+        expect(preview.locator('.export-page').first).to_be_visible()
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates('Dates 2', '2026-10-19', '2026-10-25')
+        # Sets: Every day × each dates, then Weekdays only × each dates; the first is the one drawn so far.
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(4)
+        expect(preview.locator('.export-page').first).to_be_visible()
+        # Weekdays only, 5-18 Oct: its first week waits for its sessions while Weekdays only, 19-25 Oct, is picked.
+        page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: held.append(route) if hold[0] else route.continue_())
+        older = re.compile(r'/api/schedule/sessions\?start=2026-10-05&end=2026-10-10(&|$)')
+        with page.expect_request(older):
+            sets.nth(2).click()
+        sets.nth(3).click()
+        expect(sets.nth(3)).to_have_attribute('aria-selected', 'true')
+        # The older set's read answers first, as in the failure; only then are the other reads let through.
+        with page.expect_response(older):
+            release(older.search)
+        hold[0] = False
+        release()
+        # The Schedule behind the dialog ends on the picked set's week, and its page is previewed.
+        expect(page.get_by_role('group', name='Schedule', exact=True)).to_contain_text(re.compile(r'Mon 19 Oct\W+Fri 23 Oct'))
+        expect(preview.locator('.export-page').first).to_be_visible()
+        expect(preview.locator('.export-wait')).to_have_count(0)
+    finally:
+        hold[0] = False
+        release()
         context.close()

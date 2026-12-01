@@ -316,8 +316,10 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                         'rotation_weekdays': (' rotation days', 'department days'),
                         'countable_session_days': ('', 'matching session days'),
                     }.get(proration.get('basis'), ('', 'working days'))
+                    horizon = (f" × {proration['planned_days']} / {proration['window_days']} planned days"
+                               if 'planned_days' in proration else '')
                     explanation = (f"{proration['configured_amount']:g} × {proration['working_days']}{day_unit} / "
-                        f"{proration['full_working_days']} {full_unit}, rounded up to {proration['amount']:g}. "
+                        f"{proration['full_working_days']} {full_unit}{horizon}, rounded up to {proration['amount']:g}. "
                         f"The check covers {human_date_range(proration['starts_on'], proration['ends_on'])}, "
                         'including published duties outside this draft; only this draft’s days can be replanned here.')
                 session_evidence = [context['sessions'][sid] for sid in sorted(evidence_ids) if sid in context.get('sessions', {})]
@@ -368,7 +370,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         need, have = ('needs', 'has') if len(pids) == 1 else ('need', 'have')
         people_subject = people if len(pids) == 1 else f'{len(pids)} people' if pids else 'These duties'
         metrics = {row['detail'].get('metric') for row in evidence}
-        quantity = ('clinic time' if metrics <= {'session_units', 'scheduled_hours', 'reserved_hours', None}
+        quantity = ('worked weekends' if metrics == {'weekends'} else
+                    'clinic time' if metrics <= {'session_units', 'scheduled_hours', 'reserved_hours', None}
                     else 'duties and clinic time' if metrics & {'session_units', 'scheduled_hours', 'reserved_hours'} else 'duties')
         codes = {findings[i]['code'] for i in indices}
         # SW3-A-15: a double booking has no rule template; it is two duties at once, not a mix of duties.
