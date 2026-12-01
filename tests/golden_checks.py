@@ -182,6 +182,10 @@ def check_skill_seat_order(data, ids, spec):
     place(reversed_order, late, [first])
     breaches = finding(reversed_order, expected['validator'], late, None, ids['order'])
     assert breaches
+    over_cap = copy.deepcopy(data)
+    place(over_cap, early, [first, qualified])
+    cap_breaches = finding(over_cap, expected['cap_validator'], early, None, ids['cap'])
+    assert cap_breaches
 
     result = greedy(data, 5, deterministic=True)
     assert 'required_cover_repair' not in result, result
@@ -190,7 +194,8 @@ def check_skill_seat_order(data, ids, spec):
         candidate = feasible(data, result)
         assert [p['person_id'] for p in shift(candidate, early)['participants']] == [qualified]
         assert len(shift(candidate, late)['participants']) == 1
-    return {'assertions': {'validator', 'seed_robustness'}, 'bindings': {'order': len(breaches)}}
+    return {'assertions': {'validator', 'seed_robustness'},
+            'bindings': {'order': len(breaches), 'cap': len(cap_breaches)}}
 
 
 @register_check

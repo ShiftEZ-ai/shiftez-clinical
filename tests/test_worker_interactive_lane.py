@@ -276,6 +276,23 @@ def test_lane_loop_claims_only_its_kinds_and_waits_for_its_own_wake(monkeypatch)
     assert waits == [Settings().worker_poll_seconds] * 2  # no wait after a pass that worked
 
 
+def test_check_lane_logs_frames_when_a_pass_fails(monkeypatch, caplog):
+    stopped, wake = threading.Event(), threading.Event()
+    wake.set()
+
+    def fail(*args, **kwargs):
+        stopped.set()
+        raise RuntimeError('Synthetic failure details')
+
+    monkeypatch.setattr(worker, 'process_one', fail)
+    worker.interactive_loop(None, Settings(), stopped, wake, worker.CHECK_KINDS)
+    record, = [item for item in caplog.records if item.getMessage() == 'interactive_pass_failed']
+    assert (record.lane, record.error_code) == ('checks', 'RuntimeError')
+    assert [(frame['file'], frame['function']) for frame in record.error_frames] == [
+        ('apps/worker/main.py', 'interactive_loop')]
+    assert 'Synthetic failure details' not in caplog.text
+
+
 @both
 def test_lane_claims_fill_options_while_a_generation_runs(h, rota):
     workspace, shift_id = rota
