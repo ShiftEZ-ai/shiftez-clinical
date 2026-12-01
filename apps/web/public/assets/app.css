@@ -7,7 +7,6 @@
 /* ---------- Tokens ---------- */
 :root,.export-sheet,.splash-mini.light{
   color-scheme:light;
-  --print-wkend:#F1F3F6;  /* the one weekend tint on paper (screen --wkend is too faint printed) */
   /* The brand emblem and app icon sit on white in both themes (D33/D36). */
   --emblem-bg:#FFFFFF;
   --font:Geist,"Geist Fallback",Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
@@ -5337,56 +5336,6 @@ button.tl-ag-item{cursor:pointer}
 .export-sign{display:grid;grid-template-columns:2fr 2fr 1fr;gap:24px;margin-top:16px;font-size:11px;color:var(--muted)}
 .export-sign>span{margin-top:28px;padding-top:4px;border-top:1px solid var(--ink)}
 .export-foot{display:flex;gap:8px;margin-top:auto;padding-top:8px;font-size:9px;color:var(--muted)}
-/* Week and Month on paper (schedule_print.ts, D-127 slice 1, target v3 variant A): Geist only, 3 sizes (17 / 12 / 10.5 px),
-   2 weights, tabular numerals for times; one page per paper sheet, cut by measuring (never shrunk or clipped). */
-.xs .nw{white-space:nowrap}
-.export-page.xs{height:var(--ph);font-size:12px;line-height:17px;font-variant-numeric:tabular-nums;gap:12px;overflow-wrap:normal;word-break:normal}
-.xs .export-head{flex-direction:row;align-items:flex-end;justify-content:space-between;gap:24px;margin:0;padding-bottom:10px;border-bottom:1px solid var(--line-2);font-size:12px;color:var(--ink-2)}
-.xs .export-head-main{flex-wrap:wrap}.xs .export-title{font-size:17px;font-weight:600;line-height:1.3;color:var(--ink);flex:0 0 100%}
-.xs .export-status.draft{display:inline-flex;align-items:center;gap:6px;color:var(--warn-text)}
-.xs .export-status.draft::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--warn)}
-.xs .grid{width:100%;border-collapse:collapse;table-layout:auto}
-.xs .grid :is(th,td){border:1px solid var(--line);vertical-align:top;text-align:left}
-.xs .grid thead th{color:var(--ink-2);font-weight:600;padding:6px 7px;white-space:nowrap}
-.xs .grid :is(th.lab,th.wk){width:1%;white-space:nowrap;padding:7px 8px}
-.xs .grid thead :is(th.lab,th.wk){color:var(--muted);font-weight:400}
-.xs .grid .day{width:14%}
-.xs .grid td{padding:5px 6px 6px}
-.xs .grid .we{background:var(--print-wkend)}
-.xs .grid .out{background:none}
-.xs .badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600;line-height:15px;white-space:nowrap;background:var(--duty-bg);color:var(--duty-ink);border:0}
-.xs .d{display:inline-block;flex:none;font-size:10.5px;font-weight:600;line-height:15px;padding:0 4px;border-radius:4px;min-width:17px;text-align:center;background:var(--duty-bg);color:var(--duty-ink)}
-/* Person marks (dom.ts markOf, legend registry): a 9 px circle in the hue's ink, its letter in the hue's tint, so both
-   themes pass (letter >= 4.5:1, circle >= 3:1); Letters: the letter as plain text in the ink. */
-.xs .mi{display:inline-grid;place-items:center;width:9px;height:9px;border-radius:50%;margin-left:3px;vertical-align:0;font-size:6.5px;font-weight:700;line-height:1;background:var(--duty-ink);color:var(--duty-bg);text-decoration:none}
-.xs .ml{margin-left:3px;font-weight:600;color:var(--duty-ink);text-decoration:none}
-.xs .nm{display:block;line-height:17px}
-.xs :is(.names,.en,.tree){list-style:none;margin:0;padding:0}
-.xs .tree{margin-left:6px}
-.xs .tree>li{position:relative;padding-left:11px}
-.xs .tree>li::before{content:"";position:absolute;left:0;top:0;width:8px;height:9px;border-left:1px solid var(--control-line);border-bottom:1px solid var(--control-line)}
-.xs .tree>li:not(:last-child)::after{content:"";position:absolute;left:0;top:0;bottom:0;border-left:1px solid var(--control-line)}
-.xs .s+.s{margin-top:5px;padding-top:5px;border-top:1px dashed var(--line-2)}
-.xs .sh{display:flex;align-items:center;gap:5px;margin-bottom:1px;line-height:17px}
-.xs .t{color:var(--ink-2)}
-.xs .month th.wk{color:var(--ink-2);line-height:16px;font-weight:400}.xs .month th.wk b{display:block;color:var(--ink);font-weight:600}
-.xs .month td{padding:4px 5px 5px}
-.xs .dn{font-weight:600;line-height:16px;margin-bottom:2px}
-.xs .en li{display:flex;gap:4px;align-items:flex-start}.xs .en li>.d{margin-top:1px}.xs .en li>div{min-width:0;flex:1}
-.xs .en .tree{margin-left:8px}
-.xs .gh{margin-bottom:2px;line-height:15px}
-.xs .blk{border-radius:6px;padding:3px 4px 4px;background:color-mix(in srgb,var(--duty-bg) 55%,var(--surface))}
-.xs .blk+.blk{margin-top:4px}
-.xs .cont{color:var(--muted);font-weight:400}
-.xs .legend{display:flex;flex-wrap:wrap;align-items:center;row-gap:5px;color:var(--ink-2);line-height:18px}
-.xs .lg{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding-right:12px;margin-right:12px;border-right:1px solid var(--line-2)}
-.xs .lg:last-child{border-right:0;margin-right:0;padding-right:0}
-.xs .lg>b{color:var(--muted);font-weight:600}
-.xs .li{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
-.xs .li .mi{margin-left:0}
-.xs .sw{width:14px;height:12px;border:1px solid var(--line-2);border-radius:2px;background:var(--print-wkend)}
-.xs .tree-key{display:inline-block;width:10px;height:10px;border-left:1px solid var(--control-line);border-bottom:1px solid var(--control-line)}
-.xs .export-foot{font-size:10.5px;padding-top:6px;border-top:1px solid var(--line)}
 /* Greyscale keeps duty types apart: each hue a pattern as well as a grey (colour is never the only signal). */
 .export-doc.grey .export-page{filter:grayscale(1)}
 .export-doc.grey [class*="duty-"]:not(.wk-rowhead,.wk-group-head){background-repeat:repeat}
@@ -5411,6 +5360,17 @@ button.tl-ag-item{cursor:pointer}
    its longest word. A day's count wraps under its date instead of being cut. */
 .export-body .pchip .pchip-name{overflow-wrap:normal;word-break:normal;hyphens:manual;display:block;overflow:visible;text-overflow:clip}
 .export-body .pchip{min-width:min-content}
+/* People × Days on paper: a trainee's supervisor is named in full on a line of their own under the duty ("↳ Name"), and
+   a chip's words wrap between whole words, never cut. A day is as wide as its longest word (never narrower than the
+   view's day width): the grid then outgrows the page and Fit width scales it. A rotation's name stays cut (its card says it). */
+.export-body .people-grid:not(.tl-grid){min-width:min-content}
+.export-body .people-grid:not(.tl-grid){grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
+.export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr))}
+.export-body .people-grid:not(.tl-grid) .pg-cell{container-type:normal;min-width:var(--pg-col)}
+.export-body .people-grid:not(.tl-grid) .pg-chip{overflow:visible;min-width:min-content}
+.export-body .people-grid:not(.tl-grid) .pg-chip :is(.pr,.pg-chip-meta){display:block;max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual;text-align:center}
+.export-body .people-grid:not(.tl-grid) .pg-rot{contain:inline-size}
+.export-body .people-grid:not(.tl-grid).uniform .pg-cell:has(.pr),.export-body .people-grid:not(.tl-grid).uniform .pg-cell .pg-chip:has(.pr){height:auto;max-height:none;overflow:visible}
 /* A List's plain-text cell wraps on paper too (DL-016), in a wrapped column or not: between whole words, and only a
    single word longer than the cell breaks (break-word, which unlike anywhere leaves min-content sizing alone, so
    ordinary words are never squeezed apart). The cell's 32ch cap stays: it wraps there instead of widening the column. */

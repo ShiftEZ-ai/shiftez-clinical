@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES
-from .governance_support import developer, identity
+from .governance_support import add_department_people, developer, identity
 from .test_browser import browser, live_server, sign_in, navigate, planner_filter, view_settings, close_popover  # noqa: F401
 from .test_workspace_search import workspace_row
 
@@ -158,9 +158,11 @@ def test_person_results_open_exact_duplicates_from_home_and_survive_reload(brows
 
 def test_person_search_includes_late_catalogue_entries_and_import_aliases(browser, live_server, h):
     with transaction(h.app.state.engine, write=True) as db:
-        db.add_all([m.Person(organisation_id=h.seed["organisation_id"], display_name=f"A large directory {n:03}") for n in range(410)])
+        people = [m.Person(organisation_id=h.seed["organisation_id"], display_name=f"A large directory {n:03}")
+                  for n in range(410)]
         person = m.Person(organisation_id=h.seed["organisation_id"], display_name="Z Last Person", directory_section="Late fixture")
-        db.add(person); db.flush(); person_id = person.id
+        add_department_people(h, db, [*people, person])
+        person_id = person.id
         db.add(m.SourceMapping(department_id=h.seed["department_id"], source_name="Synthetic alias", source_key="alias:latepersonlogin",
                                target_kind="people", target_id=person.id))
     context, page = sign_in(browser, live_server, "coordinator")
