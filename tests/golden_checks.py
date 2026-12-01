@@ -367,6 +367,33 @@ def check_allocation_cover(data, ids, spec):
 
 
 @register_check
+def check_selected_supervision_spread(data, ids, spec):
+    expected = spec['expect']
+    staffing = expected['staffing']
+    sid, rule_id = ids[staffing['duty']], ids['spread']
+    supervisors = [ids[key] for key in staffing['supervisors']]
+    trainees = [ids[key] for key in staffing['trainees']]
+
+    def loads(draft):
+        placed = {p['person_id']: p for p in shift(draft, sid)['participants']}
+        assert placed.keys() & set(supervisors) == set(supervisors)
+        pairs = [placed[pid]['supervisor_person_id'] for pid in trainees if pid in placed]
+        assert len(pairs) == sum(staffing['balanced']) and set(pairs) <= set(supervisors)
+        return sorted(pairs.count(pid) for pid in supervisors)
+
+    without_spread = disabled(data, rule_id)
+    for seed in expected['seed_robustness']['seeds']:
+        skewed = feasible(without_spread, solve(without_spread, seed))
+        assert loads(skewed) == staffing['skewed']
+        broken = {**data, 'shifts': skewed['shifts']}
+        [finding] = [row for row in finding_observations(evaluate(broken))
+                     if row.get('rule_id') == rule_id and row['severity'] == 'error']
+        assert (finding['shift_id'], finding['code']) == (sid, expected['validator'])
+        assert loads(feasible(data, solve(data, seed))) == staffing['balanced']
+    return {'assertions': {'staffing', 'validator', 'seed_robustness'}, 'bindings': {'spread': 1}}
+
+
+@register_check
 def check_supervision_capacity_scope(data, ids, spec):
     expected = spec['expect']
     staffing = expected['staffing']

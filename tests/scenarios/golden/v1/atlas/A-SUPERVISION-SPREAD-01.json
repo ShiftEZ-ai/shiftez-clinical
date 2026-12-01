@@ -1,0 +1,183 @@
+{
+  "id": "A-SUPERVISION-SPREAD-01",
+  "check": "check_selected_supervision_spread",
+  "revision": 1,
+  "title": "Spread supervision over the booked people",
+  "intent": "A mandatory spread rule binds the selected trainee pairings when the candidate pool exceeds the available supervision places.",
+  "pressure": "Nine eligible trainees compete for six supervision places. Pairing four booked trainees with the two preferred supervisors leaves the third supervisor empty.",
+  "covers": {
+    "kind.spread_evenly": [
+      "staffing",
+      "validator"
+    ],
+    "kind.spread_evenly.maximum_gap": [
+      "staffing",
+      "validator"
+    ]
+  },
+  "commands": [
+    {"key":"rank","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"categories","value":{"name":"Spread trainee rank","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"relief_rank","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"categories","value":{"name":"Spread relief rank","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"service","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"services","value":{"name":"Spread service","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"room_type","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"location_types","value":{"name":"Spread room type","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"room","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"locations","value":{"name":"Spread room","location_type_id":"$room_type","capacity":7,"starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"skill","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"capabilities","value":{"name":"Spread supervision qualification","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"s0","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Supervisor 1"},"reason":"Synthetic scenario"}},
+    {"key":"s0_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$s0","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"s0_skill","role":"credentialer","kind":"grant.create",
+     "payload": {"person_id":"$s0","capability_id":"$skill","starts_on":"2027-01-01","evidence":"Synthetic qualification"}},
+    {"key":"s1","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Supervisor 2"},"reason":"Synthetic scenario"}},
+    {"key":"s1_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$s1","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"s1_skill","role":"credentialer","kind":"grant.create",
+     "payload": {"person_id":"$s1","capability_id":"$skill","starts_on":"2027-01-01","evidence":"Synthetic qualification"}},
+    {"key":"s2","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Supervisor 3"},"reason":"Synthetic scenario"}},
+    {"key":"s2_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$s2","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"s2_skill","role":"credentialer","kind":"grant.create",
+     "payload": {"person_id":"$s2","capability_id":"$skill","starts_on":"2027-01-01","evidence":"Synthetic qualification"}},
+    {"key":"t0","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Trainee 1"},"reason":"Synthetic scenario"}},
+    {"key":"t0_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$t0","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"t0_rank","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$t0","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"t1","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Trainee 2"},"reason":"Synthetic scenario"}},
+    {"key":"t1_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$t1","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"t1_rank","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$t1","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"t2","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Trainee 3"},"reason":"Synthetic scenario"}},
+    {"key":"t2_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$t2","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"t2_rank","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$t2","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"t3","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Trainee 4"},"reason":"Synthetic scenario"}},
+    {"key":"t3_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$t3","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"t3_rank","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$t3","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"t4","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Trainee 5"},"reason":"Synthetic scenario"}},
+    {"key":"t4_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$t4","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"t4_rank","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$t4","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"t5","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Trainee 6"},"reason":"Synthetic scenario"}},
+    {"key":"t5_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$t5","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"t5_rank","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$t5","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"t6","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Trainee 7"},"reason":"Synthetic scenario"}},
+    {"key":"t6_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$t6","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"t6_rank","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$t6","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"t7","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Trainee 8"},"reason":"Synthetic scenario"}},
+    {"key":"t7_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$t7","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"t7_rank","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$t7","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"t8","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Trainee 9"},"reason":"Synthetic scenario"}},
+    {"key":"t8_service","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$t8","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"t8_rank","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$t8","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"relief_member","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$t8","category_id":"$relief_rank","starts_on":"2027-01-01"}},
+    {"key":"type","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"assignment_types","value":{"name":"Spread supervised duty","starts_on":"2027-01-01","definition":{"requirements":[{"minimum":7,"maximum":7,"capabilities":[{"capability_id":"$skill","minimum":3}]}],"supervision":{"trainee_category_ids":["$rank"],"trainees_per_supervisor":2,"require_pairing":true,"capability_id":"$skill"}}},"reason":"Synthetic scenario"}},
+    {"key":"workspace","role":"coordinator","kind":"workspace.create",
+     "payload": {"name":"Selected supervision spread","starts_on":"2027-01-01","ends_on":"2027-01-10"}},
+    {"key":"spread","role":"coordinator","kind":"policy.create",
+     "payload": {"name":"Selected supervision spread","owner":"Scenario coordinator","source":"Synthetic scenario","starts_on":"2027-01-01","definition":{"rule":{"kind":"spread_evenly","holder":"supervisors","within":"session","mode":"levelled","maximum_gap":1},"scope":{"assignment_type_id":"$type"},"severity":"mandatory","workspace_id":"$workspace"}}},
+    {"key":"spread_active","role":"approver","kind":"policy.activate","target":"$spread","revision":"$spread.revision",
+     "payload": {"reason":"Independent synthetic approval"}},
+    {"key":"prefer0","role":"coordinator","kind":"policy.create",
+     "payload": {"name":"Supervisor 1 pairing preference","owner":"Scenario coordinator","source":"Synthetic scenario","starts_on":"2027-01-01","definition":{"rule":{"kind":"allocation_preference","priority":9,"supervisor_ids":["$s0"]},"scope":{"assignment_type_id":"$type","person_ids":["$t0","$t1"]},"severity":"advisory","workspace_id":"$workspace"}}},
+    {"key":"prefer0_active","role":"approver","kind":"policy.activate","target":"$prefer0","revision":"$prefer0.revision",
+     "payload": {"reason":"Independent synthetic approval"}},
+    {"key":"prefer1","role":"coordinator","kind":"policy.create",
+     "payload": {"name":"Supervisor 2 pairing preference","owner":"Scenario coordinator","source":"Synthetic scenario","starts_on":"2027-01-01","definition":{"rule":{"kind":"allocation_preference","priority":9,"supervisor_ids":["$s1"]},"scope":{"assignment_type_id":"$type","person_ids":["$t2","$t3"]},"severity":"advisory","workspace_id":"$workspace"}}},
+    {"key":"prefer1_active","role":"approver","kind":"policy.activate","target":"$prefer1","revision":"$prefer1.revision",
+     "payload": {"reason":"Independent synthetic approval"}},
+    {"key":"duty","role":"coordinator","kind":"shift.create","revision":"$workspace.revision",
+     "payload": {"workspace_id":"$workspace","assignment_type_id":"$type","location_id":"$room","service_ids":["$service"],"start":"2027-01-04T08:00:00+03:00","end":"2027-01-04T12:00:00+03:00","participants":[]}}
+  ],
+  "expect": {
+    "binding_rules": [
+      "spread"
+    ],
+    "staffing": {
+      "duty": "duty",
+      "supervisors": [
+        "s0",
+        "s1",
+        "s2"
+      ],
+      "trainees": [
+        "t0",
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+        "t5",
+        "t6",
+        "t7",
+        "t8"
+      ],
+      "skewed": [
+        0,
+        2,
+        2
+      ],
+      "balanced": [
+        1,
+        1,
+        2
+      ]
+    },
+    "validator": "SUPERVISION_LEVEL",
+    "seed_robustness": {
+      "seeds": [
+        11,
+        29,
+        47
+      ],
+      "workers": 1
+    }
+  },
+  "inputs": {
+    "generation_options": {
+      "mode": "rebalance",
+      "on_conflict": "report",
+      "shortlist_width": 0,
+      "scoring": {
+        "weights": {
+          "coverage": 0,
+          "rules": 0,
+          "fairness": 0,
+          "preferences": 100,
+          "stability": 0
+        }
+      }
+    }
+  }
+}

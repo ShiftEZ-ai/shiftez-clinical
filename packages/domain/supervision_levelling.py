@@ -32,6 +32,15 @@ def session_spread_policies(policies, applies, member_id, shift, a, b):
     return list(result.values())
 
 
+def session_spread_groups(policies, applies, member_ids, shift, a, b):
+    """Group the in-scope trainee IDs by resolved session spread line."""
+    groups = {}
+    for member_id in member_ids:
+        for policy in session_spread_policies(policies, applies, member_id, shift, a, b):
+            groups.setdefault(spread_policy_key(policy), (policy, []))[1].append(member_id)
+    return groups.values()
+
+
 def spread_gap(policy):
     """The configured allowed load gap for a resolved Spread evenly line."""
     rule = policy['definition']['rule']
@@ -164,22 +173,28 @@ def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None):
             'minimum': min(counts.values(), default=0), 'reason': None}
 
 
-def levelled_finding(trainees, supervisors, assignments, *, eligible=None, capacities=None, maximum_gap=1):
-    """Describe an imbalance or impossible levelled pairing for validation."""
+def levelled_finding(trainees, supervisors, assignments, *, eligible=None, capacities=None, maximum_gap=1,
+                     mandatory=False):
+    """Check named loads for a hard line, or explain attainable loads for advice."""
+    supervisors = set(supervisors)
+    counts = Counter(assignments.get(tid) for tid in trainees)
+    actual = {sid: counts[sid] for sid in sorted(supervisors)}
+    assigned = sum(actual.values())
+    missing = len(trainees) - assigned
+    maximum, minimum = max(actual.values(), default=0), min(actual.values(), default=0)
+    imbalance = maximum - minimum > maximum_gap
+    detail = {'trainees': len(trainees), 'supervisors': len(supervisors), 'assigned': assigned, 'missing': missing,
+              'actual': actual, 'maximum': maximum, 'minimum': minimum}
+    if mandatory:
+        if missing or imbalance:
+            return {**detail, 'reason': 'unpaired' if missing else 'imbalance'}
+        return None
     result = levelled_pairing(trainees, supervisors, eligible=eligible, capacities=capacities)
-    actual = Counter(assignments.get(tid) for tid in trainees if assignments.get(tid) in set(supervisors))
-    actual = {sid: actual.get(sid, 0) for sid in sorted(set(supervisors))}
-    missing = len(trainees) - sum(actual.values())
     unavoidable = result['reason'] is None and result['maximum'] - result['minimum'] > maximum_gap
-    if result['reason'] or missing or unavoidable or (actual and max(actual.values()) - min(actual.values()) > maximum_gap):
+    if result['reason'] or missing or unavoidable or imbalance:
         reason = result['reason'] or ('unpaired' if missing else
                                       'unavoidable_gap' if unavoidable else 'imbalance')
-        return {
-            'reason': reason,
-            'trainees': len(trainees), 'supervisors': len(supervisors),
-            'assigned': sum(actual.values()), 'missing': missing,
-            'actual': actual, 'expected': result['counts'],
-            'maximum': max(actual.values(), default=0), 'minimum': min(actual.values(), default=0),
+        return {**detail, 'reason': reason, 'expected': result['counts'],
             'expected_maximum': result['maximum'], 'expected_minimum': result['minimum'],
         }
     return None

@@ -31,7 +31,7 @@ from .conditions import active_rules, counting_key, counting_views, cover_trigge
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread
-from .supervision_levelling import levelled_pairing, session_spread_policies, spread_gap, spread_policy_key
+from .supervision_levelling import session_spread_groups, spread_gap
 from packages.contracts.schemas import safety_rule
 
 from .solver_rules import COMPILER_VERSION, SUPPORTED_RULES, compatibility_issues, PLANNING_LIMITS, session_span_days
@@ -633,13 +633,16 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                     and p['definition']['rule']['kind'] == 'supervision_limit'
                                     for p in data.get('policies', ())))
     locked_gap_ids = {f['shift_id'] for f in locked_staffing}
-    def repairable_weekly_spread(f):
+    def repairable_spread(f):
+        if f['code'] != 'SUPERVISION_LEVEL':
+            return False
         detail = f.get('detail') or {}
-        return (f['code'] == 'SUPERVISION_LEVEL' and detail.get('within') == 'calendar_week'
-                and not editable.isdisjoint(detail['affected_shift_ids']))
+        if detail.get('within') == 'calendar_week':
+            return not editable.isdisjoint(detail['affected_shift_ids'])
+        return f['shift_id'] in editable
 
     kept_issues = [f for f in kept_findings if f['code'] not in fillable and in_scope(f)
-                   and not repairable_weekly_spread(f)
+                   and not repairable_spread(f)
                    and not (f['code'] == 'ATTACHMENT_PAIRING'
                             and (f['shift_id'], f['person_id']) in repairable_attachments)]
     assignment_limits = {'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT'}
@@ -660,7 +663,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         if f['code'] not in fillable or f.get('shift_id') in context_ids}
         result['outside_scope_issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in outside_keys)
         publish_issues([f for f in outside if f['code'] not in fillable or f.get('shift_id') in context_ids], 'outside_scope')
-    protected_conflicts = [f for f in kept_findings if in_scope(f) and not repairable_weekly_spread(f) and (
+    protected_conflicts = [f for f in kept_findings if in_scope(f) and not repairable_spread(f) and (
         f.get('person_id') and f['code'] not in fillable or f['code'] in assignment_limits
         or f.get('shift_id') in selected - editable)
         and not (f['code'] == 'ATTACHMENT_PAIRING'
@@ -1116,6 +1119,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_staffing_selection_cache'] = {}
     supervision_limits = counting_views(data, [p for p in data['policies']
         if p['definition']['rule']['kind'] == 'supervision_limit'])
+    mandatory_spreads = counting_views(data, [p for p in data['policies']
+        if p['definition']['rule']['kind'] == 'spread_evenly' and p['definition']['severity'] == 'mandatory'])
 
     def conditional_credit(people, others, minimum):
         enough = model.new_bool_var('credit_companions')
@@ -1236,7 +1241,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     'duty:' + min(s['id'] for s, _ in group['duties']))
 
     pairings = {}
-    pairs_by_trainee = defaultdict(list)
+    pairs_by_trainee = defaultdict(dict)
     counted_shifts = {}  # sid -> (trainees, supervisor capacities, rule) for shifts paired by counting
     # Rules that care *which* supervisor a trainee has need one variable per trainee-supervisor pair.
     pairing_sensitive = any(
@@ -1401,16 +1406,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 constraint.with_name(policy_name(named, data=data, person_ids=[*trainees, *caps], session_ids=[sid], start=start, end=end))
         elif supervision and sid in editable and needs_pairing:
             required_intervals = {pid: trainee_intervals(data, shift, participants[sid, pid]) for pid in by_shift[sid]}
-            spread_pairing_for = {}
-            for pid, intervals in required_intervals.items():
-                spread_pairing_for[pid] = any(
-                    policy['definition']['severity'] == 'mandatory'
-                    for lo, hi in intervals
-                    for policy in session_spread_policies(
-                        data['policies'],
-                        lambda candidate, member, duty, span_start, span_end:
-                            policy_applies(data, candidate, member, duty, span_start, span_end),
-                        pid, shift, lo, hi))
             for pid, intervals in required_intervals.items():
                 if not intervals:
                     continue
@@ -1425,7 +1420,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if original and (assignment_fixed(shift, original) or protects_existing(data, shift, original) or keep_recorded_pair):
                         model.add(pair == int(original.get('supervisor_person_id') == supervisor))
                     pairings[sid, pid, supervisor] = pair
-                    pairs_by_trainee[sid, pid].append(pair)
+                    pairs_by_trainee[sid, pid][supervisor] = pair
                     model.add(pair <= choices[sid, supervisor])
                     pairs.append(pair)
                 for q, strength in sorted(attachments_on(shift).get(pid, {}).items()):
@@ -1434,7 +1429,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue
                     if strength == 'required':  # both on: the trainee is the consultant's
                         model.add(pair >= choices[sid, pid] + choices[sid, q] - 1).with_name('attachment:' + sid)
-                if supervision.get('require_pairing') or spread_pairing_for.get(pid):
+                if supervision.get('require_pairing'):
                     constraint = model.add(sum(pairs) == choices[sid, pid]).with_name('duty:' + sid)
                     strict_constraints.add(constraint.index)
                 else:
@@ -1649,80 +1644,35 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             if not isinstance(used, int) or used > rule['maximum']:  # kept pairings within the limit: nothing to add
                                 model.add(used <= rule['maximum'] + extra).with_name(policy_name(
                                     policy, data=data, person_ids=[supervisor, *counted], session_ids=[sid], start=a, end=b))
-                # A generic Spread evenly line selects the trainees in its who
-                # scope.  For the first holder kind, add a hard pair-load gap
-                # only when every supervisor has the same eligibility/capacity.
-                spread_lines = {}
-                for trainee in trainees:
-                    for spread in session_spread_policies(
-                            data['policies'],
-                            lambda policy, member, duty, lo, hi: policy_applies(data, policy, member, duty, lo, hi),
-                            trainee, shift, a, b):
-                        spread_lines.setdefault(spread_policy_key(spread), spread)
-                for spread in spread_lines.values():
-                    members = [trainee for trainee in trainees if spread in session_spread_policies(
-                        data['policies'],
-                        lambda policy, member, duty, lo, hi: policy_applies(data, policy, member, duty, lo, hi),
-                        trainee, shift, a, b)]
-                    if (spread['definition']['severity'] != 'mandatory' or not members or sid not in editable
-                            or any((assignment_fixed(shift, data_participant) or protects_existing(data, shift, data_participant))
-                                   and data_participant['person_id'] in members
-                                   for data_participant in shift['participants'])):
-                        continue
-                    allowed_by_supervisor = []
-                    for candidate in supervisors:
-                        ranks = set().union(*(p['definition']['rule'].get('trainee_category_ids') or ()
-                                             for p in supervision_limits
-                                             if p['definition']['rule'].get('mode') == 'allowed_ranks'
-                                             and policy_applies(data, p, candidate, shift, a, b)))
-                        allowed_by_supervisor.append(tuple(sorted(ranks)))
-                    uniform = len(set(allowed_by_supervisor)) == 1
-                    if allowed_by_supervisor and allowed_by_supervisor[0]:
-                        ranks = set(allowed_by_supervisor[0])
-                        uniform = uniform and all(ranks.intersection(categories_for(data, trainee, a, b)) for trainee in members)
-                    effective_caps, variable_capacity = {}, False
-                    for candidate in supervisors:
-                        values = [cap]
-                        for policy in supervision_limits:
-                            rule = policy['definition']['rule']
-                            if rule.get('mode') == 'capacity' and policy_applies(data, policy, candidate, shift, a, b):
-                                if rule.get('overflow_maximum', 0):
-                                    variable_capacity = True
-                                limit_ranks = set(rule.get('trainee_category_ids') or ())
-                                if not limit_ranks or all(limit_ranks.intersection(categories_for(data, trainee, a, b))
-                                                          for trainee in members):
-                                    values.append(rule['maximum'])
-                        effective_caps[candidate] = min(values)
-                    uniform = uniform and not variable_capacity and len(set(effective_caps.values())) == 1
-                    if uniform and all(all((sid, trainee, candidate) in pairings
-                                           for candidate in supervisors) for trainee in members):
-                        proof = levelled_pairing(members, supervisors, capacities=effective_caps)
-                        if proof['reason'] is None:
-                            gap = spread_gap(spread)
-                            if proof['maximum'] - proof['minimum'] > gap:
-                                # The configured gap is impossible for this
-                                # attendance size; leave the precise advisory
-                                # finding to validation instead of making the
-                                # whole candidate infeasible.
-                                continue
-                            maximum = len(members)
-                            loads = {candidate: sum(pairings[sid, trainee, candidate]
-                                                     for trainee in members) for candidate in supervisors}
-                            for left in supervisors:
-                                for right in supervisors:
-                                    if left >= right:
-                                        continue
-                                    present_left, present_right = choices[sid, left], choices[sid, right]
-                                    inactive_terms = maximum * (2 - present_left - present_right)
-                                    model.add(loads[left] - loads[right] <= gap + inactive_terms)
-                                    model.add(loads[right] - loads[left] <= gap + inactive_terms)
+                for spread, members in session_spread_groups(
+                        mandatory_spreads, lambda policy, member, duty, lo, hi:
+                        policy_applies(data, policy, member, duty, lo, hi), trainees, shift, a, b):
+                    gap = spread_gap(spread)
+                    name = policy_name(spread, data=data, person_ids=members, session_ids=[sid], start=a, end=b)
+                    pairs_by_supervisor = {supervisor: [] for supervisor in supervisors}
+                    for member in members:
+                        for supervisor, pair in pairs_by_trainee[sid, member].items():
+                            if supervisor in pairs_by_supervisor:
+                                pairs_by_supervisor[supervisor].append(pair)
+                    loads = {supervisor: cp_model.LinearExpr.sum(pairs)
+                             for supervisor, pairs in pairs_by_supervisor.items()}
+                    # Each trainee has at most one pair; these loads must account for every selected member.
+                    constraint = model.add(sum(loads.values()) == sum(choices[sid, pid] for pid in members))
+                    strict_constraints.add(constraint.with_name(name).index)
+                    if len(loads) > 1:
+                        # One common window over attending supervisors, including those with zero pairs.
+                        floor = model.new_int_var(0, min(cap, len(members)), 'session_spread_floor')
+                        for supervisor, load in loads.items():
+                            constraint = model.add_linear_constraint(load - floor, 0, gap)
+                            constraint.only_enforce_if(choices[sid, supervisor]).with_name(name)
+                            strict_constraints.add(constraint.index)
                 if limited and sid in editable and sid not in counted_shifts:
                     # Any limited supervisor present means every trainee present needs a named pairing.
                     # One shared flag, not one copy of each trainee's pairing sum per supervisor.
                     flag = model.new_bool_var('limited_supervisor_present')
                     model.add_max_equality(flag, limited)
                     for trainee in trainees:
-                        model.add(sum(pairs_by_trainee[sid, trainee]) == choices[sid, trainee]).only_enforce_if(flag)
+                        model.add(sum(pairs_by_trainee[sid, trainee].values()) == choices[sid, trainee]).only_enforce_if(flag)
             lead = leadership.summary(data, shift, a, b)
             local_requirements = [r for r in (lead or {}).get('_requirements', ())
                                   if r.get('count_scope', 'duty') == 'duty']

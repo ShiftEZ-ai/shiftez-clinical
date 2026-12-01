@@ -1,5 +1,7 @@
 import copy
 from fractions import Fraction
+from uuid import uuid4
+
 import pytest
 from ortools.sat.python import cp_model
 
@@ -7,8 +9,9 @@ from packages.domain.cp_sat import canonical_order, generate, objective_bound
 from packages.domain.cp_sat_score import ScoreModel, ScorePrecisionError, fractional_scale
 from packages.domain.score import schedule_score
 from packages.domain.solver_control import SolverControl
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, finding_observations
 from packages.contracts.schemas import MAX_WISH_POINTS
+from .test_autoschedule_budget_api import budget_h  # noqa: F401
 
 
 @pytest.mark.parametrize('case', ['coefficient', 'aggregate', 'duplicate', 'domain', 'compound'])
@@ -508,6 +511,122 @@ def test_named_supervision_respects_scoped_supervisor_limits(h):
     limited = h.snapshot(refreshed['workspace'])
     limited['people'] = data['people']
     assert generate(limited, 5)['status'] == 'requirements_conflict'
+
+
+@pytest.fixture
+def selected_supervision_case(budget_h):
+    from apps.worker.main import process_one
+    from scripts.golden_scenarios import compile_scenario, load_pack
+
+    h = budget_h
+    spec = next(spec for spec in load_pack() if spec['id'] == 'A-SUPERVISION-SPREAD-01')
+    compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed,
+                                work=lambda: process_one(h.app.state.engine, solver_workers=1))
+    workspace = h.refresh_draft_baseline(h.detail(compiled['workspace'])['workspace'])
+    return h, workspace, compiled['ids'], compiled['generation_options']
+
+
+def test_compiled_supervision_spread_checks_selected_pairs_and_capacity_variants(selected_supervision_case):
+    from tests.golden_checks import place
+
+    h, workspace, ids, options = selected_supervision_case
+    sid, rule_id = ids['duty'], ids['spread']
+    supervisors = [ids[f's{i}'] for i in range(3)]
+    trainees = [ids[f't{i}'] for i in range(9)]
+    good = dict(zip([*trainees[:3], trainees[8]],
+                    [supervisors[0], supervisors[0], supervisors[1], supervisors[2]], strict=True))
+    skewed = dict(zip(trainees[:4], [supervisors[0]] * 2 + [supervisors[1]] * 2, strict=True))
+    rank = ids['relief_rank']
+    cases = {
+        'oversubscribed pool': None,
+        'non-uniform rank eligibility': {'mode': 'allowed_ranks', 'trainee_category_ids': [rank]},
+        'uneven capacity': {'mode': 'capacity', 'trainee_category_ids': [], 'maximum': 1},
+        'variable capacity': {'mode': 'capacity', 'trainee_category_ids': [], 'maximum': 0,
+                              'overflow_maximum': 1, 'overflow_category_ids': [rank]},
+    }
+    baseline = {**h.snapshot(workspace), 'generation_options': options}
+    for case, limit in cases.items():
+        data = copy.deepcopy(baseline)
+        if limit:
+            spread = next(p for p in data['policies'] if p['id'] == rule_id)
+            definition = {**spread['definition'], 'scope': {**spread['definition']['scope'],
+                                                            'person_id': supervisors[2]},
+                          'rule': {'kind': 'supervision_limit', **limit}}
+            data['policies'].append({**spread, 'id': str(uuid4()), 'kind': 'supervision_limit',
+                                     'definition': definition})
+        original = copy.deepcopy(data)
+        compiled = []
+        assert generate(data, 5, feasibility_only=True, _on_model=compiled.append)['status'] == 'model_ready', case
+        assert data == original, case
+        [model] = compiled
+        names = {var.name: index for index, var in enumerate(model.proto.variables)}
+        for pairs, expected in [(skewed, cp_model.INFEASIBLE), (good, cp_model.OPTIMAL)]:
+            pinned = model.clone()
+            for trainee, supervisor in pairs.items():
+                var = pinned.get_bool_var_from_proto_index(names[f'pair:{sid}:{trainee}:{supervisor}'])
+                pinned.add(var == 1)
+            solver = cp_model.CpSolver()
+            solver.parameters.num_workers = 1
+            assert solver.solve(pinned) == expected, (case, pairs)
+
+            candidate = copy.deepcopy(data)
+            place(candidate, sid, [{'person_id': pid, 'participation': 'supervisor'} for pid in supervisors] +
+                  [{'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': supervisor}
+                   for pid, supervisor in pairs.items()])
+            validation = evaluate(candidate)
+            assert validation['valid'] == (expected == cp_model.OPTIMAL), (case, validation)
+            assert any(r['code'] == 'SUPERVISION_LEVEL' and r['rule_id'] == rule_id and r['severity'] == 'error'
+                       for r in finding_observations(validation)) == (expected == cp_model.INFEASIBLE), case
+
+    # Cap the potential pool at the selected four, so the old proof reaches its impossible-gap skip.
+    impossible = copy.deepcopy(baseline)
+    impossible['people'] = {pid: person for pid, person in impossible['people'].items()
+                            if pid in set(supervisors) | good.keys()}
+    policy = next(p for p in impossible['policies'] if p['id'] == rule_id)
+    policy['definition']['rule']['maximum_gap'] = 0
+    compiled = []
+    assert generate(impossible, 5, feasibility_only=True, _on_model=compiled.append)['status'] == 'model_ready'
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers = 1
+    assert solver.solve(compiled[0]) == cp_model.INFEASIBLE
+    result = generate(impossible, 5)
+    assert result['status'] == 'requirements_conflict' and result['solver_status'] == 'INFEASIBLE', result
+    assert any(ref.get('rule_id') == rule_id for ref in result['conflict']['requirements']), result
+
+    for count, expected in ((2, 'candidate_feasible'), (4, 'requirements_conflict')):
+        data = copy.deepcopy(baseline)
+        place(data, sid, [{'person_id': pid, 'participation': 'supervisor', 'fixed': True}
+                          for pid in supervisors] +
+              [{'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': skewed[pid], 'fixed': True}
+               for pid in trainees[:count]])
+        result = generate(data, 5)
+        assert result['status'] == expected, result
+        if expected == 'requirements_conflict':
+            assert result['solver_status'] == 'INFEASIBLE', result
+            assert any(ref.get('rule_id') == rule_id for ref in result['conflict']['requirements']), result
+        else:
+            assert result['validation']['valid'], result
+
+
+def test_generation_api_balances_selected_supervision_despite_skewing_preferences(selected_supervision_case):
+    h, workspace, ids, options = selected_supervision_case
+    job = h.command('coordinator', 'job.create', {
+        'workspace_id': workspace['id'], 'kind': 'generation', 'generation_options': options,
+    }, workspace['id'], workspace['revision'])['job']
+    assert h.process_jobs(solver_workers=1)
+    finished = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    assert finished['status'] == 'succeeded', finished
+    result = finished['result']
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+    assert result['solver_status'] in {'OPTIMAL', 'FEASIBLE'}
+    if result['solver_status'] == 'FEASIBLE':
+        assert not result['optimality_proven']
+    additions = [row['participant'] for row in result['additions'] if row['shift_id'] == ids['duty']]
+    supervisors = {ids[f's{i}'] for i in range(3)}
+    assert {p['person_id'] for p in additions if p['participation'] == 'supervisor'} == supervisors
+    pairs = [p['supervisor_person_id'] for p in additions if p['participation'] == 'trainee']
+    assert len(pairs) == 4 and set(pairs) == supervisors
+    assert sorted(pairs.count(pid) for pid in supervisors) == [1, 1, 2]
 
 
 def test_fixed_clinician_with_verified_grant_can_be_named_supervisor(h):

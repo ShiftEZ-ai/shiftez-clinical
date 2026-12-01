@@ -952,8 +952,13 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             # A worker exception after an incumbent checkpoint must still leave a
             # freshly validated review candidate; wording remains optional.
             checkpoint_result = job.result or {}
-            if checkpoint_result.get('checkpointed'):
-                result = recover_checkpoint_candidate(job.input_snapshot, checkpoint_result)
+            translation_failed = (result or {}).get('status') == 'translation_error'
+            has_edits = checkpoint_result.get('additions') or checkpoint_result.get('removals')
+            if checkpoint_result.get('checkpointed') and (not translation_failed or has_edits):
+                recovered = recover_checkpoint_candidate(job.input_snapshot, checkpoint_result)
+                if not translation_failed or (validated_proposal(recovered, job.input_fingerprint)
+                        and recovered['validation'].get('valid') and not recovered['validation'].get('error_count')):
+                    result = recovered
         if result is None and validated_proposal(job.result, job.input_fingerprint):
             result = job.result
     job.status = "failed" if error else "succeeded"

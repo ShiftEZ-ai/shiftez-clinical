@@ -505,6 +505,34 @@ def test_finish_keeps_new_result_when_prior_result_is_not_checkpointed(h):
         assert row.result == new
 
 
+@pytest.mark.parametrize('checkpoint', ['empty', 'invalid', 'valid'])
+def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(h, checkpoint):
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']['id']
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    [duty] = claim['input']['shifts']
+    additions = [{'shift_id': duty['id'], 'participant': {
+        'person_id': h.seed['people'][0], 'start': duty['start'], 'end': duty['end'],
+    }}] if checkpoint != 'empty' else []
+    saved = {'status': 'candidate_with_gaps', 'checkpointed': True,
+             'input_fingerprint': claim['input']['fingerprint'], 'additions': additions, 'removals': []}
+    if checkpoint == 'invalid':
+        saved['validation'] = {'valid': False, 'error_count': 1}
+    with transaction(engine, write=True) as db:
+        db.get(m.Job, job_id).result = saved
+    error = {'status': 'translation_error', 'additions': [], 'removals': []}
+    assert retry_write(engine, lambda db: worker.finish_job(db, claim, error, None))
+    with transaction(engine) as db:
+        result = db.get(m.Job, job_id).result
+        if checkpoint == 'valid':
+            assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+            assert result['additions'] == additions
+        else:
+            assert result == error
+
+
 def test_generation_result_metadata_retains_immutable_manifest(h):
     job_id = generation_job(h)
     engine = h.app.state.engine
