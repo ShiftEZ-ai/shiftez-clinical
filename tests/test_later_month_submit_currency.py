@@ -3,6 +3,7 @@ import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
+from tests.governance_support import identity
 from tests.test_staff_wishes import wish
 from tests.test_standing_wishes import configure, override, standing
 
@@ -67,6 +68,41 @@ def test_submit_inside_a_reader_window_still_marks_the_reader_out_of_date(databa
     after = h.snapshot(draft)
     assert [w['first_day'] for w in after['wishes'] if w.get('standing_wish_id')] == []
     assert after['fingerprint'] != before['fingerprint']
+    assert input_revision(h) == revision + 1
+
+
+@pytest.mark.parametrize('database', DATABASES)
+def test_reopen_refreshes_another_coordinators_private_wish_budget(database, request):
+    h = request.getfixturevalue(database)
+    owner = 'private-draft-owner'
+    identity(h, owner, ['coordinator'])
+    configure(h, wish_period='month', wish_budget_points=16)
+    standing(h, points=3)
+    wish(h, '2026-10-07', points=4)
+    public = month(h, 'First half', '2026-10-01', '2026-10-15', '2026-10-05')
+    public = h.lifecycle(public, 'submit')['workspace']
+
+    # The public rota reserved 3 + 3 standing points and a 4-point one-off.
+    # With a 10-point budget, the private reader cannot fund any later standing days.
+    configure(h, wish_period='month', wish_budget_points=10)
+    private = h.command(owner, 'workspace.create', {
+        'name': 'Private second half', 'starts_on': '2026-10-15', 'ends_on': '2026-11-01',
+        'visibility': 'private', 'purpose': 'sandbox',
+    })['workspace']
+    private = h.shift(private, start='2026-10-19T08:00:00+03:00', end='2026-10-19T12:00:00+03:00',
+                      role=owner)['workspace']
+    h.lifecycle(private, 'validate', owner)
+    path = '/api/workspaces/' + private['id']
+    h.get('coordinator', path, status=404)
+    before, revision = h.snapshot(private), input_revision(h)
+    assert before['wishes'] == []
+
+    h.lifecycle(public, 'reopen')
+
+    after = h.snapshot(private)
+    assert [wish['first_day'] for wish in after['wishes']] == ['2026-10-19']
+    assert after['fingerprint'] != before['fingerprint']
+    h.get('coordinator', path, status=404)
     assert input_revision(h) == revision + 1
 
 
