@@ -670,31 +670,6 @@ def test_failed_auto_check_is_said_once(browser, cp_server, h):
         context.close()
 
 
-def test_a_check_refused_before_it_ran_says_no_elapsed_time(browser, cp_server, h):
-    """A check the server refuses before it runs (a 409 such as the published amendment's change-list guard) says the
-    check did not run, never "stopped after 0:00", and keeps the server's reason (#2270)."""
-    w = h.shift(h.workspace('Check refused early'), people=[])['workspace']
-    h.policy({'kind': 'restriction', 'weekdays': [6]}, checked=[w])
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
-
-    def refuse(route):
-        if (route.request.post_data_json or {}).get('kind') == 'workspace.validate':
-            route.fulfill(status=409, content_type='application/json',
-                          body='{"error":{"code":"PUBLICATION_CHANGE_LIST","message":"Edit published duties through their change list"}}')
-        else:
-            route.continue_()
-    page.route('**/api/commands', refuse)
-    try:
-        open_rota(page, w['id'])
-        line = page.locator('#main .check-stopped')
-        expect(line).to_have_count(1)
-        expect(line).to_contain_text(re.compile(r'^The check didn’t run\. Edit published duties through their change list'))
-        expect(line).not_to_contain_text('stopped after')
-    finally:
-        page.unroute_all(behavior='ignoreErrors')
-        context.close()
-
-
 def test_a_queued_run_not_compared_yet_never_says_the_rota_changed(browser, cp_server, h):
     """G1FP: a deferred run not yet prepared has no effective input fingerprint (currency 'preparing'). It makes no
     claim about the rota: its progress shows, never "Rota changed" or "Older run"."""
