@@ -87,7 +87,8 @@ def test_a_review_link_opens_on_the_rotas_own_week(browser, live_server, h):
         context.close()
 
 
-def test_approve_shows_only_to_whoever_decides_the_step(browser, live_server, all_roles):
+@pytest.mark.parametrize('view', ['week', 'year'])
+def test_approve_shows_only_to_whoever_decides_the_step(browser, live_server, all_roles, view):
     h = all_roles
     """SX-01 (FE half): a programme lead whose role does not review the pending step gets no Approve button (and so no
     empty dialog); the approver does."""
@@ -100,10 +101,12 @@ def test_approve_shows_only_to_whoever_decides_the_step(browser, live_server, al
     for role, offered in (('programme_lead', False), ('approver', True)):
         context, page = sign_in(browser, live_server, role, DESKTOP)
         try:
-            navigate(page, f'schedule/week/2026-10-04?edit={rota["id"]}')
+            navigate(page, f'schedule/{view}/2026-10-04?edit={rota["id"]}')
             bar = page.locator('.planner-bar')
-            expect(bar.get_by_role('button', name='Return to coordinator')).to_be_visible()
+            expect(bar.get_by_role('button', name='Return to coordinator', exact=True)).to_have_count(1 if offered else 0)
             expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_have_count(1 if offered else 0)
+            navigate(page, f'schedule/{view}/2026-10-04?approve={rota["id"]}')
+            expect(page.get_by_role('dialog', name='Approve rota', exact=True)).to_have_count(1 if offered else 0)
             if not offered:
                 shot(page, 'SX-01-programme-lead-no-approve')
         finally:

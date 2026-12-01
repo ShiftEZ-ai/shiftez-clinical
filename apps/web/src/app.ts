@@ -22,7 +22,7 @@ import {exportDialog,awayMap,type ExportSource,type ExportGroups} from './schedu
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,actsOn,defaultRotaStates,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,defaultRota,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleWindow,type Overlaps,type OverlapValue} from './schedule.js';
 import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
@@ -537,8 +537,8 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
     // Planners read the Fix list on a phone (D10); a coordinator also changes a published session from a phone (Replace, Mark absent).
     phone:(parts,q)=>parts[0]==='issues'?q.get('view')!=='checks'&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)
       // D25 (maintenance): an approver decides a rota in review from a phone (?approve=<rota>).
-      :q.has('approve')&&acts('submitted')?!schedSubPage(parts)&&(!q.get('edit')||q.get('edit')===q.get('approve'))
-      :!!phoneReview&&q.get('edit')===phoneReview&&acts('submitted')?true
+      :q.has('approve')&&canReadPhoneReview()?!schedSubPage(parts)&&(!q.get('edit')||q.get('edit')===q.get('approve'))
+      :!!phoneReview&&q.get('edit')===phoneReview&&canReadPhoneReview()?true
       :!schedSubPage(parts)&&(q.get('edit')||'none')==='none'},
   requests:{title:'Requests',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],phone:()=>true,live:['requests','swaps','availability','rules']},  // person facts change as rules
   // A phone opens People as Where is everyone (owner, v2 defaults: the phone agenda) for whoever reads the timeline;
@@ -561,7 +561,8 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
 });
 const permits=(...keys:string[])=>Boolean(me&&keys.some(key=>hasAccess(me!.roles,key)));
 const may=(p:Permission)=>Boolean(me&&grants(me.roles,p));
-const acts=(status:string)=>Boolean(me&&actsOn(status,me.roles));
+// Existing phone layout access. The workspace response governs what anyone can decide there.
+const canReadPhoneReview=()=>permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD);
 const canLookupRules=()=>permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
 /** Where setup steps lead. Admins change configuration; a coordinator sees the same steps and does the ones they may (announcements, people, rules, rotas). */
 const setupOpeners=()=>({can:(kind:string)=>permits(CAPABILITY.ADMIN)||catalogueSection(kind),
@@ -2461,7 +2462,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // A draft's Undo redraws reading only the draft (patchDraft); if the rest could not be kept, the page is read again.
   undoInPlace(done=>done.every(d=>d.kind==='workspace.undo'||d.kind==='workspace.redo')&&!!plannerMemo&&redraw().then(()=>true));
   // On a phone the Schedule is your published duties, whatever else you do: planning opens on a desktop (phone scope).
-  const planner=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)&&(!phoneLite()||!!phoneReview&&workspaceId===phoneReview&&acts('submitted')),zoneNow=zone(),today=toLocal(new Date().toISOString(),zoneNow).slice(0,10),ws=me!.organisation.week_start;
+  const planner=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)&&(!phoneLite()||!!phoneReview&&workspaceId===phoneReview&&canReadPhoneReview()),zoneNow=zone(),today=toLocal(new Date().toISOString(),zoneNow).slice(0,10),ws=me!.organisation.week_start;
   // A view change, period move or search reuses what this visit already read (rota list, saved views, the draft, published
   // windows): no request. Any save, refresh or live update reads again (a conditional GET answers 304 when unchanged).
   const memo=reuseFor===renderSerial&&plannerMemo&&plannerMemo.offset===workspaceListOffset?plannerMemo:null;
@@ -2538,7 +2539,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // Undated, it opens today's week of the rota covering today: a draft on those days, else the published rota (a draft
   // elsewhere in time only through the draft switcher); with nothing published today, the draft you act on.
   // The choice is made once: a view change (Year, Month…) keeps the source, published or draft (draftNone below).
-  if(!workspaceId&&!draftNone&&planner&&!source){const firstStates=defaultRotaStates(me!.roles);
+  if(!workspaceId&&!draftNone&&planner&&!source){
     // The days of the default Week around the anchor, whatever view opens (S-30): an undated Year or Month link must not
     // pick a draft months away and jump there.
     // A dated Year or Month link keeps the day it names: only a draft covering that day, not its week (LIVE-43).
@@ -2547,7 +2548,12 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       !(w.base_publication_id&&!planDayFromRoute));
     const publishedToday=!planDayFromRoute&&work.some(w=>w.status==='published'&&w.starts_on<=today&&today<w.ends_on);
     const pool=planDayFromRoute||publishedToday||covering.length?covering:drafts;
-    workspaceId=(firstStates.map(st=>pool.find(w=>w.status===st)).find(Boolean))?.id||'';if(workspaceId)jumpToDraft=true;else if(planDayFromRoute||drafts.length)draftNone=true;
+    const first=defaultRota(pool,me!.roles,new Set());
+    const review=first?.status!=='approved'&&pool.some(w=>w.status==='submitted')
+      ?await get<HomeData>('/api/home',{quiet:true}).then(reviewAttention,()=>undefined):undefined;
+    if(mySerial!==renderSerial)return;
+    workspaceId=(review?defaultRota(pool,me!.roles,new Set(review.rota_ids||[])):first)?.id||'';
+    if(workspaceId)jumpToDraft=true;else if(planDayFromRoute||drafts.length)draftNone=true;
     draftWhy=!workspaceId?'':planDayFromRoute?'covers the linked day':pool===covering?'covers today':`your newest ${pool.find(w=>w.id===workspaceId)?.status==='draft'?'draft':'rota in review'}`;}
   const cached=workspaceId?scheduleCache.drafts.get(workspaceId):undefined;
   let draftData:WorkspaceData|null=!workspaceId?null:selectedData||(earlyId===workspaceId?await earlyData:undefined)||(warm(workspaceId)||!needDraft)&&cached||null;
@@ -2630,6 +2636,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       scheduleCache.windows.set(key,Promise.resolve({meta,data:draftData}));}
     if(!partial(draftData))w=draftData.workspace;}  // read whole instead (it changed meanwhile): its own facts, not meta's
   const whole=draftData&&!partial(draftData)?draftData:null;
+  // Year has no session detail, but a submitted rota still needs its own decision permission.
+  const reviewData=draftData||(w?.status==='submitted'?await (pre?.meta||rotaMeta(w.id)).catch(e=>{throw rotaFailed(e);}):null);
+  if(mySerial!==renderSerial)return;
   // D59: the window on screen, the whole rota on its way. Every write control is held where it stands (never queued).
   const windowDraft=partial(draftData)&&w!.status==='draft',reading=partial(draftData)&&!windowDraft,hold=<T extends HTMLElement>(n:T):T=>reading?notYet(n,WHOLE_LOADING):n;
   let wholeBusy:HTMLElement|null=null;  // the footer's busy pill while reading: gone if the whole read fails
@@ -2745,11 +2754,11 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       checkStop=null;checkUnstarted='';validate.disabled=true;validate.lastElementChild!.textContent='Checking…';try{await command('workspace.validate',{reason:'Routine rota check'},w.id,w.revision);await refresh();
       const v=plannerRota?.id===w.id?plannerRota.validation:null;notify(v?(v.error_count?`Checked: ${v.error_count} must fix, ${v.warning_count} could improve.`:'Checked: nothing must be fixed.'):'Checked.',v?.error_count?'warning':'success');}
       catch(e){validate.disabled=false;validate.lastElementChild!.textContent=TERMS.needsCheck;reportError(e);}});
-    // Involved reviewers need a self-approval grant.
-    const ownWork=!mayDecide(me!,'rota.approve',data?.reviewer_involved??[w.created_by,w.last_edited_by].includes(me!.identity_id));  // the server's contributor test
     // Submitted, but rules, people or availability changed since: approving or publishing would be refused.
     // the window carries the compact detail's review_progress, so Week reads the same server field as the whole rota.
-    const outdated=rotaOutdated(w,draftData);
+    const outdated=rotaOutdated(w,reviewData);
+    const canDecide=decidesStep(reviewData);
+    const mayReopen=!w.archived_at&&['submitted','approved'].includes(w.status)&&permits(CAPABILITY.COORDINATOR);
     // L11: out of date is the rota's one status (rotaStatusPill), not a second pill; the review strip's "?" says why.
     // #1041: one opening of the review per rota; a second press, or a redraw's button, joins it (held, busy) until it opens.
     const approveLabel=w.base_publication_id?'Approve changes':'Approve rota',approveWords=busyLabel(approveLabel);
@@ -2760,14 +2769,12 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       void run.then(()=>{if(!b.isConnected)return;const why=b.getAttribute('aria-describedby');b.replaceWith(approveButton());if(why)document.getElementById(why)?.remove();});return b;};
     // D25 (maintenance): Home's "Rota to review" (?approve=<rota>) opens the review at once, on a phone too; asked once.
     if(routeQuery.get('approve')===w.id){routeQuery.delete('approve');history.replaceState(null,'',routeHash(view,routeParts,routeQuery));routeSeen=location.hash;
-      if(w.status==='submitted'&&!w.archived_at&&!outdated&&permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)&&!ownWork)void openApproval();}
-    // SX-01 (maintenance can_decide): Approve only for whoever decides the pending step (its role, escalation role or a
-    // delegation, independent of the rota); everyone else sees none.
-    if(w.status==='submitted'&&!w.archived_at&&!outdated&&permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)){
-      if(ownWork)workflow.append(el('span',{class:'health-pill neutral','data-tip':'You were involved in this rota, so another approver must review it.'},icon('lock'),'Waiting for another approver'));
-      else if(data&&decidesStep(data))workflow.append(approveButton());}
-    // Review can send it back: an approver returns a rota in review to the coordinator as a draft, with a reason.
-    if(w.status==='submitted'&&!w.archived_at&&permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)&&!permits(CAPABILITY.COORDINATOR))workflow.append(button(TERMS.returnToCoordinator,()=>confirmAction(TERMS.returnToCoordinator,'The rota goes back to draft so the coordinator can change it, check it and submit it again. Say what needs to change: the coordinator is told, and the reason is kept in the audit log.',async reason=>{await command('workspace.reopen',{reason},w.id,w.revision);notify('Returned to the coordinator.');await refresh();},TERMS.returnToCoordinator),outdated?'primary':'secondary'));  // out of date it is the approver's only action
+      if(canDecide)void openApproval();}
+    if(canDecide)workflow.append(approveButton());
+    else if(permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)&&reviewData?.review_progress?.decision_reason==='SELF_APPROVAL')
+      workflow.append(el('span',{class:'health-pill neutral','data-tip':'You were involved in this rota, so another approver must review it.'},icon('lock'),'Waiting for another approver'));
+    // A reviewer can return the pending rota. Coordinators use their separate Reopen action.
+    if(canDecide&&!mayReopen)workflow.append(button(TERMS.returnToCoordinator,()=>confirmAction(TERMS.returnToCoordinator,'The rota goes back to draft so the coordinator can change it, check it and submit it again. Say what needs to change: the coordinator is told, and the reason is kept in the audit log.',async reason=>{await command('workspace.reopen',{reason},w.id,w.revision);notify('Returned to the coordinator.');await refresh();},TERMS.returnToCoordinator),'secondary'));
     // Publish…: one entry point for the whole way to staff. It checks first, then submits a draft for review or publishes an approved rota.
     // Named after the step that happens next: a draft is submitted for review; an approved rota is published.
     const step=w.status==='draft'?'Submit for review…':'Publish…',sandbox=w.purpose==='sandbox',rota=sandbox?rotaFor(w,work):null;
@@ -2783,8 +2790,6 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       workflow.append(compact(button('Merge into rota…',()=>notify(why+'.','info',permits(CAPABILITY.ADMIN)&&!rotaCoordinatorIds.length?{label:'Choose Rota Coordinators',run:()=>navigate('configuration/'+addressOf('scheduling_groups'))}:undefined),'secondary',{'aria-label':'Merge into rota…','aria-disabled':'true','data-tip':why}),'fork'));}
     else if(!sandbox&&permits(CAPABILITY.COORDINATOR)&&(w.status==='draft'||(w.status==='approved'&&!outdated)))workflow.append(compact(button(step,withDraft(publishDialog,`.planner-bar button[aria-label="${CSS.escape(step)}"]`),'secondary',{'aria-label':step,'data-busy':'Checking…','data-tip':w.status==='draft'?'Check it, then send it to an approver. Publish it here once approved.':'Check again, then publish to staff'}),'send'));
     else if(w.status==='approved'&&!outdated&&permits(CAPABILITY.APPROVER))workflow.append(compact(button('Publish…',withDraft(publishDialog,'.planner-bar button[aria-label="Publish…"]'),'secondary',{'aria-label':'Publish…','data-busy':'Checking…'}),'send'));
-    // One predicate for Reopen: the note below shows exactly when the button does not.
-    const mayReopen=!w.archived_at&&['submitted','approved'].includes(w.status)&&permits(CAPABILITY.COORDINATOR);
     if(mayReopen)workflow.append(outdated
       // Outdated: the reason is known, so the note is optional.
       ?button('Reopen as draft',()=>confirmAction('Reopen as draft','Rules, people or availability changed since it was submitted. Reopen it, check it and submit it again. Published rotas are not changed.',async reason=>{await command('workspace.reopen',{reason:reason==='Routine update'?'Rules, people or availability changed since it was submitted':reason},w.id,w.revision);notify('Reopened as a draft. Check it, then submit it again.');await refresh();},'Reopen as draft',undefined,true),'primary')
@@ -2846,7 +2851,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     // A published rota has nothing to check in place (its changes are amendments): its footer is the published layer's.
     const kind=footerCheck({stalled,checking:!!checking,provisional:!!provisional,checked:!!w.validation,counts:!!fixSum,current:fresh,
       partial:unproven,jobsRead:lastJobs?.id===w.id,ended:!!unfinished||cancelled,whole:!!draftData,draft});  // a window knows its freshness
-    const health=(s:FixSummary)=>fixHealth(w.id,s,data,w,windowDraft?replay=>loadWhole(null,replay):undefined,draftData);
+    const health=(s:FixSummary)=>fixHealth(w.id,s,data,w,readyStep(w,reviewData),windowDraft?replay=>loadWhole(null,replay):undefined,draftData);
     const withWords=(words:string)=>fixSum?(p=>(p.append(el('span',{class:'muted fix-checking'},el('span',{class:'spinner','aria-hidden':'true'}),words)),p))(health({...fixSum,checking:true}))
       :el('span',{class:'health-pill neutral'},icon('clock'),words);
     rotaHealth=w.archived_at||outdated||footerIsPublished(w)?null:reading?wholeBusy=el('span',{class:'health-pill neutral'},el('span',{class:'spinner','aria-hidden':'true'}),WHOLE_LOADING):kind==='stalled'?(fixSum?staleHealth(health({...fixSum,stale:true} as FixSummary),validate):validate)
@@ -3914,12 +3919,12 @@ const isExtraCover=(f:Row)=>f.code==='OPEN_EXTRA_COVER'&&f.severity!=='error';
  *  pill beside the must-fix count, capped and saying how many block it reviewed. */
 /** SW3-B-11: the reader's own next step on a rota, which "Ready" leads to: a coordinator submits a draft, whoever
  *  decides the pending step approves it, an approved rota is published; anyone else gets no verb. */
-const readyStep=(w:Row|null|undefined,data:WorkspaceData|null):FixStep=>{
+const readyStep=(w:Row|null|undefined,data:Pick<WorkspaceData,'review_progress'>|null):FixStep=>{
   if(!w)return null;
   if(w.status==='draft')return w.purpose!=='sandbox'&&permits(CAPABILITY.COORDINATOR)?'submit':null;
-  if(w.status==='submitted')return !!data&&permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)&&decidesStep(data)?'approve':null;
+  if(w.status==='submitted')return decidesStep(data)?'approve':null;
   return w.status==='approved'&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?'publish':null;};
-function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|undefined=data?.workspace,
+function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row,step:FixStep,
   loadWhole?:(replay:()=>void)=>Promise<boolean>,displayData=data){
   // maintenance: with scheduling groups the footer counts the group shown ("Consultants · ⚠ 3 must fix"), the server's per-group
   // numbers; the score is the whole rota's, so it waits for All groups.
@@ -3934,7 +3939,7 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   }:undefined;
   // V08: a summary without a score (an applied run's command_changes check and its fix_list_after say score null) shows
   // the rota's current check's score, which the complete check patches into the held draft (applyCheckDelta).
-  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,score:s.score??(score?shownScore(score):null)},{load:()=>readFixList(id),held:()=>{const h=fixCache.get(id)?.list;return h&&h.summary.must===s.must&&h.summary.could===s.could?h:heldFixList(id,s);},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step:readyStep(w,displayData)});
+  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,score:s.score??(score?shownScore(score):null)},{load:()=>readFixList(id),held:()=>{const h=fixCache.get(id)?.list;return h&&h.summary.must===s.must&&h.summary.could===s.could?h:heldFixList(id,s);},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
   if(g)pills.prepend(el('span',{class:'footer-group'},g.name));
   if(data&&proposalShown(data))pills.prepend(proposalPill(data));
   // Owner, 7 Nov 2026: the score shows whenever the rota has one, not only once nothing must be fixed. Capped, it says

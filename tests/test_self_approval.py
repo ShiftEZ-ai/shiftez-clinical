@@ -100,8 +100,15 @@ def test_submitters_need_self_approval_permission_even_if_they_did_not_edit(h):
     assert refused['error']['code'] == 'SELF_APPROVAL'
 
     permission = grant(h, actions=('rota.approve',), identity_id=resubmitter)
-    detail = h.get('resubmitter', path + '?view=compact')
-    assert detail['reviewer_involved'] and detail['review_progress']['can_decide']
+    for view in (path, path + '?view=compact', path + '?view=schedule'):
+        detail = h.get('resubmitter', view)
+        assert detail['reviewer_involved']
+        assert detail['review_progress']['can_decide'] is True
+        assert detail['review_progress']['can_decide_as_self'] is True
+        assert detail['review_progress']['delegation_ids'] == []
+        denied = h.get('submitter', view)['review_progress']
+        assert (denied['can_decide'], denied['can_decide_as_self'], denied['decision_reason']) == (
+            False, False, 'SELF_APPROVAL')
     refused = h.command('resubmitter', 'workspace.approve', {'note': 'Reviewed the handover'},
                         w['id'], w['revision'], status=422)
     assert refused['error']['code'] == 'SELF_APPROVAL_REASON'

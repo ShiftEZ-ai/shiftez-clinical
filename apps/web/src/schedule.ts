@@ -34,15 +34,15 @@ export const SCHED_VIEWS:{key:SchedView;label:string;glyph:IconName;letter:strin
 /** Drafts layer: edit one draft, show a second side by side (compare), or overlay the draft on the published days. */
 export type LayerMode='edit'|'side'|'overlay';
 export const LIVE=['draft','submitted','approved'];
-/** The permission keys that let a reader act on a rota in each state (D-001): the same keys the server enforces
- *  (packages/contracts PERMISSIONS / CAPABILITIES), never role names. Closest to publication first. */
-// shortcut: submitted keys on role-shaped UI capabilities (ui.approver/ui.programme_lead); swap to maintenance's "decide a submitted rota" permission when M0 lands.
-export const ACTS_ON:Readonly<Record<string,readonly Capability[]>>={approved:['workspace.publish'],submitted:['ui.approver','ui.programme_lead'],draft:['planning.draft']};
-/** Whether these roles can act on a rota in this state (publish it, decide it, edit it). */
+const ACTS_ON:Readonly<Record<string,readonly Capability[]>>={approved:['workspace.publish'],draft:['planning.draft']};
 export const actsOn=(status:string,roles:readonly string[])=>(ACTS_ON[status]||[]).some(k=>grants(roles,k));
-/** The rota states the Schedule opens on by itself, closest to publication first: only those this reader acts on. Anyone
- *  who acts on none (an auditor, a reader) opens on the published rota; a draft stays one switcher pick away. */
-export const defaultRotaStates=(roles:readonly string[]):string[]=>Object.keys(ACTS_ON).filter(s=>actsOn(s,roles));
+/** Open the next actionable rota, closest to publication first. Submitted rota IDs come from the server. */
+export function defaultRota(rotas:readonly Row[],roles:readonly string[],reviews:ReadonlySet<string>){
+  for(const status of ['approved','submitted','draft']){
+    const rota=rotas.find(w=>w.status===status&&(status==='submitted'?reviews.has(w.id):actsOn(status,roles)));
+    if(rota)return rota;
+  }
+}
 /** The footer's left side for the rota on screen: the published layer's own status (its health, who is now away) unless a
  *  rota in work is open. A published rota is never a draft to check: no check pill, no "Check again". */
 export const footerIsPublished=(w?:{[key:string]:unknown}|null)=>!w||!LIVE.includes(String(w.status));
