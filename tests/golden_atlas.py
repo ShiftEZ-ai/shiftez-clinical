@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from apps.api.services.planning import adjusted_rules, scoped_adjusted_rule
 from packages.contracts.schemas import SpreadEvenly
+from packages.domain.feasibility import check
 from packages.domain.rule_lines import weakens_safety_rules
 from packages.domain.rule_map import weakens_safety
 from packages.domain.validation import evaluate, finding_observations
@@ -143,7 +144,7 @@ def check_spread(data, ids, spec):
                         bound.add(duty_id)
     week_findings = check_weekly_spread(weekly_data, ids, expected, duties, supervisors, trainees, loads)
     return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness',
-                           'first_trainee_places', 'weekly_loads', 'stored_person_adjustment'},
+                           'first_trainee_places', 'weekly_loads', 'stored_person_adjustment', 'feasibility_findings'},
             'bindings': {'spread': len({duty_id for duty_id, _, _ in findings}),
                          'order': len(bound), 'weekly': week_findings}}
 
@@ -196,6 +197,16 @@ def check_weekly_spread(data, ids, expected, duties, supervisors, trainees, load
     [replayed_finding] = breaches(replayed)
     assert replayed_finding['detail']['actual'] == detail['actual']
     assert replayed_finding['detail']['maximum_gap'] == detail['maximum_gap']
+
+    comparison = check({'baseline': disabled(replayed, weekly_id), 'proposed': replayed,
+                        'bindings': [{'policy_id': weekly_id}], 'fingerprint': 'synthetic-spread-check',
+                        'check_seconds': 5})
+    assert comparison['status'] == week['feasibility_status'], comparison
+    assert comparison['comparison_complete'] and not comparison['no_new_problems']
+    [added] = comparison['new_or_worse_findings']
+    assert (added['code'], added['severity'], added['rule_id'], added['change']) == (code, 'error', weekly_id, 'new')
+    assert added['detail']['actual'] == detail['actual']
+    assert comparison['effect']['mandatory'] == {'adds': 1, 'clears': 0}
 
     partial = evaluate({**skewed, '_partial': {'shifts': {duties[1]}, 'people': set()}})
     assert any(f['rule_id'] == weekly_id and f['detail'].get('within') == 'calendar_week'

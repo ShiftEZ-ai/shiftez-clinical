@@ -9,7 +9,8 @@
     "kind.spread_evenly": [
       "session_loads",
       "permitted_gap",
-      "seed_robustness"
+      "seed_robustness",
+      "feasibility_findings"
     ],
     "kind.spread_evenly.holder": [
       "session_loads",
@@ -137,7 +138,7 @@
       "weekly"
     ],
     "first_trainee_places": {"with_order": [1, 2], "without_order": [0, 3]},
-    "weekly_loads": {"levelled": [3, 3], "skewed": [2, 4]},
+    "weekly_loads": {"levelled": [3, 3], "skewed": [2, 4], "feasibility_status": "feasible"},
     "stored_person_adjustment": {"person": "p2", "gap": 0},
     "permitted_gap": 3,
     "session_loads": {
