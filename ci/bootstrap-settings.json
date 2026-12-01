@@ -4,7 +4,7 @@
   "browser_shards": 18,
   "unit_workers": 4,
   "browser_workers": 2,
-  "merge_group_shards": {"unit_shards": 25, "browser_shards": 30},
+  "merge_group_shards": {"unit_shards": 25, "browser_shards": 28},
   "unstable_limit": 80,
   "unstable_issue": null,
   "unstable_expires_on": null,
