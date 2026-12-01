@@ -1,6 +1,7 @@
 """The reviewed golden scenarios; fixtures share executed coverage receipts."""
 import pytest
 
+from .conftest import sqlite_harness
 from scripts.golden_scenarios import load_pack
 from .test_autoschedule_budget_api import budget_h  # noqa: F401
 
@@ -11,26 +12,51 @@ def test_golden_scenario(scenario_id, golden_case):
     assert receipt['bindings'] and all(value > 0 for value in receipt['bindings'].values())
 
 
-def test_golden_compiler_is_idempotent(budget_h):
+@pytest.fixture
+def golden_pack_harness(budget_h, tmp_path_factory, database_template):
+    from dataclasses import replace
+    from apps.api.main import create_app
+
+    # Legacy policies require a reviewed conversion before v2 authoring.
+    # Keep them in the shared pack harness and compile v2 rules in a fresh department.
+    fixture = sqlite_harness(tmp_path_factory.mktemp('golden-catalogue-v2'), database_template)
+    v2 = next(fixture)
+    try:
+        v2.app.state.engine.dispose()
+        v2.settings = replace(v2.settings, generation_engine=budget_h.settings.generation_engine)
+        v2.app = create_app(v2.settings)
+
+        def harness_for(spec):
+            has_v2_rules = any(row['kind'] == 'rule.propose' and row['payload'].get('catalogue_version') == 2
+                               for row in spec['commands'])
+            return v2 if has_v2_rules else budget_h
+
+        yield harness_for
+    finally:
+        next(fixture, None)
+
+
+def test_golden_compiler_is_idempotent(golden_pack_harness):
     from dataclasses import replace
     from apps.api.main import create_app
     from scripts.golden_scenarios import compile_scenario, command_key
 
-    h = budget_h
-    # Two full-pack replays share a window; rate-limit behavior has its own tests.
-    h.app.state.engine.dispose()
-    h.settings = replace(h.settings, rate_commands_per_minute=10_000)
-    h.app = create_app(h.settings)
     specs = load_pack()
+    cases = [(spec, golden_pack_harness(spec)) for spec in specs]
+    # Two full-pack replays share a window; rate-limit behavior has its own tests.
+    for h in {h for _, h in cases}:
+        h.app.state.engine.dispose()
+        h.settings = replace(h.settings, rate_commands_per_minute=10_000)
+        h.app = create_app(h.settings)
     from apps.worker.main import process_one
-    def compile(spec):
+    def compile(spec, h):
         return compile_scenario(h.command, spec, read=h.get, committed=h.committed,
             work=lambda: process_one(h.app.state.engine, solver_workers=1))
-    first = [compile(spec) for spec in specs]
-    before = [h.snapshot(row['workspace']) for row in first]
-    second = [compile(spec) for spec in specs]
+    first = [compile(spec, h) for spec, h in cases]
+    before = [h.snapshot(row['workspace']) for row, (_, h) in zip(first, cases, strict=True)]
+    second = [compile(spec, h) for spec, h in cases]
     assert first == second
-    assert [h.snapshot(row['workspace']) for row in second] == before
+    assert [h.snapshot(row['workspace']) for row, (_, h) in zip(second, cases, strict=True)] == before
     spec = specs[0]
     assert command_key(spec, 'rest') == command_key(spec, 'rest')
     assert command_key(spec, 'rest') != command_key({**spec, 'revision': spec['revision'] + 1}, 'rest')
@@ -59,14 +85,14 @@ def test_golden_replayed_activation_still_rejects_changed_content(budget_h):
                          work=lambda: pytest.fail('Replayed activation created another check'))
 
 
-def test_golden_configuration_reaches_api_generation_snapshots(budget_h):
+def test_golden_configuration_reaches_api_generation_snapshots(golden_pack_harness):
     import copy
     from scripts.golden_scenarios import compile_scenario
     from tests.test_staff_wishes import department_settings
 
-    h = budget_h
     from apps.worker.main import process_one
     for spec in load_pack():
+        h = golden_pack_harness(spec)
         compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed,
             work=lambda: process_one(h.app.state.engine, solver_workers=1))
         weights = [0, 100] if spec['id'] == 'A-PREF-01' else [None]
