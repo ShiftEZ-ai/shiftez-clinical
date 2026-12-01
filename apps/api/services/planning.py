@@ -703,7 +703,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             result['fix_list_context'] = fix_list_context(data)
             remember_fix_list(previous, result, accepted_issues=workspace.accepted_issues or [],
                               summary_cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))
-        now.extend(s for s in data['shifts'] if s['id'] in set(data['focus_ids']))
+        focus_ids = set(data['focus_ids'])
+        now.extend(s for s in data['shifts'] if s['id'] in focus_ids)
         captured.append(data)
         if result.get('scope') == 'command_changes':
             delta_scope = result.get('_command_scope') or {}
@@ -936,7 +937,9 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
         # Use the same draft snapshot as every other write path so live safety
         # overlay inputs cannot be bypassed by the bounded placement check.
         # Placement evidence reads the facts. A zero-limit trial binds its own manifest.
-        data = domain_snapshot(db, workspace, own_shifts=[], include_fairness=False, include_manifest=False)
+        edit_sources = known.get('edit_sources')
+        data = domain_snapshot(db, workspace, own_shifts=[], include_fairness=False, include_manifest=False,
+                               include_objectives=edit_sources is None, edit_sources=edit_sources)
         known['assignment_inputs'] = {**data, 'policies': active_rules(data['policies'], context=data)}
     data = known['assignment_inputs']
     shift = {**(record(existing) if existing else {}),
@@ -1667,7 +1670,8 @@ def target_override(db, actor, command):
     return changed(db, actor, workspace, before, value.reason)
 
 
-def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, explicit_clears=()):
+def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, explicit_clears=(),
+                              edit_sources=None):
     """Fill missing manual pairings through the same qualification and rule checks as the rota."""
     from packages.domain.conditions import active_rules
     from packages.domain.supervision_levelling import levelled_order, session_spread_policies
@@ -1683,7 +1687,8 @@ def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, explici
                    for person in current['participants']):
             return
     data = domain_snapshot(db, workspace, shared_inputs=shared_inputs, include_fairness=False,
-                           include_objectives=False)
+                           include_objectives=False, edit_sources=edit_sources,
+                           include_manifest=edit_sources is None)
     shift = next(s for s in data['shifts'] if s['id'] == row.id)
     missing = [(p, intervals) for p in shift['participants']
                if p['person_id'] not in explicit_clears and not p.get('supervisor_person_id')
@@ -1768,10 +1773,32 @@ def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, explici
     if named and (preparation := db.info.get('_planning_preparation')):
         # A preparation snapshot taken to choose pairs predates the saved assignment fields.
         preparation['snapshots'].clear()
+    if named and edit_sources is not None:
+        db.flush()  # The fast writer will recapture the saved assignment links.
+    return bool(named)
+
+
+def _same_admission_sessions(old, current, focus, saved_shift_id):
+    # old holds every session of the draft before the edit; each focus session must be in it.
+    if not focus or not focus <= old.keys() or {row['id'] for row in current} != focus:
+        return False
+    for row in current:
+        prior = old[row['id']]
+        if row is prior:
+            continue
+        # write_shift advances the saved row's revision even for a participant-only edit.
+        if (row['id'] == saved_shift_id and isinstance(revision := prior.get('revision'), int)
+                and row.get('revision') == revision + 1):
+            prior = {**prior, 'revision': row['revision']}
+        if ({key: value for key, value in prior.items() if key != 'participants'}
+                != {key: value for key, value in row.items() if key != 'participants'}):
+            return False
+    return True
 
 
 def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_inputs=None,
-                            override_reason=None, message=None, staffing_gaps_only=False, evaluated=None):
+                            override_reason=None, message=None, staffing_gaps_only=False, evaluated=None,
+                            edit_sources=None, saved_shift_id=None):
     if code is None and actor is None:
         # Keep the pure comparison helper's historical four-argument form for domain tests.
         db, actor, workspace, before, code = None, None, actor, workspace, before
@@ -1785,7 +1812,8 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
     from packages.domain.finding_causes import DRAFT_STAFFING_GAP_CODES, EDIT_NON_REFUSING_CODES
     # Keep all reservation/rule windows as context, but never load scoring or fairness evidence for admission.
     checked, data = evaluated if evaluated is not None else (None, domain_snapshot(
-        db, workspace, shared_inputs=shared_inputs, include_fairness=False, include_objectives=False))
+        db, workspace, shared_inputs=shared_inputs, include_fairness=False, include_objectives=False,
+        edit_sources=edit_sources))
     focus = set(data['focus_ids'])
     old = {row['id']: row for row in before['shifts']}
     current = [row for row in data['shifts'] if row['id'] in focus]
@@ -1820,8 +1848,14 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
     baseline = with_series_state({**data, 'shifts': before['shifts'] + open_places +
         [row for row in data['shifts'] if row['id'] not in focus]})
     def compare():
-        before_check = evaluate_assignments(baseline, scope, explain_findings=False)
-        after_check = checked if checked is not None else evaluate_assignments(data, scope, explain_findings=False)
+        before_data, after_data = baseline, data
+        if checked is None and _same_admission_sessions(old, current, focus, saved_shift_id):
+            # These scope and date lookups depend on session fields and dated facts, never participants.
+            matches = {'_policy_applies_cache': {}, '_policy_applies_people': True, '_scope_interval_cache': {},
+                       '_allocation_match_cache': {}, '_person_dates_cache': {}, '_workload_matches_cache': {}}
+            before_data, after_data = {**baseline, **matches}, {**data, **matches}
+        before_check = evaluate_assignments(before_data, scope, explain_findings=False)
+        after_check = checked if checked is not None else evaluate_assignments(after_data, scope, explain_findings=False)
         return compare_checks(before_check, after_check), after_check
     preparation = db.info.get('_planning_preparation') if db is not None else None
     computed = compare() if evaluated is not None else command_compute(db, 'edit_admission', data, compare,
@@ -1866,10 +1900,19 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
     return checked, data
 
 
+def _retain_edited_shift(db, workspace, before, row):
+    # Use the Undo preimage for every other session and keep canonical schedule order.
+    own = [shift for shift in before['shifts'] if shift['id'] != row.id]
+    own.extend(snapshots.shift_records(db, [row]))
+    own.sort(key=lambda shift: (aware(shift['start']), shift['id']))
+    db.info['_prepared_shift_edit'] = workspace.id, own
+
+
 def save_shift(db, actor, command, update=False):
     value = (s.ShiftEdit if update else s.ShiftCreate).model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
-    if db.info.get('_assignment_reply'):
+    assignment_reply = db.info.get('_assignment_reply')
+    if assignment_reply:
         require(assignment_reply_available(db, command), 'STALE_INPUTS',
                 'The session inputs or worker changed; refresh before saving again', 409, {'recoverable': True})
     if not update and 'session_creation' in db.info.get('bulk', {}):
@@ -1890,7 +1933,8 @@ def save_shift(db, actor, command, update=False):
             participant['fixed'] = previous.get(parsed.person_id, {}).get('fixed', False)
     require_change_authority(db, actor, workspace, before, after={**before, 'shifts': [
         row for row in before['shifts'] if row['id'] != proposed['id']] + [proposed]})
-    inputs = {}
+    edit_sources = {} if assignment_reply else None
+    inputs = {'edit_sources': edit_sources} if assignment_reply else {}
     # The session editor (a new session, or its impact preview) has no reason field; the fill panel does.
     # Both send expected_fingerprint, so it cannot tell them apart.
     refusal = ('Save the session without this person, then use the planner fill panel to assign them with a reason; the conflict still blocks submission'
@@ -1902,29 +1946,29 @@ def save_shift(db, actor, command, update=False):
     override_check = refusal if 'bulk' not in db.info else None
     row = write_shift(db, actor, workspace, value, existing, inputs=inputs,
                       override_refusal=override_check)
+    if assignment_reply:
+        _retain_edited_shift(db, workspace, before, row)
+    named = False
     if value.participants:
         # Keep an explicit clear visible to admission even when an attachment could fill it again.
         explicit_clears = {p.person_id for p in value.participants
                            if 'supervisor_person_id' in p.model_fields_set and p.supervisor_person_id is None
                            and previous.get(p.person_id, {}).get('supervisor_person_id')}
-        name_attached_supervisors(db, workspace, row, shared_inputs=inputs.get('shared_inputs'),
-                                  explicit_clears=explicit_clears)
+        named = name_attached_supervisors(db, workspace, row, shared_inputs=inputs.get('shared_inputs'),
+                                          explicit_clears=explicit_clears, edit_sources=edit_sources)
     preparation = db.info.get('_planning_preparation') or {}
-    if update and preparation.get('kind') == 'shift.update' and not preparation['replay']:
-        # The preimage already has every other own session. Reacquire the edited row after
-        # the assignment write and automatic supervisor pairing, in canonical schedule order.
-        own = [shift for shift in before['shifts'] if shift['id'] != row.id]
-        own.extend(snapshots.shift_records(db, [row]))
-        own.sort(key=lambda shift: (aware(shift['start']), shift['id']))
-        db.info['_prepared_shift_edit'] = workspace.id, own
+    preparing_update = update and preparation.get('kind') == 'shift.update' and not preparation['replay']
+    if (assignment_reply and named) or preparing_update:
+        _retain_edited_shift(db, workspace, before, row)
     admission = None
     if 'bulk' not in db.info and update:
         admission = admit_assignment_change(db, actor, workspace, before, 'EDIT_INVALID',
-            shared_inputs=inputs.get('shared_inputs'), override_reason=value.override_reason, message=refusal)
+            shared_inputs=inputs.get('shared_inputs'), override_reason=value.override_reason, message=refusal,
+            edit_sources=edit_sources, saved_shift_id=row.id)
     reason = value.override_reason.strip() if value.override_reason is not None else None
     result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
                      shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,
-                     prepared=admission if db.info.get('_assignment_reply') else None,
+                     prepared=admission if assignment_reply else None,
                      staffed_creation=not update and bool(value.participants) and 'bulk' not in db.info)
     result["shift_id"] = row.id
     return result
