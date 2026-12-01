@@ -128,7 +128,7 @@ def ordinary_test_module(path, before, after, inventory):
         return False
 
 
-def affected_files(changed, files):
+def affected_files(changed, files, *, release_base=None):
     required = PR_SMOKE | (changed & files)
     # The guard scans top-level Python tests without importing them.
     if any(TOP_LEVEL_TEST.fullmatch(path) for path in changed):
@@ -138,8 +138,21 @@ def affected_files(changed, files):
     if not changed:
         return required
     try:
-        selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
-        owners = selector["direct_test_owners"](sorted(changed), files)
+        read_owners = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))["direct_test_owners"]
+        paths = sorted(changed)
+        if release_base is None:
+            owners = read_owners(paths, files)
+        else:
+            # Use a separate index and worktree so the verified base is read only as data.
+            with tempfile.TemporaryDirectory(prefix="ci-ownership-") as scratch:
+                root = Path(scratch) / "tree"
+                root.mkdir()
+                env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch) / "index"))
+                git = ["git", "--work-tree", str(root)]
+                subprocess.run([*git, "read-tree", "--no-sparse-checkout", release_base], env=env, check=True)
+                subprocess.run([*git, "checkout-index", "--all", "--prefix", str(root) + os.sep],
+                               env=env, check=True)
+                owners = read_owners(paths, files, root=root)
     except Exception as error:
         print("::warning::PR selector failed (" + type(error).__name__ + "); running the full suite")
         return None
@@ -187,7 +200,8 @@ def plan(base, measurement):
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         changed = pr_scope(event, policy.git, trusted_sha, base, candidate)
         if changed is not None:
-            selected_files = affected_files(changed, set(files))
+            release_base = base if policy.release_branch(branch) else None
+            selected_files = affected_files(changed, set(files), release_base=release_base)
     if selected_files is not None:
         result["selection"] = {"reason": "affected"}
         files = sorted(selected_files)
