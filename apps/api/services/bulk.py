@@ -212,6 +212,23 @@ def prepare(db, actor, payload, settings, *, fingerprint=None):
             items = _rule_items(db, actor, value, resolved["records"])
             value["common"], value["changes"], value["item_kind"] = {}, [], "rule.propose"
     require(0 < len(items) <= maximum, "BULK_ITEM_LIMIT", f"Choose between 1 and {maximum} records per bulk change")
+    if validated.leave_import_retractions is not None:
+        from . import leave_import
+        require(validated.item_kind == 'availability.record' and not validated.selection and not validated.common
+                and not validated.changes and not validated.undo_of
+                and all(not (item.item_kind or item.kind or item.target_id or item.expected_revision or item.changes)
+                        for item in validated.items),
+                'LEAVE_IMPORT_ADD_ONLY', 'A leave spreadsheet can only add new leave.')
+        entries = [s.AvailabilityInput.model_validate(item.payload) for item in validated.items]
+        require(all(entry.kind == 'recorded_leave' and entry.leave_type_id for entry in entries),
+                'LEAVE_IMPORT_TYPE', 'Choose an existing leave type for each line.')
+        reviewed = validated.leave_import_retractions
+        require(reviewed.keys() <= set(range(len(entries))), 'BULK_INDEX', 'Choose existing rows to add.')
+        for index, finding in enumerate(leave_import.findings(db, actor, entries, list_overlaps=False)):
+            require(not (finding.get('duplicate') or finding.get('problem'))
+                    and reviewed.get(index) == finding.get('retraction', {}).get('token'),
+                    'STALE_PREVIEW', 'Leave has changed. Check the spreadsheet again.', 409,
+                    {'failed_index': index})
     _prepare_workspace_items(db, actor, value, items, collection, records)
     footprint = sum(_footprint(item, value) for item in items)
     require(footprint <= maximum, "BULK_ITEM_LIMIT", f"Choose at most {maximum} affected records per bulk change")
@@ -1625,6 +1642,12 @@ def _planned_items(value, items, suggestions=None, only=None):
             if chosen and preview.get("issues"):
                 try:
                     item, extra, skip = _resolved_item(original, preview["issues"][0], chosen)
+                    if value.get('leave_import_retractions') is not None:
+                        bound = ('kind', 'person_id', 'leave_type_id', 'start', 'end')
+                        require(not extra and not item.get('target_id') and all(kind == 'availability.record'
+                                and all(payload.get(key) == original['payload'].get(key) for key in bound)
+                                for kind, payload in _intended_commands(item, value)),
+                                'LEAVE_IMPORT_ADD_ONLY', 'A leave spreadsheet can only add new leave.')
                     status = "skipped" if skip else "waiting" if item.get("send_for_approval") else "execute"
                 except Exception as error:
                     plan[index] = {"item": original, "extra": [], "status": "problem", "resolution_error": _problem(error)}
@@ -2353,6 +2376,16 @@ def preview(db, actor, command, settings):
         savepoint.rollback()
 
 
+def _retained_items(value, indexed):
+    preserved = {**value, 'items': [item for _, item in indexed]}
+    for field in ('only', 'apply_ready_only', 'staged_id'):
+        preserved.pop(field, None)
+    if (retractions := value.get('leave_import_retractions')) is not None:
+        preserved['leave_import_retractions'] = {str(i): retractions[str(old)]
+            for i, (old, _) in enumerate(indexed) if str(old) in retractions}
+    return preserved
+
+
 def apply(db, actor, command, settings):
     from .bulk_staged import authorize_payload, project_result
     payload = authorize_payload(db, actor, command.payload, for_apply=True) if command.payload.get("staged_id") else command.payload
@@ -2363,7 +2396,8 @@ def apply(db, actor, command, settings):
     stage_owner = source_stage.owner_id if source_stage else None
     stage_review_role = source_stage.review_role if source_stage and source_stage.status == "waiting" else None
     loaded = _preload(db, actor, items, value)
-    require(token is None or bool(fingerprint), "PREVIEW_REQUIRED", "Preview the selection before applying it", 428)
+    require((token is None and value.get('leave_import_retractions') is None) or bool(fingerprint),
+            "PREVIEW_REQUIRED", "Preview the selection before applying it", 428)
     if fingerprint:
         require(fingerprint == _fingerprint(db, actor, value, items, token), "STALE_PREVIEW",
                 "The selected records or inputs changed; preview this change again", 409)
@@ -2424,7 +2458,7 @@ def apply(db, actor, command, settings):
                 continue
             if item.get("send_for_approval"):
                 role = row_preview["issues"][0].get("handoff", {}).get("role", "approver")
-                waiting[role].append(original)
+                waiting[role].append((index, original))
                 rows.append({"index": index, "target_id": original.get("target_id"), "result": "waiting",
                              "before": row_preview.get("before", {}), "after": row_preview.get("after", {}),
                              "issues": row_preview["issues"]})
@@ -2464,15 +2498,12 @@ def apply(db, actor, command, settings):
     if waiting:
         from .bulk_staged import propose
         for role, awaiting in waiting.items():
-            preserved = {**value, "items": awaiting, "resolutions": {}}
-            for field in ("only", "apply_ready_only", "staged_id"):
-                preserved.pop(field, None)
+            preserved = _retained_items(value, awaiting)
+            preserved['resolutions'] = {}
             reviews.append(propose(db, actor, preserved, settings, role, owner_id=stage_owner))
     if kept:
         from .bulk_staged import keep
-        preserved = {**value, "items": [i for _, i in kept]}
-        for field in ("only", "apply_ready_only", "staged_id"):
-            preserved.pop(field, None)
+        preserved = _retained_items(value, kept)
         resolutions = value.get("resolutions", {})
         preserved["resolutions"] = {**{key: choice for key, choice in resolutions.items() if not key.isdigit()},
             **{str(new): resolutions[str(old)] for new, (old, _) in enumerate(kept) if str(old) in resolutions}}

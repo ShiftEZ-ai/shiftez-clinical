@@ -123,6 +123,8 @@ class BodyLimitMiddleware:
             elif path == "/api/score-imports" or (
                     path.startswith("/api/score-imports/") and path.endswith("/sources")):
                 maximum = s.SCORE_CHECK_LIMITS["upload_body_bytes"]
+            elif path == "/api/bulk/leave-file":
+                maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
         try:
@@ -4323,6 +4325,41 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request, scope="bulk-resolve")
         with transaction(engine) as db:
             return bulk_selection.resolve(db, actor_for(request, db, write=True), value)
+
+    @app.post("/api/bulk/leave-file")
+    async def leave_file(request: Request):
+        from .services import leave_import
+
+        def authorize():
+            bulk_read_limit(request, scope='leave-file')
+            with transaction(engine) as db:
+                require_role(actor_for(request, db, write=True), 'coordinator')
+
+        await run_in_threadpool(authorize)
+        limit = s.SCORE_CHECK_LIMITS['file_bytes']
+        require(request.headers.get('content-type', '').partition(';')[0].strip().lower() == 'multipart/form-data',
+                'UPLOAD_MULTIPART', 'Choose a spreadsheet file.', 415)
+        async with request.form(max_files=1, max_fields=2, max_part_size=limit) as form:
+            part, sheet, column = form.get('file'), form.get('sheet'), form.get('person_column')
+            require(isinstance(part, UploadFile) and set(form) <= {'file', 'sheet', 'person_column'}
+                    and len(form) == len(form.multi_items()), 'UPLOAD_FIELD', 'Choose one spreadsheet file.')
+            require(sheet is None or isinstance(sheet, str), 'LEAVE_FILE_SHEET', 'Choose a worksheet from this file.')
+            require(column is None or isinstance(column, str) and len(column) <= 3
+                    and column.isascii() and column.isdigit(), 'LEAVE_FILE_PERSON', 'Choose the column that names the person.')
+            data = await part.read(limit + 1)
+            require(len(data) <= limit, 'UPLOAD_LIMIT', f'The file must be at most {limit // (1024 * 1024)} MiB.', 413,
+                    {'file_bytes': limit})
+            return await run_in_threadpool(leave_import.read_file, data, part.filename or '', sheet,
+                                           None if column is None else int(column))
+
+    @app.post("/api/bulk/leave-file/check")
+    def leave_file_check(value: list[s.LeaveImportLine], request: Request):
+        from .services import leave_import
+        bulk_read_limit(request, scope='leave-file-check')
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require(len(value) <= 5000, 'BULK_ITEM_LIMIT', 'Choose at most 5000 lines to check.')
+            return leave_import.findings(db, actor, value)
 
     @app.get('/api/search/references')
     def search_references(request: Request, collection: str, kind: s.SearchEntityKind,

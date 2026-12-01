@@ -4321,6 +4321,11 @@ class AvailabilityInput(InstantInterval):
     private_reason: str = Field(min_length=3, max_length=1000)
 
 
+class LeaveImportLine(InstantInterval):
+    person_id: ID
+    leave_type_id: ID
+
+
 class AvailabilityUpdate(Schema):
     kind: Literal["recorded_leave", "approved_leave", "actual_absence", "external_commitment", "protected_time", "off_duty"] | None = Field(default=None, json_schema_extra={"bulk": True, "bulk_clear": False})
     start: datetime | None = Field(default=None, json_schema_extra={"bulk": True, "bulk_clear": False})
@@ -10891,6 +10896,8 @@ class BulkApply(SeriesOverlapAcknowledgement):
     apply_ready_only: bool = False
     staged_id: ID | None = None
     undo_of: ID | None = None
+    leave_import_retractions: dict[int, str] | None = Field(default=None, max_length=5000,
+        description='Spreadsheet import with explicitly included retractions keyed by item index.')
 
     @model_validator(mode='after')
     def selected_items(self):

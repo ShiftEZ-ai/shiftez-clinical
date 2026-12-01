@@ -635,6 +635,7 @@ export type BulkApply = {
   "apply_ready_only"?: boolean;
   "staged_id"?: string | null;
   "undo_of"?: string | null;
+  "leave_import_retractions"?: Record<string, string> | null;
 };
 
 export type BulkApplyResult = {

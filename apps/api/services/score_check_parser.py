@@ -18,6 +18,7 @@ import posixpath
 import re
 import zipfile
 import zlib
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from difflib import SequenceMatcher
@@ -37,10 +38,15 @@ MAX_ROWS = 10000
 MAX_COLUMNS = 512
 MAX_CELLS = 100000
 MAX_CELL_CHARS = 10000
+SPREADSHEET_EXTENSIONS = frozenset({'.csv', '.tsv', '.xlsx'})
 
 
 class ScoreCheckParseError(ValueError):
     """An upload is invalid, unsafe, too large, or an unsupported file format."""
+
+
+class EmptySpreadsheet(ScoreCheckParseError):
+    """The upload has no populated cells."""
 
 
 @dataclass
@@ -223,7 +229,9 @@ def _xlsx(data, prepared):
 
 def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None):
     """Keep bounded source values and exact references for deterministic/AI validation."""
-    if not data or len(data) > MAX_FILE_BYTES:
+    if not data:
+        raise EmptySpreadsheet('Files must contain data and be at most 10 MiB')
+    if len(data) > MAX_FILE_BYTES:
         raise ScoreCheckParseError('Files must contain data and be at most 10 MiB')
     file_ref = file_ref or filename
     if not file_ref or len(file_ref) > 300:
@@ -237,7 +245,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
             if isinstance(exc, ScoreCheckParseError):
                 raise
             raise ScoreCheckParseError('The XLSX contains invalid workbook values') from exc
-    elif extension in ('.csv', '.tsv'):
+    elif extension in SPREADSHEET_EXTENSIONS:
         try:
             text = data.decode('utf-8-sig')
             if '\x00' in text:
@@ -258,8 +266,71 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
     else:
         raise ScoreCheckParseError('Deterministic extraction supports CSV, TSV and XLSX files')
     if not any(prepared.sheets.values()):
-        raise ScoreCheckParseError('The spreadsheet contains no populated cells')
+        raise EmptySpreadsheet('The spreadsheet contains no populated cells')
     return prepared
+
+
+def spreadsheet_table(prepared, sheet):
+    """Return a worksheet as sparse cells, retaining file row numbers and read findings."""
+    rows = {}
+    for (row, column), value in prepared.sheets[sheet].items():
+        rows.setdefault(row, {'number': row, 'cells': {}, 'problems': {}})['cells'][column - 1] = value
+    for problem in prepared.unparsed:
+        name, cell = problem['cell_ref'].rsplit('!', 1)
+        if name == sheet:
+            row, column = _coordinates(cell)
+            rows[row]['cells'].pop(column - 1)
+            rows[row]['problems'][column - 1] = problem['reason']
+    first = rows.pop(min(rows)) if rows else None
+    if first is None or not first['cells']:
+        return [], []
+    columns = first['cells'].keys() | first['problems'].keys()
+    header = [first['cells'].get(col, '') for col in range(max(columns) + 1)]
+    return header, [rows[row] for row in sorted(rows)]
+
+
+def spreadsheet_days(header):
+    return {column: day for column, text in enumerate(header) if (day := _date(text, day_first=True))}
+
+
+def day_grid_ranges(header, rows, person_column):
+    """Group the written codes by person row and consecutive calendar days."""
+    columns = set(range(len(header)))
+    for row in rows:
+        columns.update(row['cells'].keys() | row['problems'].keys())
+    columns.discard(person_column)
+    header_days = spreadsheet_days(header)
+    dates = {col: header_days.get(col) for col in sorted(columns)}
+    counts = Counter(day for day in dates.values() if day is not None)
+    findings = []
+    for col, day in dates.items():
+        if day is None:
+            findings.append(f'Column {_column(col + 1)} has no readable date.')
+        elif counts[day] > 1:
+            findings.append(f'Column {_column(col + 1)} repeats the date {day.isoformat()}.')
+    valid_dates = {col: day for col, day in dates.items() if day is not None and counts[day] == 1}
+    ranges, codes = [], Counter()
+    for row in rows:
+        person = row['cells'].get(person_column, '')
+        person_error = row['problems'].get(person_column)
+        populated = (row['cells'].keys() | row['problems'].keys()) & valid_dates.keys()
+        for col in sorted(populated):
+            if code := row['cells'].get(col):
+                codes[code] += 1
+        last = None
+        for col in sorted(populated, key=valid_dates.__getitem__):
+            day = valid_dates[col]
+            code = row['cells'].get(col, '')
+            error = row['problems'].get(col)
+            if last and code and last['cells'][1] == code and (day - end).days == 1:
+                last['cells'][3] = day.isoformat()
+            else:
+                cells = {0: person, 1: code, 2: day.isoformat(), 3: day.isoformat()}
+                problems = {col: message for col, message in enumerate((person_error, error)) if message}
+                last = {'number': row['number'], 'cells': cells, 'problems': problems}
+                ranges.append(last)
+            end = day
+    return ranges, [{'code': code, 'days': days} for code, days in codes.items()], findings
 
 
 def match_score_check_label(value, candidates):
@@ -300,7 +371,7 @@ def _header(value):
     return next((field for field, names in HEADERS.items() if key in names), None)
 
 
-def _date(value, month=None):
+def _date(value, month=None, *, day_first=False):
     value = value.strip()
     try:
         return date.fromisoformat(value)
@@ -309,9 +380,9 @@ def _date(value, month=None):
     numeric = re.fullmatch(r'(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})', value)
     if numeric:
         first, second, year = map(int, numeric.groups())
-        if first <= 12 and second <= 12 and first != second:
+        if not day_first and first <= 12 and second <= 12 and first != second:
             return None
-        day, mon = (second, first) if second > 12 else (first, second)
+        day, mon = (second, first) if not day_first and second > 12 else (first, second)
         try:
             return date(year, mon, day)
         except ValueError:
