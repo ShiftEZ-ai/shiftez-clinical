@@ -1,6 +1,7 @@
 """Real compiled client helpers in Node (logic only): every name format, initial and code reads one parser under the
 department's title and particle rules, and a shown label that is not the full name keeps it in the spoken name (D75).
 Fictional names only."""
+from packages.contracts.schemas import LABEL_PART_DEFINITIONS
 from tests.test_client_codes_and_credentials import run
 
 
@@ -50,3 +51,24 @@ def test_only_labels_that_clash_in_a_view_expand_first_to_given_and_family_then_
     assert got['alone'] == ['Dr K. Al Cooper', 'Dr K. Al Cooper', 'N. Miller']
     assert got['full'] == ['Dr Keiko Al Cooper', 'Dr Kopofiku Al Cooper']  # a label without the short part is unchanged
     assert got['nobody'] == 'Unavailable record'
+
+
+def test_a_name_only_label_drops_the_contact_parts_the_contract_marks_and_rows_expand_alike(client_modules):
+    """A duty's supervisor line names them without contact parts (issue 2174): the parts come from the contract's own
+    contact-visibility requirement, and clashes read in that label expand the rows' whole label the same way."""
+    contact = {k for k, d in LABEL_PART_DEFINITIONS.items() if d.get('requires') == 'contact_visibility'}
+    assert 'pager' in contact
+    parts = list(LABEL_PART_DEFINITIONS)
+    expression = ("(()=>{const P=(id,n,pager)=>({id,revision:1,display_name:n,pager});"
+                  "const a=P('a','Dr Keiko Al Cooper','0001'),b=P('b','Dr Kopofiku Al Cooper','0002');"
+                  "const label={parts:['short','pager'],separator:'comma'},bare=m.withoutContact(label);"
+                  "const rows=m.distinctNames([a,b],label,bare),lines=m.distinctNames([a,b],bare),plain=m.distinctNames([a,b],label);"
+                  "return {all:m.withoutContact({parts:input,honorific:'none'}),bare,rows:[a,b].map(rows),"
+                  "lines:[a,b].map(lines),plain:[a,b].map(plain)};})()")
+    got = run(client_modules, 'person_label.js', expression, parts)
+    assert got['all'] == {'parts': [p for p in parts if p not in contact], 'honorific': 'none'}
+    assert got['bare'] == {'parts': ['short'], 'separator': 'comma'}
+    # Without the pager both say "Dr K. Al Cooper": the line and the row expand alike, and the row keeps its pager.
+    assert got['lines'] == ['Dr Keiko Al Cooper', 'Dr Kopofiku Al Cooper']
+    assert got['rows'] == ['Dr Keiko Al Cooper, 0001', 'Dr Kopofiku Al Cooper, 0002']
+    assert got['plain'] == ['Dr K. Al Cooper, 0001', 'Dr K. Al Cooper, 0002']  # read in the whole label, nothing clashes
