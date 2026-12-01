@@ -83,6 +83,30 @@ def test_typed_workload_check_dates_only_resolved_quota_lines(h, measure, period
         assert found['dated'] == {}
 
 
+def test_workload_line_proration_settings_validate_and_survive_readback(h):
+    line = {'id': str(uuid.uuid4()), 'measure': 'duties', 'period': {'kind': 'calendar_week'},
+            'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}
+    for value in ([], [0, 0], [7], [True], ['1']):
+        response = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={
+            'catalogue_version': 2, 'lines': [{**line, 'settings': {'block_quota': {'proration_weekdays': value}}}]})
+        assert response.status_code == 422, response.text
+    saved = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'workload_limit', 'catalogue_version': 2,
+        'lines': [{**line, 'settings': {'block_quota': {'proration_weekdays': [3, 0],
+                                                       'proration_basis': 'eligible_duty_days'}}}],
+        'reason': 'Align the minimum with scheduled duties'})['record']
+    shown = next(row for row in h.get('coordinator', '/api/policies?status=proposed')['policies']
+                 if row['id'] == saved['id'])
+    [stored] = shown['definition']['rule']['lines']
+    settings = stored['settings']['block_quota']
+    assert settings['proration_weekdays'] == [0, 3]
+    assert settings['proration_basis'] == 'eligible_duty_days'
+    declined = h.command('coordinator', 'policy.decline', {'reason': 'Withdraw proposal with Undo'},
+                         saved['id'], saved['revision'])['record']
+    assert declined['status'] == 'retired'
+    assert declined['definition']['rule']['lines'] == [stored]
+
+
 def test_history_can_read_effective_converted_sources_without_renaming_evidence(h):
     source = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
     conversion = proposed(h)

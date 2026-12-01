@@ -1061,6 +1061,8 @@ def _measure_settings(entry, kind, settings, *, block=False, maximum=False):
             omitted.update(('weekend_start', 'weekend_days'))
         if maximum or settings.get('proration_basis') == DEFAULT_QUOTA_PRORATION_BASIS:
             omitted.add('proration_basis')
+        if maximum or settings.get('proration_weekdays') is None:
+            omitted.add('proration_weekdays')
         fields = [f for f in fields if f not in omitted]
     return {f: settings.get(f) for f in fields}
 
@@ -1131,7 +1133,8 @@ def _weekly_workload(kind, settings):
                 and not settings['participation'] and not settings['prorate_partial_windows']
                 and not settings['prorate_department_days']
                 and (settings.get('comparison') == 'maximum'
-                     or settings.get('proration_basis') == DEFAULT_QUOTA_PRORATION_BASIS)):
+                     or (settings.get('proration_basis') == DEFAULT_QUOTA_PRORATION_BASIS
+                         and settings.get('proration_weekdays') is None))):
             return metric, settings['overtime']
     return None
 

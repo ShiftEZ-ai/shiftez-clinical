@@ -74,7 +74,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         context_hours = []
         check_shortfall = (structural_shortfalls is not None and row['comparison'] == 'minimum'
                            and row['severity'] == 'mandatory'
-                           and rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS) != DEFAULT_QUOTA_PRORATION_BASIS
+                           and (rule.get('proration_weekdays')
+                                or rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS) != DEFAULT_QUOTA_PRORATION_BASIS)
                            and any(overlaps(a, b, lo, hi) for lo, hi in selected_intervals))
         potential_by_session = {}
         potential_hours = Fraction(0)

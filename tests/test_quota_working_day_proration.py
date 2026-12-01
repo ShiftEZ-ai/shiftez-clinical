@@ -66,6 +66,55 @@ def test_session_basis_rejects_an_incomplete_nominal_window(working_data):
     assert 'QUOTA_CONTEXT_MISSING' in {finding['code'] for finding in checked['findings']}
 
 
+def test_absent_line_proration_settings_keep_the_legacy_report(working_data):
+    data, pid = working_data
+    policy = add_quota(data, pid, starts_on='2026-10-01')
+    rule = policy['definition']['rule']
+    assert {'proration_weekdays', 'proration_basis'}.isdisjoint(rule)
+    checked, row = checked_row(data)
+    assert_proration(data, row, days=1)
+    assert row['display'] == '0 of 2 (prorated: 1 of 5 days)'
+    rule.update(proration_weekdays=None, proration_basis='department_days')
+    explicit, _ = checked_row(data)
+    assert explicit['quota_report'] == checked['quota_report']
+    assert explicit['findings'] == checked['findings']
+
+
+@pytest.mark.parametrize('comparison,amount', [('minimum', 3), ('target', 3), ('maximum', 6)])
+def test_line_weekdays_intersect_the_calendar_and_only_prorate_lower_bounds(working_data, comparison, amount):
+    data, pid = working_data
+    data['availability'] = [{'id': uid('leave-on-selected-day'), 'person_id': pid, 'kind': 'approved_leave',
+        'start': '2026-09-28T00:00:00+03:00', 'end': '2026-09-29T00:00:00+03:00'}]
+    add_quota(data, pid, comparison=comparison, proration_weekdays=[0, 3, 5])
+    _, row = checked_row(data)
+    assert row['amount'] == amount
+    if comparison == 'maximum':
+        assert 'proration' not in row
+    else:
+        assert (row['proration']['working_days'], row['proration']['full_working_days']) == (1, 2)
+
+
+def test_eligible_days_use_line_filters_and_count_each_date_once(working_data):
+    data, pid = working_data
+    first = data['shifts'][0]
+    other_type = uid('other-eligible-type')
+    data['types'][other_type] = {**data['types'][first['assignment_type_id']], 'id': other_type}
+    data['shifts'] += [
+        {**first, 'id': uid('same-eligible-day')},
+        {**first, 'id': uid('excluded-eligible-type'), 'assignment_type_id': other_type,
+         'start': '2026-09-29T08:00:00+03:00', 'end': '2026-09-29T12:00:00+03:00'},
+        {**first, 'id': uid('leave-eligible-duty'),
+         'start': '2026-09-30T08:00:00+03:00', 'end': '2026-09-30T12:00:00+03:00'},
+    ]
+    data['availability'] = [{'id': uid('away-for-eligible-duty'), 'person_id': pid, 'kind': 'approved_leave',
+        'start': '2026-09-30T00:00:00+03:00', 'end': '2026-10-01T00:00:00+03:00'}]
+    add_quota(data, pid, amount=5, proration_basis='eligible_duty_days',
+              assignment_type_ids=[first['assignment_type_id']])
+    _, row = checked_row(data)
+    assert (row['proration']['working_days'], row['proration']['full_working_days'], row['amount']) == (1, 2, 3)
+    assert row['display'] == '0 of 3 (prorated: 1 of 2 eligible duty days)'
+
+
 def test_session_basis_counts_distinct_matching_days_and_the_effective_overlap(working_data):
     data, pid = working_data
     current = data['shifts'][0]

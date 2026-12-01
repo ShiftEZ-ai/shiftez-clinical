@@ -315,11 +315,17 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     day_unit, full_unit = {
                         'rotation_weekdays': (' rotation days', 'department days'),
                         'countable_session_days': ('', 'matching session days'),
+                        'eligible_duty_days': ('', 'eligible duty days'),
                     }.get(proration.get('basis'), ('', 'working days'))
+                    if 'weekdays' in proration:
+                        full_unit += ' on selected weekdays'
                     horizon = (f" × {proration['planned_days']} / {proration['window_days']} planned days"
                                if 'planned_days' in proration else '')
-                    explanation = (f"{proration['configured_amount']:g} × {proration['working_days']}{day_unit} / "
-                        f"{proration['full_working_days']} {full_unit}{horizon}, rounded up to {proration['amount']:g}. "
+                    ratio = (f"{proration['configured_amount']:g} × {proration['working_days']}{day_unit} / "
+                             f"{proration['full_working_days']} {full_unit}{horizon}, rounded up to {proration['amount']:g}. "
+                             if proration['full_working_days'] else
+                             f"The window has no {full_unit}; the configured amount of {proration['amount']:g} still applies. ")
+                    explanation = (ratio +
                         f"The check covers {human_date_range(proration['starts_on'], proration['ends_on'])}, "
                         'including published duties outside this draft; only this draft’s days can be replanned here.')
                 session_evidence = [context['sessions'][sid] for sid in sorted(evidence_ids) if sid in context.get('sessions', {})]
