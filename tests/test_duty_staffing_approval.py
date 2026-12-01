@@ -67,6 +67,12 @@ capability_edits = pytest.mark.parametrize(('before', 'after', 'weakens'), [
                  id='add-clause'),
     pytest.param(skilled_definition(('first', 2), ('second', 1), distinct=True),
                  skilled_definition(('first', 1), ('second', 2), distinct=True), True, id='mixed-edit'),
+    pytest.param(skilled_definition(('first', 1), minimum=0),
+                 {**skilled_definition(('first', 1), minimum=0), 'extra_cover': True}, True,
+                 id='zero-headcount-to-open-cover'),
+    pytest.param({**skilled_definition(('first', 1), minimum=0), 'extra_cover': True},
+                 {**skilled_definition(('first', 2), minimum=0), 'extra_cover': True}, False,
+                 id='open-cover-raise-minimum'),
 ])
 
 
