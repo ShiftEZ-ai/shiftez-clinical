@@ -288,11 +288,15 @@ def test_supervised_edit_pairs_without_objective_inputs_or_diagnostic_explanatio
     worker_up(h)
     canonical = validation.evaluate
     scopes = []
-    input_reads = []
+    input_reads, external_reads = [], []
     read_inputs = snapshots._snapshot_inputs
+    read_external = snapshots.external_schedule
     def counted_inputs(db, org):
         input_reads.append(org.id)
         return read_inputs(db, org)
+    def counted_external(db, workspace, *args, **kwargs):
+        external_reads.append(workspace.id)
+        return read_external(db, workspace, *args, **kwargs)
     def scoped(data, **kwargs):
         scope = data.get('_partial')
         assert scope and not scope.get('complete') and scope['shifts'] == {shift['id']}
@@ -305,6 +309,8 @@ def test_supervised_edit_pairs_without_objective_inputs_or_diagnostic_explanatio
     monkeypatch.setattr(planning, 'evaluate', scoped)
     monkeypatch.setattr(validation, 'evaluate', scoped)
     monkeypatch.setattr(snapshots, '_snapshot_inputs', counted_inputs)
+    monkeypatch.setattr(snapshots, 'external_schedule', counted_external)
+    monkeypatch.setattr(snapshots, 'workspace_shifts', forbidden)
     monkeypatch.setattr(fairness, 'prepare_history_window', forbidden)
     monkeypatch.setattr(fairness, 'history', forbidden)
     monkeypatch.setattr(wishes, 'snapshot_wishes', forbidden)
@@ -319,6 +325,7 @@ def test_supervised_edit_pairs_without_objective_inputs_or_diagnostic_explanatio
     assert response.status_code == 200, response.text
     result = response.json()
     assert input_reads == [h.seed['organisation_id']]
+    assert external_reads == [w['id']]
     assert len(scopes) >= 3  # Pairing trial plus the before/after admission.
     row = next(row for row in result['shifts'] if row['id'] == shift['id'])
     assert next(p for p in row['participants'] if p['person_id'] == trainee)['supervisor_person_id'] == mentor

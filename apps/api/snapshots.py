@@ -1011,14 +1011,17 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone):
     return publications, query
 
 
-def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current):
-    # A shift update writes only its own draft. Each preparation transaction holds a consistent
-    # read of issued sessions, even while the edited shift and workspace revision change.
+def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources):
+    # A shift update writes only its own draft; external duties can be reused inside that transaction.
     import pickle
     preparation = db.info.get('_planning_preparation') or {}
-    shared = (preparation.get('kind') == 'shift.update' and not preparation['replay'] and previous is None)
-    if shared:
-        memo = db.info.setdefault('_prepared_external_schedule', {})
+    memo = None
+    if previous is None:
+        if preparation.get('kind') == 'shift.update' and not preparation['replay']:
+            memo = db.info.setdefault('_prepared_external_schedule', {})
+        elif edit_sources is not None:
+            memo = edit_sources.setdefault('external', {})
+    if memo is not None:
         key = (workspace.id, workspace.base_publication_id, workspace.replaces_publication_id, workspace.starts_on,
                tuple(department_ids), lo, hi, zone, limit)
         if key in memo:
@@ -1028,7 +1031,7 @@ def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, lim
     external = _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit)
     if external is None:
         external = shift_records(db, db.scalars(query if limit is None else query.limit(limit)))
-    if shared:
+    if memo is not None:
         memo[key] = publications, pickle.dumps(external, protocol=pickle.HIGHEST_PROTOCOL)
     return publications, external
 
@@ -1488,7 +1491,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     result["focus_ids"] = [s["id"] for s in own]
     publications, external = _snapshot_external_schedule(
         db, workspace, department_ids, lo, hi, org.timezone, MAX_SHIFTS + 1 if quota_policies else None,
-        external_snapshot, result)
+        external_snapshot, result, _edit_sources)
     if own_publication is not None:
         own = frozen_series_states(own, own_publication)
     published = {p.workspace_id: p for p in publications}
@@ -1590,8 +1593,12 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
     return held[1]
 
 
-def domain_snapshot(db, workspace, *args, **kwargs):
+def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     """Reuse detached preparation inputs only after checking current relational currency."""
+    if edit_sources is not None:
+        # The fast assignment writer owns these inputs for this transaction only.
+        db.flush()
+        return _domain_snapshot(db, workspace, *args, _edit_sources=edit_sources, **kwargs)
     import pickle
     state = db.info.get('_planning_preparation')
     writer = db.connection().info.get('rota_write')
