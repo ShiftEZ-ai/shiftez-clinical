@@ -734,5 +734,10 @@
     "class": "additive",
     "sha256": "892f54594e680390b076f186d2cef0b75d5b76579bca4a53746c2b648aa10138",
     "review": "Adds an optional short code to services and locations with an empty default and preserves every existing row without a backfill."
+  },
+  "0164_definition_history_scope": {
+    "class": "destructive",
+    "sha256": "94b8cc5f6e8daa595f5037240bde1e2e49741265badebabfc7c91feaf8ea2f50",
+    "review": "Replaces global definition revision uniqueness with department-scoped uniqueness. SQLite copies all rows and restores the immutable evidence triggers before committing the replacement. PostgreSQL replaces only the unique constraint. Confirm this revision after a verified backup. Recover with a forward repair or the verified backup and compatible image."
   }
 }

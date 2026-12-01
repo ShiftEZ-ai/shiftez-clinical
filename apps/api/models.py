@@ -743,7 +743,8 @@ class DefinitionHistory(Record, DepartmentRecord, Base):
     snapshot: Mapped[dict] = mapped_column(JSON)
     actor_id: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     reason: Mapped[str] = mapped_column(String(500))
-    __table_args__ = (UniqueConstraint("kind", "object_id", "object_revision"),)
+    __table_args__ = (UniqueConstraint("department_id", "kind", "object_id", "object_revision",
+                                      name="uq_definition_history_department_object_revision"),)
 
 
 class Policy(InsertionOrdered, Record, Effective, DepartmentRecord, Base):
