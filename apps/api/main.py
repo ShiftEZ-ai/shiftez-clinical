@@ -1764,7 +1764,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 db.info['_request_parents'] = {}
                 before = capture_before(db, actor_for(request, db, write=True), command,
                                         skip_contact_snapshots=skip_contact_snapshots)
-            return retry_write(engine, lambda db: prepare_preview(db, actor_for(request, db, write=True), command, before))
+            return retry_write(engine, lambda db: prepare_preview(db, actor_for(request, db, write=True), command, before, settings))
 
         def prepare():
             prepared = capture_and_trial(skip_contact_snapshots=True)

@@ -1,4 +1,5 @@
 import {el,icon,button,notify,armed,note,select,field,area,multiPick,badge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,type Choice,type Child,type Tone} from './dom.js';
+import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
 import {dockPanel} from './side_panel.js';
@@ -26,7 +27,7 @@ type Issue={code:string;message:string;fixable_here:boolean;group_key:string;han
 // refused / waiting / unchanged / staged (kept to resolve, shown as Skipped).
 type Outcome='ready'|'unchanged'|'problem'|'waiting'|'fixed'|'skipped'|'changed'|'refused'|'staged';
 type Row={index:number;target_id?:string|null;item_kind?:string|null;result:Outcome;before?:Record<string,unknown>;after?:Record<string,unknown>;issues?:Issue[];record?:Record<string,any>};
-type Preview={source_fingerprint:string;counts:Record<string,number>;items?:Row[];undoable?:boolean};
+type Preview=Impacts & {source_fingerprint:string;counts:Record<string,number>;items?:Row[];undoable?:boolean;cover_partial?:boolean};
 type Reply={batch_id:string;count:number;items:Row[];counts:Record<string,number>;undo?:{kind:string;payload:Record<string,unknown>};staged?:{id:string;expires_at:string}|null;staged_count:number;message?:string};
 
 export const previewBulk=(body:BulkBody)=>request<Preview>('/api/commands/preview',{method:'POST',body:JSON.stringify({kind:'bulk.apply',payload:body})});
@@ -221,7 +222,7 @@ const rowsOf=(p:Preview|null)=>(p?.items||[]).map(r=>r.result==='ready'&&r.issue
 const counted=(rows:Row[])=>{const c={ready:0,unchanged:0,problem:0,waiting:0,fixed:0,skipped:0,changed:0,refused:0,staged:0} as Record<Outcome,number>;for(const r of rows)c[r.result]++;return c;};
 async function light(run:BulkRun,p:Preview,destructive=!!run.destructive){
   const rows=rowsOf(p),c=counted(rows),{bulk_direct_max}=await settings();
-  return !c.problem&&!c.waiting&&!c.skipped&&c.ready>0&&rows.length<=bulk_direct_max&&!destructive&&!run.governed&&!run.review;
+  return !p.cover_partial&&!p.cover_limited&&!p.published_impact?.count&&!p.draft_impact?.count&&!c.problem&&!c.waiting&&!c.skipped&&c.ready>0&&rows.length<=bulk_direct_max&&!destructive&&!run.governed&&!run.review;
 }
 /** Apply and tell: the toast says what happened, with the server's one Undo (claimed by notify). */
 /** While a rule proposal is being sent, the page's rule editors wait: an edit made then would be dropped when the new
@@ -297,7 +298,7 @@ function openFlow(run:BulkRun,s:State){
     const recheck=(indexes:number[])=>bulkWork(async()=>{
       if(draftedRules(run,s.body))return;
       const mine=s.gen=(s.gen||0)+1;s.checking=true;s.asked=new Set([...(s.asked||[]),...indexes]);draw();
-      const body={...s.body!,resolutions:{...s.fixes},only:[...s.asked]};
+      const body={...s.body!,resolutions:{...s.fixes},...(s.preview?.published_impact?{}:{only:[...s.asked]})};
       let p:Preview;
       try{p=await previewBulk(body);}catch(e){if(!sessionChanged(e)&&s.gen===mine){s.checking=false;s.asked=undefined;s.error=(e as Error).message;s.cause=e;draw();}return;}
       if(s.gen!==mine)return;
@@ -350,13 +351,15 @@ function openFlow(run:BulkRun,s:State){
           more.addEventListener('click',()=>fixMenu(more,keys,i));
           return el('span',{class:'bulk-group-fix'},...(best?[el('span',{class:'bulk-split'},button(best.label,()=>fix(keys,best.id),'primary small'),more)]:[]),
             ...(i.resolutions.some(x=>x.id==='skip')?[button('Skip all',()=>fix(keys,'skip'),'ghost small')]:[]));}});
-      const apply=button(s.busy?'Applying…':run.governed?`Propose ${send}`:`Apply ready rows (${send}) → Results`,()=>bulkWork(applyStep),'primary',{disabled:!send||s.busy||s.stale||!!s.checking,why:s.busy?'Applying…':s.checking?'Checking…':s.stale?'The records changed: check again first.':'No ready rows to send.'});
+      const apply=button(s.busy?'Applying…':run.governed?`Propose ${send}`:`Apply ready rows (${send}) → Results`,()=>bulkWork(applyStep),'primary',{disabled:!send||s.busy||s.stale||!!s.checking||s.preview?.cover_partial,why:s.busy?'Applying…':s.checking?'Checking…':s.stale?'The records changed: check again first.':'No ready rows to send.'});
       if(ending()&&send)armed(apply,`Confirm ${verb().toLowerCase()} ${send}?`);
       const back=run.back?button(`← ${run.back.label}`,()=>{d.close();run.back!.run();},'secondary'):form?button('← Back',()=>go(1),'secondary'):null;
       return [el('h3',{tabindex:-1},'Preview — nothing saved yet'),
         el('div',{class:'bulk-tiles',role:'group','aria-label':'Results of the check'},tile('ready','ready',ready,'check','draft'),tile('unchanged','no change needed',c.unchanged,'close','neutral'),
           tile('problem','to resolve here',here,'alert','err'),tile('waiting','waiting for someone else',c.waiting+other,'clock','warn')),
         el('p',{class:'bulk-sum muted',role:'status'},`${ready} ready + ${c.unchanged} no change + ${here} to resolve + ${c.waiting+other} waiting${c.skipped?` + ${c.skipped} skipped`:''} = ${total}`),
+        ...(s.preview?.cover_partial?[note('The full duty impact could not be checked. Nothing has been saved.','warning')]
+          :s.preview?.published_impact?coverLines(s.preview):[]),
         ...(!c.problem&&total?[el('p',{class:'bulk-clear'},icon('check'),'All clear — nothing to resolve')]:[]),
         ...(s.preview?.undoable===false?[note('undo_partial' in s.preview&&s.preview.undo_partial?'Undo will not restore removed records or erased personal details. Other changes can be undone.':'This change cannot be undone once applied.','warning')]:[]),
         ...(s.stale?[el('div',{class:'bulk-stale'},note('Things changed since the preview.','warning'),button('Preview again',()=>again(),'secondary small'))]:[]),

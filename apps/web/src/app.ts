@@ -7,7 +7,7 @@ import {homePage,seeNotices,dutyButtons,reportedDuty,reviewAttention,type HomeDa
 import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
-import {configurationImpact,coverLines,type Impact,type Impacts} from './configuration_impact.js';
+import {configurationImpact,coverConfirmation} from './configuration_impact.js';
 import {bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
@@ -5461,8 +5461,16 @@ const rowEditable=(kind:string)=>(r:Row)=>catalogueEditable(kind)&&!(leadTemplat
 function inlineField(kind:string,fieldName:string,edit:Omit<EditSpec<Row>,'save'|'value'>&{value?:(r:Row)=>unknown},allowed=catalogueEditable(kind)&&!leadTemplates(kind)):EditSpec<Row>|undefined{
   if(!allowed)return undefined;
   // The reply's records patch the list and the lists in memory in place (C-34); switching one on or off recounts the nav.
-  return {...edit,value:edit.value||(r=>r[fieldName]),...(fieldName==='active'?{afterSave:recount}:{}),save:async(list,value)=>{
-    const result=await command('catalogue.bulk_update',{catalogue:kind,items:list.map(r=>({id:r.id,revision:r.revision})),set:{[fieldName]:fieldName==='short_code'?String(value).toUpperCase():value},reason:'Inline edit'});
+  return {...edit,value:edit.value||(r=>r[fieldName]),...(fieldName==='active'?{afterSave:recount,quiet:true}:{}),save:async(list,value)=>{
+    const payload={catalogue:kind,items:list.map(r=>({id:r.id,revision:r.revision})),
+      set:{[fieldName]:fieldName==='short_code'?String(value).toUpperCase():value},reason:'Inline edit'};
+    const result=fieldName==='active'&&value===false?await new Promise<Row|null>(resolve=>{
+      const {dialog}=coverConfirmation('Switch off','The earlier records stay in history.','Switch off',
+        reason=>({kind:'catalogue.bulk_update',payload:{...payload,reason}}),resolve);
+      dialog.addEventListener('close',()=>resolve(null),{once:true});
+    }):await command('catalogue.bulk_update',payload);
+    if(!result)return [];
+    if(fieldName==='active')notify(result.message);
     // Patch the saved fields while retaining the derived facts from the list read.
     const byId=new Map((result.records as Row[]).map(r=>[r.id,r]));
     const merge=(r:Row)=>{
@@ -5733,97 +5741,42 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
     const named=(id:string)=>labelOf(source[target]?.find(r=>r.id===id));
     const entries=(source[kind]||[]).filter(r=>r.person_id===p.id).sort((a,b)=>order.indexOf(stateOf(a))-order.indexOf(stateOf(b))||String(b.starts_on).localeCompare(String(a.starts_on)));
     if(!entries.length&&optional&&!add)return null;
-    // F14 (maintenance): which published duties a shorter clinic eligibility leaves without cover (read only, nothing saved);
-    // Shared by End and Change dates. Rank end and withdrawal use the catalogue evaluator.
-    // The server lists every duty left uncovered after the new dates, also ones this record never covered (after its old
-    // end): only duties overlapping the days removed from THIS record count. null: unknown (no preview, or a cut list).
-    const coverPreview=async(r:Row,dates:{starts_on?:string;ends_on?:string|null},why:string):Promise<Impacts|null>=>{
-      const from=dates.starts_on??String(r.starts_on),until=dates.ends_on===undefined?r.ends_on??null:dates.ends_on,removed:[string,string][]=[];
-      if(from>String(r.starts_on))removed.push([String(r.starts_on),from]);
-      if(until&&(!r.ends_on||until<String(r.ends_on)))removed.push([until,String(r.ends_on||'9999-12-31')]);
-      // Nothing removed (lengthening or no change): no duty can lose cover, so no request and never "may change".
-      if(!removed.length)return {published_impact:{count:0,sessions:[]},draft_impact:{count:0,sessions:[]}};
-      const res=await request<Impacts>(`/api/eligibilities/${encodeURIComponent(r.id)}/published-impact`,
-        {method:'POST',body:JSON.stringify({...dates,reason:why.trim()||'Preview'})}).catch(()=>null);
-      if(!res)return null;
-      const z=zone(),hit=(x:Row)=>removed.some(([a,b])=>toLocal(String(x.start),z)<b+'T00:00'&&toLocal(String(x.end),z)>a+'T00:00');
-      // An open-ended record losing everything after its new last day: the server's count IS the removed window (a cut list
-      // keeps its count). A record that had an end may be counted past it, so a cut list there is unknown.
-      const whole=!r.ends_on&&removed.length===1&&removed[0][1]==='9999-12-31';
-      const only=(g?:Impact)=>{const list=g?.sessions||[];if(whole)return {count:Number(g?.count||0),sessions:list};
-        if(Number(g?.count||0)>list.length)return undefined;const kept=list.filter(hit);return {count:kept.length,sessions:kept};};
-      const published=only(res.published_impact),draft=only(res.draft_impact);
-      return published&&draft?{published_impact:published,draft_impact:draft}:null;};
     const lostCover=(hit:number)=>hit?` ${plural(hit,'published duty','published duties')} now need${hit===1?'s':''} cover; the coordinators are told.`:'';
     const verb=kind==='grants'?'Revoke':'End',live=(r:Row)=>['Current','Upcoming'].includes(stateOf(r));
-    const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,'The earlier record stays in the history.',form=>{
-      // SW3-D-06: a record that has not started ends on its first day at the earliest (today was refused: "End must follow start").
-      const day=field('Last day','date',r.starts_on>today?String(r.starts_on):today,{required:true,min:r.starts_on}),reason=area('Reason','');reason.input.required=true;form.append(day.wrap,reason.wrap);
-      // F14 (maintenance): before ending a clinic eligibility, which published duties it would leave (read only, nothing saved).
-      if(kind==='eligibilities'){const impact=el('div',{class:'span-2','aria-live':'polite'});form.append(impact);let asked='';
-        const preview=async()=>{const on=day.input.value;if(!on||on===asked)return;asked=on;
-          const r=await coverPreview(r0,{ends_on:addDays(on,1)},reason.input.value);
-          if(asked!==on||!r)return;
-          impact.replaceChildren(...coverLines(r,zone()));};
-        const r0=r;day.input.addEventListener('change',()=>void preview());queueMicrotask(()=>void preview());}
-      const payload=()=>({ends_on:day.input.value?addDays(day.input.value,1):null,reason:reason.input.value});
-      const saveRank=kind==='memberships'?configurationImpact(form,()=>({kind:'membership.end',payload:payload(),target_id:r.id,expected_revision:r.revision})):null;
-      return async()=>{let hit=0;
-        if(saveRank)await saveRank();
-        else{const done=await command<{published_impact?:{count?:number}}>(kind==='eligibilities'?'eligibility.end':'grant.revoke',payload(),r.id,r.revision);
-          hit=Number(done?.published_impact?.count||0);}
-        await refresh();
-        // Said, with Undo (P-10): the server's own reverse, through the one Undo registry (api.ts). F14: the published
-        // duties it leaves without cover are said too (the coordinators are told separately).
-        notify(`${named(r[key])} ${kind==='grants'?'revoked':'ends'} ${formatDate(day.input.value)}.${lostCover(hit)}`,hit?'warning':'success');};},verb),
+    const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,kind==='grants'?'The skill is revoked immediately.':'The earlier record stays in the history.',form=>{
+      const day=field('Last day','date',r.starts_on>today?String(r.starts_on):today,{required:true,min:r.starts_on}),reason=area('Reason','');
+      reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;form.append(day.wrap,reason.wrap);
+      let hit=0;
+      const save=configurationImpact(form,()=>({kind:kind==='memberships'?'membership.end':kind==='eligibilities'?'eligibility.end':'grant.revoke',
+        payload:{ends_on:day.input.value?addDays(day.input.value,1):null,reason:reason.input.value.trim()},target_id:r.id,expected_revision:r.revision}),
+        undefined,undefined,reply=>{hit=Number(reply.published_impact?.count||0);});
+      return async()=>{await save();await refresh();
+        notify(`${named(r[key])} ${kind==='grants'?'revoked':'ends '+formatDate(day.input.value)}.${lostCover(hit)}`,hit?'warning':'success');};},verb),
       'ghost small',{'aria-label':`${verb} ${named(r[key])}`}):'';
     // DL-071: Extend is folded into Change dates (a later or empty last day), one path for a clinic's dates.
     // SW3-D-06: a rank, clinic or programme that has not started yet (added by mistake) is withdrawn, keeping its history (maintenance).
     const withdrawn:Record<string,string>={memberships:'membership.withdraw',eligibilities:'eligibility.withdraw',programme_memberships:'programme_membership.withdraw'};
     const withdrawable=(r:Row)=>can&&kind in withdrawn&&stateOf(r)==='Upcoming'&&(kind!=='programme_memberships'||programmeMembershipWritable(r));
-    // A required reason and the armed press, then Undo (the server's restore of the same record), as Archive does.
-    const withdraw=(r:Row)=>{
-      const title=`Withdraw ${named(r[key])}?`,done=async()=>{await refresh();notify(`${named(r[key])} withdrawn.`,'success');};
-      if(kind==='memberships'){
-        formDialog(title,'The rank will no longer apply. Published duties stay in place.',form=>{
-          const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;form.append(reason.wrap);
-          const save=configurationImpact(form,()=>({kind:'membership.withdraw',payload:{reason:reason.input.value},target_id:r.id,expected_revision:r.revision}));
-          return async()=>{await save();await done();};},'Withdraw');
-        return;}
-      confirmAction(title,"It won't apply. Published rotas keep it.",async reason=>{
-        await command(withdrawn[kind],{reason},r.id,r.revision);await done();},'Withdraw',undefined,false,false);};
+    const withdraw=(r:Row)=>coverConfirmation(`Withdraw ${named(r[key])}?`,'The earlier record stays in the history.','Withdraw',
+      reason=>({kind:withdrawn[kind],payload:{reason},target_id:r.id,expected_revision:r.revision}),
+      async()=>{await refresh();notify(`${named(r[key])} withdrawn.`,'success');});
     // A skill can be limited to one clinic; the clinic is part of what it says.
     const scope=(r:Row)=>kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):'All clinics'):'';
     // Change dates (M1): the start and last day, by the same command and roles the Bulk editor uses (its update_dates).
     const datesCommand=['memberships','eligibilities','grants'].includes(kind)?`${kind==='memberships'?'membership':kind==='eligibilities'?'eligibility':'grant'}.update_dates`:'';
-    // A range that removes days is never saved silently: Save is armed and names the loss (the server's preview count for
-    // a clinic; memberships and grants have no preview yet, so it says what to check). Lengthening saves at once.
     const changeable=(r:Row)=>!!datesCommand&&permits(...(editRoles(kind)||[]))&&!r.revoked;
-    const dates=(r:Row)=>formDialog(`Change dates · ${named(r[key])}`,'',form=>{
-      const first=field('First day','date',String(r.starts_on),{required:true}),last=field('Last day (included, optional)','date',String(r.ends_on||''));lastDayIncluded(last.input);  // .value stays the stored end
+    const dates=(r:Row)=>formDialog(`Change dates ? ${named(r[key])}`,'',form=>{
+      const first=field('First day','date',String(r.starts_on),{required:true}),last=field('Last day (included, optional)','date',String(r.ends_on||''));
+      lastDayIncluded(last.input);  // .value stays the stored end
       const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;reason.wrap.classList.add('span-2');
-      const impact=el('div',{class:'span-2','aria-live':'polite'});
-      form.append(dateRange('Dates',first,last),reason.wrap,impact);
-      const ends=()=>last.input.value||null;
-      const removesEnd=()=>{const e=ends();return !!e&&(!r.ends_on||e<String(r.ends_on));},removesStart=()=>first.input.value>String(r.starts_on);
-      // null: not known (no server preview, or the preview is still being read).
-      let lost:number|null=null,asked='';
-      const submit=()=>form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]')||null;
-      const sync=()=>{const s=submit();if(!s)return;const shorter=removesEnd()||removesStart();
-        relabel(s,!shorter||lost===0?'Save':lost?`Save · ${plural(lost,'published duty','published duties')} ${agree(lost,'loses','lose')} cover`:'Save · Published cover may change');
-        if(shorter&&lost===null)impact.replaceChildren(note('Check the published schedule for this person before confirming.','warning'));};
-      const preview=async()=>{const e=ends(),key=`${first.input.value}|${e}`;if(key===asked)return;asked=key;lost=null;impact.replaceChildren();sync();
-        if(kind!=='eligibilities'||!(removesStart()||removesEnd()))return;
-        const res=await coverPreview(r,{...(first.input.value!==r.starts_on?{starts_on:first.input.value}:{}),...(e!==(r.ends_on||null)?{ends_on:e}:{})},reason.input.value);
-        if(asked!==key||!res)return;
-        lost=Number(res.published_impact?.count||0);impact.replaceChildren(...coverLines(res,zone()));sync();};
-      for(const f of [first,last])f.input.addEventListener('change',()=>void preview());
-      queueMicrotask(()=>{const s=submit();if(s)armed(s,'Confirm?',()=>(removesEnd()||removesStart())&&lost!==0);void preview();});
-      return async()=>{const e=ends();
-        const patch={...(first.input.value!==r.starts_on?{starts_on:first.input.value}:{}),...(e!==(r.ends_on||null)?{ends_on:e}:{})};
-        if(!Object.keys(patch).length)throw new Error('Nothing changed.');
-        const done=await command<{published_impact?:{count?:number}}>(datesCommand,{...patch,reason:reason.input.value},r.id,r.revision);await refresh();
-        const hit=Number(done?.published_impact?.count||0);notify(`${named(r[key])} dates changed.${lostCover(hit)}`,hit?'warning':'success');};},'Save');
+      form.append(dateRange('Dates',first,last),reason.wrap);
+      let hit=0;
+      const save=configurationImpact(form,()=>({kind:datesCommand,target_id:r.id,expected_revision:r.revision,payload:{
+        ...(first.input.value!==r.starts_on?{starts_on:first.input.value}:{}),
+        ...((last.input.value||null)!==(r.ends_on||null)?{ends_on:last.input.value||null}:{}),reason:reason.input.value.trim()}}),
+        undefined,undefined,reply=>{hit=Number(reply.published_impact?.count||0);});
+      return async()=>{await save();await refresh();
+        notify(`${named(r[key])} dates changed.${lostCover(hit)}`,hit?'warning':'success');};},'Save');
     // DL-071: one visible action per row (End / Revoke); Change dates and Withdraw wait in the row's ⋯ menu.
     const more=(r:Row)=>{const what=named(r[key]),items=[...(changeable(r)?[{label:'Change dates',icon:'edit' as const,run:()=>dates(r)}]:[]),
       ...(withdrawable(r)?[{label:'Withdraw',icon:'close' as const,run:()=>withdraw(r)}]:[])];

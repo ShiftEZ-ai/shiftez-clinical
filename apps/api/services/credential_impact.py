@@ -1,11 +1,33 @@
-"""Duties whose clinic eligibility was removed by a dated credential change."""
+"""Duties that lose cover and the existing credential notification."""
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from apps.api import models as m
 from packages.domain.time import aware, local_midnight
-from .common import outbox
+from .common import neutral_rota_name, outbox
 from . import schedule
+
+
+def impact(sessions):
+    sessions.sort(key=lambda row: (aware(row['start']), row.get('assignment_id', row['shift_id'])))
+    return {'count': len(sessions), 'sessions': sessions}
+
+
+def coverage(published, drafts):
+    return {'published_impact': impact(published), 'draft_impact': impact(drafts)}
+
+
+def eligibility_losses(db, actor, credential, before=None, *, proposed_dates=None):
+    """Compare the same assignments with the saved and trial relationship."""
+    results = {key: affected(db, actor, credential, drafts=draft, proposed_dates=proposed_dates)
+               for key, draft in (('published_impact', False), ('draft_impact', True))}
+    if before is None:
+        return results
+    lost = {}
+    for key, group in results.items():
+        already_uncovered = {row['assignment_id'] for row in before[key]['sessions']}
+        lost[key] = [row for row in group['sessions'] if row['assignment_id'] not in already_uncovered]
+    return coverage(lost['published_impact'], lost['draft_impact'])
 
 
 def affected(db, actor, credential, *, notify=False, proposed_dates=None, drafts=False):
@@ -86,17 +108,17 @@ def affected(db, actor, credential, *, notify=False, proposed_dates=None, drafts
             covered = max(covered, end)
         if covered >= aware(assignment.end):
             continue
-        reference = ({'workspace_id': owner.id, 'rota_name': owner.name, 'status': owner.status} if drafts else
+        reference = ({'workspace_id': owner.id, 'rota_name': neutral_rota_name(owner.name), 'status': owner.status} if drafts else
                      {'publication_id': owner.id})
         hits.append({**reference, 'shift_id': shift.id, 'assignment_id': assignment.id,
                      'person_id': assignment.person_id, 'person': person_name,
                      'type': shift.type_snapshot['name'], 'service_id': credential.service_id,
                      'start': aware(assignment.start).isoformat(), 'end': aware(assignment.end).isoformat()})
-    hits.sort(key=lambda r: (r['start'], r['assignment_id']))
+    result = impact(hits)
     if hits and notify and not drafts:
         outbox(db, actor, f'credential-impact:{credential.id}:{credential.revision}', 'credential_impact',
                {'person_id': credential.person_id, 'credential_id': credential.id, 'count': len(hits), 'sessions': hits})
-    return {'count': len(hits), 'sessions': hits}
+    return result
 
 
 def preview(db, actor, credential_id, value):
@@ -109,5 +131,4 @@ def preview(db, actor, credential_id, value):
     start, end = dates.get('starts_on', credential.starts_on), dates.get('ends_on', credential.ends_on)
     require(start is not None and (end is None or start < end), 'INVALID_INTERVAL', 'End must follow start')
     return {'credential_id': credential.id, 'revision': credential.revision,
-            'published_impact': affected(db, actor, credential, proposed_dates=dates),
-            'draft_impact': affected(db, actor, credential, proposed_dates=dates, drafts=True)}
+            **eligibility_losses(db, actor, credential, proposed_dates=dates)}

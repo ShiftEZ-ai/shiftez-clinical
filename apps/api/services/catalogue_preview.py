@@ -12,16 +12,40 @@ from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import domain_snapshot, prepared_event_currency_matches, snapshot_hash, snapshot_inputs, tag_data
 from apps.api.workspace_baselines import baseline_rows, verified_baseline_keys
-from packages.contracts.schemas import CATALOGUE_SCHEMAS, PersonInput
+from packages.contracts.schemas import CATALOGUE_SCHEMAS, PERMISSIONS, PersonInput
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate
+from packages.domain.finding_causes import COVERAGE_CODES
 from packages.domain.finding_identity import finding_key, finding_index, recited_findings
-from .common import CATALOGUES, PROGRAMME_CATALOGUES, scoped
-from .catalogue import CatalogueWrite, end_relationship, programme_write_access, withdraw_relationship, write_catalogue
-from .schedule import LIVE
+from .common import CATALOGUES, PROGRAMME_CATALOGUES, neutral_rota_name, scoped
+from .catalogue import CatalogueWrite, programme_write_access, write_catalogue
+from .credential_impact import coverage, eligibility_losses
+from .schedule import LIVE, current_publications
 
-RANK_WRITES = {"membership.end": end_relationship, "membership.withdraw": withdraw_relationship}
-KINDS = {"catalogue.create", "catalogue.update", *RANK_WRITES}
+RANK_WRITES = {"membership.end", "membership.withdraw"}
+RELATIONSHIPS = {
+    "membership": m.Membership, "eligibility": m.Eligibility, "grant": m.CapabilityGrant,
+    "programme_membership": m.ProgrammeMembership,
+}
+CREDENTIAL_WRITES = {"eligibility.end", "eligibility.withdraw", "eligibility.update_dates"}
+FACT_WRITES = {f"{family}.{action}" for family in ("person.workload", "person.overtime") for action in ("retire", "undo")}
+COVER_WRITES = RANK_WRITES | CREDENTIAL_WRITES | FACT_WRITES | {
+    "membership.update_dates", "grant.revoke", "grant.update_dates", "programme_membership.withdraw", "rotation.remove",
+    "catalogue.bulk_update",
+}
+KINDS = {"catalogue.create", "catalogue.update", *COVER_WRITES}
+COVER_CATALOGUES = {
+    "people", "categories", "capabilities", "services", "assignment_types", "locations", "location_types",
+    "programmes", "programme_memberships", "rotation_types", "rotations", "cohorts", "mentorships",
+    "tags", "operating_calendars", "resource_pools", "date_sets",
+}
+COVER_FINDINGS = COVERAGE_CODES | {
+    "NOT_ELIGIBLE", "SUPERVISION_PAIRING", "SUPERVISION_RANK", "SUPERVISOR_CAPACITY", "SUPERVISOR_SCOPED_CAPACITY",
+    "ATTACHMENT_PAIRING", "LEAD_NOT_QUALIFIED", "OVERTIME_NOT_ALLOWED", "UNAVAILABLE", "EXTERNAL_ROTATION",
+    "TYPE_INACTIVE", "LOCATION_INACTIVE", "LOCATION_TYPE_INACTIVE", "SERVICE_INACTIVE", "LOCATION_CLOSED",
+    "MAX_HOURS", "MAX_DUTIES", "CONSECUTIVE_DAYS", "CONSECUTIVE_WEEKENDS", "RESTRICTION", "RESOURCE_CAPACITY",
+    "POOLED_RESOURCE_CAPACITY", "OUTSIDE_OPERATING_HOURS",
+}
 CONTACT_FIELDS = {"title", "work_phone", "work_extension", "pager", "directory_section", "directory_order"}
 
 
@@ -56,6 +80,16 @@ def contact_inputs(db, actor, person):
             "tags": tag_data(db, [actor.department_id])}
 
 
+def ends_record(before, after):
+    """A lifecycle edit can shorten an active or scheduled interval."""
+    if any(before.get(flag, True) and after.get(flag) is False for flag in ('active', 'department_available')):
+        return True
+    for edge in ('ends_on', 'inactive_from'):
+        if after.get(edge) and (not before.get(edge) or after[edge] < before[edge]):
+            return True
+    return bool(before.get('starts_on') and after.get('starts_on') and after['starts_on'] > before['starts_on'])
+
+
 def operational_day(db, actor, *, now=None):
     org = db.get(m.Organisation, actor.organisation_id)
     return (now or m.now()).astimezone(ZoneInfo(org.timezone)).date()
@@ -76,7 +110,7 @@ def limits(db):
     return settings.catalogue_preview_max_workspaces, settings.catalogue_preview_max_sessions
 
 
-def scope(db, actor, *, day=None, rank_preview=False):
+def scope(db, actor, *, day=None, cover_only=False):
     """Exact SQL totals for the forward scope, and the workspaces to evaluate when it fits the bounds.
 
     Sessions are counted from the organisation-local day onwards: those are what a configuration change can reach.
@@ -86,8 +120,16 @@ def scope(db, actor, *, day=None, rank_preview=False):
     # long-running current publications make a fitting preview slow.
     day = day or operational_day(db, actor)
     candidate_query = _candidate_query(actor, day)
-    if rank_preview:
-        candidate_query = candidate_query.where(m.Workspace.archived_at.is_(None))
+    if cover_only:
+        P = m.Publication
+        team = actor.permits(*PERMISSIONS["schedule.read_team"])
+        current = current_publications(db, [actor.department_id], day, as_query=True)
+        if not team:
+            current = current.where(P.id.in_(select(m.PublicationPerson.publication_id).where(
+                m.PublicationPerson.person_id == actor.person_id)))
+        live = current.with_only_columns(P.workspace_id).order_by(None)
+        candidate_query = candidate_query.where(m.Workspace.archived_at.is_(None),
+            or_(m.Workspace.status.in_(LIVE) if team else False, m.Workspace.id.in_(live)))
     query = candidate_query.subquery()
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     workspace_count = db.scalar(select(func.count()).select_from(query)) or 0
@@ -142,8 +184,17 @@ def _preview_source(db, actor, command):
     from apps.api.commands import command_roles
     require(command.kind in KINDS, "PREVIEW_UNSUPPORTED", "This change does not support an impact preview")
     require_role(actor, *command_roles(command))
-    if command.kind in RANK_WRITES:
-        return None, record(scoped(db, m.Membership, command.target_id, actor))
+    if command.kind in COVER_WRITES:
+        if command.kind == "rotation.remove":
+            require(command.target_id is None and command.expected_revision is None, "RESIDENCY_COMMAND_TARGET",
+                    "This operation uses the records in its payload, with no top-level target or revision")
+        family = command.kind.split(".")[0]
+        if family in RELATIONSHIPS:
+            row = scoped(db, RELATIONSHIPS[family], command.target_id, actor)
+            if family == "programme_membership":
+                programme_write_access(db, actor, "programme_memberships", row)
+            return None, record(row)
+        return None, None
     payload = CatalogueWrite.model_validate(command.payload)
     require(payload.catalogue in CATALOGUES, "UNKNOWN_CATALOGUE", "Unsupported catalogue")
     source = scoped(db, CATALOGUES[payload.catalogue], command.target_id, actor) if command.kind.endswith("update") else None
@@ -172,6 +223,11 @@ def _capture_currency(db, actor, token):
     return actor, token, org.revision, departments
 
 
+def direct_comparison(command):
+    return command.kind in CREDENTIAL_WRITES or (command.kind == 'catalogue.bulk_update'
+        and command.payload.get('catalogue') not in COVER_CATALOGUES)
+
+
 def capture_before(db, actor, command, *, skip_contact_snapshots):
     """Read the fresh operational baseline from one consistent read transaction."""
     payload, before_record = _preview_source(db, actor, command)
@@ -181,15 +237,15 @@ def capture_before(db, actor, command, *, skip_contact_snapshots):
             skip_contact_snapshots and contact_update(command, payload, before_record))):
         return None
     currency = _capture_currency(db, actor, token)
-    rank_preview = command.kind in RANK_WRITES
-    rows, _ = scope(db, actor, day=day, rank_preview=rank_preview)
+    cover_only = command.kind in COVER_WRITES
+    rows = [] if direct_comparison(command) else scope(db, actor, day=day, cover_only=cover_only)[0]
     shared = snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id)) if rows else None
     snapshots, event_windows = {}, []
     for row in rows:
         event_window = []
         snapshots[row.id] = domain_snapshot(db, row, operational=True, shared_inputs=shared,
-                                            include_manifest=False,
-                                            live_memberships=rank_preview, _event_currency=event_window)
+                                            include_manifest=False, live_memberships=command.kind.startswith("membership."),
+                                            _event_currency=event_window)
         if event_window:
             event_windows.append(event_window)
     # Publication currency in this reader is matched under the writer before this evidence is used.
@@ -197,10 +253,12 @@ def capture_before(db, actor, command, *, skip_contact_snapshots):
     return BeforeCapture(currency, snapshots, event_windows, capture_verified_baselines(db), issued)
 
 
-def prepare_preview(db, actor, command, before):
+def prepare_preview(db, actor, command, before, settings):
     """Verify the baseline and capture proposed inputs before rolling back the trial write."""
     payload, before_record = _preview_source(db, actor, command)
-    rank_write = RANK_WRITES.get(command.kind)
+    cover_only = command.kind in COVER_WRITES
+    credential = (scoped(db, m.Eligibility, command.target_id, actor)
+                  if command.kind in CREDENTIAL_WRITES else None)
     pattern = payload is not None and payload.catalogue == 'recurring_series'
     captured_at = m.now()
     day = operational_day(db, actor, now=captured_at)
@@ -212,7 +270,7 @@ def prepare_preview(db, actor, command, before):
     # Pattern versions do not alter materialised duties. Applying/reconciling the
     # pattern has its own draft preview and validator; avoid rechecking every rota.
     rows, totals = (([], {"workspace_count": 0, "session_count": 0, "partial": False})
-                    if pattern else scope(db, actor, day=day, rank_preview=rank_write is not None))
+                    if pattern or direct_comparison(command) else scope(db, actor, day=day, cover_only=cover_only))
     if before is not None:
         _require_current(before.snapshots.keys() == {row.id for row in rows}, before_capture=True)
     metadata_only = False
@@ -224,14 +282,22 @@ def prepare_preview(db, actor, command, before):
             metadata_only = original == contact_inputs(db, actor, result["record"])
         finally:
             savepoint.rollback()
-    captured = None
+    captured, eligibility, catalogue_ending = None, {}, False
     if not metadata_only:
         if before is None and rows:
             return None
         savepoint = db.begin_nested()
         try:
-            result = (rank_write(db, actor, command) if rank_write else
-                      write_catalogue(db, actor, command, update=command.kind.endswith("update"), preview_only=True))
+            before_eligibility = eligibility_losses(db, actor, credential) if credential is not None else None
+            if cover_only:
+                from apps.api.commands import dispatch
+                result = dispatch(db, actor, command, settings)
+            else:
+                result = write_catalogue(db, actor, command, update=command.kind.endswith("update"), preview_only=True)
+            if payload is not None and before_record is not None and payload.catalogue in COVER_CATALOGUES:
+                catalogue_ending = ends_record(before_record, result['record'])
+            if before_eligibility is not None:
+                eligibility = eligibility_losses(db, actor, credential, before_eligibility)
             if rows:
                 captured = capture_catalogue_sources(db, actor.organisation_id, rows, captured_at=captured_at,
                                                      issued_sources=before.issued_sources,
@@ -240,7 +306,8 @@ def prepare_preview(db, actor, command, before):
             savepoint.rollback()
     output = {"preview": True, "committed": False, "contract": "catalogue-impact-v1",
         **({key: result[key] for key in ('conflicts', 'conflict_token')} if pattern else {}),
-        "source_fingerprint": token, "before": before_record, "proposed": result["record"],
+        "source_fingerprint": token, "before": before_record,
+        "proposed": result.get("record") if before_record is not None or not cover_only else None,
         **totals,
         "scope_starts_on": day.isoformat(),
         "scope": "Ongoing/future workspaces and current publications in this department (period end after the organisation-local date). Completed periods, discarded drafts and other departments are outside this forward operational preview. Historical issued snapshots remain unchanged.",
@@ -249,11 +316,24 @@ def prepare_preview(db, actor, command, before):
             ("Impact not calculated: the upcoming sessions are more than this check covers. Nothing saved or approved; saving still validates each rota."
              if totals["partial"] else
              "Nothing saved or approved. Current-compliance comparison uses the proposed definitions. Stricter staffing and place limits apply to drafts immediately. Other draft type changes require explicit refresh.")}
+    team = actor.permits(*PERMISSIONS["schedule.read_team"])
+    own_only = cover_only and credential is None and not team
+    if own_only or credential is not None:
+        output.pop("workspace_count")
+        output.pop("session_count")
+    if own_only:
+        output["cover_limited"] = True
+    if cover_only or catalogue_ending:
+        output["cover_preview"] = True
+    output.update(eligibility)
     from .leave_disclosure import overlap_labels
     from .contacts import redact_reply
     return {"response": redact_reply(db, actor, overlap_labels(db, actor, output)),
             "actor": actor, "before": before, "captured": captured,
-            "rank_preview_at": captured_at if rank_write else None}
+            "cover_only": cover_only, "rank_preview": command.kind in RANK_WRITES,
+            "live_memberships": command.kind.startswith("membership."),
+            "cover_at": captured_at if cover_only or (team and catalogue_ending) else None,
+            "cover_person_id": actor.person_id if own_only else None}
 
 
 def build_preview(engine, prepared):
@@ -270,52 +350,66 @@ def build_preview(engine, prepared):
             .outerjoin(m.WorkspaceBaseline, m.WorkspaceBaseline.workspace_id == m.Workspace.id)
             .where(m.Workspace.id.in_(before.snapshots)))}
         memo = baseline_rows(db)
-        rank_preview = prepared['rank_preview_at'] is not None
+        cover_only = prepared['cover_only']
+        publications = publication_ids(db, replayed) if prepared['cover_at'] is not None else {}
         for ident, previous in before.snapshots.items():
             _require_current(ident in replayed)
             w, baseline = replayed[ident]
             memo[(ident, w.revision)] = baseline
             workspaces.append({"workspace_id": w.id, "name": w.name, "status": w.status, "before": previous,
+                "publication_id": publications.get(w.id),
                 "after": domain_snapshot(db, w, operational=True, shared_inputs=shared,
-                                         include_manifest=False,
-                                         live_memberships=rank_preview, _event_now=captured_at),
+                                         include_manifest=False, live_memberships=prepared['live_memberships'],
+                                         _event_now=captured_at),
                 "saved": domain_snapshot(db, w, shared_inputs=shared, mandatory_rules=False, _event_now=captured_at)
-                if w.status in LIVE and not rank_preview else None})
+                if w.status in LIVE and not cover_only else None})
     return prepared
 
 
-def rank_cover_impact(workspaces, at):
-    published, drafts = [], []
-    for workspace in workspaces:
-        before, after = workspace['before'], workspace['after']
-        hours = {}
-        old = finding_index(evaluate(before, explain_findings=False, workload_hours_cache=hours))
-        new = finding_index(evaluate(after, explain_findings=False, workload_hours_cache=hours))
-        invalidated = {new[key].get('shift_id') for key in new.keys() - old.keys()
-                       if new[key]['severity'] == 'error'} & set(after['focus_ids'])
-        target = published if workspace['status'] == 'published' else drafts
-        for duty in after['shifts']:
-            if duty['id'] in invalidated and aware(duty['end']) > at:
-                target.append({'shift_id': duty['id'], 'workspace_id': workspace['workspace_id'],
-                               'rota_name': workspace['name'], 'type': duty['type_snapshot']['name'],
-                               'start': duty['start'], 'end': duty['end']})
-    for duties in (published, drafts):
-        duties.sort(key=lambda duty: (aware(duty['start']), duty['shift_id']))
-    return {'published_impact': {'count': len(published), 'sessions': published},
-            'draft_impact': {'count': len(drafts), 'sessions': drafts}}
+def publication_ids(db, workspace_ids):
+    pub = m.Publication
+    return dict(db.execute(select(pub.workspace_id, pub.id).where(
+        pub.current.is_(True), pub.workspace_id.in_(workspace_ids))).all()) if workspace_ids else {}
+
+
+def lost_cover(workspace, new, introduced, at, *, person_id=None, rank=False):
+    after = workspace['after']
+    invalidated = {new[key].get('shift_id') for key in introduced
+                   if (new[key]['severity'] == 'error' or new[key]['code'] == 'OVERTIME_NOT_ALLOWED')
+                   and (rank or new[key]['code'] in COVER_FINDINGS)
+                   and (person_id is None or new[key].get('person_id') in (None, person_id))}
+    reference = {'workspace_id': workspace['workspace_id'], 'rota_name': neutral_rota_name(workspace['name']),
+                 'status': workspace['status']}
+    if workspace.get('publication_id'):
+        reference['publication_id'] = workspace['publication_id']
+    return [{**reference, 'shift_id': duty['id'], 'type': duty['type_snapshot']['name'],
+             'start': duty['start'], 'end': duty['end']}
+            for duty in after['shifts'] if duty['id'] in invalidated
+            and aware(duty['end']) > at
+            and (person_id is None or any(p['person_id'] == person_id for p in duty['participants']))]
 
 
 def evaluate_preview(prepared):
     """Evaluate the captured proposal after its transaction released the shared write lock."""
-    if (at := prepared.get('rank_preview_at')) is not None:
-        return json_value({**prepared['response'], 'rank_cover': rank_cover_impact(prepared['workspaces'], at)})
-    impacts = []
+    response = prepared['response']
+    at, cover_only = prepared.get('cover_at'), prepared.get('cover_only', False)
+    person_id, rank = prepared.get('cover_person_id'), prepared.get('rank_preview', False)
+    own_only = prepared.get('cover_limited', response.get('cover_limited', False))
+    impacts, published, drafts = [], [], []
     for w in prepared["workspaces"]:
         hours = {}
         previous = evaluate(w["before"], explain_findings=False, workload_hours_cache=hours)
         proposed = evaluate(w["after"], explain_findings=False, workload_hours_cache=hours)
         old, new = finding_index(previous), finding_index(proposed)
         introduced, resolved = new.keys() - old.keys(), old.keys() - new.keys()
+        visible = not own_only or (person_id is not None and w['status'] == 'published')
+        if at is not None and visible:
+            target = published if w['status'] == 'published' else drafts
+            focus = set(w['after']['focus_ids'])
+            target.extend(duty for duty in lost_cover(w, new, introduced, at, person_id=person_id, rank=rank)
+                          if duty['shift_id'] in focus)
+        if cover_only:
+            continue
         # Decorate only changed observations; re-citations need no extra evaluation.
         new_findings = finding_index(evaluate(w["after"], workload_hours_cache=hours)) if introduced else {}
         old_findings = finding_index(evaluate(w["before"], workload_hours_cache=hours)) if resolved else {}
@@ -326,4 +420,11 @@ def evaluate_preview(prepared):
             "resolved": [f for key, f in old_findings.items() if key in resolved],
             "recited": recited_findings(old, new),
             "saved_draft_validation": evaluate(w["saved"], workload_hours_cache=hours) if w["saved"] is not None else None})
-    return json_value({**prepared["response"], "impacts": impacts})
+    if at is not None and 'published_impact' not in response:
+        result = coverage(published, drafts)
+        response = {**response, **result}
+        if rank:
+            response['rank_cover'] = {key: {**group, 'sessions': [
+                {field: value for field, value in row.items() if field not in {'publication_id', 'status'}}
+                for row in group['sessions']]} for key, group in result.items()}
+    return json_value({**response, **({} if cover_only else {"impacts": impacts})})

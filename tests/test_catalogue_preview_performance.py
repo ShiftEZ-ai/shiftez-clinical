@@ -1,6 +1,6 @@
 """Exact-impact oracles and deterministic work guards for catalogue previews."""
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 
@@ -195,7 +195,12 @@ def test_phase_batched_inputs_match_fresh_snapshots_and_reduce_catalogue_queries
 
     def compare(prepared):
         result = real_evaluate(prepared)
-        assert result == explained_oracle(prepared)
+        original = explained_oracle(prepared)
+        if operation == 'archive':
+            assert result['published_impact']['count'] == int(published)
+            assert result['draft_impact']['count'] == 0
+            original.update({key: result[key] for key in ('published_impact', 'draft_impact')})
+        assert result == original
         return result
 
     monkeypatch.setattr(preview_service, 'snapshot_inputs', inputs)
@@ -440,3 +445,39 @@ def test_trial_source_snapshot_bytes_at_department_scale(scale_harness, monkeypa
             assert old_person in expected[first, True][1]
         # A superseded publication must not masquerade as an unissued settled rota and close these wish days.
         assert expected[first, True][2] > 0
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_credential_withdrawal_reads_assignments_in_batches_at_department_scale(scale_harness, monkeypatch, backend):
+    from .test_backend_scale import scale_department
+    from .test_catalogue_preview import lifecycle_preview_command
+
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 12, tzinfo=timezone.utc))
+    h = scale_harness(backend)
+    workspace, data, _, _ = scale_department(h, assigned=True)
+    person_id = next(p['person_id'] for shift in data['shifts']
+                     if shift['workspace_id'] == workspace['id'] for p in shift['participants'])
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        credential = db.scalars(select(m.Eligibility).where(m.Eligibility.person_id == person_id,
+            m.Eligibility.service_id == h.seed['services'][0])).first()
+        credential.starts_on = date(2026, 10, 4)
+        target = {'id': credential.id, 'revision': credential.revision}
+        expected = set(db.scalars(select(m.Assignment.shift_id).join(m.Shift)
+            .where(m.Shift.workspace_id == workspace['id'], m.Assignment.person_id == person_id)))
+    assert len(data['people']) == 163 and len(data['focus_ids']) == 768 and len(expected) > 20
+    h.client('credentialer')
+    reads = []
+
+    def count_sql(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT') and 'FROM shifts JOIN assignments' in statement:
+            reads.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', count_sql)
+    try:
+        result = preview(h, lifecycle_preview_command('eligibility.withdraw', target), role='credentialer')
+    finally:
+        event.remove(engine, 'before_cursor_execute', count_sql)
+    assert result['draft_impact']['count'] == len(expected)
+    assert {row['shift_id'] for row in result['draft_impact']['sessions']} == expected
+    assert 0 < len(reads) <= 5

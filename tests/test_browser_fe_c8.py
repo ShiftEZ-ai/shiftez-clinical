@@ -331,11 +331,45 @@ def test_ending_an_eligibility_with_nothing_affected_says_so(browser, live_serve
     e = next(x for x in cat['eligibilities'] if not x.get('ends_on') and not x.get('revoked'))
     context, page = sign_in(browser, live_server, 'credentialer', DESKTOP)
     try:
-        page.route('**/api/eligibilities/*/published-impact', lambda route: route.fulfill(json={
-            'published_impact': {'count': 0, 'sessions': []}, 'draft_impact': {'count': 0, 'sessions': []}}))
         navigate(page, f"people?open={e['person_id']}")
         page.locator('.dock-panel').get_by_role('button', name=re.compile('^End ')).first.click()
-        expect(page.get_by_role('dialog', name=re.compile('^End '))).to_contain_text('No duties need cover.')
+        dialog = page.get_by_role('dialog', name=re.compile('^End '))
+        dialog.get_by_label('Reason').fill('Review the credential before ending it')
+        expect(dialog).to_contain_text('No duties need cover.')
+        assert any(row['id'] == e['id'] and not row['ends_on'] for row in
+                   h.get('credentialer', '/api/catalogues')['eligibilities'])
+    finally:
+        context.close()
+
+
+def test_withdrawing_an_upcoming_eligibility_previews_duties_before_saving(browser, live_server, h):
+    from datetime import date
+    from sqlalchemy import select
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_catalogue_preview import lifecycle_duties
+
+    person_id, service_id = h.seed['people'][0], h.seed['services'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.scalar(select(m.Eligibility).where(m.Eligibility.person_id == person_id,
+            m.Eligibility.service_id == service_id))
+        row.starts_on = date(2026, 10, 4)
+        credential_id = row.id
+    lifecycle_duties(h)
+    clinic = next(row['name'] for row in h.get('credentialer', '/api/catalogues')['services'] if row['id'] == service_id)
+    context, page = sign_in(browser, live_server, 'credentialer', DESKTOP)
+    try:
+        navigate(page, f'people?open={person_id}')
+        page.locator('.dock-panel').get_by_role('button', name=f'More for {clinic}', exact=True).click()
+        page.get_by_role('menuitem', name='Withdraw', exact=True).click()
+        dialog = page.get_by_role('dialog', name=f'Withdraw {clinic}?')
+        dialog.get_by_label('Reason').fill('Review the affected assignments')
+        expect(dialog).to_contain_text('1 published duty would need cover')
+        expect(dialog).to_contain_text('1 duty in a draft would need cover')
+        assert any(row['id'] == credential_id for row in h.get('credentialer', '/api/catalogues')['eligibilities'])
+        dialog.get_by_role('button', name='Withdraw', exact=True).click()
+        expect(dialog).to_have_count(0)
+        assert all(row['id'] != credential_id for row in h.get('credentialer', '/api/catalogues')['eligibilities'])
     finally:
         context.close()
 

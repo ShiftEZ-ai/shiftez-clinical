@@ -1,11 +1,11 @@
-import {el,button,icon,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone} from './dom.js';
+import {el,button,icon,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone,area,formDialog} from './dom.js';
 import {request,command} from './api.js';
 import type {Command,CatalogueConflictDetails,TimelineConflict} from './generated.js';
 import {routeHash} from './routes.js';
 import type {Row} from './types.js';
 
 export type Impact={count?:number;sessions?:Row[]};
-export type Impacts={published_impact?:Impact;draft_impact?:Impact};
+export type Impacts={published_impact?:Impact;draft_impact?:Impact;cover_limited?:boolean};
 
 export function coverLines(r:Impacts, zone=departmentTimeZone()){
   // SW-24: name the person once and show each duty and its time. Extra rows open in place.
@@ -17,7 +17,18 @@ export function coverLines(r:Impacts, zone=departmentTimeZone()){
     return [note(`${only?only+'’s ':''}${plural(n,one,many)} would need cover:`,'warning'),el('ul',{class:'impact-list'},...items,...(rest.childNodes.length?[rest]:[]))];};
   const lines=[...part(r.published_impact,'published duty','published duties'),...part(r.draft_impact,'duty in a draft','duties in drafts',true)];
   // SW3-D-27: nothing affected is said too (an empty preview read as not worked out).
+  if(r.cover_limited)return [...lines,note('This preview can only show duties on your schedule.','info')];
   return lines.length?lines:[note('No duties need cover.','info')];
+}
+
+export function coverConfirmation(title:string,description:string,label:string,read:(reason:string)=>Command,onSaved:(result:Row)=>void|Promise<void>){
+  return formDialog(title,description,form=>{
+    const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
+    form.append(reason.wrap);
+    let result:Row|undefined;
+    const save=configurationImpact(form,()=>read(reason.input.value.trim()),undefined,undefined,reply=>{result=reply;});
+    return async()=>{await save();if(result)await onSaved(result);};
+  },label);
 }
 
 /** Findings counted once per cause: the same code AND explanation (one code can carry different explanations, e.g.
@@ -40,12 +51,13 @@ function leaveClashes(found:TimelineConflict[]){
  *  `read` may return several commands (the same record for many people): each is previewed and saved with its own
  *  fingerprint, in turn, and `names` labels each one in the preview. `finalize` adds what only the save carries (a
  *  recurring session's double-booking acknowledgement), so it never changes the previewed values. */
-export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],names?:()=>string[],finalize:(c:Command)=>Command=c=>c){
+export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],names?:()=>string[],finalize:(c:Command)=>Command=c=>c,onSaved?:(result:CatalogueConflictDetails & Row)=>void){
   const output=el('div',{class:'configuration-impact-output','aria-live':'polite'});
   const many=()=>{const r=read();return Array.isArray(r)?r:[r];};
   let captured='',fingerprints:string[]=[],harmless=false;
   const show=(result:any,into:HTMLElement)=>{
-    if(result.rank_cover){into.append(...coverLines(result.rank_cover));return;}
+    if(result.cover_preview&&result.published_impact)into.append(...coverLines(result));
+    if(!result.impacts)return;
     const scope=iconButton('What this preview checks','help',()=>popover(scope,panel=>{
       panel.append(el('p',{},result.scope),el('p',{},result.message));
       if(result.inventory_only)panel.append(el('p',{},'Saving this configuration does not create or update duties.'));
@@ -106,13 +118,12 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       const results=[];
       for(const value of values)results.push(await request<any>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)}));
       if(JSON.stringify(many())!==body){output.replaceChildren(note('Calculating again for the values just changed. Nothing has been saved.'));soon();return;}
-      if(results.some(r=>r.rank_cover&&r.partial)){
+      if(results.some(r=>r.cover_preview&&r.partial)){
         output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));return;}
       captured=body;fingerprints=results.map(r=>r.source_fingerprint);
       // Nothing to read: no rota checked partly, no new conflict or warning. Save may go ahead on the click that asked.
-      harmless=results.every(r=>!r.partial&&(r.rank_cover
-        ?!r.rank_cover.published_impact.count&&!r.rank_cover.draft_impact.count
-        :r.impacts.every((i:any)=>!i.introduced.length)));
+      harmless=results.every(r=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
+        &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length)));
       form.dispatchEvent(new Event('impact-calculated'));
       output.replaceChildren();
       if(results.length===1)show(results[0],output);
@@ -148,8 +159,8 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       // Each saved record changes the shared inputs, so later records are re-checked just before saving: the only
       // change since the reviewed preview is this same batch.
       try{const fp=i===0?fingerprints[0]:(await request<any>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)})).source_fingerprint;
-        const sent=finalize(value),saved:CatalogueConflictDetails=await command(sent.kind,sent.payload,sent.target_id??undefined,sent.expected_revision??undefined,fp);n++;
-        clashes.push(...saved?.rotation_leave_conflicts||[]);}
+        const sent=finalize(value),saved:CatalogueConflictDetails & Row=await command(sent.kind,sent.payload,sent.target_id??undefined,sent.expected_revision??undefined,fp);n++;
+        clashes.push(...saved?.rotation_leave_conflicts||[]);onSaved?.(saved);}
       catch(e){if(values.length===1)throw e;captured='';fingerprints=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);}
     }
     leaveClashes(clashes);
