@@ -3,6 +3,7 @@ import copy
 import pytest
 from datetime import date, timedelta
 import uuid
+from packages.contracts.schemas import ParticipantInput
 from packages.domain.generation import Recheck, _generate, generate
 from packages.domain.validation import finding_observations
 from tests.legacy_lead import historical_type
@@ -111,17 +112,20 @@ def test_greedy_partial_cap_prefers_skill_for_the_whole_booking(h, cap_source, i
     if cap_source == 'definition':
         early['maximum'] = 1
     else:
-        h.policy({'kind': 'maximum_participants', 'maximum': 1}, {'start_time': '08:00', 'end_time': '10:00'})
+        h.policy({'kind': 'maximum_participants', 'maximum': 1},
+                 {'start_time': '09:00' if retained_presence else '08:00', 'end_time': '10:00'})
     (early if inside_cap else late)['capabilities'] = [{'capability_id': skill, 'minimum': 1}]
     retained = h.seed['people'][2]
     people = (first, qualified, retained) if retained_presence else (first, qualified)
     data = _skill_seat_snapshot(h, people, {skill: {qualified}}, [early, late])
     if retained_presence:
         [shift] = data['shifts']
-        shift['participants'].append({'id': str(uuid.uuid4()), 'shift_id': shift['id'], 'person_id': retained,
-            'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': False,
-            'fixed': True, 'revision': 1,
-            'segments': [{'start': '2026-10-04T10:00:00+03:00', 'end': shift['end']}]})
+        booking = ParticipantInput(person_id=retained, start=shift['start'], end=shift['end'], segments=[
+            {'start': shift['start'], 'end': '2026-10-04T09:00:00+03:00'},
+            {'start': '2026-10-04T10:00:00+03:00', 'end': shift['end']},
+        ])
+        shift['participants'].append({**booking.model_dump(mode='json'), 'id': str(uuid.uuid4()),
+                                      'shift_id': shift['id'], 'fixed': True, 'revision': 1})
 
     result = _generate(data, 5)
     assert [row['participant']['person_id'] for row in result['additions']] == [qualified]
