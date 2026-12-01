@@ -56,6 +56,33 @@ def expected_findings(data, ids, expected, rule):
                    ids[expected['person']] if expected['person'] else None, ids[rule])
 
 
+def check_pooled_cover_line(data, ids, spec):
+    from packages.domain.score import schedule_score
+
+    expected = spec['expect']
+    rid = ids['cover']
+
+    def gaps(validation, severity):
+        return [(f['detail']['required'], f['detail']['available'])
+                for f in finding_observations(validation)
+                if f['rule_id'] == rid and f['code'] == 'SCOPED_COVERAGE_GAP' and f['severity'] == severity]
+
+    short = copy.deepcopy(data)
+    place(short, ids['duty'], [ids['p0']])
+    assert gaps(evaluate(short), 'error') == [tuple(expected['validator'])]
+
+    for seed in expected['seed_robustness']['seeds']:
+        result = solve(data, seed)
+        candidate = feasible(data, result)
+        validation = evaluate(candidate)
+        assert gaps(validation, 'warning') == [tuple(expected['boundary'])]
+        options = spec['inputs']['generation_options']
+        score = schedule_score(candidate, validation, options)['components']['rules']['value']
+        assert score < 1
+        assert abs(result['compiled_component_values']['rules'] - score) <= 0.000051
+    return {'assertions': {'boundary', 'validator', 'seed_robustness'}, 'bindings': {'cover': 1}}
+
+
 def disabled(data, rid):
     result = copy.deepcopy(data)
     for row in result['policies']:
@@ -260,5 +287,6 @@ def check_scenario(data, ids, spec):
         from tests.golden_preference import check_preference
         return check_preference(data, ids, spec)
     return {'A-REST-01': check_rest, 'A-COVER-01': check_cover,
+            'A-POOLED-COVER-LINE-01': check_pooled_cover_line,
             'I-LOCK-REST-COVER-01': check_interaction,
             'I-PUBLISHED-ELIGIBILITY-01': check_published_eligibility}[spec['id']](data, ids, spec)
