@@ -10,7 +10,7 @@ import httpx
 from sqlalchemy import delete, select
 
 from apps.api import models as m
-from apps.api.auth import current_roles, digest, session_active, session_activity_state
+from apps.api.auth import current_roles, digest, require_live_session, session_active, session_activity_state
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.errors import Problem, require
 from apps.api.settings import secret_from_env
@@ -24,13 +24,14 @@ def _eligible(db, identity_id, department_id):
                 current_roles(db, identity_id, department_id).intersection({"admin", "coordinator"}))
 
 
-def _actor(db, actor):
+def _actor(db, actor, settings):
     require(_eligible(db, actor.identity_id, actor.department_id), "FORBIDDEN",
             "An active editor role is required to connect a sending mailbox", 403)
     session = db.get(m.Session, actor.session_id)
-    require(session is not None and session_active(session_activity_state(db, session))
-            and session.identity_id == actor.identity_id and session.department_id == actor.department_id,
-            "SESSION_EXPIRED", "Sign in again before connecting your mailbox", 401)
+    message = "Sign in again before connecting your mailbox"
+    require(session is not None and session.identity_id == actor.identity_id and session.department_id == actor.department_id,
+            "SESSION_EXPIRED", message, 401)
+    require_live_session(db, session, settings, message)
 
 
 def _configuration(db, department_id, settings):
@@ -92,7 +93,7 @@ def _tokens(config, values):
 
 
 def start(db, actor, settings):
-    _actor(db, actor)
+    _actor(db, actor, settings)
     config, redirect, signature = _configuration(db, actor.department_id, settings)
     _client_secret()
     prune(db)
@@ -118,7 +119,7 @@ def start(db, actor, settings):
 
 
 def callback(db, actor, settings, state, code):
-    _actor(db, actor)
+    _actor(db, actor, settings)
     config, redirect, signature = _configuration(db, actor.department_id, settings)
     flow = db.scalar(select(m.MailboxOAuthFlow).where(m.MailboxOAuthFlow.state_hash == digest(state)).with_for_update())
     require(flow is not None and not flow.used and aware(flow.expires_at) > m.now()

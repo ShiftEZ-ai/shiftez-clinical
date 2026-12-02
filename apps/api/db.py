@@ -35,6 +35,7 @@ class RequestDatabase:
     # The handler declares whether the user asked to save, independent of its SQL transactions.
     write_intent: bool = False
     activity_at: datetime | None = None
+    has_session_cookie: bool = False
 
 
 # The HTTP middleware and its SQL hooks share request state across sync handlers.
@@ -890,8 +891,8 @@ def sqlite_no_busy_wait(connection):
             cursor.execute(f'PRAGMA busy_timeout={timeout}')
 
 
-def commit_read_activity(db, operation):
-    """Commit the admission on the reader checkout before opening the handler's read snapshot."""
+def between_read_snapshots(db, operation):
+    """Run a short session-state transaction on the same checkout before the response snapshot."""
     connection = db.connection()
     postgres = connection.dialect.name == 'postgresql'
     options = connection.get_execution_options()
@@ -945,11 +946,11 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
     if deadline is not None:
         session.info['_check_budget'] = lambda: _remaining(deadline)
     try:
-        if write or (request_db is not None and request_db.activity_at is not None):
+        if write or (request_db is not None and request_db.has_session_cookie):
             connection = engine.connect()
             session.bind = connection
             if not write:
-                session.info['_commit_read_activity'] = True
+                session.info['_restart_auth_read'] = True
         if write:
             session.connection()
             log.info("write_connection_acquired", extra={**state["context"], "pool_wait_ms": round((time.monotonic() - started) * 1000, 2)})
@@ -1006,12 +1007,12 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             session.commit()
         if activity is not None:
             # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
-            if snapshot:
-                connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
             try:
+                if snapshot:
+                    connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
                 with connection.begin():
                     activity(connection)
-            except SQLAlchemyError as exc:
+            except Exception as exc:
                 log.warning('session_activity_fold_unavailable', extra={'error_code': type(exc).__name__})
         if pending := session.info.pop('_live_changes', []):
             from . import live

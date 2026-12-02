@@ -8,6 +8,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.schema import CreateTable
 
+from .db import DatabaseWriteTimeout, sqlite_no_busy_wait
 from .models import DefinitionHistory, Session, SessionActivity
 
 
@@ -115,6 +116,18 @@ def lock_admission(connection, department_id, session_id):
     if connection.dialect.name == 'postgresql':
         lock = func.pg_advisory_xact_lock(ADMISSION_LOCK_NAMESPACE, func.hashtext(session_id))
         connection.execute(select(lock)).close()
+
+
+def lock_idle_check(connection, department_id, session_id):
+    """Order an idle check with admission and policy changes without recording activity."""
+    if connection.dialect.name == 'postgresql':
+        policy = func.pg_try_advisory_xact_lock_shared(POLICY_LOCK_NAMESPACE, func.hashtext(department_id))
+        admission = func.pg_try_advisory_xact_lock(ADMISSION_LOCK_NAMESPACE, func.hashtext(session_id))
+        if not connection.scalar(select(policy)) or not connection.scalar(select(admission)):
+            raise DatabaseWriteTimeout()
+    else:
+        with sqlite_no_busy_wait(connection):
+            lock_policy(connection, department_id)
 
 
 def publish(connection, session_id, policy_revision, last_active_at, expires_at):

@@ -75,38 +75,30 @@ def _wait_for_live_server(origin,alive,log_path,*,process=None):
         time.sleep(.05)
 
 
-def _observe_keep_alive_pool(original, keep_alive, logger):
-    """Diagnostic only: scalar boundaries around the existing session-activity handoff."""
-    serial = 0
-    async def observed(function, *args, **kwargs):
-        nonlocal serial
-        if function is not keep_alive:
-            return await original(function, *args, **kwargs)
-        serial += 1
-        span = serial
+def _observe_session_activity(original, logger):
+    """Diagnostic only: scalar timing around session activity admission."""
+    from itertools import count
+    spans = count(1)
+
+    def observed(*args, **kwargs):
+        span = next(spans)
+
         def emit(stage, completed=None):
             try:
-                logger.info("keep_alive_boundary", extra={"span": span, "stage": stage,
+                logger.info("session_activity_boundary", extra={"span": span, "stage": stage,
                     "monotonic_ns": time.monotonic_ns(), "completed": completed})
             except Exception:
                 pass  # Observation must not replace the original outcome.
-        def invoke():
-            emit("worker_enter")
-            completed = False
-            try:
-                result = function(*args, **kwargs)
-                completed = True
-                return result
-            finally:
-                emit("worker_exit", completed)
-        emit("queued")
+
+        emit("admission_enter")
         completed = False
         try:
-            result = await original(invoke)
+            result = original(*args, **kwargs)
             completed = True
             return result
         finally:
-            emit("await_exit", completed)
+            emit("admission_exit", completed)
+
     return observed
 
 
@@ -156,10 +148,9 @@ def live_server(h,monkeypatch,tmp_path,request):
         _live_server_event(log_path,"before_create_app",backend=backend,pid=os.getpid())
         app=create_app(Settings.from_env())
         if forked:
-            from apps.api import main as api_module
+            from apps.api import auth
             diagnostic_log = logging.getLogger("rota.test_server")
-            api_module.run_in_threadpool = _observe_keep_alive_pool(
-                api_module.run_in_threadpool, api_module.keep_alive, diagnostic_log)
+            auth._admit_activity = _observe_session_activity(auth._admit_activity, diagnostic_log)
             diagnostic_log.info("browser_diagnostic_binding", extra={"database_backend": app.state.engine.dialect.name})
         _live_server_event(log_path,"app_constructed",backend=backend,pid=os.getpid())
         if delay_ms:=os.getenv("PW_API_DELAY_MS"):

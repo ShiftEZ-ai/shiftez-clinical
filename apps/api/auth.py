@@ -21,7 +21,8 @@ from packages.domain.time import aware
 from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_NAMES
 
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
-from .db import commit_read_activity, current_request_parent, liveness_write, log_row_lock_diagnostic, request_database, sqlite_no_busy_wait
+from .db import (DatabaseWriteTimeout, between_read_snapshots, current_request_parent, liveness_write,
+                 log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
 from . import session_activity
 # Bound concurrent 64 MiB verification/rehash work within the API's 1 GiB memory budget.
 PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
@@ -195,7 +196,26 @@ def _session_lookup(db, token_hash):
     marks = session_activity.table(db.connection())
     return (select(Session, Department, marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at)
             .join(Department, Department.id == Session.department_id)
-            .outerjoin(marks, marks.c.session_id == Session.id).where(Session.token_hash == token_hash))
+            .outerjoin(marks, marks.c.session_id == Session.id).where(Session.token_hash == token_hash)
+            .execution_options(populate_existing=True))
+
+
+SESSION_EXPIRED_MESSAGE = "Your session has expired or was revoked; sign in again"
+
+
+class _IdleExpired(Problem):
+    def __init__(self, session, message):
+        super().__init__(401, "SESSION_EXPIRED", message)
+        self.department_id, self.session_id = session.department_id, session.id
+
+
+def _check_deadline(session, state, limits, moment, message=SESSION_EXPIRED_MESSAGE):
+    if session_active(state, moment, limits):
+        return
+    absolute = session_expiry(aware(session.created_at), moment, None, limits[1])
+    if not session.revoked and not session.remember_me and (absolute is None or absolute > moment):
+        raise _IdleExpired(session, message)
+    raise Problem(401, "SESSION_EXPIRED", message)
 
 
 def _authorize_session(db, token, csrf, write, settings):
@@ -203,12 +223,11 @@ def _authorize_session(db, token, csrf, write, settings):
     result = db.execute(_session_lookup(db, digest(token))).first()
     moment = now()
     require(result is not None and not result.Session.revoked,
-            "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
+            "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
     session, department = result.Session, result.Department
     limits = session_limits(department, settings)
     state = _session_with_activity(db, session, result, department.revision)
-    require(session_active(state, moment, limits),
-            "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
+    _check_deadline(session, state, limits, moment)
     identity = db.get(Identity, session.identity_id)
     require(identity is not None and not identity.disabled, "ACCESS_REVOKED", "Access has been revoked", 401)
     if write:
@@ -221,35 +240,65 @@ def _authorize_session(db, token, csrf, write, settings):
     return actor, department, state, limits
 
 
+def _lock_idle_check(connection, expired):
+    # A fixed snapshot may predate a mark that just committed. It cannot establish terminal expiry.
+    if connection.dialect.name == 'postgresql' and connection.get_isolation_level() in {'REPEATABLE READ', 'SERIALIZABLE'}:
+        raise DatabaseWriteTimeout()
+    session_activity.lock_idle_check(connection, expired.department_id, expired.session_id)
+
+
+def _response_authority(db, token, csrf, write, settings):
+    try:
+        return _authorize_session(db, token, csrf, write, settings)
+    except _IdleExpired as expired:
+        if not db.info.get('_restart_auth_read'):
+            _lock_idle_check(db.connection(), expired)
+            return _authorize_session(db, token, csrf, write, settings)
+
+        def confirm(connection):
+            _lock_idle_check(connection, expired)
+            with DatabaseSession(bind=connection) as check:
+                _authorize_session(check, token, csrf, write, settings)
+
+        between_read_snapshots(db, confirm)
+        db.expire_all()
+        try:
+            return _authorize_session(db, token, csrf, write, settings)
+        except _IdleExpired:
+            raise DatabaseWriteTimeout() from None
+
+
 def _admit_activity(connection, expected, token, csrf, write, settings, arrived):
     session_activity.lock_admission(connection, expected.department_id, expected.session_id)
     with DatabaseSession(bind=connection) as db:
         actor, department, state, limits = _authorize_session(db, token, csrf, write, settings)
         require(actor.session_id == expected.session_id and actor.department_id == expected.department_id,
-                "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
+                "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
         policy = session_activity.current_policy(db, department.id, department.revision)
         require(session_active(state, now(), limits),
-                "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
+                "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
         if values := _activity_values(state, arrived, limits):
             session_activity.publish(connection, actor.session_id, policy, arrived,
                                      None if values['expiry_unlimited'] else values['expires_at'])
-            return actor, partial(_fold_session_activity, actor.session_id, arrived, policy, settings)
-        return actor, None
+            return partial(_fold_session_activity, actor.session_id, arrived, policy, settings)
+        return None
 
 
 def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None) -> Actor:
     if settings is None:
         from .settings import Settings
         settings = Settings.from_env()
-    actor, _, state, limits = _authorize_session(db, token, csrf, write, settings)
+    actor, _, state, limits = _response_authority(db, token, csrf, write, settings)
     request_db = request_database.get()
-    if request_db is not None and request_db.activity_at is not None and db.info.get('_commit_read_activity'):
+    if request_db is not None and request_db.activity_at is not None and db.info.get('_restart_auth_read'):
         arrived = request_db.activity_at
         request_db.activity_at = None
         if _activity_values(state, arrived, limits):
-            actor, fold = commit_read_activity(db, lambda connection: _admit_activity(
+            fold = between_read_snapshots(db, lambda connection: _admit_activity(
                 connection, actor, token, csrf, write, settings, arrived))
             db.expire_all()
+            # Bind handler permissions to the snapshot that supplies its response.
+            actor, _, _, _ = _response_authority(db, token, csrf, write, settings)
             if fold is not None:
                 db.info['_session_activity'] = fold
     from .services import workspace_access  # registers the shared graph visibility policy
@@ -473,6 +522,23 @@ def session_activity_state(db, session, department_revision=None):
     if session.revoked:
         return session
     return _session_with_activity(db, session, session_activity.load(db.connection(), session.id), department_revision)
+
+
+def require_live_session(db, session, settings, message=SESSION_EXPIRED_MESSAGE):
+    def current():
+        department = db.get(Department, session.department_id, populate_existing=True)
+        limits = session_limits(department, settings)
+        state = session_activity_state(db, session, department.revision)
+        _check_deadline(session, state, limits, now(), message)
+        return state, limits
+
+    try:
+        return current()
+    except _IdleExpired as expired:
+        _lock_idle_check(db.connection(), expired)
+        session = db.get(Session, expired.session_id, populate_existing=True)
+        require(session is not None, "SESSION_EXPIRED", message, 401)
+        return current()
 
 
 def _session_with_activity(db, session, mark, department_revision):
@@ -918,12 +984,8 @@ def rotate_session(db, actor, settings):
     session = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update()
                         .execution_options(populate_existing=True))
     require(session is not None and session.identity_id == actor.identity_id,
-            "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
-    department = db.get(Department, session.department_id)
-    limits = session_limits(department, settings)
-    state = session_activity_state(db, session, department.revision)
-    require(session_active(state, now(), limits),
-            "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
+            "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    state, limits = require_live_session(db, session, settings)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     session.token_hash, session.csrf_hash = digest(token), digest(csrf)
     session.revision += 1

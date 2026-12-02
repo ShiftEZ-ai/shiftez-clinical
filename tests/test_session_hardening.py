@@ -422,6 +422,121 @@ def test_foreground_admission_uses_current_session_before_recording_activity(req
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize('change', ['role', 'session'])
+def test_workspace_response_uses_authority_from_its_own_snapshot(request, database, change, monkeypatch):
+    from apps.api import auth
+
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    coordinator = h.client('coordinator')
+    workspace = h.workspace()
+    path = f"/api/workspaces/{workspace['id']}?view=compact"
+    assert coordinator.get(path).status_code == 200
+    key = digest(coordinator.cookies['rota_session'])
+    transition = auth.between_read_snapshots
+    engine = make_engine(h.settings.database_url, settings=h.settings)
+    committed = []
+
+    def change_before_response_snapshot(db, operation):
+        result = transition(db, operation)
+        with transaction(engine, write=True) as writer:
+            session = writer.scalar(select(m.Session).where(m.Session.token_hash == key))
+            if change == 'role':
+                role = writer.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == session.identity_id,
+                    m.RoleBinding.department_id == session.department_id, m.RoleBinding.role == 'coordinator'))
+                role.revoked = True
+                writer.add(m.RoleBinding(identity_id=session.identity_id, department_id=session.department_id,
+                                         role='staff', starts_on=date(2020, 1, 1)))
+            else:
+                auth.revoke_session(session)
+        with transaction(engine, write=True) as writer:
+            row = writer.get(m.Workspace, workspace['id'])
+            row.name = 'Updated synthetic workspace'
+            row.revision += 1
+            committed.append(row.revision)
+        return result
+
+    monkeypatch.setattr(auth, 'between_read_snapshots', change_before_response_snapshot)
+    clock[0] = start + timedelta(minutes=4)
+    try:
+        response = coordinator.get(path)
+        assert committed == [workspace['revision'] + 1]
+        assert response.status_code == (403 if change == 'role' else 401)
+        assert response.json()['error']['code'] == ('FORBIDDEN' if change == 'role' else 'SESSION_EXPIRED')
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize('outcome', ['commit', 'rollback', 'before_confirmation', 'absolute'])
+def test_idle_check_agrees_with_activity_commit_outcome(request, database, outcome, monkeypatch):
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+    from apps.api import session_activity
+
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    staff = h.client('staff')
+    clock[0] = start + timedelta(minutes=4)
+    engine = make_engine(h.settings.database_url, settings=h.settings)
+    observer = TestClient(create_app(h.settings, engine), base_url=h.settings.public_origin, cookies=staff.cookies)
+    stored, resume, completed = Event(), Event(), Event()
+    publish = session_activity.publish
+
+    def before_commit(*args, **kwargs):
+        publish(*args, **kwargs)
+        stored.set()
+        assert resume.wait(10)
+        if outcome == 'rollback':
+            raise PoolTimeout('Synthetic activity transaction failure')
+
+    def foreground_read():
+        try:
+            return staff.get('/api/requests/all')
+        finally:
+            completed.set()
+
+    monkeypatch.setattr(session_activity, 'publish', before_commit)
+    if outcome == 'before_confirmation':
+        lock = session_activity.lock_idle_check
+
+        def after_commit(*args):
+            resume.set()
+            assert completed.wait(10)
+            return lock(*args)
+
+        monkeypatch.setattr(session_activity, 'lock_idle_check', after_commit)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(foreground_read)
+            try:
+                assert stored.wait(10)
+                clock[0] = start + timedelta(minutes=60 if outcome == 'absolute' else 5)
+                pulse = observer.get('/api/pulse')
+                if outcome == 'before_confirmation':
+                    assert pulse.status_code == 200, pulse.text
+                elif outcome == 'absolute':
+                    assert pulse.status_code == 401 and pulse.json()['error']['code'] == 'SESSION_EXPIRED'
+                    assert not pending.done()
+                else:
+                    assert pulse.status_code == 503 and pulse.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
+                    assert not pending.done()
+            finally:
+                resume.set()
+            response = pending.result(timeout=10)
+        assert response.status_code == {'rollback': 503, 'absolute': 401}.get(outcome, 200), response.text
+        assert observer.get('/api/pulse').status_code == (401 if outcome in {'rollback', 'absolute'} else 200)
+        clock[0] = max(clock[0], start + timedelta(minutes=9))
+        assert observer.get('/api/pulse').status_code == 401  # Pulses never register activity.
+    finally:
+        observer.close()
+        engine.dispose()
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('preview', [False, True], ids=['command', 'preview'])
 def test_foreground_trial_and_save_renew_before_the_writer(request, database, preview, monkeypatch):
     from contextlib import nullcontext

@@ -1035,6 +1035,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                         # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
                         # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the
                         # command budget, as PostgreSQL's REPEATABLE READ preparation does.
+                        db.info.pop('_restart_auth_read', None)
                         db.execute(text(f'PRAGMA busy_timeout={database._remaining(preparation_deadline)}'))
                         try:
                             db.execute(text('BEGIN IMMEDIATE'))

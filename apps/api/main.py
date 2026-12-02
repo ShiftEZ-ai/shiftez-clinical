@@ -269,7 +269,8 @@ def create_app(settings: Settings | None = None, engine=None):
             refresh_correlation = ""
         request.state.refresh_correlation_id = refresh_correlation or None
         after_response = BackgroundTasks()
-        request.state.database = db_work = RequestDatabase(after_response.add_task)
+        request.state.database = db_work = RequestDatabase(
+            after_response.add_task, has_session_cookie=bool(request.cookies.get(cookie_name)))
         db_token = request_database.set(db_work)
         started = time.monotonic()
         limiter = current_default_thread_limiter()
@@ -292,7 +293,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
         else:
             try:
-                if foreground and request.cookies.get(cookie_name):
+                if foreground and db_work.has_session_cookie:
                     db_work.activity_at = auth_clock.now()
                 response = await call_next(request)
             except ClientDisconnect:
