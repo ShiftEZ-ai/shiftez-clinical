@@ -787,10 +787,8 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None):
               bulk_staged.receipt_result(result))
     if db is not None:
         from .services.leave_disclosure import overlap_labels
-        request_kinds = {"request.decide", "request.decide_many", "request.undo"}
-        if (kind == "bulk.apply" and (not result.get("item_kinds") or request_kinds.intersection(result["item_kinds"]))
-                or kind == "request.decide_many" or kind == "request.undo" and "batch_id" in result):
-            availability.project_absence_receipt(db, actor, result)
+        if kind in {"bulk.apply", "request.decide_many"} or kind == "request.undo" and "batch_id" in result:
+            availability.project_absence_receipt(db, actor, kind, result)
         result = overlap_labels(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)

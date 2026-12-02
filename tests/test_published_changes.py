@@ -768,11 +768,18 @@ def test_bulk_absence_decision_undo_and_receipts_follow_current_leave_display(h,
                 row['record']['details'] = raw
                 row['before']['details'] = raw
                 row['after']['details'] = raw
+            # This old mirror kept a delta without the record that would bind it to the result.
+            legacy['rows'][0]['record'] = {}
+            legacy['rows'][0]['results'] = []
             # Seed the old receipt as new evidence because committed receipts are immutable.
             db.add(m.CommandReceipt(id=legacy_id, department_id=receipt.department_id, actor_id=receipt.actor_id,
                                     private_owner_id=receipt.private_owner_id, command_kind=receipt.command_kind,
                                     required_roles=receipt.required_roles, key=legacy_key,
                                     payload_hash=receipt.payload_hash, result=legacy))
+        result = read('approver', legacy_key)['result']
+        assert_wording(result, 'approved', 'details')
+        for name in ('before', 'after'):
+            assert private_fields.isdisjoint(result['rows'][0][name]['details'])
 
     current_mode = 'none' if mode == 'details' else 'details'
     leave_display(h, current_mode)
@@ -788,6 +795,74 @@ def test_bulk_absence_decision_undo_and_receipts_follow_current_leave_display(h,
         assert_denied(read('auditor', legacy_key, status=404))
         with transaction(h.app.state.engine) as db:
             assert db.get(m.CommandReceipt, legacy_id).result == legacy
+
+
+def test_partial_absence_receipt_keeps_report_wording_within_current_request_scope(h):
+    from datetime import date
+    from .governance_support import second_department
+    from packages.domain.time import aware
+
+    pub, shifts = issued(h)
+    leave_display(h, 'details')
+    staff_identity = h.seed['identities']['staff']
+    other_department = second_department(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=staff_identity, department_id=h.seed['department_id'],
+                             role='programme_lead', starts_on=date(2020, 1, 1)))
+        outside = m.RequestRecord(department_id=other_department, person_id=h.seed['people'][1],
+            kind='absence_report', created_by=h.seed['identities']['separate-staff'],
+            start=aware('2026-10-05T08:00:00+03:00'), end=aware('2026-10-05T12:00:00+03:00'),
+            private_reason='Synthetic report', details={'note': 'Separate department wording',
+                                                        'document_reference': 'Separate department reference'})
+        db.add(outside)
+        db.flush()
+        outside_id, outside_revision = outside.id, outside.revision
+
+    def create(role, shift, note, document):
+        return h.command(role, 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+            'assignment_id': shift['participants'][0]['id'], 'category': 'sick', 'reason': 'Synthetic absence',
+            'note': note, 'document_reference': document})['record']
+
+    note, document = 'Own receipt wording', 'Own receipt reference'
+    own = create('staff', shifts[0], note, document)
+    other = create('staff_two', shifts[1], 'Other report wording', 'Other report reference')
+    controls = [other['id'], outside_id]
+    change = {'item_kind': 'request.decide', 'reason': 'Synthetic withdrawal', 'only': [0],
+        'items': [{'target_id': ident, 'expected_revision': revision, 'payload': {'decision': 'withdraw'}}
+                  for ident, revision in [(own['id'], own['revision']), (other['id'], other['revision']),
+                                          (outside_id, outside_revision)]]}
+    key = str(uuid4())
+    applied = h.command('staff', 'bulk.apply', change, key=key)
+    assert applied['count'] == 1 and applied['staged_count'] == 2
+    receipt_id = applied['receipt_id']
+    with transaction(h.app.state.engine) as db:
+        saved = copy.deepcopy(db.get(m.CommandReceipt, receipt_id).result)
+
+    def check_reads(visible):
+        recovered = h.get('staff', '/api/commands/' + key)['result']
+        replayed = h.command('staff', 'bulk.apply', change, key=key)
+        for result in (recovered, replayed):
+            assert result['receipt_id'] == receipt_id
+            assert [item['target_id'] for item in result['staged']['payload']['items']] == controls
+            child = result['items'][0]['results'][0]['record']
+            assert child['id'] == own['id']
+            assert (child['details'].get('note'), child['details'].get('document_reference')) == (
+                (note, document) if visible else (None, None))
+            assert all(text not in str(result) for text in ('Other report wording', 'Other report reference',
+                'Separate department wording', 'Separate department reference'))
+
+    h.get('staff_two', '/api/commands/' + key, status=404)
+    for ident in controls:
+        h.get('staff', '/api/requests/all?id=' + ident, status=404)
+    check_reads(visible=True)
+    # The historical submitter keeps receipt access after relinking. Request visibility
+    # follows the current person link and the programme's scope.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, staff_identity).person_id = h.seed['people'][2]
+    h.get('staff', '/api/requests/all?id=' + own['id'], status=404)
+    check_reads(visible=False)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.CommandReceipt, receipt_id).result == saved
 
 
 @pytest.mark.parametrize(('mode', 'reason', 'expected'), [
