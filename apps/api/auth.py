@@ -1,6 +1,7 @@
 """Opaque database sessions, explicit identity bindings and per-command authority."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 import hashlib
 import hmac
 import ipaddress
@@ -19,7 +20,7 @@ from packages.domain.time import aware
 from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_NAMES
 
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
-from .db import current_request_parent, liveness_write, log_row_lock_diagnostic, sqlite_no_busy_wait
+from .db import current_request_parent, liveness_write, log_row_lock_diagnostic, request_database, sqlite_no_busy_wait
 # Bound concurrent 64 MiB verification/rehash work within the API's 1 GiB memory budget.
 PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
 LOGIN_ACCOUNT_BUCKET_COUNT = 1 << 16
@@ -202,7 +203,8 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
     if settings is None:
         from .settings import Settings
         settings = Settings.from_env()
-    require(session_active(session, moment, session_limits(department, settings)),
+    limits = session_limits(department, settings)
+    require(session_active(session, moment, limits),
             "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
     identity = db.get(Identity, session.identity_id)
     require(identity is not None and not identity.disabled, "ACCESS_REVOKED", "Access has been revoked", 401)
@@ -215,6 +217,15 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
                   roles, identity.person_id, session.id)
     from .services import workspace_access  # registers the shared graph visibility policy
     db.info['workspace_actor'] = actor
+    request_db = request_database.get()
+    if request_db is not None and request_db.activity_at is not None:
+        arrived = request_db.activity_at
+        if _activity_values(session, arrived, limits):
+            accepted = now()
+            require(session_active(session, accepted, limits),
+                    "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
+            db.info['_session_activity'] = partial(_record_authorized_activity, session.id, arrived, accepted,
+                                                   department.revision, settings)
     return actor
 
 
@@ -397,19 +408,50 @@ def reconcile_session_limits(db, department_id, previous, current):
         session.revision += 1
 
 
-def _session_activity_lookup(token_hash):
+def _session_activity_lookup():
     return (select(Session.id, Session.created_at, Session.expires_at, Session.expiry_unlimited, Session.remember_me,
                    Session.last_active_at, Session.revoked, Session.revision, Session.department_id,
                    Department.revision.label("department_revision"), Department.session_idle_minutes,
                    Department.session_max_hours, Department.session_idle_unlimited, Department.session_max_unlimited)
             .join(Department, Department.id == Session.department_id)
-            .where(Session.token_hash == token_hash, Session.revoked.is_(False)))
+            .where(Session.revoked.is_(False)))
+
+
+def _activity_values(row, moment, limits):
+    if row.last_active_at is not None and aware(row.last_active_at) > moment:
+        return None
+    slid = (None if row.expiry_unlimited else aware(row.expires_at)) if row.remember_me else session_expiry(
+        aware(row.created_at), moment, *limits)
+    minute = timedelta(minutes=1)
+    if ((slid is None) != row.expiry_unlimited or (slid is not None and abs(slid - aware(row.expires_at)) >= minute)
+        or row.last_active_at is None or moment - aware(row.last_active_at) >= minute):
+        return dict(expires_at=slid if slid is not None else row.expires_at,
+                    expiry_unlimited=slid is None, last_active_at=moment)
+    return None
+
+
+def _record_authorized_activity(session_id, arrived, accepted, department_revision, settings, connection, *, acquire):
+    if connection.dialect.name == 'postgresql':
+        # Lock first so the policy read uses a fresh snapshot after any concurrent refresh or policy change.
+        connection.scalar(select(Session.id).where(Session.id == session_id).with_for_update())
+    elif acquire:
+        connection.exec_driver_sql('BEGIN IMMEDIATE')
+    # Token rotation changes credentials and revision. Accepted activity belongs to the session.
+    row = connection.execute(_session_activity_lookup().where(Session.id == session_id)).first()
+    if row is None or row.department_revision != department_revision:
+        return
+    limits = session_limits(row, settings)
+    if not session_active(row, accepted, limits):
+        return
+    values = _activity_values(row, arrived, limits)
+    if values and (values['expiry_unlimited'] or values['expires_at'] > now()):
+        connection.execute(update(Session).where(Session.id == session_id).values(**values))
 
 
 def prepare_session_reads(db):
     # Empty cannot be a SHA-256 token digest. These reads prime SQL shapes without resolving an identity.
     db.execute(_session_lookup("")).close()
-    db.connection().execute(_session_activity_lookup("")).close()
+    db.connection().execute(_session_activity_lookup().where(Session.id == "")).close()
 
 
 def keep_alive(engine, token: str | None, settings, *, moment: datetime | None = None, authorize=None) -> None:
@@ -419,21 +461,13 @@ def keep_alive(engine, token: str | None, settings, *, moment: datetime | None =
     try:
         moment = now() if moment is None else moment
         with engine.begin() as conn:
-            row = conn.execute(_session_activity_lookup(digest(token))).first()
+            row = conn.execute(_session_activity_lookup().where(Session.token_hash == digest(token))).first()
             if row is None:
                 return
-            # A later foreground request may have finished first.
-            if row.last_active_at is not None and aware(row.last_active_at) > moment:
-                return
-            idle, hours = session_limits(row, settings)
-            limits = idle, hours
+            limits = session_limits(row, settings)
             if not session_active(row, max(moment, now()), limits):
                 return
-            slid = aware(row.expires_at) if row.remember_me else session_expiry(aware(row.created_at), moment, idle, hours)
-            changed = (slid is None) != row.expiry_unlimited or (slid is not None and
-                      abs(slid - aware(row.expires_at)) >= timedelta(minutes=1))
-            if changed or row.last_active_at is None \
-                    or moment - aware(row.last_active_at) >= timedelta(minutes=1):
+            if values := _activity_values(row, moment, limits):
                 same_policy = select(Department.id).where(Department.id == row.department_id,
                                                          Department.revision == row.department_revision).exists()
                 if authorize is not None:
@@ -451,8 +485,7 @@ def keep_alive(engine, token: str | None, settings, *, moment: datetime | None =
                     Session.id == row.id, live_session_clause(current), same_policy, Session.revision == row.revision,
                     Session.expiry_unlimited == row.expiry_unlimited, Session.expires_at == row.expires_at,
                     Session.last_active_at.is_(None) if row.last_active_at is None else Session.last_active_at == row.last_active_at
-                ).values(expires_at=slid if slid is not None else row.expires_at,
-                         expiry_unlimited=slid is None, last_active_at=moment)
+                ).values(**values)
                 if authorize is not None and conn.dialect.name == 'sqlite':
                     with sqlite_no_busy_wait(conn):
                         conn.execute(statement)

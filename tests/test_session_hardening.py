@@ -1,15 +1,18 @@
 """Idle session timeout, pruning of expired security state, fail-safe ROTA_ENV, no echoed values in errors, proxy trust."""
 from .clock_support import freeze_clock
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from http.cookies import SimpleCookie
 from pathlib import Path
+from threading import Event
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, field_validator
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, select
 from apps.api import models as m
 from apps.api.auth import digest, SESSION_COOKIE_MAX_AGE_SECONDS
-from apps.api.db import transaction
+from apps.api.db import make_engine, transaction
+from apps.api.main import create_app
 from apps.api.settings import Settings, new_department_session_limits
 from packages.contracts.schemas import SESSION_DURATION_MAX_HOURS, SESSION_LIMITS
 from packages.domain.time import aware
@@ -63,6 +66,106 @@ def test_background_checks_do_not_count_as_activity(h):
     before = expiry(h, key)
     assert h.client("staff").get("/api/pulse").status_code == 200
     assert expiry(h, key) == before
+
+
+@pytest.mark.parametrize('read_kind', ['properties', 'readiness'])
+def test_foreground_post_read_counts_without_csrf_but_a_refused_save_does_not(h, monkeypatch, read_kind):
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    client = h.client('coordinator')
+    if read_kind == 'properties':
+        path = '/api/people/properties'
+        payload = {'person_ids': [h.seed['people'][0]], 'keys': ['person.away']}
+    else:
+        workspace = h.workspace()
+        path = f"/api/workspaces/{workspace['id']}/readiness"
+        payload = {'expected_fingerprint': h.detail(workspace)['current_fingerprint']}
+    key = digest(client.cookies['rota_session'])
+    del client.headers['x-csrf-token']
+    clock[0] = start + timedelta(minutes=4)
+    refused = client.post('/api/commands', headers={'idempotency-key': 'refused-save'},
+                          json={'kind': 'notification.ack_all', 'payload': {}})
+    assert refused.status_code == 403
+    assert refused.json()['error']['code'] == 'CSRF_FAILED'
+    assert expiry(h, key) == start + timedelta(minutes=5)
+
+    read = client.post(path, json=payload)
+    assert read.status_code == 200, read.text
+    assert expiry(h, key) == start + timedelta(minutes=9)
+    clock[0] = start + timedelta(minutes=5)
+    assert client.get('/api/pulse').status_code == 200
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize('change', ['refresh', 'logout'])
+def test_foreground_activity_at_idle_expiry_during_session_change(request, database, change, monkeypatch):
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    staff = h.client('staff')
+    old_key = digest(staff.cookies['rota_session'])
+    arrived = start + timedelta(minutes=4)
+    clock[0] = arrived
+    engine = make_engine(h.settings.database_url, settings=h.settings)
+    session_locked, activity_started, release = Event(), Event(), Event()
+    field = 'token_hash=' if change == 'refresh' else 'revoked='
+
+    def hold_session_change(_conn, _cursor, statement, *_args):
+        if statement.startswith('UPDATE sessions SET') and field in statement:
+            session_locked.set()
+            assert release.wait(10), 'Foreground read did not reach session activity'
+
+    def observe_activity(_conn, _cursor, statement, *_args):
+        if (statement == 'BEGIN IMMEDIATE' or
+                statement.startswith('SELECT sessions.id ') and statement.rstrip().endswith('FOR UPDATE')):
+            activity_started.set()
+
+    reader = TestClient(create_app(h.settings, engine), base_url=h.settings.public_origin, cookies=staff.cookies)
+    event.listen(h.app.state.engine, 'after_cursor_execute', hold_session_change)
+    event.listen(engine, 'before_cursor_execute', observe_activity)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            mutation = pool.submit(staff.post, f'/auth/{change}')
+            try:
+                assert session_locked.wait(10), 'The session change did not reach its row update'
+                read = pool.submit(reader.get, '/api/me')
+                assert activity_started.wait(10), 'Authorized read did not attempt to record activity'
+                clock[0] = start + timedelta(minutes=5)
+            finally:
+                release.set()
+            changed = mutation.result(timeout=10)
+            foreground = read.result(timeout=10)
+        assert changed.status_code == foreground.status_code == 200
+        assert not foreground.headers.get_list('set-cookie')
+        assert reader.get('/api/pulse').status_code == 401
+        if change == 'logout':
+            with transaction(engine) as db:
+                ended = db.scalar(select(m.Session).where(m.Session.token_hash == old_key))
+                assert ended.revoked
+                assert aware(ended.last_active_at) == start
+                assert aware(ended.expires_at) == start + timedelta(minutes=5)
+            return
+        new_key = digest(staff.cookies['rota_session'])
+        assert new_key != old_key
+        assert expiry(h, new_key) == arrived + timedelta(minutes=5)
+        assert staff.get('/api/pulse').status_code == 200  # another app sees the durable mark
+        absolute = start + timedelta(hours=1)
+        clock[0] = absolute - timedelta(minutes=2)
+        with transaction(engine, write=True) as db:
+            session = db.scalar(select(m.Session).where(m.Session.token_hash == new_key))
+            session.last_active_at = clock[0] - timedelta(minutes=2)
+            session.expires_at = absolute - timedelta(minutes=1)
+        assert staff.get('/api/me').status_code == 200
+        assert expiry(h, new_key) == absolute
+        clock[0] = absolute
+        assert staff.get('/api/pulse').status_code == 401
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe_activity)
+        event.remove(h.app.state.engine, 'after_cursor_execute', hold_session_change)
+        reader.close()
+        engine.dispose()
 
 
 def test_api_activity_and_commands_never_reemit_session_cookies(h):

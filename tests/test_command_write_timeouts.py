@@ -48,7 +48,7 @@ def test_session_table_lock_reports_the_request_kind(pg, bounded):
             question = client.post("/api/time/resolve", json={"locals": ["2026-10-04T08:00"]})
             command = client.post("/api/commands", headers={"idempotency-key": str(uuid.uuid4())},
                                   json={"kind": "notification.ack_all", "payload": {}})
-            # Refreshing a score check enters the writer, but a GET never asks for a change.
+            # Refreshing a score check materializes data for a read.
             refresh = client.get(f"/api/score-imports/{uuid.uuid4()}/check")
         for response, code in [(read, s.DATABASE_READ_TIMEOUT), (question, s.DATABASE_READ_TIMEOUT),
                                (command, s.COMMAND_WRITE_TIMEOUT), (refresh, s.DATABASE_READ_TIMEOUT)]:
@@ -60,19 +60,45 @@ def test_session_table_lock_reports_the_request_kind(pg, bounded):
         client.close()
 
 
-@pytest.mark.parametrize(('path', 'statement_prefix', 'code'), [
-    ('account/password', 'SELECT sessions.identity_id', s.COMMAND_WRITE_TIMEOUT),
-    ('account/password', 'INSERT INTO rate_limits', s.COMMAND_WRITE_TIMEOUT),
-    ('planner/issues/replace-preview', 'BEGIN IMMEDIATE', s.DATABASE_READ_TIMEOUT),
-    ('commands/preview', 'INSERT INTO rate_limits', s.DATABASE_READ_TIMEOUT),
-    ('catalogue/preview', 'SAVEPOINT', s.DATABASE_READ_TIMEOUT),
+def test_foreground_read_spends_one_pool_wait(h, monkeypatch):
+    client = h.client('staff')
+    attempts = []
+
+    def exhausted():
+        attempts.append(1)
+        raise PoolTimeout('Synthetic exhausted pool')
+
+    monkeypatch.setattr(h.app.state.engine.pool, '_do_get', exhausted)
+    response = client.get('/api/requests/all')
+    assert attempts == [1]
+    assert response.status_code == 503
+    assert response.json()['error']['code'] == s.DATABASE_READ_TIMEOUT
+
+
+@pytest.mark.parametrize(('method', 'path', 'statement_prefix', 'code'), [
+    ('POST', 'account/password', 'SELECT sessions.identity_id', s.COMMAND_WRITE_TIMEOUT),
+    ('POST', 'account/password', 'INSERT INTO rate_limits', s.COMMAND_WRITE_TIMEOUT),
+    ('POST', 'account-links/synthetic-link', 'INSERT INTO rate_limits', s.COMMAND_WRITE_TIMEOUT),
+    ('PUT', 'system/monitor-integration', 'SELECT sessions.identity_id', s.COMMAND_WRITE_TIMEOUT),
+    ('POST', 'planner/issues/replace-preview', 'BEGIN IMMEDIATE', s.DATABASE_READ_TIMEOUT),
+    ('POST', 'planner/preview', 'BEGIN IMMEDIATE', s.DATABASE_READ_TIMEOUT),
+    ('POST', 'planner/preview?async_preview=1', 'BEGIN IMMEDIATE', s.COMMAND_WRITE_TIMEOUT),
+    ('POST', 'timeline/preview', 'BEGIN IMMEDIATE', s.DATABASE_READ_TIMEOUT),
+    ('POST', 'commands/preview', 'INSERT INTO rate_limits', s.DATABASE_READ_TIMEOUT),
+    ('POST', 'catalogue/preview', 'SAVEPOINT', s.DATABASE_READ_TIMEOUT),
 ])
-def test_timeout_reply_follows_operation_through_its_database_phases(h, path, statement_prefix, code):
+def test_timeout_reply_follows_operation_through_its_database_phases(h, method, path, statement_prefix, code):
     client = h.client('admin')
     engine = h.app.state.engine
+    synthetic_id = str(uuid.uuid4())
     payloads = {
         'account/password': {'current_password': TEST_PASSWORD, 'new_password': 'New synthetic passphrase'},
-        'planner/issues/replace-preview': {'workspace_id': str(uuid.uuid4()), 'expected_revision': 1, 'keys': ['issue']},
+        'account-links/synthetic-link': {'password': 'New synthetic passphrase'},
+        'system/monitor-integration': {'rotate': True, 'reason': 'Rotate a synthetic token'},
+        'planner/issues/replace-preview': {'workspace_id': synthetic_id, 'expected_revision': 1, 'keys': ['issue']},
+        'planner/preview': {'kind': 'shift.action'},
+        'timeline/preview': {'action': 'create', 'person_id': synthetic_id, 'cohort_id': synthetic_id,
+            'service_id': synthetic_id, 'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'reason': 'Trial rotation'},
         'commands/preview': {'kind': 'bulk.apply'},
         'catalogue/preview': {'kind': 'catalogue.create', 'payload': {'catalogue': 'resource_pools',
             'value': {'name': 'Trial capacity', 'starts_on': '2026-10-04', 'capacity': 1}, 'reason': 'Check capacity'}},
@@ -86,7 +112,7 @@ def test_timeout_reply_follows_operation_through_its_database_phases(h, path, st
 
     event.listen(engine, 'before_cursor_execute', timeout)
     try:
-        response = client.post(f'/api/{path}', json=payloads[path])
+        response = client.request(method, f'/api/{path}', json=payloads.get(path.partition('?')[0]))
     finally:
         event.remove(engine, 'before_cursor_execute', timeout)
     assert reached == [statement_prefix]

@@ -41,7 +41,7 @@ from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
-from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, keep_alive, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
+from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
@@ -269,20 +269,10 @@ def create_app(settings: Settings | None = None, engine=None):
         # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
         path = next((route.path for route in app.routes if route.matches(request.scope)[0] == Match.FULL), "unmatched")
         safe_method = request.method in {"GET", "HEAD", "OPTIONS"}
-        # Pin intent for commands with read preflights and reads with write transactions.
-        if safe_method or path in {'/api/planner/issues/replace-preview', '/api/catalogue/preview', '/api/commands/preview'}:
-            db_work.write_intent = False
-        elif request.method == "POST" and path in {
-            '/api/commands', '/api/account/password', '/api/account-onboarding/apply', '/api/admin/branding/images', '/api/feedback',
-            '/api/score-imports', '/api/score-imports/{import_id}/sources', '/api/system/monitor-events',
-            '/api/bulk/staged/{staged_id}/reopen',
-        }:
-            db_work.write_intent = True
         log.info("http_request_started", extra={"method": request.method, "path": path, "correlation_id": correlation,
                  **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
                  "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
         client_aborted = False
-        token = request.cookies.get(cookie_name)
         foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
         # Read-only previews must not write session activity or renew cookies.
         foreground = foreground and path not in {
@@ -295,13 +285,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                                "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
         else:
             try:
-                if token and foreground:
-                    # Commit accepted activity before dispatch. The short transaction releases its connection
-                    # before the endpoint reads, and other workers see the mark independently of response delivery.
-                    def authorize_activity(db):
-                        authenticate(db, token, request.headers.get("x-csrf-token"), not safe_method, settings=settings)
-                    await run_in_threadpool(keep_alive, engine, token, settings, moment=auth_clock.now(),
-                                            authorize=authorize_activity)
+                if foreground and request.cookies.get(cookie_name):
+                    db_work.activity_at = auth_clock.now()
                 response = await call_next(request)
             except ClientDisconnect:
                 client_aborted = True
@@ -584,6 +569,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post('/api/admin/branding/images', response_model=s.BrandingImage)
     async def upload_branding_image(request: Request):
+        request.state.database.write_intent = True
         from .services import branding
 
         def authorize():
@@ -613,16 +599,19 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.put("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def save_auth_config(data: s.AuthConfigInput, request: Request):
+        request.state.database.write_intent = True
         return retry_write(engine, lambda db: auth_configuration.change(
             db, actor_for(request, db, write=True), data, settings))
 
     @app.delete("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def reset_auth_config(data: s.AuthConfigChange, request: Request):
+        request.state.database.write_intent = True
         return retry_write(engine, lambda db: auth_configuration.change(
             db, actor_for(request, db, write=True), data, settings, action="reset"))
 
     @app.post("/api/admin/auth-config/undo", response_model=s.AuthConfigStatus)
     def undo_auth_config(data: s.AuthConfigChange, request: Request):
+        request.state.database.write_intent = True
         return retry_write(engine, lambda db: auth_configuration.change(
             db, actor_for(request, db, write=True), data, settings, action="undo"))
 
@@ -637,6 +626,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/refresh", response_model=s.LoginResponse)
     def refresh_auth(request: Request):
+        request.state.database.write_intent = True
         values = liveness_write(engine, lambda db: rotate_session(db, actor_for(request, db, write=True), settings),
                                 context={"route": "auth.refresh"})
         response = JSONResponse(s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"]).model_dump(mode="json"))
@@ -645,6 +635,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/login")
     def login(data: s.LoginInput, request: Request):
+        request.state.database.write_intent = True
         values = password_login(engine, data, request.client.host if request.client else "unknown", settings,
                                 user_agent=request.headers.get('user-agent'),
                                 previous_token=request.cookies.get(cookie_name),
@@ -658,6 +649,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/logout")
     def logout(request: Request, background_tasks: BackgroundTasks):
+        request.state.database.write_intent = True
         def revoke(db):
             actor = actor_for(request, db, write=True)
             session = db.scalar(select(m.Session).where(m.Session.id == actor.session_id).with_for_update())
@@ -709,6 +701,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/account-links/{token}")
     def use_account_link(token: str, data: s.PasswordSet, request: Request):
+        request.state.database.write_intent = True
         enforce(engine, "account-link-address", [peer_key(request)], 1000, 900, "Too many attempts; wait a few minutes and try again")
         enforce(engine, "account-link-use", [digest(token)], 10, 900, "Too many attempts; wait a few minutes and try again")
         from .services import accounts
@@ -717,6 +710,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/account/password")
     def change_password(data: s.PasswordChange, request: Request):
+        request.state.database.write_intent = True
         identity_id = session_identity(engine, request.cookies.get(cookie_name))
         enforce(engine, "password-change", [identity_id or peer_key(request)], 5, 900,
                 "Too many password attempts; wait a few minutes and try again")
@@ -734,6 +728,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/start")
     def oidc_start(request: Request, next: str = "", identifier: str = Query(default="", max_length=255), remember_me: bool = False):
+        request.state.database.write_intent = True
         try:
             with transaction(engine) as db:
                 configured = auth_configuration.effective(db, settings)
@@ -765,6 +760,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/callback")
     def oidc_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+        request.state.database.write_intent = True
         phase = "callback"
         try:
             require(0 < len(state) <= 500, "OIDC_STATE", "Invalid identity callback state", 401)
@@ -842,6 +838,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
     def oidc_department(data: s.OIDCDepartmentChoice, request: Request):
+        request.state.database.write_intent = True
         def redeem(db):
             configured = auth_configuration.effective(db, settings)
             auth_configuration.require_institutional(configured)
@@ -859,6 +856,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/cancel")
     def oidc_cancel(data: s.OIDCContinuation, request: Request):
+        request.state.database.write_intent = True
         liveness_write(engine, lambda db: oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie),
             request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
         response = JSONResponse({"cancelled": True})
@@ -1182,6 +1180,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def microsoft_mailbox_callback(request: Request, state: str = Query(max_length=256),
                                    code: str = Query(default='', max_length=16384),
                                    error: str | None = Query(default=None, max_length=500)):
+        request.state.database.write_intent = True
         from .services import mailboxes
         # Consume state even on a rejected grant; provider bodies never enter the response or logs.
         with transaction(engine, write=True) as db:
@@ -1302,6 +1301,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/feedback", response_model=s.FeedbackCreated)
     def feedback_create(value: s.FeedbackCreate, request: Request):
+        request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes in a short time; wait a minute and try again")
         command = s.Command(kind="feedback.create", payload=value.model_dump(mode="json"))
@@ -1943,6 +1943,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/planner/fill-options", response_model=s.FillOptionsResult, response_model_exclude_unset=True)
     def fill_options(value: s.FillOptionsInput, request: Request, async_options: bool = Query(False)):
         if async_options or 'respond-async' in request.headers.get('prefer', '').lower():
+            request.state.database.write_intent = True
             from .services import jobs
             with transaction(engine, write=True) as db:
                 actor = actor_for(request, db, write=True)
@@ -2021,6 +2022,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # Roll out the durable path explicitly.  Existing clients keep the old
         # response until they send Prefer: respond-async (or async_preview=1).
         if async_preview or 'respond-async' in request.headers.get('prefer', '').lower():
+            request.state.database.write_intent = True
             from .services import jobs
             with transaction(engine, write=True) as db:
                 actor = actor_for(request, db, write=True)
@@ -3879,6 +3881,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/score-imports", openapi_extra={'requestBody': {'required': True, 'content': {
         'multipart/form-data': {'schema': s.ScoreImportUpload.model_json_schema()}}}})
     async def score_import_start(request: Request):
+        request.state.database.write_intent = True
         files, fields = await score_files(request)
         revision = fields.pop('revision', None)
         require(revision is None, 'UPLOAD_REVISION', 'A new import has no revision')
@@ -3887,6 +3890,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/score-imports/{import_id}/sources", openapi_extra={'requestBody': {'required': True, 'content': {
         'multipart/form-data': {'schema': s.ScoreImportAddFiles.model_json_schema()}}}})
     async def score_import_add(import_id: str, request: Request):
+        request.state.database.write_intent = True
         files, fields = await score_files(request)
         revision = fields.pop('revision', None)
         require(set(fields) <= {'privacy_acknowledged', 'profile_revision'}, 'UPLOAD_FIELD', 'Change source metadata after uploading')
@@ -4074,6 +4078,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.put("/api/system/monitor-integration", response_model=s.MonitorTokenResult, response_model_exclude_none=True)
     def change_monitor_integration(data: s.MonitorTokenInput, request: Request):
+        request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
 
@@ -4083,6 +4088,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/system/monitor-events", response_model=s.MonitorEventReceipt)
     async def receive_monitor_event(request: Request):
+        request.state.database.write_intent = True
         raw = await request.body()
 
         def receive():
@@ -4274,6 +4280,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/commands")
     async def command_endpoint(command: s.Command, request: Request):
+        request.state.database.write_intent = True
         require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
                 'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
         fields = {"correlation_id": request.state.correlation_id, "command_kind": logged_command_kind(command.kind)}
@@ -4327,6 +4334,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/account-onboarding/apply")
     def account_onboarding_apply(value: s.AccountOnboardingApply, request: Request):
         """Apply a reviewed selection and download only the invitations issued by this request."""
+        request.state.database.write_intent = True
         from .services import account_onboarding
         token, csrf = request.cookies.get(cookie_name), request.headers.get("x-csrf-token")
         limit_command_request(token, account=True)
@@ -4429,6 +4437,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/bulk/staged/{staged_id}/reopen")
     def bulk_staged_reopen(staged_id: s.ID, request: Request):
+        request.state.database.write_intent = True
         from .services import bulk_staged
         bulk_read_limit(request)
         return retry_write(engine, lambda db: bulk_staged.reopen(db, actor_for(request, db, write=True), staged_id, settings))

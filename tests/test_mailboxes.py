@@ -8,7 +8,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from apps.api import data_crypto, models as m
 from apps.api.auth import authenticate, digest
@@ -370,6 +371,32 @@ def test_mailbox_http_round_trip_has_no_tokens_and_disconnects(h, mailbox, monke
     assert h.get("coordinator", "/api/email/microsoft") == {"connected": False}
     for secret in (REFRESH, ACCESS, CLIENT_SECRET):
         assert secret not in str(response.json()) + str(result) + caplog.text
+
+
+def test_mailbox_callback_timeout_after_exchange_is_a_save_timeout(h, mailbox, monkeypatch):
+    state = begin(h, mailbox)['state'][0]
+    exchanges = []
+    tokens(monkeypatch, inspect=lambda _url, _kwargs: exchanges.append(1))
+    engine = h.app.state.engine
+
+    def timeout(_connection, _cursor, statement, *_args):
+        if statement.startswith('SELECT mailbox_connections.'):
+            raise PoolTimeout('Synthetic timeout after provider exchange')
+
+    event.listen(engine, 'before_cursor_execute', timeout)
+    try:
+        response = h.client('coordinator').get('/api/email/microsoft/callback',
+                                               params={'state': state, 'code': 'synthetic-code'})
+    finally:
+        event.remove(engine, 'before_cursor_execute', timeout)
+    assert exchanges == [1]
+    assert response.status_code == 503
+    code = s.COMMAND_WRITE_TIMEOUT
+    assert response.json()['error'] == {'code': code, 'message': s.DATABASE_TIMEOUT_MESSAGES[code], 'details': None}
+    assert s.UNAVAILABLE_OUTCOME[code] == 'unknown'
+    with transaction(engine) as db:
+        assert db.scalar(select(m.MailboxConnection)) is None
+        assert not db.scalar(select(m.MailboxOAuthFlow.used))
 
 
 def test_mailbox_http_denied_consent_consumes_state_without_remote_exchange(h, mailbox, monkeypatch):

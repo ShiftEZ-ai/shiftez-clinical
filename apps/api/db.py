@@ -9,6 +9,7 @@ SQLite: BEGIN IMMEDIATE is a tested local-development analogue, not production.
 from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 import logging
 import os
@@ -31,7 +32,9 @@ log = logging.getLogger("rota.db")
 class RequestDatabase:
     after_response: Callable[..., None]
     ms: float = 0.0
-    write_intent: bool | None = None
+    # The handler declares whether the user asked to save, independent of its SQL transactions.
+    write_intent: bool = False
+    activity_at: datetime | None = None
 
 
 # The HTTP middleware and its SQL hooks share request state across sync handlers.
@@ -791,7 +794,7 @@ def make_engine(url: str, *, settings: Settings | None = None):
     else:
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, _record):
-            # Includes the short keep-alive and rate-limit writes before command dispatch.
+            # Also bounds session activity and rate-limit writes outside the command transaction.
             with connection.cursor() as cursor:
                 cursor.execute("SELECT set_config('lock_timeout', %s, false)", (str(settings.command_lock_timeout_ms) + "ms",))
                 cursor.execute(f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'")
@@ -912,15 +915,13 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
     request_db = request_database.get()
     if request_db is not None:
         session.info['_request_workspace_criteria'] = {}
-        # Preserve declared request intent across rate counters and trial writes.
-        if request_db.write_intent is None and write and 'rate_limit_scope' not in state["context"]:
-            request_db.write_intent = True
     if deadline is not None:
         session.info['_check_budget'] = lambda: _remaining(deadline)
     try:
-        if write:
+        if write or (request_db is not None and request_db.activity_at is not None):
             connection = engine.connect()
             session.bind = connection
+        if write:
             session.connection()
             log.info("write_connection_acquired", extra={**state["context"], "pool_wait_ms": round((time.monotonic() - started) * 1000, 2)})
             connection.info["rota_write"] = state
@@ -965,13 +966,27 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 state["lock_diagnostic_savepoint"] = session.begin_nested()
         with _write_phase(state, "operation") if write else nullcontext():
             yield session
+        activity = session.info.get('_session_activity')
+        snapshot = engine.get_execution_options().get('isolation_level') == 'REPEATABLE READ'
         if write:
             with _write_phase(state, "flush"):
                 session.flush()
+                if activity is not None and not snapshot:
+                    activity(connection, acquire=False)
                 with closing(connection.connection.driver_connection.cursor()) as cursor:
                     _write_timeouts(connection, cursor, state)
         with _write_phase(state, "commit") if write else nullcontext():
             session.commit()
+        if activity is not None:
+            if not write or snapshot:
+                # Keep the same checkout, with the reader's snapshot and its locks released.
+                # A trial or a read-only snapshot must never include the session write.
+                connection.info.pop("rota_write", None)
+                if snapshot:
+                    connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
+                with connection.begin():
+                    activity(connection, acquire=True)
+            request_db.activity_at = None
         if pending := session.info.pop('_live_changes', []):
             from . import live
             for topic, change in pending:
