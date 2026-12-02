@@ -198,16 +198,13 @@ def _session_lookup(db, token_hash):
             .outerjoin(marks, marks.c.session_id == Session.id).where(Session.token_hash == token_hash))
 
 
-def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None) -> Actor:
+def _authorize_session(db, token, csrf, write, settings):
     require(bool(token), "AUTH_REQUIRED", "Sign in to continue", 401)
     result = db.execute(_session_lookup(db, digest(token))).first()
     moment = now()
     require(result is not None and not result.Session.revoked,
             "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
     session, department = result.Session, result.Department
-    if settings is None:
-        from .settings import Settings
-        settings = Settings.from_env()
     limits = session_limits(department, settings)
     state = _session_with_activity(db, session, result, department.revision)
     require(session_active(state, moment, limits),
@@ -221,22 +218,39 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
                   roles, identity.person_id, session.id)
+    return actor, department, state, limits
+
+
+def _admit_activity(connection, expected, token, csrf, write, settings, arrived):
+    session_activity.lock_admission(connection, expected.department_id, expected.session_id)
+    with DatabaseSession(bind=connection) as db:
+        actor, department, state, limits = _authorize_session(db, token, csrf, write, settings)
+        require(actor.session_id == expected.session_id and actor.department_id == expected.department_id,
+                "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
+        policy = session_activity.current_policy(db, department.id, department.revision)
+        require(session_active(state, now(), limits),
+                "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
+        if values := _activity_values(state, arrived, limits):
+            session_activity.publish(connection, actor.session_id, policy, arrived,
+                                     None if values['expiry_unlimited'] else values['expires_at'])
+            return actor, partial(_fold_session_activity, actor.session_id, arrived, policy, settings)
+        return actor, None
+
+
+def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None) -> Actor:
+    if settings is None:
+        from .settings import Settings
+        settings = Settings.from_env()
+    actor, _, state, limits = _authorize_session(db, token, csrf, write, settings)
     request_db = request_database.get()
     if request_db is not None and request_db.activity_at is not None and db.info.get('_commit_read_activity'):
         arrived = request_db.activity_at
         request_db.activity_at = None
-        if values := _activity_values(state, arrived, limits):
-            require(session_active(state, now(), limits),
-                    "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
-            policy_revision = session_activity.current_policy(db, department.id, department.revision)
-            fold = partial(_fold_session_activity, session.id, arrived, policy_revision, settings)
-            published = commit_read_activity(db, partial(session_activity.publish, session_id=session.id,
-                department_id=department.id, policy_revision=policy_revision, last_active_at=arrived,
-                expires_at=None if values['expiry_unlimited'] else values['expires_at']))
-            # The handler and its authority checks use one fresh view after the separate commit.
+        if _activity_values(state, arrived, limits):
+            actor, fold = commit_read_activity(db, lambda connection: _admit_activity(
+                connection, actor, token, csrf, write, settings, arrived))
             db.expire_all()
-            actor = authenticate(db, token, csrf, write, settings=settings)
-            if published:
+            if fold is not None:
                 db.info['_session_activity'] = fold
     from .services import workspace_access  # registers the shared graph visibility policy
     db.info['workspace_actor'] = actor

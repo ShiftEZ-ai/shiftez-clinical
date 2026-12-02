@@ -24,6 +24,8 @@ Principals and roles
 - A principal is a sign-in identity (issuer and subject, or a local account). Identities are platform data.
 - A principal reaches an organisation only through a membership in it, and a department only through role
   bindings there; role names come from ROLE_NAMES. A session binds one principal to one department at a time.
+- Session activity belongs to its session and inherits that session's department and organisation. An activity
+  record alone has no authority to grant access.
 - Platform operators act outside every organisation; their access to one is explicit, time-bound and audited.
 
 Data split

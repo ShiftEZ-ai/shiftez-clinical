@@ -1,7 +1,7 @@
 """Authentication configuration trust boundaries, encrypted Undo and recovery access."""
 import json
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,7 +11,7 @@ from sqlalchemy import inspect, select
 from apps.api import models as m, oidc
 from apps.api.auth import Actor, current_roles
 from apps.api.data_crypto import decrypt_secret
-from apps.api.db import transaction
+from apps.api.db import make_engine, transaction
 from apps.api.errors import Problem
 from apps.api.main import create_app
 from apps.api.serialization import record
@@ -20,6 +20,7 @@ from apps.api.services.independence import today
 from migrations.safety import unreviewed
 from packages.contracts import schemas as s
 from packages.domain import time as clock
+from .clock_support import freeze_clock
 from .governance_support import developer, identity
 from .test_bulk_pending_privacy import DATABASES
 
@@ -37,6 +38,40 @@ def provider(h, **extra):
               "allowed_hosts": ["idp.test"], "institutional_bindings": [
                   {"identity_id": h.seed["identities"]["staff"], "subject": "hospital-staff-subject"}]}
     return payload(**(values | extra))
+
+
+@pytest.mark.parametrize('database', DATABASES)
+@pytest.mark.parametrize(('method', 'suffix'), [('PUT', ''), ('DELETE', ''), ('POST', '/undo')])
+def test_signin_settings_actions_count_as_foreground_activity(request, database, method, suffix, monkeypatch):
+    from .test_session_hardening import set_session_policy
+
+    h = request.getfixturevalue(database)
+    moment = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: moment[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
+    revision = 0
+    if method != 'PUT':
+        initial = admin.put(PATH, json=payload(remember_me_days=45))
+        assert initial.status_code == 200, initial.text
+        revision = initial.json()['revision']
+    body = payload(expected_revision=revision, **({'remember_me_days': 45} if method == 'PUT' else {}))
+    moment[0] = start + timedelta(minutes=4)
+    response = admin.request(method, PATH + suffix, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()['revision'] == revision + 1
+    assert response.json()['remember_me_days'] == (45 if method == 'PUT' else 30)
+
+    engine = make_engine(h.settings.database_url, settings=h.settings)
+    observer = TestClient(create_app(h.settings, engine), base_url=h.settings.public_origin, cookies=admin.cookies)
+    try:
+        moment[0] = start + timedelta(minutes=5)
+        assert observer.get('/api/pulse').status_code == 200
+        moment[0] = start + timedelta(minutes=9)
+        assert observer.get('/api/pulse').status_code == 401
+    finally:
+        observer.close()
+        engine.dispose()
 
 
 @pytest.fixture(params=DATABASES)

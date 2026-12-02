@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import signal
+import sqlite3
 from pathlib import Path
 from typing import Literal
 import secrets
@@ -399,8 +400,10 @@ def create_app(settings: Settings | None = None, engine=None):
         original = getattr(exc, "orig", None)
         code = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
         detail = str(original or exc).lower()
-        locked = engine.dialect.name == "sqlite" and any(
-            reason in detail for reason in ("database is locked", "interrupted"))
+        sqlite_code = (getattr(original, 'sqlite_errorcode', 0) or 0) & 0xff
+        locked = engine.dialect.name == "sqlite" and (sqlite_code in {
+            sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT} or any(
+                reason in detail for reason in ("database is locked", "interrupted")))
         if isinstance(exc, PoolTimeout) or code in {"55P03", "57014"} or locked:
             log.warning("database_wait_timeout", extra={"correlation_id": request.state.correlation_id,
                         "error_code": code or type(exc).__name__, "phase": "pool" if isinstance(exc, PoolTimeout) else "statement"})
@@ -410,7 +413,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                             "connection reset", "connection timed out", "could not connect", "cannot connect",
                                             "server closed the connection", "connection is closed",
                                             "connection aborted", "network is unreachable", "unable to open database file", "disk i/o error"))
-        if connection_unavailable:
+        if connection_unavailable or sqlite_code in {sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR,
+                                                     sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY}:
             request.state.error_code = "DATABASE_UNAVAILABLE"
             log.error("database_unavailable", exc_info=exc, extra={"correlation_id": request.state.correlation_id})
             return JSONResponse({"error": {"code": "DATABASE_UNAVAILABLE", "message": "The system is unavailable, so we could not confirm whether this change was saved. Try again."}, "correlation_id": request.state.correlation_id}, status_code=503)
@@ -603,23 +607,23 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return auth_configuration.status(db, actor_for(request, db), settings)
 
+    def change_auth_config(data, request, action):
+        request.state.database.write_intent = True
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: auth_configuration.change(
+            db, actor_for(request, db, write=True), data, settings, action=action))
+
     @app.put("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def save_auth_config(data: s.AuthConfigInput, request: Request):
-        request.state.database.write_intent = True
-        return retry_write(engine, lambda db: auth_configuration.change(
-            db, actor_for(request, db, write=True), data, settings))
+        return change_auth_config(data, request, 'update')
 
     @app.delete("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def reset_auth_config(data: s.AuthConfigChange, request: Request):
-        request.state.database.write_intent = True
-        return retry_write(engine, lambda db: auth_configuration.change(
-            db, actor_for(request, db, write=True), data, settings, action="reset"))
+        return change_auth_config(data, request, 'reset')
 
     @app.post("/api/admin/auth-config/undo", response_model=s.AuthConfigStatus)
     def undo_auth_config(data: s.AuthConfigChange, request: Request):
-        request.state.database.write_intent = True
-        return retry_write(engine, lambda db: auth_configuration.change(
-            db, actor_for(request, db, write=True), data, settings, action="undo"))
+        return change_auth_config(data, request, 'undo')
 
     @app.post("/api/admin/auth-config/test-connection", response_model=s.AuthConnectionResult)
     def test_auth_connection(data: s.AuthConnectionTest, request: Request):
