@@ -2830,7 +2830,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                 'Select current review items once each', 409)
         value = value.model_copy(update={'decisions': [s.RotaItemDecision(
             item_id=item['id'], kind='gap' if item['kind'] == 'acknowledged_gap' else 'adjustment',
-            accept=item['id'] not in rejected, reason=value.reason if item['id'] in rejected else None)
+            accept=item['id'] not in rejected, reason=value.recorded_reason if item['id'] in rejected else None)
             for item in current_items]})
     from .workspace_access import access_record
     require(access_record(db, workspace)['purpose'] != 'sandbox', 'SANDBOX_INTEGRATION_REQUIRED',
@@ -2920,7 +2920,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             review_organisation = _lock_review_check_inputs(db, actor, data)
         decision = reviews.approve_step(db, actor, workspace, value, current_fingerprint=fp)
         from .published_changes import on_reviewed
-        on_reviewed(db, actor, workspace, value.reason)
+        on_reviewed(db, actor, workspace, value.recorded_reason)
         acknowledged_gaps.record_decision(actor, workspace, value, decision)
     elif action == "publish":
         require(workspace.status == "approved", "WORKFLOW_STATE", "Only an approved candidate can be published", 409)
