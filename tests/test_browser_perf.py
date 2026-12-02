@@ -3,7 +3,7 @@ import os
 import pytest
 from playwright.sync_api import expect  # noqa: F401
 
-from .test_browser import browser, live_server, sign_in, navigate, expect_loaded  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, COUNT_WORK  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -141,13 +141,22 @@ def test_phone_agenda_draws_findings_once(browser, live_server, h):
         context.close()
 
 
-RESOLVE = """async (findingCount) => {
+RESOLVE = """async ([findingCount, inspect]) => {
   const m = await window.importBundle('planner_week.js');
   const shifts = Array.from({length: 500}, (_, i) => ({id: 's' + i, start: `2026-10-${String(4 + i % 28).padStart(2, '0')}T08:00:00+03:00`,
     participants: [{id: 'a' + i, person_id: 'p' + (i % 150)}], type_snapshot: {name: 'Duty', definition: {}}}));
   const findings = Array.from({length: findingCount}, (_, i) => ({shift_id: 's' + (i % 500), person_id: 'p' + (i % 150),
     severity: i % 3 ? 'warning' : 'error', code: 'RULE', message: 'Rule ' + (i % 20)}));
   const data = {workspace: {id: 'w', validation: {findings, coverage: []}}, shifts};
+  if (inspect) {
+    let sessionReads = 0;
+    for (const finding of findings) {
+      const {shift_id} = finding;
+      Object.defineProperty(finding, 'shift_id', {get: () => { sessionReads++; return shift_id; }});
+    }
+    const issues = m.resolveQueue(data, null).length;  // before the return: its literal reads sessionReads first
+    return {sessionReads, issues};
+  }
   m.resolveQueue(data, null);  // warm up
   const t = performance.now();
   for (let k = 0; k < 5; k++) m.resolveQueue(data, null);
@@ -157,13 +166,30 @@ RESOLVE = """async (findingCount) => {
 
 def test_resolve_queue_reads_each_sessions_findings_once(browser, live_server, h):
     """RESP-REVIEW: the planner counts what is left to resolve on every draw; findings are indexed by session once, not
-    scanned again for every session (500 sessions × ~1,000 blocking findings at department scale)."""
+    scanned again for every session (500 sessions × ~1,000 blocking findings at department scale). Counted, not timed:
+    a scan per session reads each finding's session 500 times; a fixed number of passes stays within a small multiple."""
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'people')
-        none = page.evaluate(RESOLVE, 0)
+        assert page.evaluate(RESOLVE, [0, True]) == {'sessionReads': 0, 'issues': 0}
         # Ten times a department's findings, so the old scan (500 × ~10,000) stands out from one pass over them.
-        many = page.evaluate(RESOLVE, 30000)
+        finding_count = 30000
+        many = page.evaluate(RESOLVE, [finding_count, True])
+        # One blocking finding names its session's own person on every third session (167 of 500).
+        assert many['issues'] == 167, many
+        assert 0 < many['sessionReads'] <= 12 * finding_count, many
+    finally:
+        context.close()
+
+
+@pytest.mark.wall_benchmark
+def test_resolve_queue_with_30000_findings_takes_about_as_long_as_with_none(browser, live_server, h):
+    """The resolve queue's draw time beside the counted check above; advisory wall benchmark, never a merge gate."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        none = page.evaluate(RESOLVE, [0, False])
+        many = page.evaluate(RESOLVE, [30000, False])
         print('resolve queue', {'no findings': none, '30,000 findings': many})
         slack = 3 if os.environ.get('CI') else 2
         assert many['ms'] <= none['ms'] * slack + 10, (none, many)
@@ -171,7 +197,7 @@ def test_resolve_queue_reads_each_sessions_findings_once(browser, live_server, h
         context.close()
 
 
-DAY = """async ([findingCount, inspect]) => {
+DAY = """async ([findingCount, mode]) => {
   const m = await window.importBundle('schedule.js');
   const day = '2026-10-05', hours = Array.from({length: 20}, (_, i) => String(7 + (i % 12)).padStart(2, '0'));
   const people = Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i}));
@@ -189,7 +215,7 @@ DAY = """async ([findingCount, inspect]) => {
     editable: true, fresh: true, selected: new Set(), onSelect: () => {}, refresh: async () => {}, tallies: true};
   const period = {days: [day], page: 0, has_previous: false, has_next: false, unit: 'day'};
   const draw = () => m.dayTimeline(ctx, data, shifts, period, () => {}, hooks, () => {}, document.createElement('div'));
-  if (inspect) {
+  if (mode === 'inspect') {
     let sessionReads = 0, severityReads = 0;
     for (const finding of findings) {
       const {shift_id, severity} = finding;
@@ -202,6 +228,10 @@ DAY = """async ([findingCount, inspect]) => {
     return {sessionReads, severityReads, issueCounts};
   }
   draw();  // warm up
+  if (mode === 'count') {
+    const {created, layout} = (""" + COUNT_WORK + """)(() => draw());
+    return {created, layout};
+  }
   const t = performance.now();
   for (let k = 0; k < 5; k++) draw();
   return {ms: (performance.now() - t) / 5};
@@ -212,17 +242,31 @@ def test_day_view_reads_each_sessions_findings_once(browser, live_server, h):
     """RESP-REVIEW: the Day view indexes the check's findings by session once per draw; before, each of the day's
     sessions scanned every finding several times (its errors, each person's team check, its issue count). The counted
     draw reads each finding's session once and the severity only of findings on the day's 20 sessions (1,200 of 30,000);
-    each bar still says its 20 blocking findings."""
+    each bar still says its 20 blocking findings. Counted, not timed: ten times the findings (3,000 to 30,000, the same
+    people with blocking findings on each session) builds the same elements and forces the same layout reads."""
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'people')
-        none = page.evaluate(DAY, [0, False])
-        many = page.evaluate(DAY, [30000, False])
+        few = page.evaluate(DAY, [3000, 'count'])
+        many = page.evaluate(DAY, [30000, 'count'])
+        assert few['created'] > 0 and many == few, (few, many)
+        checked = page.evaluate(DAY, [30000, 'inspect'])
+        assert checked == {'sessionReads': 30000, 'severityReads': 1200, 'issueCounts': [20] * 20}
+    finally:
+        context.close()
+
+
+@pytest.mark.wall_benchmark
+def test_day_view_with_30000_findings_draws_about_as_fast_as_with_none(browser, live_server, h):
+    """The Day view's draw time beside the counted check above; advisory wall benchmark, never a merge gate."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        none = page.evaluate(DAY, [0, 'time'])
+        many = page.evaluate(DAY, [30000, 'time'])
         print('day draw', {'no findings': none, '30,000 findings': many})
         slack = 3 if os.environ.get('CI') else 2
         assert many['ms'] <= none['ms'] * slack + 10, (none, many)
-        checked = page.evaluate(DAY, [30000, True])
-        assert checked == {'sessionReads': 30000, 'severityReads': 1200, 'issueCounts': [20] * 20}
     finally:
         context.close()
 

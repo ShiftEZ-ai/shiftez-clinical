@@ -1,4 +1,4 @@
-"""The product names no one kind of institution (AGENTS.md, product rules): the web client and the contracts it is
+"""The product names no one kind of institution (AGENTS.md, Product: General): the web client and the contracts it is
 built from say "institutional sign-in", "work phone" and "organisation", never a word for one kind of institution."""
 import re
 from pathlib import Path

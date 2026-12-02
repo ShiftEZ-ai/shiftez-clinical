@@ -407,18 +407,32 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
             # live line supplies WHO, while this key identifies the required place.
             return line.get("where"), line.get("settings") or {}
 
-        for line in lines:
-            match = next((old for old in frozen_lines if place_key(old) == place_key(line)), None)
-            if not match:
+        sources = {}
+        for index, line in enumerate(lines):
+            match = next(((n, old) for n, old in enumerate(frozen_lines)
+                          if place_key(old) == place_key(line)), None)
+            if match is None:
                 continue
+            old_index, old_line = match
+            bound_sources = {}
+            live_values = {}
             for key in ("min", "max"):
-                old_number = (match.get("numbers") or {}).get(key) or {}
+                old_number = (old_line.get("numbers") or {}).get(key) or {}
                 new_number = (line.get("numbers") or {}).get(key) or {}
+                live_source = {"policy_id": live["id"], "revision": live.get("revision", 1),
+                               "line_id": line["id"], "line_index": index, "slot": key}
+                bound_sources[key] = live_source
                 if "value" in old_number and "value" in new_number:
-                    line.setdefault("numbers", {}).setdefault(key, {})["value"] = _strict_value(
+                    live_values[key] = new_number["value"]
+                    value = _strict_value(
                         "team_lead_requirement", "minimum" if key == "min" else "maximum",
                         old_number.get("value"), new_number.get("value"))
-            old_settings = (match.get("settings") or {}).get("team_lead_requirement") or {}
+                    if value != new_number["value"]:
+                        bound_sources[key] = {"policy_id": frozen["id"], "revision": frozen.get("revision", 1),
+                                              "line_id": old_line["id"], "line_index": old_index,
+                                              "slot": key, "captured": True}
+                    new_number["value"] = value
+            old_settings = (old_line.get("settings") or {}).get("team_lead_requirement") or {}
             new_settings = line.setdefault("settings", {}).setdefault("team_lead_requirement", {})
             if old_settings.get("continuity") == "continuous" or new_settings.get("continuity") == "continuous":
                 new_settings["continuity"] = "continuous"
@@ -428,7 +442,15 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
             minimum = (numbers.get("min") or {}).get("value")
             maximum = (numbers.get("max") or {}).get("value")
             if isinstance(minimum, (int, float)) and isinstance(maximum, (int, float)) and maximum < minimum:
-                numbers.setdefault("max", {})["value"] = minimum
+                # Keep the authored line valid. Rule expansion reads the two effective bounds separately.
+                target = {"policy_id": live["id"], "line_id": line["id"], "line_index": index}
+                sources[line["id"]] = {
+                    key: {"bound": {**bound_sources[key], "value": numbers[key]["value"]},
+                          "target": {**target, "slot": key}} for key in ("min", "max")}
+                for key, value in live_values.items():
+                    numbers[key]["value"] = value
+        if sources:
+            merged["_lead_count_sources"] = sources
         return [merged]
 
     if _rule_shape(frozen, kind) != _rule_shape(live, kind):
@@ -743,7 +765,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     current_safety_ids = {policy["id"] for policy in active_current_policies
                           if s.safety_rule(policy.get("definition") or {})}
     if current_mandatory:
-        # AGENTS.md section 3: captured and current safety rules both bind, using the strictest limit.
+        # AGENTS.md, Product rules: captured and current safety rules both bind, using the strictest limit.
         def mandatory(policy):
             return (policy["definition"].get("severity") == "mandatory"
                     and not s.safety_rule(policy["definition"]))
@@ -870,7 +892,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     # deterministically; the frozen row still supplies the numeric baseline.
     latest_leadership = {}
     for policy in sorted(live_leadership, key=lambda row: (row.get("revision", 0), row.get("id", ""))):
-        latest_leadership[((policy.get("definition") or {}).get("rule") or {}).get("id")] = policy
+        latest_leadership[policy.get("department_id")] = policy
     live_leadership = list(latest_leadership.values())
     result["policies"] = list(frozen_policies)
     # Apply can carry a positive replacement alongside a stricter captured zero.
@@ -887,7 +909,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     for policy in result["policies"]:
         rule = (policy.get("definition") or {}).get("rule") or {}
         kind = "team_lead_requirement" if rule.get("kind") == "catalogue" and rule.get("id") == "team_leads" else rule.get("kind")
-        ident = "team_leads" if kind == "team_lead_requirement" else policy.get("id")
+        ident = (policy.get("department_id"), "team_leads") if kind == "team_lead_requirement" else policy.get("id")
         grouped.setdefault((ident, kind), []).append(policy)
     merged = []
     for (_ident, kind), policies in grouped.items():
