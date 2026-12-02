@@ -162,8 +162,9 @@ def test_seeded_upgrade_preflights_retained_rows(session_limits_database, duplic
                 starts_on=date(2026, 1, 1), ends_on=date(2026, 1, 2), status='draft',
                 created_by=owner, last_edited_by=owner, revision=1, content_revision=1, created_at=m.now()))
             if duplicate == 'calendar_feed':
-                table = m.CalendarFeed.__table__
-                values = [{'department_id': seed['department_id'], 'identity_id': seed['identities']['staff'],
+                table = Table('calendar_feeds', MetaData(), autoload_with=db.connection())
+                values = [{'id': m.uid(), 'revision': 1, 'created_at': m.now(),
+                           'department_id': seed['department_id'], 'identity_id': seed['identities']['staff'],
                            'person_id': seed['people'][0], 'token_hash': uuid4().hex} for _ in range(2)]
                 index_name = 'uq_calendar_feeds_active'
             elif duplicate:
