@@ -1,15 +1,16 @@
 """Validate the employee read contracts without rewriting the wire bodies."""
 import json
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi.routing import APIRoute
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm.attributes import flag_modified
 
 from apps.api import models as m
-from apps.api.auth import authenticate
 from apps.api.db import transaction
-from apps.api.services import availability, read_projections
+from apps.api.services import availability
 from packages.contracts import schemas as s
 
 from .clock_support import freeze_clock
@@ -39,7 +40,8 @@ READ_MODELS = {
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
 def test_employee_reads_match_strict_contracts_for_each_role(request, monkeypatch, database):
     h = request.getfixturevalue(database)
-    freeze_clock(monkeypatch)
+    # The swap helpers set expiry one day ahead, before the first duty starts.
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])
         department.leave_reason_display = "details"
@@ -142,17 +144,19 @@ def test_employee_reads_match_strict_contracts_for_each_role(request, monkeypatc
 
 def test_request_read_preserves_the_previous_producers_stored_projection(h, monkeypatch):
     freeze_clock(monkeypatch)
-    h.workspace()
+    workspace = h.workspace()
     leave(h)
     client = h.client("staff")
-    variant = ["", "", None, None, 100, 0, None, [], None, "asc", False, False, None]
+    initial = client.get("/api/requests/all")
+    assert initial.status_code == 200, initial.text
     with transaction(h.app.state.engine, write=True) as db:
-        actor = authenticate(db, client.cookies["rota_session"], settings=h.settings)
-        previous = availability.list_all(db, actor)
+        projection = db.scalars(select(m.WorkspaceReadProjection).where(
+            m.WorkspaceReadProjection.workspace_id == workspace["id"],
+            m.WorkspaceReadProjection.kind == "requests",
+        )).one()
+        previous = projection.value
         previous["wishes"]["multiplier"] = 1
-        db.add(m.WorkspaceReadProjection(workspace_id=read_projections.department_anchor(db, actor.department_id),
-            kind="requests", audience=read_projections.department_audience(db, actor, ("requests", variant)),
-            stamp=availability.requests_etag(db, actor, variant), value=previous))
+        flag_modified(projection, "value")  # The JSON column does not track nested changes.
     monkeypatch.setattr(availability, "list_all", lambda *a, **kw: pytest.fail("Stored projection was rebuilt"))
     response = client.get("/api/requests/all")
     assert response.status_code == 200, response.text
