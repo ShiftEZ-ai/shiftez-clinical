@@ -36,7 +36,7 @@ def test_audit_query_treats_all_pattern_characters_literally(both, prefix):
                    q='', person_id=None, target_id=None, collection_filter=s.CollectionFilter())
     with transaction(h.app.state.engine) as db:
         actor = authenticate(db, token, settings=h.settings)
-        query, _ = audit_query(db, actor, filters)
+        query, _, _ = audit_query(db, actor, filters)
         assert {event.id for event, _ in db.execute(query)} == {expected}
 
 

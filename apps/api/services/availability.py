@@ -15,7 +15,7 @@ from apps.api.serialization import json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
 from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
 from . import independence, scheduling_facts, leave_types, overtime_availability
-from .audit_log import ABSENCE_WITHDRAWAL_REASON
+from .audit_log import ABSENCE_WITHDRAWAL_REASON, REQUEST_WITHDRAWAL_REASON, hidden_bulk_withdrawal_reason
 from .leave_disclosure import leave_wording
 from . import collection_filters
 from apps.api.services.common import neutral_rota_name
@@ -557,9 +557,6 @@ def owns_request(actor, row):
     """Current submitter or subject ownership, including after an identity is relinked."""
     submitter = row.created_by == actor.identity_id
     return submitter if actor.person_id is None else submitter | (row.person_id == actor.person_id)
-
-
-REQUEST_WITHDRAWAL_REASON = "Request withdrawn"
 
 
 def request_decision_reason(actor, row):
@@ -1749,12 +1746,13 @@ def _history(db, actor, source, row, item):
         linked = or_(linked, m.AuditEvent.id.in_(
             _untargeted_recording_events(row.department_id, [row.id]).with_only_columns(m.AuditEvent.id)))
     # Refused commands stay in the audit trail, outside the request's decision history.
-    recorded = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.department_id == row.department_id, linked,
-                                                         m.AuditEvent.action != 'command.refused')
-                              .order_by(m.AuditEvent.created_at, m.AuditEvent.seq)))
-    show_balance = (source == 'request' and any((e.detail or {}).get('leave_balance_overdrawn') for e in recorded)
+    event = m.AuditEvent
+    reason = func.coalesce(hidden_bulk_withdrawal_reason(db, actor, event), event.reason)
+    recorded = list(db.execute(select(event, reason).where(event.department_id == row.department_id, linked,
+        event.action != 'command.refused').order_by(event.created_at, event.seq)))
+    show_balance = (source == 'request' and any((e.detail or {}).get('leave_balance_overdrawn') for e, _ in recorded)
                     and row.id in readable_request_balance_ids(db, actor, [row.id]))
-    return events + [{"action": e.action, "at": json_value(e.created_at), "actor": by(e.actor_id), "reason": "" if e.reason == e.action else e.reason,
+    return events + [{"action": e.action, "at": json_value(e.created_at), "actor": by(e.actor_id), "reason": "" if text == e.action else text,
                       **({"self_approved": True} if (e.detail or {}).get("self_approved") else {}),
                       **({"leave_balance_overdrawn": True} if show_balance and (e.detail or {}).get("leave_balance_overdrawn") else {})}
-                     for e in recorded]
+                     for e, text in recorded]

@@ -479,6 +479,27 @@ def _intended_commands(item, value):
     return intended
 
 
+def _protect_withdrawal_reason(value, items):
+    if not any(_has_withdrawal(item, value) for item in items):
+        return None
+    from .audit_log import BULK_WITHDRAWAL_REASON
+    value["reason"] = BULK_WITHDRAWAL_REASON
+    return BULK_WITHDRAWAL_REASON
+
+
+def _has_withdrawal(item, value):
+    try:
+        commands = _intended_commands(item, value)
+    except Problem:
+        # Invalid actions are reported at the usual row boundary.
+        return False
+    if any(kind == "request.decide" and part.get("decision") == "withdraw" for kind, part in commands):
+        return True
+    kind, _, changes = _commands(item, value)
+    return kind == "request.decide" and any(
+        change.get("field") == "decision" and change.get("value") == "withdraw" for change in changes)
+
+
 def _authorize_item(actor, item, value, checked=None):
     """Authorize intent even when a tag change expands to no commands."""
     from apps.api.commands import authorization_command, authorize_command_context
@@ -2341,6 +2362,7 @@ def preview(db, actor, command, settings):
     undo_source = _authorize_undo(db, actor, value)
     loaded = _preload(db, actor, items, value)
     fingerprint = _fingerprint(db, actor, value, items, token)
+    _protect_withdrawal_reason(value, items)
     only = set(value["only"]) if value.get("only") is not None else None
     savepoint = db.begin_nested()
     try:
@@ -2374,6 +2396,8 @@ def apply(db, actor, command, settings):
     if fingerprint:
         require(fingerprint == _fingerprint(db, actor, value, items, token), "STALE_PREVIEW",
                 "The selected records or inputs changed; preview this change again", 409)
+    if reason := _protect_withdrawal_reason(value, items):
+        db.info["bulk_audit_reason"] = reason
     only = set(value["only"]) if value.get("only") is not None else None
     require(only is None or all(0 <= i < len(items) for i in only), "BULK_INDEX", "Choose existing rows to apply")
     suggestions = {}

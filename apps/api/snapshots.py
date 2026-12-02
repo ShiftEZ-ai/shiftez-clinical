@@ -12,7 +12,7 @@ from sqlalchemy import and_, false, func, or_, select, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
-from .serialization import json_value, record, records_many, rows_many, shift_link_rows
+from .serialization import json_array_rows, json_value, record, records_many, rows_many, shift_link_rows
 from packages.domain.conditions import has_session_lines, with_tags
 from packages.domain.time import aware, local_midnight
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
@@ -724,28 +724,18 @@ def tag_data(db, department_ids, *, acquired=None) -> dict:
     return tags
 
 
-def _policy_json_array(db, value, name, *, strings=False):
-    from sqlalchemy import JSON, Text, case, column, literal
-
-    if db.bind.dialect.name == 'sqlite':
-        return func.json_each(value).table_valued(column('value', Text if strings else JSON)).alias(name)
-    array = case((func.json_typeof(value) == 'array', value), else_=literal([], JSON))
-    expand = func.json_array_elements_text if strings else func.json_array_elements
-    return expand(array).table_valued(column('value', Text if strings else JSON)).render_derived(name=name)
-
-
 def _policy_lineage_ids(db, policies, bindings):
     """Find reachable IDs without materializing unrelated policy content or adding a round trip."""
     from sqlalchemy import Text, cast, true, union
 
     child = cast(policies.c.policy_id, Text)
     replaces = policies.c.definition['replaces_id'].as_string()
-    merged = _policy_json_array(db, policies.c.definition['merged_ids'], 'merged_policy', strings=True)
+    merged = json_array_rows(db, policies.c.definition['merged_ids'], 'merged_policy', strings=True)
     edges = select(child.label('child'), cast(replaces, Text).label('parent')).where(replaces.is_not(None)).union(
         select(child, cast(merged.c.value, Text)).select_from(policies.join(merged, true()))
         .where(merged.c.value.is_not(None))).cte('policy_lineage_edges')
 
-    destinations = _policy_json_array(db, bindings.c.data['destinations'], 'bound_policy')
+    destinations = json_array_rows(db, bindings.c.data['destinations'], 'bound_policy')
     descendants = select(cast(destinations.c.value['id'].as_string(), Text).label('id')).select_from(
         bindings.join(destinations, true())).where(
             destinations.c.value['kind'].as_string() == 'policy').cte('policy_bound_descendants', recursive=True)
@@ -781,7 +771,7 @@ def policies_as_of(db, policies, when, *, keep_catalogue_lineage=False, departme
         if bindings:
             from sqlalchemy import JSON, literal
 
-            bound = _policy_json_array(db, literal(bindings, JSON), 'issued_binding')
+            bound = json_array_rows(db, literal(bindings, JSON), 'issued_binding')
             bound = select(bound.c.value['source_policy_id'].as_string().label('source_policy_id'),
                            bound.c.value.label('data')).cte('policy_bindings')
             linked = select(versions.c.policy_id, versions.c.status, versions.c.definition).where(

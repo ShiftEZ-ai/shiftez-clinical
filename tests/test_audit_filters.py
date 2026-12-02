@@ -174,6 +174,61 @@ def test_legacy_absence_withdrawal_text_is_private_in_request_and_bulk_reads(h):
         assert db.get(m.RequestRecord, request_id).decision_reason == note
 
 
+@pytest.mark.parametrize('legacy', [False, True])
+def test_bulk_withdrawal_reason_stays_private_in_audit_and_request_history(h, legacy):
+    from .test_published_changes import issued
+
+    pub, shifts = issued(h)
+    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
+    request_id = request['id']
+    note = 'Synthetic withdrawal wording'
+    if legacy:
+        batch_id = m.uid()
+        actor_id, department_id = h.seed['identities']['staff'], h.seed['department_id']
+        child = {'record': {**request, 'status': 'withdrawn', 'decision_reason': note},
+                 'authorization_command': {'kind': 'request.decide', 'payload': {'decision': 'withdraw'}}}
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.RequestRecord, request_id)
+            row.status, row.decision_reason, row.decided_at = 'withdrawn', note, m.now()
+            row.revision += 1
+            db.add(m.CommandReceipt(id=batch_id, department_id=department_id, actor_id=actor_id,
+                command_kind='bulk.apply', required_roles=['staff'], key=m.uid(), payload_hash='0' * 64,
+                result={'items': [{'target_id': request_id, 'record': child['record'], 'results': [child]}]}))
+            for action, target_id in [('bulk.apply', None), ('request.decide', request_id)]:
+                db.add(m.AuditEvent(department_id=department_id, actor_id=actor_id, action=action,
+                    target_id=target_id, reason=note, correlation_id=batch_id,
+                    detail={'receipt_id': batch_id, 'batch_id': batch_id}))
+    else:
+        change = {'item_kind': 'request.decide', 'reason': note, 'items': [{'target_id': request_id,
+            'expected_revision': request['revision'], 'payload': {'decision': 'withdraw'}}]}
+        reply = h.command('staff', 'bulk.apply', change)
+        batch_id = reply['receipt_id']
+        assert note not in json.dumps(reply)
+        assert reply['items'][0]['record']['decision_reason'] == 'Absence withdrawn'
+
+    assert events(h, 'people=false&q=' + quote_plus(note)) == []
+    filtered = quote_plus(json.dumps({'conditions': {'conditions': [
+        {'field': 'reason', 'op': 'contains', 'value': note}]}}))
+    assert events(h, 'people=false&filter=' + filtered) == []
+    for mode in ('', '&fold=true'):
+        reason_by_action = {event['action']: event['reason'] for event in events(h, 'people=false' + mode)
+                            if event['detail'].get('receipt_id') == batch_id}
+        assert reason_by_action == {'bulk.apply': 'Requests withdrawn',
+                                    'request.decide': 'Absence withdrawn' if legacy else ''}
+    assert note not in export(h).text
+    assert 'Requests withdrawn' in export(h).text
+    for role, expected in [('staff', note if legacy else 'Absence withdrawn'), ('approver', 'Absence withdrawn')]:
+        panel = h.get(role, '/api/requests/all?id=' + request_id)
+        assert [entry['reason'] for entry in panel['history'] if entry['action'] == 'request.decide'] == [expected]
+    with transaction(h.app.state.engine) as db:
+        stored = {event.action: event.reason for event in db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.detail['receipt_id'].as_string() == batch_id))}
+        expected = {'bulk.apply': note, 'request.decide': note} if legacy else {
+            'bulk.apply': 'Requests withdrawn', 'request.decide': 'Absence withdrawn'}
+        assert stored == expected
+
+
 def test_filters_by_action_group_person_text_and_dates(h):
     w = h.shift(h.workspace('Filter check'))['workspace']
     h.command('coordinator', 'workspace.submit', {'reason': '=Ready for the lead'}, w['id'], w['revision'])

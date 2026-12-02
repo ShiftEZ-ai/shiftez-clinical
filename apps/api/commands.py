@@ -1191,6 +1191,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         reason = (swaps.optional_swap_note(command.kind, command.payload.get("reason", ""))
                   if command.kind in swaps.OPTIONAL_NOTE_COMMANDS
                   else str(command.payload.get("reason", command.kind))[:500])
+        if command.kind == "bulk.apply":
+            reason = db.info.pop("bulk_audit_reason", reason)
         if command.kind == 'request.create' and command.payload.get('kind') == 'absence_report':
             reason = 'Absence reported'
         if command.kind == 'workspace.approve':

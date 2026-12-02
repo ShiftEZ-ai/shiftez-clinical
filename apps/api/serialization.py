@@ -23,6 +23,17 @@ JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version
                     '_deferred_generation')
 
 
+def json_array_rows(db, value, name, *, strings=False):
+    """Expand an array from stored JSON on either supported database."""
+    from sqlalchemy import JSON, Text, case, column, literal
+
+    if db.bind.dialect.name == 'sqlite':
+        return func.json_each(value).table_valued(column('value', Text if strings else JSON)).alias(name)
+    array = case((func.json_typeof(value) == 'array', value), else_=literal([], JSON))
+    expand = func.json_array_elements_text if strings else func.json_array_elements
+    return expand(array).table_valued(column('value', Text if strings else JSON)).render_derived(name=name)
+
+
 def projection_json_value(value):
     """Keep FastAPI's JSON representation while fast-pathing plain projected rows."""
     if type(value) is dict:
@@ -103,6 +114,8 @@ def record(row, exclude=()):
 
 
 def _finish_record(table, value, row=None):
+    if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
+        value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
     if table == 'jobs' and value.get('search_control') is not None:
         value['search_control'] = {key: value['search_control'][key] for key in ('minutes', 'stop')
                                    if key in value['search_control']}

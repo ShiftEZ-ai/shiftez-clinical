@@ -10,12 +10,14 @@ from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true
 from apps.api import models as m
 from apps.api.auth import can_read_rules
 from apps.api.errors import require
-from apps.api.serialization import json_value, record
+from apps.api.serialization import json_array_rows, json_value, record
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 
 ABSENCE_WITHDRAWAL_REASON = 'Absence withdrawn'
+REQUEST_WITHDRAWAL_REASON = 'Request withdrawn'
+BULK_WITHDRAWAL_REASON = 'Requests withdrawn'
 
 
 def read_scope(actor):
@@ -58,27 +60,48 @@ def expand(query, run_id):
         or_(_older(newest, newest_id), m.AuditEvent.id == newest_id))
 
 
-def absence_audit_mask(event):
-    """Mask absence-report reasons in every audit read; the stored event is never changed."""
-    if isinstance(event, type):
-        fields = func.coalesce(event.detail['payload_fields'].as_string(), '')
-        return or_(and_(event.action == 'request.create', or_(
-                    event.reason == 'Absence reported', event.detail['absence_category'].as_string().is_not(None),
-                    and_(fields.like('%"assignment_id"%'), fields.like('%"publication_id"%')))),
-                   and_(event.action == 'request.decide', event.reason == ABSENCE_WITHDRAWAL_REASON))
-    if isinstance(event, dict):
-        detail = event.get('detail') or {}
-        fields = set(detail.get('payload_fields') or ())
-        masked = ((event.get('action') == 'request.create' and
-                   (event.get('reason') == 'Absence reported' or detail.get('absence_category') is not None or
-                    {'assignment_id', 'publication_id'} <= fields)) or
-                  (event.get('action') == 'request.decide' and event.get('reason') == ABSENCE_WITHDRAWAL_REASON))
-        return {**event, 'reason': ''} if masked else event
-    return event
+def hidden_bulk_withdrawal_reason(db, actor, event):
+    """Identify written bulk withdrawals from committed child results, including after Undo."""
+    from .availability import owns_request
+
+    receipt, request = m.CommandReceipt.__table__, m.RequestRecord.__table__
+    items = json_array_rows(db, receipt.c.result['items'], 'withdrawal_items')
+    replies = json_array_rows(db, items.c.value['results'], 'withdrawal_replies')
+    reply = replies.c.value
+    saved = reply['record']
+    row = request.c
+    outer = m.AuditEvent.__table__.alias('withdrawal_batch_event')
+    shared = select(outer.c.id).where(outer.c.department_id == event.department_id,
+        outer.c.action == 'bulk.apply', outer.c.detail['receipt_id'].as_string() == receipt.c.id,
+        outer.c.actor_id == event.actor_id, outer.c.reason == event.reason).correlate(event, receipt).exists()
+    child = and_(event.action == 'request.decide', saved['id'].as_string() == event.target_id)
+    # A linked child can name its request type. The enclosing batch has one shared reason.
+    category = case((child, case((saved['kind'].as_string() == 'absence_report', 1), else_=2)), else_=3)
+    visible = select(func.min(category)).select_from(
+        receipt.join(items, true()).join(replies, true()).outerjoin(request,
+            and_(row.id == saved['id'].as_string(), row.department_id == receipt.c.department_id))
+    ).where(receipt.c.id == event.detail['receipt_id'].as_string(), receipt.c.command_kind == 'bulk.apply',
+        receipt.c.department_id == event.department_id, receipt.c.actor_id == event.actor_id,
+        or_(event.action == 'bulk.apply', child, shared),
+        reply['authorization_command']['kind'].as_string() == 'request.decide',
+        reply['authorization_command']['payload']['decision'].as_string() == 'withdraw',
+        saved['status'].as_string() == 'withdrawn',
+        or_(row.id.is_(None), ~owns_request(actor, row))
+    ).correlate(event).scalar_subquery()
+    categories = {1: ABSENCE_WITHDRAWAL_REASON, 2: REQUEST_WITHDRAWAL_REASON, 3: BULK_WITHDRAWAL_REASON}
+    return case((and_(event.detail['batch_id'].as_string().is_not(None),
+                      event.reason.not_in(categories.values())), case(categories, value=visible)))
 
 
-def masked_reason(event):
-    return case((absence_audit_mask(event), literal('')), else_=event.reason)
+def masked_reason(event, withdrawal=None):
+    """Use the displayed reason for audit rows, grouping, searches and export."""
+    fields = func.coalesce(event.detail['payload_fields'].as_string(), '')
+    absence = or_(and_(event.action == 'request.create', or_(
+        event.reason == 'Absence reported', event.detail['absence_category'].as_string().is_not(None),
+        and_(fields.like('%"assignment_id"%'), fields.like('%"publication_id"%')))),
+        and_(event.action == 'request.decide', event.reason == ABSENCE_WITHDRAWAL_REASON))
+    reason = case((absence, literal('')), else_=event.reason)
+    return reason if withdrawal is None else func.coalesce(withdrawal, reason)
 
 
 def mask_balance_details(db, actor, events):
@@ -100,7 +123,7 @@ def mask_balance_details(db, actor, events):
             event['detail'] = detail
 
 
-def folded(db, query, zone, limit, cursor=None):
+def folded(db, query, zone, limit, cursor=None, *, reason=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
     if db.bind.dialect.name == 'sqlite':
@@ -111,7 +134,7 @@ def folded(db, query, zone, limit, cursor=None):
     else:
         day = cast(func.timezone(zone.key, e.created_at), Date)
     source = query.order_by(None).with_only_columns(e.id, e.seq, e.created_at, e.action, e.actor_id,
-        masked_reason(e).label('reason'),
+        (masked_reason(e) if reason is None else reason).label('reason'),
         func.coalesce(e.detail['catalogue'].as_string(), '').label('catalogue'), day.label('day'),
         case((e.detail['leave_allowance_changes'].as_string().is_not(None), e.id), else_='').label('allowance_event')).subquery()
     order = (source.c.created_at.desc(), source.c.seq.desc())
@@ -124,7 +147,7 @@ def folded(db, query, zone, limit, cursor=None):
         func.min(ranked.c.position).label('newest'), func.max(ranked.c.position).label('oldest'),
         func.min(ranked.c.created_at).label('first_at'), func.max(ranked.c.created_at).label('last_at')).group_by(*keys).subquery()
     newest, oldest = ranked.alias('newest'), ranked.alias('oldest')
-    page = (select(e, m.Identity.display_name, groups.c.count, groups.c.first_at, groups.c.last_at, oldest.c.id)
+    page = (select(e, m.Identity.display_name, groups.c.count, groups.c.first_at, groups.c.last_at, oldest.c.id, groups.c.reason)
         .select_from(groups).join(newest, newest.c.position == groups.c.newest)
         .join(oldest, oldest.c.position == groups.c.oldest).join(e, e.id == newest.c.id)
         .outerjoin(m.Identity, m.Identity.id == e.actor_id)
@@ -133,9 +156,9 @@ def folded(db, query, zone, limit, cursor=None):
         page = page.where(_older(*_bounds(cursor, 2)))
     rows = list(db.execute(page.limit(limit + 1)))
     events = []
-    for event, name, count, first, last, oldest_id in rows[:limit]:
-        view = absence_audit_mask(record(event))
-        events.append({**view, 'kind': event.action.split('.', 1)[0], 'actor_display_name': name,
+    for event, name, count, first, last, oldest_id, visible_reason in rows[:limit]:
+        events.append({**record(event), 'reason': visible_reason,
+            'kind': event.action.split('.', 1)[0], 'actor_display_name': name,
             'count': count, 'first_at': aware(first).isoformat(), 'last_at': aware(last).isoformat(),
             'first_id': oldest_id, 'last_id': event.id,
             'run_id': _token([aware(last).isoformat(), event.id, aware(first).isoformat(), oldest_id])})

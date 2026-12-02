@@ -303,15 +303,33 @@ def test_withdrawal_undo_cannot_overdraw_without_an_approver(h):
 def test_withdrawal_undo_refuses_at_leave_start(h, monkeypatch):
     start = freeze_clock(monkeypatch) + timedelta(minutes=1)
     configure(h, 4)
+    from .test_published_changes import leave_display
+    leave_display(h, 'none')
     row = request_leave(h, start=start.isoformat(), end=(start + timedelta(hours=1)).isoformat())['record']
-    approved = decide(h, row)['record']
+    approval_reason = 'Synthetic approval wording'
+    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': approval_reason},
+                         row['id'], row['revision'])['record']
+    first_day, last_day = start.date() - timedelta(days=1), start.date() + timedelta(days=2)
+    path = f'/api/people/{row["person_id"]}/availability?start={first_day}&end={last_day}'
+
+    def check_narrow_read(status):
+        person_view = h.get('coordinator', path)
+        request = next(record for record in person_view['requests'] if record['id'] == row['id'])
+        assert request['status'] == status
+        assert 'decision_reason' not in request and 'withdrawn_approval' not in request['details']
+        assert approval_reason not in json.dumps(person_view)
+
+    check_narrow_read('approved')
     withdrawn = decide(h, approved, 'withdraw', 'staff')['record']
     assert withdrawn['decision_reason'] == 'Request withdrawn'
+    assert 'withdrawn_approval' not in withdrawn['details']
+    check_narrow_read('withdrawn')
     reason = {'reason': 'Restore approved leave'}
 
     restored = h.command('staff', 'request.undo', reason, withdrawn['id'], withdrawn['revision'])['record']
     assert restored['status'] == 'approved'
-    assert (restored['decision_reason'], restored['decided_at']) == (approved['decision_reason'], approved['decided_at'])
+    assert (restored['decision_reason'], restored['decided_at']) == (approval_reason, approved['decided_at'])
+    check_narrow_read('approved')
     assert balances(h, row)[0]['used_days'] > 0
 
     withdrawn = decide(h, restored, 'withdraw', 'staff')['record']

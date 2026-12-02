@@ -4132,7 +4132,7 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
         from .services import audit_log
         from .services.audit_log import summary_match
-        masked = audit_log.masked_reason(e)
+        masked = audit_log.masked_reason(e, audit_log.hidden_bulk_withdrawal_reason(db, actor, e))
         shown = summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate
@@ -4149,7 +4149,7 @@ def create_app(settings: Settings | None = None, engine=None):
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
         query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
-        return query, zone
+        return query, zone, masked
 
     @app.get("/api/audit")
     def audit(request: Request, offset: int = 0, limit: int = Query(100, ge=1, le=100), people: bool = True,
@@ -4173,7 +4173,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if own:
                 require(f["self_approved"], "FORBIDDEN", "Your current role does not permit this action", 403)
                 f, people = {**f, "actor_id": actor.identity_id}, False
-            query, zone = audit_query(db, actor, f)
+            query, zone, reason = audit_query(db, actor, f)
             if run_id:
                 query = audit_log.expand(query, run_id)
             if before_at is not None:
@@ -4181,12 +4181,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 instant = aware(before_at).astimezone(timezone.utc)
                 query = query.where(audit_log._older(instant, before_id))
             if fold:
-                page = audit_log.folded(db, query, zone, limit, cursor)
+                page = audit_log.folded(db, query, zone, limit, cursor, reason=reason)
             else:
-                events = list(db.execute(query.offset(offset).limit(limit + 1)))
+                events = list(db.execute(query.add_columns(reason).offset(offset).limit(limit + 1)))
                 last = events[limit - 1][0] if len(events) > limit else None
-                page = {"events": [{**audit_log.absence_audit_mask(record(e)), "kind": e.action.split('.', 1)[0], "actor_display_name": display_name}
-                                   for e, display_name in events[:limit]], "has_more": len(events) > limit,
+                page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
+                                    "actor_display_name": display_name} for e, display_name, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
             # Probe the actor index once per identity instead of grouping years of event history.
             actors = list(db.execute(select(m.Identity.id, m.Identity.display_name).where(
@@ -4203,7 +4203,6 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/audit.csv")
     def audit_csv(request: Request, f: dict = Depends(audit_filters)):
         import csv, io
-        from .services import audit_log
         from .streaming import ClosingStreamingResponse as StreamingResponse
         from packages.domain.reports import safe_cell
         with transaction(engine) as db:
@@ -4228,15 +4227,14 @@ def create_app(settings: Settings | None = None, engine=None):
             while offset < cap:
                 with transaction(engine) as db:
                     allow_long_idle(db, 30)
-                    query, zone = audit_query(db, actor, f)
-                    batch = list(db.execute(query.offset(offset).limit(min(1000, cap - offset))))
+                    query, zone, reason = audit_query(db, actor, f)
+                    batch = list(db.execute(query.add_columns(reason).offset(offset).limit(min(1000, cap - offset))))
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
-                    for (e, name), event in zip(batch, subjects(db, actor.department_id, [
+                    for (e, name, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
                             {'kind': e.action.split('.', 1)[0], 'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
-                            for e, _ in batch])):
-                        view = audit_log.absence_audit_mask(record(e))
+                            for e, _, _ in batch])):
                         writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or e.actor_id,
-                                         e.action, event['summary'], view['reason'], "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
+                                         e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
                 yield flush()
