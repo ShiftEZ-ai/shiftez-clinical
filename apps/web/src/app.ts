@@ -87,7 +87,7 @@ import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runError} from './findings.js';
 import {issuesPage,issueKey,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
-import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
+import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,adjustForRotaDialog,solverReceipt,outsideGroupLine} from './autoschedule_result.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
@@ -108,7 +108,7 @@ import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
-import {RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS} from './generated.js';
+import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter} from './stale_bundle.js';
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
@@ -3543,7 +3543,10 @@ function exportView(){
   // Drawn for paper: every person in a month's cells, every row of the List.
   // A draw that could not read its days fails (the dialog says the set was not drawn): its note is never the schedule.
   // redraw() sets drawFailure; TypeScript keeps the null assigned before the await, so it is read through its declared type.
-  const paper=async()=>{weekView.forPrint=true;drawFailure=null;try{await redraw();
+  const paper=async()=>{weekView.forPrint=true;drawFailure=null;try{const ours=renderSerial+1;await redraw();
+    // A redraw asked meanwhile (the published days' live check landing: loadLiveCoverage) takes this one over, which then
+    // draws nothing: copy once the newest has drawn, or the copy is the page before (an earlier week's days).
+    for(let s=renderSerial;s!==ours;){await latestRender;if(s===renderSerial)break;s=renderSerial;}
     const failed=drawFailure as {what:string;cause:unknown}|null;
     if(failed)throw new Error(couldntLoad(failed.what,failed.cause));return copy();}finally{weekView.forPrint=false;}};
   // Changes made inside the dialog (View settings in display mode, People) for this export alone: laid over the chosen
@@ -3936,7 +3939,7 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   }:undefined;
   // V08: a summary without a score (an applied run's command_changes check and its fix_list_after say score null) shows
   // the rota's current check's score, which the complete check patches into the held draft (applyCheckDelta).
-  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,score:s.score??(score?shownScore(score):null)},{load:()=>readFixList(id),held:()=>{const h=fixCache.get(id)?.list;return h&&h.summary.must===s.must&&h.summary.could===s.could?h:heldFixList(id,s);},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step:readyStep(w,displayData)});
+  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,score:s.score??(score?shownScore(score):null)},{load:()=>readFixList(id),held:()=>{const h=fixCache.get(id)?.list;return h&&agrees(h,s)?h:heldFixList(id,s);},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step:readyStep(w,displayData)});
   if(g)pills.prepend(el('span',{class:'footer-group'},g.name));
   if(data&&proposalShown(data))pills.prepend(proposalPill(data));
   // Owner, 7 Nov 2026: the score shows whenever the rota has one, not only once nothing must be fixed. Capped, it says
@@ -4245,7 +4248,11 @@ window.addEventListener('rota-saved',e=>applyFixReply((e as CustomEvent).detail?
 function applyFixReply(r:Row|null|undefined){const d=fixDeltaOf(r),id:string|undefined=r?.workspace?.id;
   if(!d?.complete||!id)return;const was=fixCache.get(id)?.list||lastFixList(id);if(!was)return;
   // An Undo is one more edit with its own delta (maintenance): the same path, so its sessions come back into their causes.
-  const now=applyFixDelta(was,d),still=new Map(now.causes.map(c=>[c.id,new Set(causeShifts(c))]));
+  const now=applyFixDelta(was,d);
+  // The delta is from the server's previous stored check, not from the list held here: a result that does not count what
+  // its summary says was applied to an older check's list (issue 2429), so the list is dropped and read again, never shown.
+  if(!agrees(now,now.summary)){fixCache.delete(id);return;}
+  const still=new Map(now.causes.map(c=>[c.id,new Set(causeShifts(c))]));
   if(fixFocus?.rota===id)for(const c of was.causes)for(const sid of causeShifts(c))if(!still.get(c.id)?.has(sid))
     fixFocus.done.set(sid,{cause:c.id,who:fixFocus.done.get(sid)?.who||''});
   settleDone(id,now);
@@ -5415,6 +5422,9 @@ async function renderCatalogue(target:HTMLElement,kinds:string[]){
     columns:[
       {key:'name',label:singularOf(kind).replace(/^./,c=>c.toUpperCase()),text:r=>`${titleFor(r)} ${r.description||''}`,sort:r=>titleFor(r),cell:nameCell,
         edit:items.every(r=>typeof r.name==='string')?inlineField(kind,'name',{kind:'text',required:true,maxLength:160}):undefined},
+      // A service's or place's code for dense grids and print, edited in place on one row or many (blank: the name shows).
+      ...(kind==='services'||kind==='locations'?[{key:'code',label:BULK_COLLECTIONS[kind].fields.short_code.label,field:'short_code',text:(r:Row)=>String(r.short_code||''),
+        cell:(r:Row)=>el('span',{class:'mono'},String(r.short_code||'')),edit:inlineField(kind,'short_code',{kind:'text',maxLength:6})}]:[]),
       ...catalogueColumns(kind).map(([label,render],n)=>({key:'c'+n,label,cell:(r:Row)=>render(r),text:(r:Row)=>textOf(render(r)),facet:(r:Row)=>textOf(render(r))})),
       // Leave types: reordered and switched in place (the order is the Type picker's order).
       ...(kind==='leave_types'?[
@@ -7103,7 +7113,7 @@ async function subscriptionPanel(){
   menuSource(box,()=>items());
   const draw=async(next?:typeof feedShown)=>{
     if(next!==undefined)feedShown=next;
-    const state=await get<Row>('/api/calendar-feed'),path=state.active?feedShown?.path:undefined,recovered=!!feedShown?.recovered;
+    const state=await get<Row>('/api/calendar-feed',{fresh:true}),path=state.active?feedShown?.path:undefined,recovered=!!feedShown?.recovered;
     // The link is a bearer credential: data-private keeps it out of every feedback picture (CC-01).
     const url=path?location.origin+path:'';
     const link=url?el('input',{type:'text',readonly:true,value:url,class:'feed-url','aria-label':'Your private calendar link','data-private':''}) as HTMLInputElement:null;
@@ -7124,11 +7134,13 @@ async function subscriptionPanel(){
       armed(menuItem('Stop sharing','close',async()=>{closePopover();await command('calendar_feed.revoke',{});await (box.isConnected||!feedDraw?draw:feedDraw)(null);settle();notify('Calendar link stopped.');},{'data-tip':'The link stops working; your calendar app keeps nothing new.'}))];
     more?.addEventListener('click',()=>{menu(more,'More link actions',items,{placement:'below-end',keep:'.subscription [aria-label="More link actions"]'});});
     const subscribe=state.active?null:button('Subscribe in my calendar',renew,'primary');
+    const status=!state.active?''
+      :recovered?'Your previous link cannot be shown again. Choose ⋯ › New link to replace it.'
+      :state.last_used_at?`Fetched by a calendar app · last ${formatDate(state.last_used_at,zone())} ${formatTime(state.last_used_at,zone())}.`
+      :'Ready to add · No calendar request yet.';
     box.replaceChildren(el('div',{class:'panel-row'},el('div',{},el('h2',{class:'panel-title'},'Calendar subscription'),
-      el('small',{class:'muted'},url?'Shown once. Your calendar app fetches updates on its own schedule (minutes to a day).'
-        :recovered&&state.active?'Your previous link cannot be shown again. Choose ⋯ › New link to replace it.'
-        :state.active?`Subscribed${state.last_used_at?' · last refreshed '+formatDate(state.last_used_at,zone()):''}.`
-        :'')),
+      ...(url?[el('small',{class:'muted'},'Shown once. Your calendar app fetches updates on its own schedule (minutes to a day).'),el('br')]:[]),
+      el('small',{class:'muted'},status)),
       el('span',{class:'grow'}),...(link?[]:[subscribe||'',more||''])),
       apps||'',link?el('div',{class:'subscription-link'},link,copy!,more!):'');
   };
