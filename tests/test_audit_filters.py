@@ -186,15 +186,22 @@ def test_bulk_withdrawal_reason_stays_private_in_audit_and_request_history(h, le
     if legacy:
         batch_id = m.uid()
         actor_id, department_id = h.seed['identities']['staff'], h.seed['department_id']
-        child = {'record': {**request, 'status': 'withdrawn', 'decision_reason': note},
+        child = {'record': {**request, 'status': 'withdrawn', 'revision': request['revision'] + 1,
+                            'decision_reason': note, 'details': {**request['details'], 'withdrawn_by': actor_id}},
                  'authorization_command': {'kind': 'request.decide', 'payload': {'decision': 'withdraw'}}}
+        inverse = {'items': [{'item_kind': 'request.undo', 'target_id': request_id,
+                             'expected_revision': child['record']['revision'], 'payload': {'reason': note}}],
+                   'undo_of': batch_id, 'resolutions': {}, 'reason': 'Undo: ' + note}
+        original = {'items': [{'target_id': request_id, 'record': child['record'], 'results': [child]}],
+                    'undo': {'kind': 'bulk.apply', 'payload': inverse}}
         with transaction(h.app.state.engine, write=True) as db:
             row = db.get(m.RequestRecord, request_id)
             row.status, row.decision_reason, row.decided_at = 'withdrawn', note, m.now()
             row.revision += 1
+            row.details = child['record']['details']
             db.add(m.CommandReceipt(id=batch_id, department_id=department_id, actor_id=actor_id,
                 command_kind='bulk.apply', required_roles=['staff'], key=m.uid(), payload_hash='0' * 64,
-                result={'items': [{'target_id': request_id, 'record': child['record'], 'results': [child]}]}))
+                result=original))
             for action, target_id in [('bulk.apply', None), ('request.decide', request_id)]:
                 db.add(m.AuditEvent(department_id=department_id, actor_id=actor_id, action=action,
                     target_id=target_id, reason=note, correlation_id=batch_id,
@@ -227,6 +234,30 @@ def test_bulk_withdrawal_reason_stays_private_in_audit_and_request_history(h, le
         expected = {'bulk.apply': note, 'request.decide': note} if legacy else {
             'bulk.apply': 'Requests withdrawn', 'request.decide': 'Absence withdrawn'}
         assert stored == expected
+
+    def history(**where):
+        response = h.client('auditor').post('/api/bulk/rows', json={
+            'selection': {'collection': 'history', 'where': where},
+            'columns': ['action', 'reason'], 'group': 'reason'})
+        assert response.status_code == 200, response.text
+        assert note not in response.text
+        return response.json()
+
+    assert {'Requests withdrawn'} <= {row['reason'] for row in history()['rows']}
+    assert history(filters={'reason': [note]})['count'] == 0
+    assert history(q=note)['count'] == 0
+    assert history(q=note, search_options={'scope': 'self'})['count'] == 0
+    if legacy:
+        assert history(filters={'reason': ['Absence withdrawn']})['count'] == 1
+        assert history(q='Requests withdrawn', search_options={'scope': 'self'})['count'] == 1
+        restored = h.command('staff', 'bulk.apply', inverse)
+        assert restored['items'][0]['record']['status'] == 'submitted'
+        assert note not in json.dumps(restored['undo'])
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.CommandReceipt, batch_id).result == original
+            action_reasons = dict(db.execute(select(m.AuditEvent.action, m.AuditEvent.reason).where(
+                m.AuditEvent.detail['receipt_id'].as_string() == restored['receipt_id'])).all())
+            assert action_reasons == {'bulk.apply': 'Undo: Requests withdrawn', 'request.undo': 'Undo: Requests withdrawn'}
 
 
 def test_filters_by_action_group_person_text_and_dates(h):
@@ -320,3 +351,54 @@ def test_a_configuration_change_names_its_list_and_a_create_names_its_record(h):
     changed, created = events(h, 'action=catalogue')[:2]
     assert (created['action'], created['target_id'], created['detail']['catalogue']) == ('catalogue.create', made['id'], 'location_types')
     assert (changed['action'], changed['target_id'], changed['detail']['catalogue']) == ('catalogue.update', made['id'], 'location_types')
+
+
+@pytest.mark.parametrize('withdrawer', ['staff', 'coordinator'])
+def test_on_behalf_legacy_withdrawal_wording_belongs_to_author(h, withdrawer):
+    from .test_leave_types import request_leave
+
+    request = request_leave(h, role='coordinator', person_id=h.seed['people'][0])['record']
+    note = 'Synthetic on-behalf withdrawal wording'
+    author = h.seed['identities'][withdrawer]
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.RequestRecord, request['id'])
+        row.status, row.decision_reason, row.decided_at = 'withdrawn', note, m.now()
+        row.details = {'withdrawn_by': author}
+        row.revision += 1
+    for role in ('staff', 'coordinator'):
+        expected = note if role == withdrawer else None
+        listed = h.get(role, '/api/requests?status=withdrawn')['requests']
+        assert next(row for row in listed if row['id'] == request['id'])['decision_reason'] == expected
+        panel = h.get(role, '/api/requests/all?id=' + request['id'])
+        assert panel['item']['decision_reason'] == expected
+        response = h.client(role).post('/api/bulk/rows', json={
+            'selection': {'collection': 'requests', 'where': {'filters': {'id': [request['id']]}}},
+            'columns': ['decision_reason']})
+        assert response.status_code == 200, response.text
+        assert response.json()['rows'][0]['decision_reason'] == expected
+
+
+def test_bulk_withdrawal_only_does_not_replace_selected_rejection_reason(h):
+    from .governance_support import identity
+    from .test_bulk import preview
+    from .test_leave_types import request_leave
+
+    identity(h, 'staff_approver', ['staff', 'approver'], person=h.seed['people'][0])
+    own = request_leave(h, role='staff_approver')['record']
+    other = request_leave(h, role='staff_two', person_id=h.seed['people'][1])['record']
+    reason = 'Synthetic independent rejection reason'
+    change = {'item_kind': 'request.decide', 'reason': reason, 'items': [
+        {'target_id': row['id'], 'expected_revision': row['revision'], 'payload': {'decision': decision}}
+        for row, decision in [(own, 'withdraw'), (other, 'reject')]]}
+    refused = h.command('staff_approver', 'bulk.apply', change, status=409)
+    assert refused['error']['code'] == 'BULK_WITHDRAWAL_MIXED'
+    selected = {**change, 'only': [1]}
+    assert preview(h, 'staff_approver', selected)['items'][0]['after']['decision_reason'] == reason
+    applied = h.command('staff_approver', 'bulk.apply', selected)
+    assert applied['staged']['payload']['reason'] == 'Requests withdrawn'
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, own['id']).status == 'submitted'
+        rejected = db.get(m.RequestRecord, other['id'])
+        assert (rejected.status, rejected.decision_reason) == ('rejected', reason)
+        assert set(db.scalars(select(m.AuditEvent.reason).where(
+            m.AuditEvent.detail['receipt_id'].as_string() == applied['receipt_id']))) == {reason}

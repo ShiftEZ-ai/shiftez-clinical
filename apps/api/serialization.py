@@ -25,7 +25,7 @@ JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version
 
 def json_array_rows(db, value, name, *, strings=False):
     """Expand an array from stored JSON on either supported database."""
-    from sqlalchemy import JSON, Text, case, column, literal
+    from sqlalchemy import JSON, Text, case, column, func, literal
 
     if db.bind.dialect.name == 'sqlite':
         return func.json_each(value).table_valued(column('value', Text if strings else JSON)).alias(name)

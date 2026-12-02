@@ -316,7 +316,7 @@ def test_withdrawal_undo_refuses_at_leave_start(h, monkeypatch):
         person_view = h.get('coordinator', path)
         request = next(record for record in person_view['requests'] if record['id'] == row['id'])
         assert request['status'] == status
-        assert 'decision_reason' not in request and 'withdrawn_approval' not in request['details']
+        assert 'decision_reason' not in request and 'withdrawn_approval' not in (request.get('details') or {})
         assert approval_reason not in json.dumps(person_view)
 
     check_narrow_read('approved')

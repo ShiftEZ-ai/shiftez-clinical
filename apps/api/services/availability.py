@@ -564,7 +564,9 @@ def request_decision_reason(actor, row):
     reason = row.decision_reason
     visible = (row.status != "withdrawn") | (reason == ABSENCE_WITHDRAWAL_REASON) | (reason == REQUEST_WITHDRAWAL_REASON)
     if actor is not None:
-        visible |= owns_request(actor, row)
+        author = (row.details['withdrawn_by'].as_string() if row is m.RequestRecord
+                  else (row.details or {}).get('withdrawn_by'))
+        visible |= author == actor.identity_id
     if row is m.RequestRecord:
         return case((visible, reason), else_=None).label("decision_reason")
     return reason if visible else None

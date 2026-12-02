@@ -479,25 +479,32 @@ def _intended_commands(item, value):
     return intended
 
 
-def _protect_withdrawal_reason(value, items):
-    if not any(_has_withdrawal(item, value) for item in items):
-        return None
-    from .audit_log import BULK_WITHDRAWAL_REASON
-    value["reason"] = BULK_WITHDRAWAL_REASON
-    return BULK_WITHDRAWAL_REASON
+def withdrawal_batch_reason(value, items):
+    """Decide whether the shared reason belongs exclusively to withdrawals."""
+    kinds = set()
+    for item in items:
+        try:
+            commands = _intended_commands(item, value)
+        except Problem:
+            continue  # Invalid actions are reported at the usual row boundary.
+        kind, _, changes = _commands(item, value)
+        edited = next((change["value"] for change in reversed(changes)
+            if change.get("field") == "decision" and "value" in change
+            and not change.get("item_kind") and change["field"] not in item.get("resolved_fields", [])), None)
+        for index, (action, part) in enumerate(commands):
+            decision = edited if index == 0 and action == kind and edited is not None else part.get("decision")
+            kinds.add(action == "request.decide" and decision == "withdraw")
+    if True in kinds:
+        from .audit_log import BULK_WITHDRAWAL_REASON
+        require(False not in kinds, "BULK_WITHDRAWAL_MIXED",
+                "Apply withdrawals separately from other changes", 409)
+        return BULK_WITHDRAWAL_REASON
+    return None
 
 
-def _has_withdrawal(item, value):
-    try:
-        commands = _intended_commands(item, value)
-    except Problem:
-        # Invalid actions are reported at the usual row boundary.
-        return False
-    if any(kind == "request.decide" and part.get("decision") == "withdraw" for kind, part in commands):
-        return True
-    kind, _, changes = _commands(item, value)
-    return kind == "request.decide" and any(
-        change.get("field") == "decision" and change.get("value") == "withdraw" for change in changes)
+def _withdrawal_plan_reason(value, plan):
+    return withdrawal_batch_reason(value, (item for entry in plan.values() if entry["status"] == "execute"
+        for item in [*entry["extra"], entry["item"]]))
 
 
 def _authorize_item(actor, item, value, checked=None):
@@ -693,6 +700,11 @@ def _authorize_undo(db, actor, value):
     if not own_change:
         _, required = _policy_undo_requirements(db, actor, stored.get("items", []))
         require(required > 1, "FORBIDDEN", "Only the person who made this change can undo it", 403)
+    from .audit_log import withdrawal_inverse
+
+    if projected := withdrawal_inverse(source.result):
+        value["reason"] = projected["reason"]
+        value["items"][:] = s.BulkApply.model_validate(projected).model_dump(mode="json", exclude_none=True)["items"]
     return source.id
 
 
@@ -2362,11 +2374,11 @@ def preview(db, actor, command, settings):
     undo_source = _authorize_undo(db, actor, value)
     loaded = _preload(db, actor, items, value)
     fingerprint = _fingerprint(db, actor, value, items, token)
-    _protect_withdrawal_reason(value, items)
     only = set(value["only"]) if value.get("only") is not None else None
     savepoint = db.begin_nested()
     try:
         rows, warnings, impacts = _check_rows(db, actor, value, items, settings, only, undo_source)
+        _withdrawal_plan_reason(value, _planned_items(value, items, {row["index"]: row for row in rows}, only))
         for row in rows:
             row.pop("_refusal_details", None)
             if row["result"] == "skipped":
@@ -2396,8 +2408,6 @@ def apply(db, actor, command, settings):
     if fingerprint:
         require(fingerprint == _fingerprint(db, actor, value, items, token), "STALE_PREVIEW",
                 "The selected records or inputs changed; preview this change again", 409)
-    if reason := _protect_withdrawal_reason(value, items):
-        db.info["bulk_audit_reason"] = reason
     only = set(value["only"]) if value.get("only") is not None else None
     require(only is None or all(0 <= i < len(items) for i in only), "BULK_INDEX", "Choose existing rows to apply")
     suggestions = {}
@@ -2417,6 +2427,8 @@ def apply(db, actor, command, settings):
         finally:
             check.rollback()
     plan = _planned_items(value, items, suggestions, only)
+    if reason := _withdrawal_plan_reason(value, plan):
+        value["reason"] = db.info["bulk_audit_reason"] = reason
     if impactful and not check_after_write:
         ready = {index for index, entry in plan.items() if entry["status"] == "execute"}
         if ready != (only if only is not None else set(range(len(items)))) and ready:

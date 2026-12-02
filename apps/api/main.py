@@ -4132,7 +4132,7 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
         from .services import audit_log
         from .services.audit_log import summary_match
-        masked = audit_log.masked_reason(e, audit_log.hidden_bulk_withdrawal_reason(db, actor, e))
+        masked = audit_log.displayed_reason(db, actor, e)
         shown = summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate

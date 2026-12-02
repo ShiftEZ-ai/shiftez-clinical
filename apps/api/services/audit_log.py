@@ -1,6 +1,7 @@
 """Bounded audit runs; raw history and export retain every immutable event."""
 import base64
 import re
+from copy import deepcopy
 import json
 from datetime import datetime
 from uuid import UUID
@@ -62,8 +63,6 @@ def expand(query, run_id):
 
 def hidden_bulk_withdrawal_reason(db, actor, event):
     """Identify written bulk withdrawals from committed child results, including after Undo."""
-    from .availability import owns_request
-
     receipt, request = m.CommandReceipt.__table__, m.RequestRecord.__table__
     items = json_array_rows(db, receipt.c.result['items'], 'withdrawal_items')
     replies = json_array_rows(db, items.c.value['results'], 'withdrawal_replies')
@@ -86,11 +85,43 @@ def hidden_bulk_withdrawal_reason(db, actor, event):
         reply['authorization_command']['kind'].as_string() == 'request.decide',
         reply['authorization_command']['payload']['decision'].as_string() == 'withdraw',
         saved['status'].as_string() == 'withdrawn',
-        or_(row.id.is_(None), ~owns_request(actor, row))
+        or_(row.id.is_(None), receipt.c.actor_id != actor.identity_id)
     ).correlate(event).scalar_subquery()
     categories = {1: ABSENCE_WITHDRAWAL_REASON, 2: REQUEST_WITHDRAWAL_REASON, 3: BULK_WITHDRAWAL_REASON}
     return case((and_(event.detail['batch_id'].as_string().is_not(None),
                       event.reason.not_in(categories.values())), case(categories, value=visible)))
+
+
+def withdrawal_inverse(result):
+    """Return the generated inverse with its shared withdrawal wording replaced."""
+    reverse = result.get('undo') or {}
+    payload = reverse.get('payload') or {}
+    reason = payload.get('reason') or ''
+    if reverse.get('kind') != 'bulk.apply' or not reason.startswith('Undo: '):
+        return None
+    withdrawn = {
+        reply['record'].get('id')
+        for item in result.get('items', []) for reply in item.get('results', [])
+        if (reply.get('record') or {}).get('status') == 'withdrawn'
+        and (reply.get('authorization_command') or {}).get('kind') == 'request.decide'
+        and (reply['authorization_command'].get('payload') or {}).get('decision') == 'withdraw'
+    }
+    items = payload.get('items', [])
+    if not any(item.get('item_kind') == 'request.undo' and item.get('target_id') and item['target_id'] in withdrawn for item in items):
+        return None
+    projected = deepcopy(payload)
+    generated_reason = reason.removeprefix('Undo: ')
+    projected['reason'] = 'Undo: ' + BULK_WITHDRAWAL_REASON
+    for item in projected['items']:
+        part = item.get('payload') or {}
+        # The envelope may truncate the source reason. Inverses retain the complete shared reason.
+        if isinstance(text := part.get('reason'), str) and text[:490] == generated_reason:
+            part['reason'] = BULK_WITHDRAWAL_REASON
+    return projected
+
+
+def displayed_reason(db, actor, event):
+    return masked_reason(event, hidden_bulk_withdrawal_reason(db, actor, event))
 
 
 def masked_reason(event, withdrawal=None):

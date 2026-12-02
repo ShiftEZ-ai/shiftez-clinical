@@ -149,7 +149,7 @@ def receipt_reply(db, actor, body):
                 and {"created_by", "person_id", "decided_by"} <= source.keys()):
             part["decision_reason"] = request_decision_reason(actor, SimpleNamespace(
                 status=part["status"], decision_reason=part["decision_reason"],
-                created_by=source["created_by"], person_id=source["person_id"]))
+                details=part.get("details") or source.get("details")))
 
     def project_records(part):
         if isinstance(part, dict):
@@ -267,7 +267,23 @@ def _owned(db, actor, staged_id, owner_only=False):
     return row
 
 
+def _replace_staged_reasons(value, reason):
+    if isinstance(value, dict):
+        if value.get("field") == "reason":
+            value["value"] = reason
+        for key, part in value.items():
+            if key in {"reason", "override_reason"}:
+                value[key] = reason
+            else:
+                _replace_staged_reasons(part, reason)
+    elif isinstance(value, list):
+        for part in value:
+            _replace_staged_reasons(part, reason)
+
+
 def keep(db, actor, payload, settings, review_role=None, *, owner_id=None):
+    from .bulk import withdrawal_batch_reason
+
     value = s.BulkApply.model_validate(payload)
     options = limits(db, actor, settings)
     require(not value.selection, "BULK_SELECTION_UNRESOLVED", "Resolve the selection before staging changes")
@@ -275,6 +291,8 @@ def keep(db, actor, payload, settings, review_role=None, *, owner_id=None):
             f"A staged change supports at most {options['bulk_max_items']} items")
     saved = value.model_dump(mode="json")
     saved.update(only=None, apply_ready_only=False, staged_id=None)
+    if reason := withdrawal_batch_reason(saved, saved["items"]):
+        _replace_staged_reasons(saved, reason)
     moment = m.now()
     row = m.BulkStaged(department_id=actor.department_id, owner_id=owner_id or actor.identity_id, payload=saved,
         created_at=moment, expires_at=moment + timedelta(days=options["bulk_staged_days"]),
