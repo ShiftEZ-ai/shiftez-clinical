@@ -147,6 +147,88 @@ def test_fill_options_keep_new_and_worse_replacement_quota_findings(h, compariso
     assert shortfalls() == [(finding_severity, 0, amount)]
 
 
+@pytest.mark.parametrize('scope_limit', [True, False], ids=['snapshot-limit', 'audience-recovery'])
+def test_fill_options_require_complete_quota_evidence(h, monkeypatch, scope_limit):
+    from packages.domain import quotas
+
+    candidate = h.seed['people'][0]
+    rule = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+            'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    h.policy(rule)
+    named = h.policy(rule, {'person_id': candidate})
+    added = h.shift(h.workspace(), people=[])
+    w, shift_id = added['workspace'], added['shift_id']
+    if scope_limit:
+        monkeypatch.setenv('ROTA_MAX_QUOTA_POLICIES', '1')
+    else:
+        monkeypatch.setattr(quotas, 'MAX_SUBJECTS', 1)
+
+    source = h.snapshot(w)
+    assert source['quota_context']['limit_exceeded'] == scope_limit
+    assert not evaluate(source)['quota_report']['complete']
+    result = options(h, w, shift_id)
+    [row] = [r for r in result['candidates'] if r['person_id'] == candidate]
+
+    data = {**source, 'quota_subjects': {candidate}}
+    data['shifts'][0]['participants'].append({**result['slot'], 'person_id': candidate, 'id': 'trial',
+                                              'shift_id': shift_id})
+    checked = evaluate(data)
+    assert checked['quota_report']['complete'] == (not scope_limit)
+    if scope_limit:
+        assert row['status'] == 'blocked' and not row['fills']
+        assert any(f['code'] == 'QUOTA_SCOPE_LIMIT' and f['severity'] == 'error' for f in row['findings'])
+    else:
+        [observation] = [f for f in checked['quota_report']['rows'] if f['policy_id'] == named['id']]
+        assert (observation['status'], observation['actual']) == ('met', 1)
+        assert row['status'] == 'ok' and row['fills']
+
+
+@pytest.mark.parametrize(('scenario', 'amount', 'before', 'after'), [
+    ('new', 2, 2, 1),
+    ('worse', 3, 2, 1),
+    ('unchanged', 2, 1, 1),
+    ('improves', 3, 1, 2),
+])
+def test_fill_options_compare_approved_quota_exception_warnings(h, scenario, amount, before, after):
+    outgoing, candidate = h.seed['people'][:2]
+    subject = candidate if scenario == 'improves' else outgoing
+    window = {'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    rule = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum',
+                     'amount': amount, **window},
+                    {'person_id': subject, 'service_id': h.seed['services'][0]}, exception=True)
+    exception = h.command('coordinator', 'exception.create', {'policy_id': rule['id'], 'person_id': subject,
+        **window, 'reason': 'Reviewed workload exception'})['record']
+    h.command('approver', 'exception.approve', {'reason': 'Independent full-block approval'},
+              exception['id'], exception['revision'])
+    w = h.shift(h.workspace(), people=[subject])['workspace']
+    added = h.shift(w, '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00',
+                    people=[outgoing], service=int(scenario == 'unchanged'))
+    w = added['workspace']
+    source = h.snapshot(w)
+    shift = next(r for r in source['shifts'] if r['id'] == added['shift_id'])
+
+    def warnings():
+        return [f for f in finding_observations(evaluate(source))
+                if f['code'] == 'RULE_EXCEPTION' and f['rule_id'] == rule['id']]
+
+    def evidence(f):
+        return f['severity'], f['person_id'], f['detail']['actual'], f['detail']['amount'], f['detail']['exception_id']
+
+    assert [evidence(f) for f in warnings()] == (
+        [('warning', subject, before, amount, exception['id'])] if before < amount else [])
+    result = options(h, w, shift['id'], replace_assignment_id=shift['participants'][0]['id'])
+    [row] = [r for r in result['candidates'] if r['person_id'] == candidate]
+    shift['participants'][0]['person_id'] = candidate
+    assert [evidence(f) for f in warnings()] == [('warning', subject, after, amount, exception['id'])]
+    assert row['fills']
+    if scenario in {'new', 'worse'}:
+        assert row['status'] == 'warn'
+        [finding] = [f for f in row['findings'] if f['code'] == 'RULE_EXCEPTION' and f['rule_id'] == rule['id']]
+        assert evidence(finding) == ('warning', subject, after, amount, exception['id'])
+    else:
+        assert row['status'] == 'ok' and row['findings'] == []
+
+
 def test_shared_safety_exclusions_keep_finding_detail(h):
     person = h.seed['people'][0]
     rest = h.policy({'kind': 'min_rest', 'hours': 12})

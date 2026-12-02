@@ -108,10 +108,10 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
         del values[required], values[available]
         return True
 
-    from .quotas import QUOTA_DEVIATION_CODES
+    from .quotas import quota_deviation_direction
     code = semantic.get('code')
-    if code in QUOTA_DEVIATION_CODES.values() and {'amount', 'actual'} <= detail.keys():
-        direction = 1 if code.startswith('QUOTA_BELOW_') else -1
+    direction = quota_deviation_direction(semantic)
+    if direction is not None and {'amount', 'actual'} <= detail.keys():
         if add_measure(detail, 'amount', 'actual', direction):
             detail.pop('difference', None)
     if code == 'BALANCE_GOAL' and {'expected', 'actual', 'status'} <= detail.keys():

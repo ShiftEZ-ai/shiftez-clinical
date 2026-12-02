@@ -12,8 +12,8 @@ from tests.conftest import TEST_PASSWORD
 PATH = '/api/planner/fill-options'
 
 
-def enqueue(h, workspace, shift_id, request_id=None):
-    payload = {'workspace_id': workspace['id'], 'shift_id': shift_id, 'expected_revision': workspace['revision']}
+def enqueue(h, workspace, shift_id, request_id=None, **extra):
+    payload = {'workspace_id': workspace['id'], 'shift_id': shift_id, 'expected_revision': workspace['revision'], **extra}
     if request_id:
         payload['request_id'] = request_id
     response = h.client('coordinator').post(PATH + '?async_options=true', json=payload)

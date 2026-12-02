@@ -32,6 +32,26 @@ QUOTA_DEVIATION_CODES = {
     "below_minimum": "QUOTA_BELOW_MINIMUM",
     "below_target": "QUOTA_BELOW_TARGET",
 }
+
+
+def quota_deviation_direction(finding):
+    """Orient a quota observation toward satisfaction, including approved exceptions."""
+    code = finding.get('code')
+    if code in QUOTA_DEVIATION_CODES.values():
+        return 1 if code.startswith('QUOTA_BELOW_') else -1
+    detail = finding.get('detail') or {}
+    if code == 'RULE_EXCEPTION' and detail.get('exception_id') and {'amount', 'actual', 'difference'} <= detail.keys():
+        comparison = detail.get('comparison')
+        if comparison == 'minimum':
+            return 1
+        if comparison == 'maximum':
+            return -1
+        if comparison == 'target':
+            difference = detail['difference']
+            return 1 if isinstance(difference, (int, float)) and difference < 0 else -1
+    return None
+
+
 # Departmental monthly limits and four-week targets overlap (121 in the baseline).
 # shortcut: bounded evaluation; partition planning scope if 256 quotas are exceeded.
 MAX_POLICIES = 256
@@ -673,13 +693,18 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     except (KeyError, ValueError, TypeError, AttributeError):
         unresolved("QUOTA_CONTEXT_MISSING", "Quota source boundaries are missing or invalid; compliance is unresolved")
         return report
-    if len(data["shifts"]) > MAX_SHIFTS or sum(len(s["participants"]) for s in data["shifts"]) > MAX_PARTICIPANTS:
+    participant_count = data.get('_quota_participant_count')
+    if participant_count is None:
+        participant_count = sum(len(s["participants"]) for s in data["shifts"])
+    if len(data["shifts"]) > MAX_SHIFTS or participant_count > MAX_PARTICIPANTS:
         unresolved("QUOTA_SCOPE_LIMIT", "Quota source exceeds 10,000 sessions or 40,000 participants; narrow or separately reconcile the scope")
         return report
     dept = data["workspace"]["department_id"]
     subject_context_budget = [MAX_SUBJECT_CONTEXTS]
     data = {**data, '_quota_subject_context_budget': subject_context_budget, '_quota_witness_cache': {}}
     proration_cache = data.get('_quota_cache', {})
+    if person_shifts is None:
+        person_shifts = data.get('_quota_person_shifts')
     by_person = defaultdict(list)
     if person_shifts is None:
         for shift in data["shifts"]:

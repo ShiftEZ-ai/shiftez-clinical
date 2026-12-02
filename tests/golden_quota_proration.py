@@ -2,7 +2,8 @@
 import copy
 
 from packages.domain.cp_sat import generate
-from packages.domain.validation import evaluate
+from packages.domain.rule_effects import observed_effect
+from packages.domain.validation import evaluate, finding_observations
 from tests.golden_checks import feasible, place, register_check, shift, solve
 
 
@@ -61,6 +62,28 @@ def check_quota_proration(data, ids, spec):
     candidate = feasible(weekend_work, result)
     assert person in {p['person_id'] for p in shift(candidate, sessions[0])['participants']}
 
+    exception = expected['exception_comparison']
+    excepted = copy.deepcopy(data)
+    [policy] = [p for p in excepted['policies'] if p['id'] == rule]
+    policy['definition']['exception_allowed'] = True
+    excepted['exceptions'].append({'id': 'approved-exception', 'status': 'approved', 'person_id': person,
+        'policy_id': rule, 'policy_revision': policy['revision'], 'starts_on': exception['starts_on'],
+        'ends_on': exception['ends_on']})
+
+    def exception_check(actual):
+        report = evaluate(excepted)
+        assert report['quota_report']['complete']
+        [warning] = [f for f in finding_observations(report)
+                     if f['code'] == 'RULE_EXCEPTION' and f['rule_id'] == rule and f['person_id'] == person]
+        assert (warning['severity'], warning['detail']['actual']) == ('warning', actual)
+        return {'findings': [warning], 'quota_report': report['quota_report']}
+
+    short = exception_check(exception['original_actual'])
+    place(excepted, sessions[0], [person])
+    improved = exception_check(exception['improved_actual'])
+    assert observed_effect(short, improved)['advisory']['adds'] == 0
+    assert observed_effect(improved, short)['advisory']['adds'] == 1
+
     counted = set()
     for seed in expected['seed_robustness']['seeds']:
         result = solve(data, seed, feasibility_only=True)
@@ -72,5 +95,5 @@ def check_quota_proration(data, ids, spec):
         reduced = observed(without_one)
         assert reduced['status'] == 'below_minimum' and reduced['actual'] == amounts['amount'] - 1
         counted.update(sessions)
-    return {'assertions': {'validator', 'counterfactual', 'precheck', 'seed_robustness'},
+    return {'assertions': {'validator', 'counterfactual', 'precheck', 'seed_robustness', 'exception_comparison'},
             'bindings': {'workload': len(counted)}}
