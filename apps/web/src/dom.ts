@@ -860,12 +860,12 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
 export const plannerPutBack={end:()=>{},fit:(measure:()=>void)=>measure()};
 declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
 export const PLANNER_BOX_CHANGE='planner-box-change';
-export const plannerScrollWrites=new WeakMap<HTMLElement,()=>void>();
+export const plannerScrollWrites=new WeakMap<HTMLElement,{moved:()=>void;release:()=>void}>();
 function plannerBoxScrolled(box:HTMLElement,behavior='auto'){
-  const moved=plannerScrollWrites.get(box);if(!moved)return;
+  const watch=plannerScrollWrites.get(box);if(!watch)return;
   // A queued put-back would abort an accepted smooth move before its first frame.
-  if(behavior==='smooth'||(behavior==='auto'&&getComputedStyle(box).scrollBehavior==='smooth'))plannerPutBack.end();
-  else moved();
+  if(behavior==='smooth'||(behavior==='auto'&&getComputedStyle(box).scrollBehavior==='smooth'))watch.release();
+  else watch.moved();
 }
 // A custom element reacts inside a style write. Read the actual range before a second write can grow it again.
 if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box')){

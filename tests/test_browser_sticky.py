@@ -630,6 +630,68 @@ def test_smooth_scroll_after_a_clamp_finishes_and_survives_redraw(browser, live_
         context.close()
 
 
+@pytest.mark.parametrize('moving', ['column', 'grid'])
+def test_smooth_scroll_preserves_the_other_planner_box(browser, live_server, h, moving):
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_view(page, 'Week')
+        grid = page.locator('.planner-main .wk-scroller')
+        # The column has horizontal travel from its first layout, including on every replacement.
+        grid.evaluate("""() => { const sheet = new CSSStyleSheet();
+          sheet.replaceSync('.page-planner .planner-main::after {content:""; flex:none; width:200%; height:0}' +
+            '.page-planner .clamp-children > *, .page-planner .clamp-children::after {display:none !important}');
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }""")
+        page.wait_for_function(PUT_BACK_DONE)
+        start = grid.evaluate("""(g, moving) => { const c = g.closest('.planner-main');
+          c.scrollLeft = moving === 'column' ? 0 : 100; g.scrollTop = moving === 'column' ? 100 : 0;
+          return [g.scrollLeft, g.scrollTop, c.scrollLeft]; }""", moving)
+        assert start[1:] == ([100, 0] if moving == 'column' else [0, 100])
+        move_during_fit(grid, start[:2], """(g, moving) => {
+          const column = g.closest('.planner-main'), pan = moving === 'column';
+          const target = pan ? column : g, saved = pan ? g : column;
+          const range = () => pan ? g.scrollHeight - g.clientHeight : column.scrollWidth - column.clientWidth;
+          const offset = () => pan ? g.scrollTop : column.scrollLeft;
+          const full = range(), before = offset();
+          saved.classList.add('clamp-children');
+          const short = offset(), shortRange = range();
+          saved.classList.remove('clamp-children');
+          const regrown = range(), from = offset(), targetStart = pan ? column.scrollLeft : g.scrollTop;
+          target.addEventListener('scrollend', e => {
+            if (e.isTrusted && e.target === target) window.finishedMove = pan ? column.scrollLeft : g.scrollTop;
+          });
+          target.scrollTo(pan ? {left:40, behavior:'smooth'} : {top:40, behavior:'smooth'});
+          return {before, full, short, shortRange, regrown, from, targetStart};
+        }""", moving)
+        search = page.get_by_role('searchbox').first
+        # Apply the search without focusing its toolbar and introducing a second scroll.
+        change = "(input, text) => { input.value = text; input.dispatchEvent(new Event('input', {bubbles:true})); }"
+        search.evaluate(change, 'Extended')
+        page.wait_for_function('() => window.fitMove')
+        move = page.evaluate('window.fitMove')
+        assert move.get('before') == 100 and move['full'] == move['regrown'] > 100, move
+        assert move['short'] == move['shortRange'] == move['from'] == move['targetStart'] == 0, move
+        page.wait_for_function('() => window.finishedMove === 40')
+        page.wait_for_function(PUT_BACK_DONE)
+        placement = """g => { const c = g.closest('.planner-main');
+          return [c.scrollLeft, g.scrollTop, Math.min(c.scrollWidth - c.clientWidth, g.scrollHeight - g.clientHeight) > 100]; }"""
+        expected = [40, 100, True] if moving == 'column' else [100, 40, True]
+        assert grid.evaluate(placement) == expected
+        old_listeners = retained_grid_scroll_listeners(page)
+        if moving == 'column':
+            assert old_listeners(), 'the inner grid still owns its restoration'
+        old = grid.element_handle()
+        search.evaluate(change, '')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        assert grid.evaluate(placement) == expected
+        assert not old_listeners(), 'the discarded grid kept a scroll listener'
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role', ['approver', 'auditor'])
 def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_server, h, role):
     """A phone's 44 px tap area around an issue marker at the end of the last day's cell stays inside the cell: the week

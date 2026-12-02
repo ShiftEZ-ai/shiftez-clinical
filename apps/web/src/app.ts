@@ -4819,12 +4819,12 @@ function plannerScroll(){
   plannerPutBack.end();
   return ()=>{
     if(!view||key()!==view)return;
-    const positions=new Map<HTMLElement,KeptScroll>(),host=document.querySelector('#main');
+    const nodes=at().slice(0,kept.length),positions=new Map<HTMLElement,KeptScroll>(),host=document.querySelector('#main');
     const off=new AbortController(),signal=off.signal,end=()=>plannerPutBack.end();
     let runs=0,measuring=false,owed=false;
     const geometry=(event:Event)=>{
       const box=event.currentTarget as HTMLElement;
-      if(!box.isConnected&&positions.has(box))return end();
+      if(!box.isConnected&&nodes.includes(box))return end();
       if(measuring)return;
       let clamped=false;
       for(const position of positions.values())if(position.read())clamped=true;
@@ -4838,7 +4838,7 @@ function plannerScroll(){
         positions.forEach(position=>position.put());host.removeAttribute('data-placing-scroll');
       }));
     };
-    const stops=at().slice(0,kept.length).flatMap((node,i)=>{
+    const stops=nodes.map((node,i)=>{
       const top={wanted:kept[i][0],seen:node.scrollTop},left={wanted:kept[i][1],seen:node.scrollLeft};
       const read=()=>{
         if(!node.isConnected)return false;
@@ -4860,16 +4860,23 @@ function plannerScroll(){
       positions.set(node,{capture:()=>{read();return [top.wanted,left.wanted];},read,put});
       put();
       const moved=()=>{if(!measuring)read();};
-      plannerScrollWrites.set(node,moved);
-      node.addEventListener('focusin',moved,{capture:true,signal});
+      const local=new AbortController();
+      node.addEventListener('focusin',moved,{capture:true,signal:local.signal});
+      node.addEventListener('scroll',()=>put(),{passive:true,signal:local.signal});
       for(const e of ['wheel','pointerdown','keydown','touchstart'])node.addEventListener(e,end,{passive:true,signal});
-      node.addEventListener('scroll',()=>put(),{passive:true,signal});
       const boxes=[node,...node.children];
       for(const box of [node.parentElement,...boxes])box?.addEventListener(PLANNER_BOX_CHANGE,geometry,{signal});
-      return [()=>plannerScrollWrites.delete(node),...boxes.map(box=>observeSize(box,()=>{
+      const sizes=boxes.map(box=>observeSize(box,()=>{
         if(key()!==view)return end();
         put();settle();
-      },read))];
+      },read));
+      const release=()=>{
+        if(!positions.delete(node))return;
+        local.abort();sizes.forEach(stop=>stop());plannerScrollWrites.delete(node);
+      };
+      // A direct smooth command owns just this box. Its live offset is captured on the next redraw.
+      plannerScrollWrites.set(node,{moved,release:()=>{release();if(!positions.size)end();}});
+      return release;
     });
     document.body.addEventListener('keydown',e=>{if(e.target===document.body)end();},{passive:true,signal});
     host?.setAttribute('data-placing-scroll','');settle();scrollKept={view,positions};
