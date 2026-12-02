@@ -87,6 +87,7 @@ def _pooled_receipt_fixture(people_count=3):
     template['participants'] = []
     template['start'], template['end'] = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
     template['locked'] = False
+    template['revision'] = 1
     template['type_snapshot']['definition']['requirements'] = []
     data['types'][template['assignment_type_id']]['definition']['requirements'] = []
     services = list(data['services'])[:2]

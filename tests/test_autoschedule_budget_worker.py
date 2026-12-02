@@ -16,6 +16,7 @@ from packages.domain import cp_sat
 from packages.domain.solver_rules import COMPILER_VERSION
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.domain.solver_resume import decompress_state
+from .test_autoschedule_budget_api import budget_h
 
 
 def generation_job(h):
@@ -424,7 +425,7 @@ def test_native_worker_compresses_preparation_once_outside_write_transactions(h,
     def solving(snapshot, *, checkpoint, **kwargs):
         state = {'key': 'compressed-once', 'model': 'x' * 200_000, 'prepared': {'data': [1, 2]}, 'hint': []}
         checkpoint(state)
-        checkpoint({**state, 'hint': [1], 'search_elapsed_seconds': 2})
+        checkpoint({'key': state['key'], 'hint': [1], 'search_elapsed_seconds': 2})
         return {'status': 'needs_more_time', 'additions': [], 'removals': []}
 
     monkeypatch.setattr(worker, 'retry_write', tracked_write)
@@ -709,21 +710,37 @@ def test_finish_failure_preserves_already_validated_proposal_evidence(h, failure
     ('RuntimeError', None, False),
     (None, 'operator_stop', True),
 ])
-def test_checkpointed_finish_retains_only_non_error_stops(h, error, stop_reason, kept):
-    job_id = generation_job(h)
+def test_checkpointed_finish_retains_only_non_error_stops(budget_h, error, stop_reason, kept):
+    from .test_generation_population import create
+
+    h = budget_h
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = create(h, workspace)['id']
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
-    proposal = {'status': 'candidate_feasible', 'checkpointed': True,
-                'input_fingerprint': claim['input']['fingerprint'], 'additions': [], 'removals': [],
-                **({'stop_reason': stop_reason} if stop_reason else {})}
-    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim,
-        {'key': worker.generation_preparation_key(claim['input']), 'model': 'data', 'hint': [1],
-         'has_solution': True, 'score_verified': True, 'checkpoint_assignments': [], 'result': proposal}))
-    assert retry_write(engine, lambda db: worker.finish_job(db, claim, proposal, error))
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+
+    def checkpoint(state):
+        result = state.get('result')
+        if not result or result.get('checkpointed') and state.get('score_verified'):
+            assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+
+    fresh = cp_sat.generate(claim['input'], 3, deterministic=True, checkpoint=checkpoint)
+    assert fresh['status'] == 'candidate_feasible' and fresh['additions']
+    terminal = ({'status': 'needs_more_time', 'solver_status': 'UNKNOWN', 'stop_reason': stop_reason}
+                if stop_reason else None)
+    assert retry_write(engine, lambda db: worker.finish_job(db, claim, terminal, error))
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert (row.resume_state is not None and row.resume_checkpoint is not None) is kept
         assert ('resume_available' in (row.result or {})) is kept
+        assert row.error_code == error and row.status == ('succeeded' if kept else 'failed')
+    if kept:
+        result = h.get('coordinator', f'/api/jobs/{job_id}?full=true')['job']['result']
+        assert result['checkpointed'] and result['validation']['valid']
+        assert len(result['additions']) == len(fresh['additions']) == 1 and not result['removals']
+        assert result['solver_status'] == 'UNKNOWN' and result['stop_reason'] == stop_reason
+        assert not result['optimality_proven']
 
 
 @pytest.mark.parametrize('invalidate', ['inputs', 'permission'])

@@ -211,6 +211,8 @@ contract in DESIGN.md.
 ## Data retention
 - Solver checkpoints expire for Continue under `generation_resume_days`. A running attempt keeps its checkpoint
   through completion or lease recovery so the worker can retain verified results before clearing expired state.
+  A late checkpoint cannot replace a stored final result. A worker failure before the first diagnostic proposal
+  can still report a strict conflict proven for the same frozen inputs.
 
 ## Speed and quality gates
 - Measure before setting any limit (timeout, deadline, budget, cap). Run first with generous limits and timing
