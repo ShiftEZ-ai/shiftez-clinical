@@ -1,4 +1,5 @@
 """Compare target-base and candidate collection; no unlisted in-file disappearance."""
+import ast
 import json
 import hashlib
 import os
@@ -58,38 +59,156 @@ def removed_nodes(raw, valid_node):
     return set(nodes)
 
 
-def rename_groups(changed, other):
-    existing={node.partition("[")[0] for node in other}
-    functions={}
-    for node in changed:
-        function,marker,case=node.partition("[")
-        if function not in existing:
-            # An empty suffix represents the single unparametrized node.
-            functions.setdefault(function,set()).add(marker+case)
-    groups={}
-    for function,suffixes in functions.items():
-        signature=(function.split("::",1)[0],frozenset(suffixes))
-        groups.setdefault(signature,[]).append(function)
+def function_nodes(nodes):
+    functions = {}
+    for node in nodes:
+        function, marker, case = node.partition("[")
+        functions.setdefault(function, set()).add(marker + case)
+    return functions
+
+
+def rename_groups(functions, other):
+    groups = {}
+    for function, suffixes in functions.items():
+        if function not in other:
+            signature = (function.rsplit("::", 1)[0], frozenset(suffixes))
+            groups.setdefault(signature, []).append(function)
     return groups
 
 
-def compare(before,after,allowed):
+def declaration(module, function):
+    _, *names = function.split("::")
+    body = module.body
+    for name in names[:-1]:
+        classes = [node for node in body if isinstance(node, ast.ClassDef) and node.name == name]
+        if len(classes) != 1:
+            return None
+        body = classes[0].body
+    definitions = [node for node in body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and node.name == names[-1]]
+    return definitions[0] if len(definitions) == 1 else None
+
+
+def pytest_call(node, name):
+    return isinstance(node, ast.Call) and ast.unparse(node.func) == name
+
+
+def explicit_labels(function):
+    """Read a literal parametrization and remove only its display labels from the AST."""
+    matches = [node for node in function.decorator_list if pytest_call(node, "pytest.mark.parametrize")]
+    if len(matches) != 1:
+        return None
+    decorator = matches[0]
+    if (len(decorator.args) != 2 or len(decorator.keywords) > 1
+            or any(kw.arg != "ids" for kw in decorator.keywords)):
+        return None
+    names, cases = decorator.args
+    parameters = ast.literal_eval(names)
+    if not isinstance(parameters, str) or not isinstance(cases, (ast.List, ast.Tuple)):
+        return None
+    arity = sum(bool(name.strip()) for name in parameters.split(","))
+    if not arity:
+        return None
+    ids = ast.literal_eval(decorator.keywords[0].value) if decorator.keywords else [None] * len(cases.elts)
+    if not isinstance(ids, (list, tuple)) or len(ids) != len(cases.elts):
+        return None
+    labels = []
+    for case, label in zip(cases.elts, ids):
+        if pytest_call(case, "pytest.param"):
+            if len(case.keywords) > 1 or any(kw.arg != "id" for kw in case.keywords):
+                return None
+            row = case.args
+            if case.keywords:
+                override = ast.literal_eval(case.keywords[0].value)
+                if override is not None:
+                    label = override
+                case.keywords = []
+        elif arity == 1:
+            row = [case]
+        elif isinstance(case, (ast.List, ast.Tuple)):
+            row = case.elts
+        else:
+            return None
+        if len(row) != arity:
+            return None
+        if label is None:
+            literals = [ast.literal_eval(value) for value in row]
+            if any(type(value) not in (str, bool, int, float, complex, type(None)) for value in literals):
+                return None
+            label = "-".join(str(value) for value in literals)
+        if not isinstance(label, str) or not label.isascii() or not label.isprintable() or "\\" in label:
+            return None
+        labels.append(label)
+    if len(set(labels)) != len(labels):
+        return None
+    decorator.keywords = []
+    return labels
+
+
+def source_renames(before, after, read_sources, canonical):
+    """Prove rename pairs from trusted Git blobs and both collected inventories."""
+    if not (before - after and after - before):
+        return {}
+    old, new = function_nodes(before), function_nodes(after)
+    candidates = {}
+    old_groups, new_groups = rename_groups(old, new), rename_groups(new, old)
+    for signature in old_groups.keys() & new_groups.keys():
+        if len(old_groups[signature]) == len(new_groups[signature]) == 1:
+            previous, = old_groups[signature]
+            current, = new_groups[signature]
+            candidates.setdefault(previous.split("::", 1)[0], []).append((previous, current))
+    for name in old.keys() & new.keys():
+        if len(old[name]) == len(new[name]) and old[name] != new[name]:
+            candidates.setdefault(name.split("::", 1)[0], []).append((name, name))
+    proven = {}
+    for path, pairs in candidates.items():
+        base_source, head_source = read_sources(path)
+        if base_source is None or head_source is None:
+            continue
+        try:
+            base_module, head_module = ast.parse(base_source), ast.parse(head_source)
+            renames = {}
+            for previous, current in pairs:
+                base_def = declaration(base_module, previous)
+                head_def = declaration(head_module, current)
+                if base_def is None or head_def is None:
+                    break
+                if previous != current:
+                    base_def.name = head_def.name
+                    renames.update((previous + case, current + case) for case in old[previous])
+                    continue
+                base_labels, head_labels = explicit_labels(base_def), explicit_labels(head_def)
+                if base_labels is None or head_labels is None:
+                    break
+                base_nodes = [canonical(f"{previous}[{label}]") for label in base_labels]
+                head_nodes = [canonical(f"{current}[{label}]") for label in head_labels]
+                if (set(base_nodes) != {previous + case for case in old[previous]}
+                        or set(head_nodes) != {current + case for case in new[current]}):
+                    break
+                changed = {left: right for left, right in zip(base_nodes, head_nodes) if left != right}
+                if (changed.keys() != set(base_nodes) - set(head_nodes)
+                        or set(changed.values()) != set(head_nodes) - set(base_nodes)):
+                    break
+                renames.update(changed)
+            else:
+                # Include module helpers, marks, and enclosing fixtures in the proof.
+                if ast.dump(base_module) == ast.dump(head_module):
+                    proven.update(renames)
+        except (SyntaxError, TypeError, ValueError, RecursionError):
+            continue
+    return proven
+
+
+def compare(before,after,allowed,*,renames=None):
     if not before or not after:
         raise ValueError("Complete base/head node census is missing")
     before,after=set(before),set(after)
     added,removed=after-before,before-after
     renamed=[]
-    if added and removed:
-        old,new=rename_groups(removed,after),rename_groups(added,before)
-        for signature in old.keys() & new.keys():
-            if len(old[signature])!=1 or len(new[signature])!=1:
-                continue
-            for suffix in signature[1]:
-                old_node=old[signature][0]+suffix
-                new_node=new[signature][0]+suffix
-                removed.remove(old_node)
-                added.remove(new_node)
-                renamed.append(new_node)  # new id only: a rename may exist to retire the old name
+    for old_node,new_node in (renames or {}).items():
+        removed.remove(old_node)
+        added.remove(new_node)
+        renamed.append(new_node)  # A renamed identity may contain a retired label.
     if removed-set(allowed):
         raise ValueError("Unlisted disappeared nodes: "+", ".join(sorted(removed-set(allowed))))
     summary="collect=+"+str(len(added))+"/-"+str(len(removed))

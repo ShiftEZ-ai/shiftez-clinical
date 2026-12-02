@@ -126,6 +126,16 @@ def stale_options(kind, branch, data, base, candidate, scope):
     return {}
 
 
+def compare_census(before, after, ledger, candidate_ledger, census_base, candidate, maker):
+    def read_sources(path):
+        return policy.read_file(census_base, path), policy.read_file(candidate, path)
+
+    renames = node_census.source_renames(before, after, read_sources, maker.canonical_node)
+    allowed = node_census.allowed_removals(
+        ledger, candidate_ledger, before, after | renames.keys(), maker.SAFE_NODE.fullmatch)
+    return node_census.compare(before, after, allowed, renames=renames)
+
+
 def bootstrap_verdict(plan, reports, output, candidate, base, census_base, maker, flags):
     if plan["replicas"] != [1, 2] or policy.read_file(candidate, policy.KNOWN) is not None:
         raise ValueError("Bootstrap measurement requires two replicas and no allowance list")
@@ -143,8 +153,8 @@ def bootstrap_verdict(plan, reports, output, candidate, base, census_base, maker
         ledger = policy.read_file(candidate, "ci/removed-tests.json")
         if ledger is None:
             raise ValueError("Bootstrap node-removal ledger is missing")
-        allowed = node_census.removed_nodes(ledger, maker.SAFE_NODE.fullmatch)
-        node_census.emit(node_census.compare(before, set(runs[0]), allowed), output)
+        census = compare_census(before, set(runs[0]), ledger, ledger, census_base, candidate, maker)
+        node_census.emit(census, output)
     output.mkdir(parents=True, exist_ok=True)
     if evidence.recovered or evidence.unobserved:
         maker.report_outside(None, runs, output, recovered=evidence.recovered, reruns=evidence.reruns,
@@ -276,8 +286,8 @@ def main():
                 ledger=policy.read_file(base,"ci/removed-tests.json")
                 if ledger is None:raise ValueError("Target node-removal ledger is missing")
                 candidate_ledger=policy.read_file(candidate,'ci/removed-tests.json') if candidate_ledger_allowed else ledger
-                allowed=node_census.allowed_removals(ledger,candidate_ledger,before_nodes,set(runs[0]),maker.SAFE_NODE.fullmatch)
-                census=node_census.compare(before_nodes,set(runs[0]),allowed)
+                census = compare_census(before_nodes, set(runs[0]), ledger, candidate_ledger,
+                                        census_base, candidate, maker)
                 node_census.emit(census,output)
             if release and policy.tree(base) != source_tree:
                 raise ValueError("Main execution tree differs from the accepted dev source")

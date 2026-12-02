@@ -1322,10 +1322,21 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
         with self.assertRaisesRegex(ValueError,'New failures outside'):
             self.exercise_verdict_materialization('dev',real_reader=True,still_fails=True)
 
+    def test_hosted_census_uses_the_same_rename_proof_for_pr_and_queue(self):
+        before = b'def test_a():\n    assert check() == 1\n'
+        renamed = before.replace(b'test_a', b'test_renamed')
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event=event):
+                self.exercise_verdict_materialization("dev", event=event, census_sources=(before, renamed))
+                with self.assertRaisesRegex(ValueError, "Unlisted disappeared"):
+                    self.exercise_verdict_materialization(
+                        "dev", event=event, census_sources=(before, renamed.replace(b"==", b">=")))
+
     def exercise_verdict_materialization(self, branch, *, real_reader=False, still_fails=False, event="pull_request",
                                          old_base_pr=False, replicas=(1,), renew_expiry=False,
                                          quarantine_rows=(), quarantine_input=b"[]", expired_summary=None,
-                                         quarantine_node_disappears=False, recovered=None, default="dev"):
+                                         quarantine_node_disappears=False, recovered=None, default="dev",
+                                         census_sources=None):
         base, candidate, trusted, tree = (c * 40 for c in "abcd")
         if event == "workflow_dispatch": base = candidate
         head = "7" * 40
@@ -1333,6 +1344,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
         target = "9" * 40 if release else base
         payload = {"before": base, "repository": {"full_name": "ShiftEZ-ai/shiftez-clinical", "default_branch": default},
                    "pull_request": {"base": {"ref": branch, "sha": target}, "head": {"sha": head}}}
+        if event == "merge_group":
+            payload["merge_group"] = {"base_ref": "refs/heads/" + branch, "base_sha": target, "head_sha": candidate}
         plan = {"sha": candidate, "tree": tree, "base_sha": base, "smoke": False, "replicas": list(replicas),
                 "suites": {"unit": {"shards": [{"files": ["tests/test_a.py"]}]},
                            "browser": {"shards": [{"files": ["tests/test_browser_a.py"]}]}}}
@@ -1375,6 +1388,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if name == policy.QUARANTINE_RETIRED:
                 return b"[]"
             if name == 'ci/removed-tests.json':return b'{"schema":2,"removed":[],"removed_nodes":[]}'
+            if name == "tests/test_a.py" and census_sources:
+                return dict(zip((base, candidate), census_sources))[revision]
             return json.dumps({"origin": revision}).encode()
         def fake_git(*args):
             if args[0] == "ls-tree": return inventory
@@ -1410,6 +1425,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             maker.canonical_node=lambda n:n
             maker.SAFE_NODE = re.compile(r"tests/.+::test_.+")
             observed = {"tests/test_a.py::test_a": "passed", "tests/test_browser_a.py::test_a": "passed"}
+            if census_sources:
+                observed["tests/test_a.py::test_renamed"] = observed.pop("tests/test_a.py::test_a")
             if quarantine_node_disappears:
                 del observed["tests/test_a.py::test_a"]
 
@@ -1460,7 +1477,7 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                    "GITHUB_REF": "refs/pull/1/merge" if event == "pull_request" else "refs/heads/" + branch,
                    "TRUSTED_BOOTSTRAP": "false", "RUNNER_TEMP": str(folder),
                    "UNIT_COUNT": "1", "BROWSER_COUNT": "1", "GITHUB_RUN_ID":"1", "GITHUB_RUN_ATTEMPT":"1"}
-            with patch.object(node_census,"base_nodes",return_value={"tests/test_a.py::test_a","tests/test_browser_a.py::test_a"}), patch.object(node_census,"removed_nodes",return_value=set()), patch.object(node_census,"emit"), patch.object(verifier, "TRUSTED", trusted_root), patch.object(canaries, "verify_directory"), patch.object(sys, "argv", argv), patch.object(sys, "path", list(sys.path)), patch.dict(os.environ, env), \
+            with patch.object(node_census,"base_nodes",return_value={"tests/test_a.py::test_a","tests/test_browser_a.py::test_a"}), patch.object(node_census,"removed_nodes",return_value=set()), patch.object(node_census,"emit") as emit_census, patch.object(verifier, "TRUSTED", trusted_root), patch.object(canaries, "verify_directory"), patch.object(sys, "argv", argv), patch.object(sys, "path", list(sys.path)), patch.dict(os.environ, env), \
                  patch.object(verifier, "settings", return_value=config), \
                  patch.dict(sys.modules, {"make_known_failures": maker}), patch.object(verifier, "git", side_effect=fake_git), \
                  patch.object(policy, "git", fake_git), patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted) as fetched, \
@@ -1480,6 +1497,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                             verifier.main()
                 else:
                     verifier.main()
+                if census_sources:
+                    self.assertEqual(emit_census.call_args.args[0]["renamed"], ["tests/test_a.py::test_renamed"])
                 if verifier.hardening.load()["canaries"]:
                     canaries.verify_directory.assert_called_once_with(
                         reports, allow_product_errors=True, partial=False, allow_retry=first_attempt_gate(plan))
@@ -1492,9 +1511,10 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             for path in quarantine_paths:
                 self.assertEqual({revision for revision, name in reads if name == path},
                                  {base} if release else {base, candidate})
+            source_reads = [(revision, name) for revision, name in reads if name not in policy.LISTS]
+            self.assertEqual(source_reads, [(base, "tests/test_a.py"), (candidate, "tests/test_a.py")] if census_sources else [])
             self.assertTrue(all(revision == base for revision, name in reads
-                                if name not in quarantine_paths | {policy.KNOWN, 'ci/removed-tests.json'}))
-            self.assertTrue(all(name in policy.LISTS for _, name in reads))
+                                if name in policy.LISTS and name not in quarantine_paths | {policy.KNOWN, 'ci/removed-tests.json'}))
             return fetched.call_args_list
 
 
