@@ -243,7 +243,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   let every:{q:string;stages:Record<string,number>}|null=null;
   const everyStages=()=>{const q=serverQuery(ctx,key,link,!!person,forMe,false);
     if(every?.q!==q){const asked={q,stages:every?.stages||{}};every=asked;
-      void load(1,q).then(p=>{if(every===asked){asked.stages=p.counts.stages||{};table.refresh(false);}},()=>undefined);}
+      void load(1,q).then(p=>{if(every===asked){asked.stages=p.counts.stages||{};table.refreshViewCounts();}},()=>undefined);}
     return every.stages;};
   const table=dataTable<Row>({id:key,noun:['request','requests'],rows,rowId:r=>r.id,searchLabel:'Search requests',searchPlaceholder:readsOthers?'Person or type':'Type, e.g. annual or wish',
     // Read-only readers (auditor, programme lead) see only proposed person facts here, never leave: nothing to ask for.
