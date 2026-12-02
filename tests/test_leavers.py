@@ -9,13 +9,30 @@ from apps.api.auth import CATALOGUE_READ_ROLES
 from apps.api.db import transaction
 from apps.api.services import leavers
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES, INSTALLATION_ADMIN_ROLE, PersonInput, ROLE_NAMES
-from tests.governance_support import identity
+from tests.governance_support import identity, second_department
 from tests.test_accounts import invite, users_file, with_users_file
+
+
+def test_anonymisation_requires_affiliation_with_the_session_department(h):
+    second_department(h)
+    person = h.configure('people', {'display_name': 'Synthetic inactive person', 'active': False},
+                         role='separate-admin')['record']
+    def anonymise(role, status):
+        return h.command(role, 'person.anonymise', {'reason': 'Synthetic leaver decision'},
+                         person['id'], person['revision'], status=status)
+
+    assert anonymise('admin', 404)['error']['code'] == 'NOT_FOUND'
+    assert anonymise('staff', 403)['error']['code'] == 'FORBIDDEN'
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Person, person['id']).display_name == person['display_name']
+    anonymise('separate-admin', 200)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Person, person['id']).display_name.startswith('Former staff member')
 
 FIELDS = ("display_name", "title", "directory_section", "staff_number")
 CONTACT_VALUES = {
     "work_email": "leaver@example.test",
-    "work_phone": "+966 11 000 0000",
+    "work_phone": "+1 555 0103",
     "work_extension": "1234",
     "pager": "4321",
 }
