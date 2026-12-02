@@ -289,8 +289,46 @@ def test_empty_measure_cannot_certify_a_mandatory_finding(code, detail, empty_fi
         assert effect['mandatory'] == {'adds': 1, 'clears': 0}
 
     same = compare_findings(empty, empty)
-    assert same['unchanged_existing_count'] == 1
+    assert same['unchanged_existing_count'] == 0
+    assert same['new_or_worse_findings'] == [{**empty['findings'][0], 'change': 'new'}]
     assert not same['comparison_complete'] and not same['no_new_problems']
+    assert observed_effect(empty, empty)['mandatory'] == {'adds': 1, 'clears': 0}
+    assert observed_effect(empty, phase())['mandatory'] == {'adds': 0, 'clears': 0}
+
+
+@pytest.mark.parametrize('left,same,changed', [
+    ({'first': 3, 'second': 1}, {'second': 1, 'first': 3}, {'first': 2, 'second': 1}),
+    (True, True, 1),
+], ids=['supervisor-counts', 'boolean'])
+def test_nonnumeric_measures_compare_by_exact_evidence(left, same, changed):
+    def spread(actual):
+        return phase(findings=[finding(code='SUPERVISION_LEVEL', detail={'maximum': 2, 'actual': actual})])
+
+    result = compare_findings(spread(left), spread(same))
+    assert result['comparison_complete'] and result['no_new_problems']
+    assert result['unchanged_existing_count'] == 1 and result['new_or_worse_findings'] == []
+
+    for baseline, proposed in ((spread(left), spread(changed)), (spread(changed), spread(left))):
+        result = compare_findings(baseline, proposed)
+        assert result['comparison_complete'] and not result['no_new_problems']
+        assert result['unchanged_existing_count'] == 0
+        assert result['new_or_worse_findings'] == [{**proposed['findings'][0], 'change': 'new'}]
+
+
+def test_nan_measure_cannot_match_recite_or_clear_a_mandatory_finding():
+    from packages.domain.rule_effects import observed_effect
+
+    detail = {'maximum': 2, 'actual': float('nan')}
+    baseline = phase(findings=[finding(code='SUPERVISION_LEVEL', detail=detail)])
+    proposed = phase(findings=[finding(code='SUPERVISION_LEVEL', detail=detail, rule_id='other-rule')])
+
+    result = compare_findings(baseline, proposed, protect_intervals=False)
+
+    assert not result['comparison_complete'] and not result['no_new_problems']
+    assert result['unchanged_existing_count'] == 0 and result['recited'] == []
+    [problem] = result['new_or_worse_findings']
+    assert problem['change'] == 'new' and problem['rule_id'] == 'other-rule'
+    assert observed_effect(baseline, phase())['mandatory'] == {'adds': 0, 'clears': 0}
 
 
 def test_spread_evenly_feasibility_keeps_finding_with_empty_measure(monkeypatch):
