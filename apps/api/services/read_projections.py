@@ -55,7 +55,7 @@ def _store(db, audience, kind, values, stamps, seen):
     """Store disposable values, isolating a lock from the reader's work.
 
     `seen` is each existing row's stamp as the reader found it: a row a writer changed since then holds newer
-    work (a check's write-time projection), so the reader's older value never replaces it.
+    work, so the reader's older value never replaces it on PostgreSQL. None makes this an insert-only backfill.
     """
     C = m.WorkspaceReadProjection
     bind = db.get_bind()
@@ -69,6 +69,12 @@ def _store(db, audience, kind, values, stamps, seen):
         from sqlalchemy.dialects.sqlite import insert
         statement = insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
                                        'value': values[wid], 'stamp': stamps[wid]} for wid in values])
+        key = ['workspace_id', 'audience', 'kind']
+        if seen is None:
+            statement = statement.on_conflict_do_nothing(index_elements=key)
+        else:
+            statement = statement.on_conflict_do_update(index_elements=key,
+                set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp})
         connection = db.connection()
         raw = connection.connection.driver_connection
         try:
@@ -77,9 +83,7 @@ def _store(db, audience, kind, values, stamps, seen):
             if not raw.in_transaction:
                 connection.exec_driver_sql('BEGIN')
             with sqlite_no_busy_wait(connection), connection.begin_nested():
-                connection.execute(statement.on_conflict_do_update(
-                    index_elements=['workspace_id', 'audience', 'kind'],
-                    set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp}))
+                connection.execute(statement)
         except OperationalError as exc:
             # The low byte is the primary result code, including for SQLITE_BUSY_SNAPSHOT.
             if (getattr(exc.orig, 'sqlite_errorcode', 0) & 0xff) not in {SQLITE_BUSY, SQLITE_LOCKED}:
@@ -107,13 +111,15 @@ def _store_postgres(engine, audience, kind, values, stamps, seen, *, deferred=Fa
             connection.execute(text("SELECT set_config('lock_timeout', :value, true)"),
                                {'value': f'{settings.command_lock_timeout_ms}ms'})
             # A row held by another transaction keeps its value; this one is only a cache refresh.
-            lockable = set(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(values), *key)
-                .with_for_update(skip_locked=True)))
-            for wid in lockable:
-                # This connection is outside the reader's snapshot: a writer may have committed newer work since.
-                connection.execute(C.__table__.update().where(C.workspace_id == wid, *key,
-                                   C.stamp.is_not_distinct_from(seen.get(wid)))
-                                   .values(value=values[wid], stamp=stamps[wid]))
+            lockable = set()
+            if seen is not None:
+                lockable.update(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(values), *key)
+                    .with_for_update(skip_locked=True)))
+                for wid in lockable:
+                    # This connection is outside the reader's snapshot: a writer may have committed newer work since.
+                    connection.execute(C.__table__.update().where(C.workspace_id == wid, *key,
+                                       C.stamp.is_not_distinct_from(seen.get(wid)))
+                                       .values(value=values[wid], stamp=stamps[wid]))
             if new := [wid for wid in values if wid not in lockable]:
                 # DO NOTHING never waits on an existing row's lock, only on a concurrent uncommitted insert.
                 connection.execute(insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
@@ -171,7 +177,7 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     # request-local and are deliberately not written from this read path.
     if db.info.get('_activation_read'):
         memo = db.info.setdefault('_activation_projection_cache', {})
-        canonical = kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check', 'stored_check'}
+        canonical = kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check'}
         activation_audience = CANONICAL_AUDIENCE if canonical else audience
         if activation_audience is None:
             actor = db.info.get('workspace_actor')
@@ -193,7 +199,7 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
         actor = db.info.get('workspace_actor')
         audience = digest([actor.identity_id, sorted(actor.roles), db.info.get('workspace_shared_only', False)]
                           if actor else None)
-        if kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check', 'stored_check'}:
+        if kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check'}:
             audience = CANONICAL_AUDIENCE
     C = m.WorkspaceReadProjection
     rows = {wid: (stamp, value) for wid, stamp, value in db.execute(select(C.workspace_id, C.stamp, C.value).where(
