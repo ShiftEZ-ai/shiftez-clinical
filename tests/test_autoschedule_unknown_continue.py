@@ -13,6 +13,7 @@ from packages.contracts.schemas import GenerationOptions
 from packages.domain import cp_sat
 from packages.domain.solver_control import SolverControl
 from packages.domain.solver_resume import prepared_state, resume_key
+from packages.domain.time import aware
 from tests.test_autoschedule_budget_api import budget_h, exhausted, start
 
 
@@ -95,7 +96,7 @@ def test_three_generation_runs_bind_their_own_manifest_and_cumulative_time(budge
 
     def restore(state, *, check=None):
         decoded = decompress(state, check=check)
-        if state:
+        if state and check is not None:
             assert state['encoding'] == 'gzip' and decoded['model'] and decoded['prepared']
             restored.append(state['key'])
             if len(restored) == 2:
@@ -108,6 +109,12 @@ def test_three_generation_runs_bind_their_own_manifest_and_cumulative_time(budge
         assert receipt['job']['id'] == receipt['job']['run_id'] == job['id']
         assert receipt['job'].get('from_job_id') == predecessor
         assert receipt['job']['status'] == state
+        if state == 'cancelled':
+            with transaction(engine) as db:
+                row = db.get(m.Job, job['id'])
+                assert row.input_snapshot['generation_manifest'] == receipt
+                assert receipt['job']['completed_at'] == aware(row.completed_at).isoformat()
+                assert receipt['input_fingerprint'] == row.input_fingerprint
         evidence = h.get('coordinator', f"/api/jobs/{job['id']}/evidence")
         assert evidence['job_id'] == job['id'] and evidence['total'] == 0 and not evidence['candidates']
         if state != 'succeeded':

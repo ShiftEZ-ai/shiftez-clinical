@@ -22,7 +22,7 @@ from .generation_resume import (clear_generation_resume, generation_created_at, 
 from packages.domain.generation import assignment_fixed, can_promote_usual_assignee, keep_assignment
 from packages.domain.generation_outcome import unvalidated_checkpoint
 from packages.domain.generation_scope import population_allows, selected_session_ids
-from apps.api.workspace_baselines import baseline_reference, generation_manifest
+from apps.api.workspace_baselines import baseline_reference, generation_manifest, retain_terminal_generation_manifest
 from .generation_scope import require_generation_sessions_in_scope
 
 
@@ -715,6 +715,7 @@ def cancel_job(db, actor, command):
                                            expired=expired_before_cancel,
                                            completed_before_cancel=completed_before_cancel):
             clear_generation_resume(db, job_id=job.id)
+        retain_terminal_generation_manifest(job)
     if job.kind == "swap_audience":
         from .swaps import store_audience
         store_audience(db, job.input_snapshot, None, "CANCELLED")
@@ -860,6 +861,7 @@ def apply_generation(db, actor, command):
 def application_toolchain_error(job, *, snapshot=None, result=None):
     """Return the scheduler-staleness message, or ``None`` when application is safe to attempt."""
     from packages.domain.generation import ALGORITHM_VERSION
+    from packages.domain.generation_outcome import coupled_witness
     from packages.domain.solver_rules import COMPILER_VERSION
     from packages.domain.input_manifest import digest, toolchain
     provided_snapshot = snapshot is not None
@@ -888,6 +890,8 @@ def application_toolchain_error(job, *, snapshot=None, result=None):
         if not (result.get('planning_population') == snapshot.get('planning_population')
                 and result.get('planning_group_version_id') == snapshot.get('planning_group_version_id')):
             return 'This worker does not support group scheduling; request a fresh run'
+        if snapshot.get('lookahead') == 'coupled' and not coupled_witness(result, snapshot['fingerprint']):
+            return 'The joint scheduling witness is unavailable; request a fresh run'
     if snapshot.get('generation_scope') is not None:
         identity = catalogue_proof_identity()
         if not (identity is not None and identity['source_digest'] == snapshot.get('generation_scope_source')

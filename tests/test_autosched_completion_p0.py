@@ -207,13 +207,13 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
                              cancelled=lambda: update.get('cancel', False))
     expected = {
         'completed': ('candidate_feasible', 'FEASIBLE', True),
-        'capped': ('needs_more_time', 'UNKNOWN', False),
+        'capped': ('candidate_feasible', 'FEASIBLE', True),
         'no_incumbent': ('needs_more_time', 'UNKNOWN', False),
         'cancelled': ('cancelled', 'UNKNOWN', False),
     }
     assert (result['status'], result['solver_status'], result['score_completed']) == expected[case]
     control = controls[0]
-    if case == 'completed':
+    if case in {'completed', 'capped'}:
         assert result['validation']['valid'] and result['additions']
         assert progress[-1]['stage'] == 'ready' and progress[-1]['shared_validation_passed']
         assert not result['optimality_proven']
@@ -225,13 +225,47 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
             next(s for s in after['shifts'] if s['id'] == addition['shift_id'])['participants'].append(addition['participant'])
         assert result['score'] == score.schedule_score(after, evaluate(after))['score']
     else:
-        if case == 'capped':
-            assert completions == [None] and control.completion_spent == control.completion_budget == 1
-        else:
-            assert not completions and control.completion_spent == 0
+        assert not completions and control.completion_spent == 0
         assert result['additions'] == result['removals'] == []
         assert result['score'] is None and 'validation' not in result
     assert data == before
+
+
+@pytest.mark.parametrize(('native_status', 'expected'), [
+    (cp_model.INFEASIBLE, 'translation_error'), (cp_model.MODEL_INVALID, 'model_invalid'),
+    (None, 'candidate_feasible'),
+])
+def test_stopped_restore_respects_native_completion_response(h, monkeypatch, native_status, expected):
+    from packages.domain import solver_resume
+    from .test_solver_search_budget import store_checkpoints
+
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    saved = []
+    assert cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved))['validation']['valid']
+    assert saved[0]['provisional'] is False
+    control = SolverControl(search_control=lambda: {'stop': True})
+    completions = []
+
+    def solve(solver, model, tier):
+        assert tier is None
+        completions.append(tier)
+        if native_status == cp_model.INFEASIBLE:
+            model.add_bool_or([])
+        elif native_status == cp_model.MODEL_INVALID:
+            model.proto.variables[0].domain.clear()
+        if native_status is not None:
+            assert solver.solve(model) == native_status
+        return cp_model.UNKNOWN
+
+    monkeypatch.setattr(control, 'solve', solve)
+    result = cp_sat.generate(data, 3, resume_state=solver_resume.compress_state(saved[0]), _control=control)
+    assert completions == [None]
+    assert result['status'] == expected
+    if native_status is None:
+        assert result['validation']['valid'] and result['additions'] and not result['score_completed']
+    else:
+        assert result['search_stop']['reason'] == 'failed' and result['generation_outcome']['candidate'] == 'none'
+        assert result['additions'] == result['removals'] == [] and 'validation' not in result
 
 
 @pytest.fixture

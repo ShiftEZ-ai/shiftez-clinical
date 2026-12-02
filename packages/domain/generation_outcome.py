@@ -1,6 +1,7 @@
 """Final proposal truth is separate from search phases and diagnostic model proofs."""
 
 
+GENERATION_RUN_ERROR_RESULTS = frozenset({'invalid_inputs', 'model_invalid', 'translation_error', 'implementation_error'})
 SOLVER_STATUSES = frozenset({'OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'})
 DIAGNOSTIC_PROPOSAL_MESSAGE = 'Incomplete diagnostic proposal. Review it; it is not a feasible operational rota.'
 SCORE_OPTIMISATION_UNFINISHED = 'complete; score optimisation unfinished'
@@ -11,6 +12,15 @@ def unvalidated_checkpoint(result):
         return False
     validation = result.get('validation')
     return not isinstance(validation, dict) or type(validation.get('valid')) is not bool
+
+
+def coupled_witness(result, fingerprint=None):
+    completion = result.get('completion') or {}
+    witness = completion.get('witness_hash')
+    return (result.get('proof_scope') == 'coupled_completion'
+            and (fingerprint is None or completion.get('input_fingerprint') == fingerprint)
+            and isinstance(witness, str) and len(witness) == 64
+            and (completion.get('status') in {'OPTIMAL', 'FEASIBLE'} or result.get('diagnostic_proposal') is True))
 
 
 def solver_status(result):
@@ -51,7 +61,9 @@ def generation_outcome(result):
     if status == 'requirements_conflict':
         strict = 'INFEASIBLE'
     candidate = 'none'
-    if result.get('checkpointed') and not unvalidated_checkpoint(result):
+    if (result.get('lookahead') == 'coupled' or result.get('proof_scope') == 'coupled_completion') and not coupled_witness(result):
+        pass
+    elif result.get('checkpointed') and not unvalidated_checkpoint(result):
         candidate = 'with_gaps'
     elif status in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit', 'needs_more_time'}:
         candidate = ('with_gaps' if result.get('diagnostic_proposal') and

@@ -286,6 +286,8 @@ class SolverControl:
             remaining = min(remaining, self.remaining(self.reserve_seconds))
         if tier is None:
             remaining = min(remaining, max(0, self.completion_budget - self.completion_spent))
+            if self.stop_deadline is not None:
+                remaining = min(remaining, self.stop_deadline - time.monotonic() - self.reserve_seconds)
         deterministic_remaining = deterministic_limit - self.last_solve_deterministic_time
         if remaining <= 0 or deterministic_remaining <= 0:
             return status if tier is None else cp_model.UNKNOWN

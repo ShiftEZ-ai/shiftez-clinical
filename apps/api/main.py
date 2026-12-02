@@ -3552,8 +3552,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.conditional_reads import conditional_response, revision_etag
             department = db.get(m.Department, actor.department_id)
             organisation = db.get(m.Organisation, department.organisation_id)
-            from .services.job_reads import (current_source_digest, generation_currency, job_stamp, metadata,
-                                              result_stale, unvalidated_checkpoint_column)
+            from .services.job_reads import (current_source_digest, generation_currency, job_stamp, legacy_generation_results,
+                                              legacy_projection_versions, metadata, result_stale)
             from .serialization import effective_input_fingerprint
             from .services.jobs import application_recheckable, superseded_flag
             history_fields = (m.Job.kind, m.Job.workspace_id, m.Job.requested_by, m.Job.status,
@@ -3577,12 +3577,12 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job), unvalidated_checkpoint_column(db))
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job))
                 .options(load_only(*history_fields)).where(*history_filters)
                 .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()
-            rows = [row for row, _, _ in found]
-            unvalidated = {row.id for row, _, raw in found if raw}
-            superseded = {row.id for row, flag, _ in found if flag and row.kind == 'generation' and row.status == 'succeeded'}
+            rows = [row for row, _ in found]
+            legacy = legacy_generation_results(db, legacy_projection_versions(rows[:limit]))
+            superseded = {row.id for row, flag in found if flag and row.kind == 'generation' and row.status == 'succeeded'}
             deferred = {row.id: True if row.read_metadata is None and row.status in {'queued', 'running'} else None
                         for row in rows}
             workspaces = {w.id: w for w in db.scalars(select(m.Workspace).where(
@@ -3611,7 +3611,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                             deferred=deferred.get(row.id))}
                                          if row.kind == 'generation' else {})}
                             for row in rows[:limit] for projection in [metadata(
-                                row, load_legacy=False, unvalidated=row.id in unvalidated)]
+                                row, load_legacy=False, legacy_results=legacy)]
                             for projection in [({**projection, 'input_snapshot': {**projection['input_snapshot'],
                                                                                   '_deferred_generation': True}}
                                                 if deferred.get(row.id) and
@@ -3669,10 +3669,11 @@ def create_app(settings: Settings | None = None, engine=None):
             job = scoped(db, m.Job, job_id, actor, options=status_options)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
-            projection = status_metadata(db, job.id)
+            projection = status_metadata(db, job)
             snapshot = projection['input_snapshot']
             include_events = events and job.kind == 'generation' and job.status == 'running'
-            if include_events:
+            if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
+                                   or (job.progress or {}).get('precheck_issues')):
                 snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
                     m.Job.id == job.id)) or []}
             value = job_record(job, include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
@@ -3703,11 +3704,11 @@ def create_app(settings: Settings | None = None, engine=None):
     def job_detail(job_id: str, request: Request, full: bool = False):
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            from .services.job_reads import (current_source_digest, full_job_result, generation_currency, metadata,
-                                              result_stale, unvalidated_checkpoint_column)
+            from .services.job_reads import (current_source_digest, full_job_result, generation_currency, legacy_generation_results,
+                                              legacy_projection_versions, metadata, result_stale)
             from .services.jobs import superseded_flag
-            from .serialization import effective_input_fingerprint, job_detail_result, job_result_projection
-            from .serialization import job_result_with_reconciliation
+            from .serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result,
+                                        job_result_with_reconciliation, public_generation_result)
             if full:
                 options = []
             else:
@@ -3717,7 +3718,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                   m.Job.heartbeat_at, m.Job.progress, m.Job.id, m.Job.revision,
                                   m.Job.created_at, m.Job.department_id)
                 options = [load_only(*detail_fields)]
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job), unvalidated_checkpoint_column(db))
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job))
                                .where(m.Job.id == job_id).options(*options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             # Keep the loaded row alive so scoped reuses it while enforcing its access checks.
@@ -3725,18 +3726,25 @@ def create_app(settings: Settings | None = None, engine=None):
             deferred = True if job.read_metadata is None and job.status in {'queued', 'running'} else None
             require_role(actor, "coordinator", *( ["approver"] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor)
-            snapshot = metadata(job)['input_snapshot']
-            projection = None if full else (job.result_summary if job.read_metadata is not None
-                                             else job_result_projection(job.kind, job.result))
-            # Apply the current read projection to summaries retained by older workers too.
-            result = None if found[2] else (full_job_result(db, job) if full else
-                                            job_detail_result(job.kind, (projection or {}).get('result')))
-            result = job_result_with_reconciliation(job, result)
+            legacy = legacy_generation_results(db, legacy_projection_versions([job]), detail=True)
+            retained = metadata(job, load_legacy=False, legacy_results=legacy)
+            snapshot = metadata(job)['input_snapshot'] if full and job.read_metadata is None else retained['input_snapshot']
+            if job.id in legacy:
+                result = legacy[job.id]
+            elif full and retained.get(JOB_RESULT_VISIBILITY) is not False:
+                result = full_job_result(db, job)
+            elif job.read_metadata is None and job.kind == 'generation':
+                result = None
+            else:
+                result = job_detail_result(job.kind, (job.result_summary or {}).get('result'))
+            if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
+                result = job_result_with_reconciliation(job, result)
+            result = public_generation_result(result)
             include_events = job.kind == 'generation' and job.status == 'running'
-            if include_events:
+            if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
+                                   or (job.progress or {}).get('precheck_issues')):
                 snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
                     m.Job.id == job.id)) or []}
-            retained = metadata(job, load_legacy=False, unvalidated=found[2])
             value = job_record(job, input_snapshot=snapshot, result_summary=result, include_events=include_events,
                                input_fingerprint=effective_input_fingerprint(job, projection=retained),
                                include_error_detail=True)

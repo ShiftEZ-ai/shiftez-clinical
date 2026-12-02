@@ -1867,8 +1867,9 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
 
         @event.listens_for(cls, 'before_update')
         def update_read_projections(_mapper, _connection, job):
-            from .serialization import (job_read_metadata, job_result_metadata, refresh_job_result_projection,
-                                        job_result_with_reconciliation)
+            from .serialization import (JOB_RESULT_VISIBILITY, job_read_metadata, job_result_metadata,
+                                        refresh_job_result_projection, job_result_with_reconciliation)
+            from packages.domain.generation_outcome import unvalidated_checkpoint
             if job.kind == 'generation' and job.supersedes is None:
                 clear_supersession_done_marker(_connection)
             state = inspect(job)
@@ -1882,7 +1883,8 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
                 frozen = job.input_snapshot
                 refreshed = job_read_metadata(frozen, job_result_with_reconciliation(job, job.result))
                 metadata = {**metadata, 'input_snapshot': refreshed['input_snapshot'],
-                            **({'result': refreshed['result']} if frozen.get('generation_manifest') else {})}
+                            **({'result': refreshed['result'], JOB_RESULT_VISIBILITY: refreshed.get(JOB_RESULT_VISIBILITY, True)}
+                               if frozen.get('generation_manifest') else {})}
                 if refreshed.get('_generation_authority_pending'):
                     metadata['_generation_authority_pending'] = True
                 else:
@@ -1905,7 +1907,8 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
                 if manifest:
                     result_metadata = {**(result_metadata or {}),
                                        'generation_manifest': manifest}
-                metadata = {**metadata, 'result': result_metadata}
+                metadata = {**metadata, 'result': result_metadata,
+                            JOB_RESULT_VISIBILITY: not unvalidated_checkpoint(job.result)}
                 job.result_summary = refresh_job_result_projection(job)
             if metadata != job.read_metadata:
                 job.read_metadata = metadata

@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 import time
 import threading
+import zlib
 from types import SimpleNamespace
 from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
@@ -608,7 +609,12 @@ def generation_preparation_key(snapshot):
 
 
 def recover_saved_checkpoint(job, terminal):
-    from packages.domain.generation_scope import scope_receipt
+    from packages.domain.cp_sat import (checkpoint_assignments, checkpoint_candidate, checkpoint_has_unexpected_errors,
+                                       valid_decision_prefix)
+    from packages.domain.generation import assignment_fixed
+    from packages.domain.generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
+    from packages.domain.proposal_reconciliation import participant
+    from packages.domain.solver_resume import decompress_state, restore
 
     status = terminal.get('status')
     translation_failed = status == 'translation_error'
@@ -621,36 +627,75 @@ def recover_saved_checkpoint(job, terminal):
     if (snapshot.get('fingerprint') != job.input_fingerprint or not key
             or key != (job.resume_state or {}).get('key') or key != generation_preparation_key(snapshot)):
         return None
-    # A stopped solve can keep a full-model witness. A translation refusal can also
-    # keep a populated edit from the failing vector when no full-model witness was saved.
-    witness = checkpoint.get('confirmed') or checkpoint
-    if witness.get('has_solution') is not True or (witness.get('provisional') is not False and not translation_failed):
-        return None
-    result = witness.get('result') or {}
-    if (not result.get('checkpointed') or not matching_proposal(result, job.input_fingerprint)
-            or result.get('algorithm_version') != snapshot.get('compiler_version')
-            or result.get('checkpoint_assignments') != witness.get('checkpoint_assignments')
-            or scope_receipt(result) != scope_receipt(snapshot)):
-        return None
-    if translation_failed and not (result.get('additions') or result.get('removals')):
-        return None
-    if checkpoint.get('diagnostic_proposal'):
-        result = coerce_diagnostic_candidate(snapshot, {**result, 'diagnostic_proposal': True})
+    # Restore the immutable model once. The attendance list alone cannot bind named pairs or effective edits.
     try:
-        recovered = recover_checkpoint_candidate(snapshot, result)
-    except (KeyError, TypeError, ValueError):
+        prepared = restore(decompress_state(job.resume_state), key)
+    except (KeyError, TypeError, ValueError, OSError, EOFError, zlib.error):
         return None
-    validation = recovered.get('validation') or {}
-    if not validation.get('valid') or validation.get('error_count'):
-        from packages.domain.cp_sat import checkpoint_has_unexpected_errors
-        if translation_failed or checkpoint_has_unexpected_errors(
-                snapshot, validation, job.resume_state, bool(recovered.get('diagnostic_proposal'))):
-            return None
-    recovered = {key: value for key, value in recovered.items()
-                 if key not in {'checkpoint_assignments', 'solver_status', 'weighted_status', 'generation_outcome'}}
-    return {**recovered, 'optimality_proven': False, 'score_completed': False, 'score': None,
-            **{key: terminal[key] for key in ('solver_status', 'stop_reason', 'search_stop',
-                                              'continuation', 'search_elapsed_seconds') if key in terminal}}
+    if prepared is None:
+        return None
+    selected = set(selected_session_ids(snapshot))
+    shifts = {shift['id']: shift for shift in snapshot['shifts'] if shift['id'] in selected
+              and not (shift['locked'] or shift.get('cancelled'))}
+    for witness in (checkpoint.get('confirmed'), checkpoint):
+        if not isinstance(witness, dict) or witness.get('has_solution') is not True:
+            continue
+        if not translation_failed and witness.get('provisional') is not False:
+            continue
+        result = witness.get('result') or {}
+        hint = witness.get('hint')
+        if (not result.get('checkpointed') or not matching_proposal(result, job.input_fingerprint)
+                or result.get('algorithm_version') != snapshot.get('compiler_version')
+                or scope_receipt(result) != scope_receipt(snapshot)
+                or not valid_decision_prefix(prepared['model'], hint, prepared['score_variable_start'])):
+            continue
+        try:
+            assignments = checkpoint_assignments(prepared, hint)
+            expected = checkpoint_candidate(snapshot, prepared, hint, assignments)
+            additions, removals = result['additions'], result['removals']
+            if (assignments != witness.get('checkpoint_assignments') or
+                    any(result.get(field) != expected[field] for field in ('checkpoint_assignments', 'additions', 'removals'))):
+                continue
+            if translation_failed and not (additions or removals):
+                continue
+            existing = {shift_id: {p['id']: p for p in shifts[shift_id]['participants']}
+                        for shift_id in {row['shift_id'] for row in (*additions, *removals)}}
+            removed = set()
+            for row in removals:
+                shift_id, assignment_id = row['shift_id'], row['assignment_id']
+                original = existing[shift_id][assignment_id]
+                if (original['person_id'] != row['person_id'] or assignment_id in removed
+                        or assignment_fixed(shifts[shift_id], original) or protects_existing(snapshot, shifts[shift_id], original)
+                        or not population_allows(snapshot, shifts[shift_id], original['person_id'], original)):
+                    raise ValueError('Invalid checkpoint removal')
+                removed.add(assignment_id)
+            retained = {(sid, p['person_id']): p for sid, rows in existing.items() for p in rows.values()}
+            added = set()
+            for row in additions:
+                sid, proposed = row['shift_id'], row['participant']
+                pair = (sid, proposed['person_id'])
+                original = retained.get(pair)
+                if (pair in added or not population_allows(snapshot, shifts[sid], pair[1], proposed)
+                        or original is not None and (original['id'] not in removed or participant(original) == participant(proposed))):
+                    raise ValueError('Invalid checkpoint addition')
+                added.add(pair)
+            if checkpoint.get('diagnostic_proposal'):
+                result = coerce_diagnostic_candidate(snapshot, {**result, 'diagnostic_proposal': True})
+            recovered = recover_checkpoint_candidate(snapshot, result)
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        validation = recovered['validation']
+        if not validation.get('valid') or validation.get('error_count'):
+            if translation_failed or checkpoint_has_unexpected_errors(
+                    snapshot, validation, job.resume_state, bool(recovered.get('diagnostic_proposal'))):
+                continue
+        recovered = {key: value for key, value in recovered.items()
+                     if key not in {'checkpoint_assignments', 'solver_status', 'weighted_status', 'generation_outcome'}}
+        return {**recovered, 'optimality_proven': False, 'score_completed': False, 'score': None,
+                '_checkpoint_recovery': status,
+                **{key: terminal[key] for key in ('solver_status', 'stop_reason', 'search_stop',
+                                                  'continuation', 'search_elapsed_seconds') if key in terminal}}
+    return None
 
 
 def with_generation_continuation(snapshot, result, spent_seconds=0):
@@ -809,6 +854,8 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
 
 def claim_job(db, *, recovering_worker=None, kinds=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
+    from apps.api.workspace_baselines import retain_terminal_generation_manifest
+
     require_current_schema(db)
     enabled = enabled_jobs()
     # The heavy-kind check below stays department-wide; only the lane's own candidates are narrowed.
@@ -843,6 +890,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             old.result = None
             old.progress = job_progress_record(old.progress)
             clear_generation_resume(db, job_id=old.id)
+            retain_terminal_generation_manifest(old)
             old.revision += 1
             queue_generation_outcome(db, old)
             continue
@@ -903,6 +951,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                     old.result = {key: value for key, value in old.result.items() if key != 'resume_available'}
             elif old.result and has_generation_checkpoint(old):
                 old.result = {**(old.result or {}), 'resume_available': True}
+        if old.kind == 'generation' and old.status == 'failed':
+            retain_terminal_generation_manifest(old)
         old.revision += 1
         queue_generation_outcome(db, old)
     queued = select(m.Job).where(wanted, m.Job.status == "queued")
@@ -921,6 +971,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         job.progress = job_progress_record(job.progress)
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
+        retain_terminal_generation_manifest(job)
         job.revision += 1
         queue_generation_outcome(db, job)
         return None
@@ -932,6 +983,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         job.revision += 1
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
+        if job.kind == 'generation':
+            retain_terminal_generation_manifest(job)
         if job.kind == "swap_audience":
             from apps.api.services.swaps import store_audience
             store_audience(db, job.input_snapshot, None, job.error_code)
@@ -1037,9 +1090,13 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
         result, error = None, "ACCESS_REVOKED"
     if job.kind == 'generation':
         can_recover = error not in {'ACCESS_REVOKED', 'STALE_INPUTS', 'STALE_SCHEDULER'} and generation_result_current(db, job)
-        if (can_recover and not error and (result or {}).get('status') != 'cancelled'
-                and staged_generation_result(job.result or {})):
-            result = job.result
+        if can_recover and (result or {}).get('status') != 'cancelled':
+            saved = job.result or {}
+            incoming = (result or {}).get('status')
+            if (staged_generation_result(saved) and (not error or incoming == saved.get('status'))
+                    or saved.get('_checkpoint_recovery') is not None and saved['_checkpoint_recovery'] == incoming
+                    and validated_proposal(saved, job.input_fingerprint)):
+                result = saved
         if not error and not can_recover:
             if (not any(key in job.input_snapshot for key in ('generation_scope', 'generation_role_bindings'))
                     and validated_proposal(job.result, job.input_fingerprint)):
@@ -1130,9 +1187,12 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 result = saved
             else:
                 result = recover_saved_checkpoint(job, terminal) or result
-        if (result is None and recover_current and error
-                and validated_proposal(job.result, job.input_fingerprint)):
-            result = job.result
+        if error:
+            saved = job.result
+            saved_current = recover_current and (
+                result is saved or validated_proposal(saved, job.input_fingerprint)
+                and terminal.get('status') not in GENERATION_RUN_ERROR_RESULTS)
+            result = saved if saved_current else None
         if recover_current:
             result = retain_checkpoint_strict_conflict(job, result)
         search_spent(job, progress)
@@ -1165,6 +1225,9 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 job.result = {key: value for key, value in job.result.items() if key != 'resume_available'}
         elif job.result and has_generation_checkpoint(job):
             job.result = {**(job.result or {}), 'resume_available': True}
+    if job.kind == 'generation' and error:
+        from apps.api.workspace_baselines import retain_terminal_generation_manifest
+        retain_terminal_generation_manifest(job)
     if job.kind == 'generation' and progress is not None:
         progress = _preserve_generation_stage(job.progress, progress)
     job.progress = job_progress_record(progress if progress is not None else job.progress)

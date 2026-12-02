@@ -14,6 +14,7 @@ from .settings import Settings
 from .snapshots import snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
 from packages.domain.generation_scope import selected_session_ids
+from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS
 
 
@@ -1167,13 +1168,9 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
     info = projection(row)
     source_hashes = {source: group_hash(payload, source) for source in info["included_sources"]}
     from packages.domain.input_manifest import bind_generation_admission
-    from .serialization import CANDIDATE_EVIDENCE_REF, job_result_with_reconciliation
+    from .serialization import job_result_with_reconciliation
     input_manifest = bind_generation_admission(snapshot.get("input_manifest") or {}, snapshot)
     result = job_result_with_reconciliation(job, result) or {}
-    result_copy = {key: value for key, value in result.items() if key != "generation_manifest"}
-    result_hash = snapshot_hash(result_copy) if result_copy else None
-    candidate_hash = result.get("candidate_hash") or (snapshot_hash({key: result.get(key) for key in ("additions", "removals")})
-                                                        if result.get("additions") is not None or result.get("removals") is not None else None)
     created_at = getattr(job, "created_at", None) or snapshot.get("created_at") or m.now()
     started_at = getattr(job, "started_at", None)
     completed_at = getattr(job, "completed_at", None)
@@ -1206,11 +1203,38 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
                 "completed_at": completed_at.isoformat() if hasattr(completed_at, "isoformat") else completed_at,
                 "status": status,
                 **({"from_job_id": snapshot["continuation"]["from_job_id"]} if (snapshot.get("continuation") or {}).get("from_job_id") else {})},
-        "result": {"status": result.get("status"), "hash": result_hash, "candidate_hash": candidate_hash,
-                   "rollback": result.get("reconciliation") or result.get("rollback"),
-                   **({CANDIDATE_EVIDENCE_REF: result[CANDIDATE_EVIDENCE_REF]}
-                      if CANDIDATE_EVIDENCE_REF in result else {})},
+        "result": generation_result_manifest(result),
     }
+
+
+def generation_result_manifest(result):
+    from .serialization import CANDIDATE_EVIDENCE_REF
+    value = {key: child for key, child in (result or {}).items()
+             if key not in {'generation_manifest', 'resume_available'}}
+    edits = {key: value.get(key) for key in ('additions', 'removals')}
+    return {'status': value.get('status'), 'hash': snapshot_hash(value) if value else None,
+            'candidate_hash': value.get('candidate_hash') or (snapshot_hash(edits) if any(
+                child is not None for child in edits.values()) else None),
+            'rollback': value.get('reconciliation') or value.get('rollback'),
+            **({CANDIDATE_EVIDENCE_REF: value[CANDIDATE_EVIDENCE_REF]} if CANDIDATE_EVIDENCE_REF in value else {})}
+
+
+def retain_terminal_generation_manifest(job):
+    """Settle the verified launch manifest even when the run produces no candidate."""
+    from packages.domain.generation_outcome import unvalidated_checkpoint
+
+    snapshot = job.input_snapshot
+    manifest = snapshot.get('generation_manifest')
+    if not manifest or manifest['job']['id'] != job.id or manifest['input_fingerprint'] != job.input_fingerprint:
+        return
+    result = job.result
+    owner = {key: value for key, value in manifest['job'].items() if key != 'from_job_id'}
+    if predecessor := (snapshot.get('continuation') or {}).get('from_job_id'):
+        owner['from_job_id'] = predecessor
+    owner.update(status=job.status, started_at=aware(job.started_at).isoformat() if job.started_at else None,
+                 completed_at=aware(job.completed_at).isoformat())
+    job.input_snapshot = {**snapshot, 'generation_manifest': {
+        **manifest, 'job': owner, 'result': generation_result_manifest(None if unvalidated_checkpoint(result) else result)}}
 
 
 def projection(row):

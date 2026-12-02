@@ -377,7 +377,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `bulk_staged_days` limit. The report or lifecycle record remains. Solver resume state expires under
   `generation_resume_days`. Search checkpoints stay private until an eligible result passes canonical
   validation. A lost lease can finalize a committed result or run another attempt when the budget permits.
-  Continue links to the preceding run and carries its elapsed search time. See `apps/worker/main.py` for cleanup.
+  Continue links to the preceding run and carries its elapsed search time. The frozen manifest records the terminal
+  state and the retained result, including when a worker fails or a run is cancelled. See `apps/worker/main.py` for cleanup.
 - Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
   (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in
