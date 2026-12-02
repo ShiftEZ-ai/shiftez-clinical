@@ -1221,7 +1221,9 @@ def test_request_panel_keeps_legacy_withdrawal_wording_with_the_reporter(browser
         panel = page.locator('.request-panel')
         expect(panel.locator('.request-facts')).to_be_visible()
         if role == 'staff':
-            expect(panel.get_by_text(note, exact=True)).to_be_visible()
+            wording = panel.locator('.request-facts dd[data-private]').and_(panel.get_by_text(note, exact=True))
+            expect(wording).to_have_count(1)
+            expect(wording).to_be_visible()
         else:
             expect(panel).not_to_contain_text(note)
             expect(panel.get_by_text('Decision reason', exact=True)).to_have_count(0)
