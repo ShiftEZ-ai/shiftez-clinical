@@ -337,7 +337,7 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
     else:
         assert result['status'] == 'candidate_with_gaps' and not result['validation']['valid']
         assert result['checkpointed'] and result['message'] == DIAGNOSTIC_PROPOSAL_MESSAGE
-        assert result['additions'] == incumbent[0]['additions'] and result['removals'] == incumbent[0]['removals']
+        assert result['additions'] == incumbent[-1]['additions'] and result['removals'] == incumbent[-1]['removals']
     assert result['diagnostic_proposal']
     assert result.get('conflict') == (None if rejected_proof else proof[0])
     for view in generation_views(h, workspace['id'], job_id):
@@ -377,6 +377,34 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
         job.resume_checkpoint = {**job.resume_checkpoint, 'strict_conflict': saved_proof}
 
     monkeypatch.setattr(cp_sat, 'generate', lambda snapshot, **kwargs: generate(snapshot, 3, deterministic=True, **kwargs))
+    if ending == 'stopped':
+        delayed = []
+        real_persist = worker.persist_generation_candidate
+
+        def capture_final(snapshot, *, checkpoint, **kwargs):
+            def save(state):
+                if (state.get('result') or {}).get('validation'):
+                    delayed.append(copy.deepcopy(state))
+                checkpoint(state)
+            return generate(snapshot, 3, deterministic=True, checkpoint=save, **kwargs)
+
+        def replay_after_continuation(engine, claim, result, **kwargs):
+            from apps.api.db import retry_write
+
+            assert real_persist(engine, claim, result, **kwargs)
+            [state] = delayed
+            receipt = result['continuation']
+            assert receipt['total_search_seconds'] == receipt['previous_search_seconds'] + receipt['search_seconds']
+            assert 'continuation' not in state['result'] and state['strict_conflict'] == saved_proof
+            assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+            with transaction(engine) as db:
+                persisted = db.get(m.Job, claim['id']).result
+                for key in ('continuation', 'solver_status', 'conflict', 'score', 'validation', 'additions', 'removals'):
+                    assert persisted[key] == result[key]
+            return True
+
+        monkeypatch.setattr(cp_sat, 'generate', capture_final)
+        monkeypatch.setattr(worker, 'persist_generation_candidate', replay_after_continuation)
     if ending == 'incompatible_checkpoint':
         def stop_after_preparation(control, *args, **kwargs):
             control.stopped = True

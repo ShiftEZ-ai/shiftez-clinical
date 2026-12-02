@@ -32,7 +32,7 @@ def status_metadata(db, job_id):
     paths = [('generation_outcome',), ('status',), ('algorithm_version',), ('diagnostic_proposal',), ('change_count',),
              ('solver_status',), ('score',), ('search_stop',), ('stop_reason',), ('continuation',), ('on_conflict',),
              ('planning_group_version_id',), ('planning_context',), ('lookahead',), ('proof_scope',), ('completion',),
-             ('error_detail',),
+             ('error_detail',), ('generation_scope',), ('generation_scope_source',),
              *[('validation', key) for key in ('valid', 'error_count', 'warning_count')],
              *[('summary', key) for key in JOB_SUMMARY_FIELDS]]
     engine_type = (func.json_type(m.Job.read_metadata, '$.input_snapshot.generation_engine')

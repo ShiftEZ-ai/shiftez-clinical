@@ -10,6 +10,7 @@ from packages.domain import cp_sat, generation, score, solver_control, solver_su
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.solver_control import Cancelled, SolverControl
 from packages.domain.validation import evaluate
+from tests.test_autoschedule_budget_api import budget_h
 
 
 @pytest.fixture
@@ -114,6 +115,63 @@ def test_zero_completion_allowance_does_not_start_native_solve():
     solver = SimpleNamespace(parameters=SimpleNamespace(max_time_in_seconds=0))
     assert control.solve(solver, None, None) == cp_model.UNKNOWN
     assert control.completion_spent == 0
+
+
+@pytest.mark.parametrize('ending', ['ready', 'final_check', 'lease'])
+def test_stop_after_score_preserves_the_same_scored_proposal(budget_h, monkeypatch, ending):
+    from apps.api import models as m
+    from apps.api.db import retry_write, transaction
+    from apps.worker import main as worker
+    from tests.test_autoschedule_budget_worker import expire
+    from tests.test_generation_population import create
+    from tests.test_solver_diagnostic_continuation import generation_views
+
+    h = budget_h
+    engine = h.app.state.engine
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = create(h, workspace, generation_options={'shortlist_width': 0})['id']
+    generate, stage = cp_sat.generate, SolverControl.stage
+    persist = worker.persist_generation_candidate
+    scored = []
+
+    def at_ready(control, name, **kwargs):
+        if name != 'ready':
+            return stage(control, name, **kwargs)
+        scored.append(deepcopy(control.validated_result))
+        if ending == 'final_check':
+            stage(control, name, **kwargs)
+        control.stopped = True
+        control.mark_stop('operator_stop')
+        control.stop_deadline = control.started
+        if ending != 'final_check':
+            stage(control, name, **kwargs)
+
+    def after_commit(*args, **kwargs):
+        assert persist(*args, **kwargs)
+        raise SystemExit('Interrupted after committing the score')
+
+    monkeypatch.setattr(cp_sat, 'generate', lambda data, **kwargs: generate(data, 3, deterministic=True, **kwargs))
+    monkeypatch.setattr(SolverControl, 'stage', at_ready)
+    if ending == 'lease':
+        monkeypatch.setattr(worker, 'persist_generation_candidate', after_commit)
+        with pytest.raises(SystemExit, match='after committing the score'):
+            h.process_jobs(solver_workers=1)
+        retry_write(engine, lambda db: expire(db, job_id))
+        assert worker.claim_pending(engine, kinds=('generation',)) is None
+    else:
+        assert h.process_jobs(solver_workers=1)
+    [candidate] = scored
+    assert candidate['score_completed'] and candidate['validation']['valid'] and candidate['additions']
+    for view in generation_views(h, workspace['id'], job_id):
+        result = view['result']
+        assert result['score_completed'] is True and result['score'] == candidate['summary']['score_saved']['score']
+        assert view['solver_status'] == result['solver_status'] == candidate['weighted_status']
+        assert 'checkpoint_assignments' not in result
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        for field in ('additions', 'removals', 'validation', 'optimality_proven'):
+            assert row.result[field] == candidate[field]
+        assert row.input_snapshot['generation_manifest']['result']['status'] == candidate['status']
 
 
 @pytest.mark.parametrize('case', ['completed', 'capped', 'no_incumbent', 'cancelled'])

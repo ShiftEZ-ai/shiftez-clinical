@@ -47,6 +47,8 @@ class SolverControl:
         self.context = {}
         self.search_control = search_control or (lambda: {})
         self.checkpoint_solution = checkpoint_solution
+        self.flush_checkpoint_solution = None
+        self.checkpoint_provisional = False
         self.search_budget = None
         self.search_spent = float((self.search_control() or {}).get('spent_seconds', 0))
         if not isfinite(self.search_spent) or self.search_spent < 0:
@@ -476,10 +478,12 @@ class SolverControl:
         try:
             self.check()
         except StopGraceExpired:
+            if status == cp_model.MODEL_INVALID:
+                return status
             if tier is None:
                 return cp_model.UNKNOWN
             raise
-        if completion_grace_remaining() <= 0:
+        if status != cp_model.MODEL_INVALID and completion_grace_remaining() <= 0:
             return cp_model.UNKNOWN
         if searching and self.fairness_plateau:
             ended = time.monotonic()
