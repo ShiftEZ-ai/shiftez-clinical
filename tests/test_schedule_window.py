@@ -44,6 +44,47 @@ def sessions(h, role="coordinator", start="2026-10-01", end="2026-11-01", exclud
     return h.get(role, f"/api/schedule/sessions?start={start}&end={end}" + (f"&exclude={exclude}" if exclude else ""), status)
 
 
+def test_own_leave_requires_the_current_record_and_a_matching_leave_decision(h):
+    from .test_published_operational import issue
+    from .test_rotation_leave_policy import record_away, resident
+
+    _, pub, (meeting_duty, routed_duty) = issue(h, days=(5, 6))
+    viewer = h.seed['people'][0]
+    identity(h, 'linked_reader', ['programme_lead'], person=viewer)
+
+    def own(role):
+        return {row['id']: row.get('own_leave') for row in sessions(h, role)['shifts']}
+
+    def decide(request):
+        return h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approved request'},
+                         request['id'], request['revision'])['record']
+
+    meeting = decide(h.command('staff', 'request.create', {'kind': 'meeting', 'person_id': viewer,
+        'start': '2026-10-05T09:00:00+03:00', 'end': '2026-10-05T10:00:00+03:00',
+        'private_reason': 'Scheduled meeting'})['record'])
+    protected, = h.get('staff', '/api/availability')['availability']
+    assert protected['request_id'] == meeting['id'] and own('staff')[meeting_duty] is None
+    edited = h.command('coordinator', 'availability.update', {'kind': 'recorded_leave', 'reason': 'Record leave'},
+                       protected['id'], protected['revision'])['record']
+    assert (edited['id'], edited['request_id']) == (protected['id'], meeting['id'])
+    assert own('staff')[meeting_duty] == 'recorded'
+
+    resident(h, 'needs_approval')
+    routed = record_away(h, start='2026-10-06T09:00:00+03:00', end='2026-10-06T10:00:00+03:00')
+    assert routed['approval_required']
+    decided = decide(routed['record'])
+    expected = {meeting_duty: 'recorded', routed_duty: 'approved'}
+    assert own('staff') == expected
+    issued = h.get('staff', f'/api/publications/{pub}')['snapshot']['shifts']
+    assert {row['id']: row.get('own_leave') for row in issued} == expected
+    for role in ('linked_reader', 'coordinator'):
+        rows = sessions(h, role)['shifts']
+        assert {row['id'] for row in rows} == set(expected)
+        assert all('own_leave' not in row for row in rows)
+    h.command('approver', 'request.undo', {'reason': 'Undo approval'}, decided['id'], decided['revision'])
+    assert own('staff') == {meeting_duty: 'recorded', routed_duty: None}
+
+
 def test_admin_only_reads_planner_days_sessions_and_all_events(h):
     identity(h, 'admin_only', ['admin'])
     publication_id = published_rota(h)

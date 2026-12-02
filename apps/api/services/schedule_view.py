@@ -6,7 +6,7 @@ import json
 from collections import Counter
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
-from sqlalchemy import false, or_, select
+from sqlalchemy import and_, case, false, func, or_, select
 from apps.api import models as m
 from apps.api.snapshots import shift_records, workspace_shifts, project_series_shifts, frozen_series_states
 from apps.api.services import schedule
@@ -377,13 +377,25 @@ def staff_shift(shift, person_id):
     return result
 
 
+def _own_leave_column(actor):
+    """Classify only the viewer's blocking leave. A retained request link can belong to a meeting or an edited interval."""
+    A, R = m.Availability, m.RequestRecord
+    own = and_(A.person_id == actor.person_id, A.department_id == actor.department_id,
+               A.kind.in_(('recorded_leave', 'approved_leave')))
+    decision = select(R.id).where(R.id == A.request_id, R.kind == 'leave', R.status == 'approved',
+        R.department_id == A.department_id, R.person_id == A.person_id, R.start == A.start, R.end == A.end,
+        R.leave_type_id.is_not_distinct_from(A.leave_type_id), R.counts_as_unavailable == A.counts_as_unavailable,
+        func.coalesce(R.details['availability_kind'].as_string(), 'approved_leave') == A.kind).exists()
+    return case((own, case((decision, 'approved'), else_='recorded'))).label('own_leave')
+
+
 def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, services=None):
     """Current derived flags for published readers, with their own audience boundary."""
     if not can_read_duties(actor, team=team):
         return []
     if not shifts:
         return shifts
-    shifts = [{key: value for key, value in row.items() if key not in {'double_booking_conflicts', 'absence_reports'}} for row in shifts]
+    shifts = [{key: value for key, value in row.items() if key not in {'double_booking_conflicts', 'absence_reports', 'own_leave'}} for row in shifts]
     person_ids = {p['person_id'] for row in shifts for p in row['participants']}
     person_ids |= {pid for row in shifts for pid in
                    (row.get('series_snapshot') or {}).get('definition', {}).get('default_person_ids', [])}
@@ -395,14 +407,18 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
         services = {sid: {'id': sid, 'name': name} for sid, name in db.execute(select(
             m.Service.id, m.Service.name).where(m.Service.id.in_(service_ids)))}
     context = {'organisation': {'timezone': zone}, 'shifts': shifts, 'people': people, 'services': services}
+    own_leave = {}
     if person_ids:
         from .availability_patterns import expand
         lo, hi = min(aware(row['start']) for row in shifts), max(aware(row['end']) for row in shifts)
         departments = list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)))
-        context['availability'] = [dict(row) for row in db.execute(select(
-            m.Availability.id, m.Availability.person_id, m.Availability.start, m.Availability.end).where(
+        records = select(m.Availability.id, m.Availability.person_id, m.Availability.start, m.Availability.end).where(
             m.Availability.person_id.in_(person_ids), m.Availability.start < hi, m.Availability.end > lo,
-            m.Availability.retracted.is_(False), m.Availability.counts_as_unavailable.is_(True))).mappings()]
+            m.Availability.retracted.is_(False), m.Availability.counts_as_unavailable.is_(True))
+        if actor.person_id in person_ids and actor.permits('staff', 'coordinator', 'approver'):
+            records = records.add_columns(_own_leave_column(actor))
+        context['availability'] = [dict(row) for row in db.execute(records).mappings()]
+        own_leave = {row['id']: row['own_leave'] for row in context['availability'] if row.get('own_leave')}
         context['availability'] += expand(db, departments, list(person_ids), lo, hi, zone)
         first = lo.astimezone(ZoneInfo(zone)).date()
         last = (hi - timedelta(microseconds=1)).astimezone(ZoneInfo(zone)).date()
@@ -414,8 +430,13 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     conflicts = per_session_overlaps(context, evaluate_overlaps(context))
     if not team:
         conflicts = {sid: [row for row in rows if row['person_id'] == actor.person_id] for sid, rows in conflicts.items()}
-    shifts = [{**shift, 'double_booking_conflicts': conflicts[shift['id']]} if conflicts.get(shift['id']) else shift
-              for shift in shifts]
+    for shift in shifts:
+        if rows := conflicts.get(shift['id']):
+            shift['double_booking_conflicts'] = rows
+            leave = {own_leave[c['availability_id']] for c in rows if c['code'] == 'UNAVAILABLE'
+                     and c['person_id'] == actor.person_id and c['availability_id'] in own_leave}
+            if leave:
+                shift['own_leave'] = 'approved' if 'approved' in leave else 'recorded'
     # A submitted absence report exists before approval creates Availability, so
     # it must be projected from the request itself.  Team readers see the
     # assignment; staff readers are limited to their own assignment.
@@ -501,7 +522,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
               if shift['id'] in visible_ids]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    representation = "sessions" if planner else "sessions-with-duty-colleague-directory"
+    representation = "sessions-with-current-attendance"
     tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, zone, organisation.input_revision,
                organisation.availability_revision, department.leave_reason_display,
                m.now().astimezone(ZoneInfo(zone)).date().isoformat(),
@@ -564,6 +585,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     locations = {i: {"id": i, "name": n} for i, n in db.execute(select(L.id, L.name).where(L.id.in_(location_ids)))} if location_ids else {}
     services = {i: {"id": i, "name": n} for i, n in db.execute(select(Sv.id, Sv.name).where(Sv.id.in_(service_ids)))} if service_ids else {}
     return tag, {"starts_on": start.isoformat(), "ends_on": end.isoformat(), "timezone": zone, "sources": [s for s, _, _ in rows],
+                 "availability_revision": organisation.availability_revision,
                  "shifts": shifts, "coverage": coverage, "findings": findings, "events": events,
                  **({'summary': summary['issued_counts']} if planner else {}),
                  **({'colleague_people': colleague_people} if colleague_people else {}),

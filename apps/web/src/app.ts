@@ -2888,13 +2888,6 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   weekView.matchPeople=schedView==='people'?[]:about.length?about:byText?rows('people').filter(p=>byText(fullNameOf(p))).map(p=>String(p.id)):[];
   // An empty view tells the filters hiding everything (Show all) from a period with nothing in it (S-01).
   weekHooks.unfiltered=unfiltered;weekHooks.rota=rota;weekHooks.checking=autoChecking&&draft&&!fresh&&!checkStalled();
-  // The live conflict identifies the person's reserved assignment. Its availability record identifies the kind of absence.
-  if(!draftData&&me!.person_id&&!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)){
-    const person=me!.person_id,leave=await myLeaveIds().catch(()=>null);
-    if(mySerial!==renderSerial)return;
-    if(leave?.size)visibleData.shifts=visibleData.shifts.map(s=>s.double_booking_conflicts?.some(c=>
-      c.person_id===person&&c.code==='UNAVAILABLE'&&c.availability_id!=null&&leave.has(c.availability_id))?{...s,leave_pending:true}:s);
-  }
   if(sideBySide&&draftData){
     viewPanel.append(nav);
     comparePanel(ctx(),draftData,viewPanel,compareId,id=>{compareId=id;writeRoute();});
@@ -3196,23 +3189,27 @@ async function academicBand(days:string[]):Promise<HTMLElement[]>{
 }
 // Published days in view (planners): the stored check first, then the live coverage against today's availability.
 let publishedLive:{key:string;evaluation:Evaluation}|null=null;
-const liveKey=(layer:ScheduleWindow|null)=>layer?[...layer.sources.map(s=>s.id),layer.starts_on,layer.ends_on,me?.organisation.availability_revision,me?.organisation.input_revision].join('|'):'';
+const checkBasis=(revision:number|undefined)=>[me?.identity_id,me?.person_id,me?.department.id,me?.roles.join(','),me?.organisation.input_revision,revision].join('|');
+const liveKey=(layer:ScheduleWindow|null)=>layer?[...layer.sources.map(s=>s.id),layer.starts_on,layer.ends_on,checkBasis(layer.availability_revision)].join('|'):'';
 // One live check per publication (and account, rules and availability), whichever days are in view: moving between
 // Week and Month filters it again instead of asking again. Only the current check of the publications in view is held:
 // each is a whole publication's evaluation (megabytes for a published year) and every change elsewhere outdates it.
-const liveChecks=new Map<string,{key:string;read:Promise<{evaluation:Evaluation}>}>();
-function liveOf(p:Row){
-  const key=[me?.identity_id,me?.organisation.availability_revision,me?.organisation.input_revision].join('|');
+type PublicationCheck={evaluation:Evaluation;availability_revision:number};
+const liveChecks=new Map<string,{key:string;read:Promise<PublicationCheck>}>();
+function liveOf(p:Row,availabilityRevision:number){
+  const key=checkBasis(availabilityRevision);
   let held=liveChecks.get(p.id);
-  if(held?.key!==key){const read=get<{evaluation:Evaluation}>('/api/publications/'+p.id+'/coverage'),mine={key,read};held=mine;liveChecks.set(p.id,mine);
-    read.catch(()=>{if(liveChecks.get(p.id)===mine)liveChecks.delete(p.id);});}
+  if(held?.key!==key){const read=background<PublicationCheck>('/api/publications/'+p.id+'/coverage'),mine={key,read};held=mine;liveChecks.set(p.id,mine);
+    const forget=()=>{if(liveChecks.get(p.id)===mine)liveChecks.delete(p.id);};
+    void read.then(r=>{if(r.availability_revision!==availabilityRevision)forget();},forget);}
   return held.read;
 }
 function loadLiveCoverage(layer:ScheduleWindow){
-  const key=liveKey(layer);if(publishedLive?.key===key||!layer.sources.length)return;
+  const key=liveKey(layer),revision=layer.availability_revision;if(revision==null||publishedLive?.key===key||!layer.sources.length)return;
   for(const id of [...liveChecks.keys()])if(!layer.sources.some(s=>s.id===id))liveChecks.delete(id);
   const ids=new Set(layer.shifts.map(s=>s.id));
-  void Promise.all(layer.sources.map(liveOf)).then(results=>{
+  void Promise.all(layer.sources.map(p=>liveOf(p,revision))).then(results=>{
+    if(results.some(r=>r.availability_revision!==revision))return;
     const findings=results.flatMap(r=>r.evaluation.findings.filter(f=>!f.shift_id||ids.has(f.shift_id))),coverage=results.flatMap(r=>r.evaluation.coverage.filter((c:Row)=>ids.has(c.shift_id)));
     publishedLive={key,evaluation:{valid:!findings.some(f=>f.severity==='error'),error_count:findings.filter(f=>f.severity==='error').length,warning_count:findings.filter(f=>f.severity!=='error').length,findings,coverage}};
     if(view==='schedule'&&!workspaceId)void redraw();
@@ -4430,16 +4427,6 @@ async function setLocked(data:WorkspaceData,shifts:Row[],on:boolean){
   notify(on?`${what} locked: auto-schedule keeps ${shifts.length===1?'it':'them'} as ${shifts.length===1?'it is':'they are'}.`:`${what} unlocked.`);
   await refresh();
 }
-let leaveRead:{key:string;at:number;ids:Promise<Set<string>>}|null=null;
-function myLeaveIds():Promise<Set<string>>{
-  const key=[me!.identity_id,me!.department.id,me!.organisation.availability_revision].join('|');
-  if(leaveRead?.key!==key||Date.now()-leaveRead.at>60000){
-    const ids=get<{availability:Row[]}>('/api/availability').then(r=>new Set(r.availability
-      .filter(a=>!a.retracted&&a.counts_as_unavailable&&(a.kind==='recorded_leave'||a.kind==='approved_leave')).map(a=>a.id)));
-    leaveRead={key,at:Date.now(),ids};
-  }
-  return leaveRead.ids;
-}
 /** The Schedule's scroll (the planner column and the view's own scroller, the week or month grid), read before a redraw;
  *  the result puts it back when the redrawn view is the same one (rota, saved view, layout and layer: its viewKey),
  *  so another rota or view starts at the top. The list's table keeps its own (table_view). */
@@ -4598,9 +4585,9 @@ function settingsMoved(e:unknown,slot:HTMLElement,what:string,reload:()=>void){
  *  the page again; nothing else is read (the lists, inbox and roles cannot have changed). */
 let keptAccess:Row|null=null,accessRead:Promise<Row>|null=null;
 // Reads that belong to the signed-in account: a sign-out or account switch (clearSessionState) forgets them, so the next
-// account never sees the last one's Access, leave, checks or counts.
+// account never sees the last one's Access, checks or counts.
 onSessionReset(()=>{keptAccess=null;accessRead=null;baselineDriftCache.clear();rankCodeClashes=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();
-  pillCounts.clear();leaveRead=null;draftChoice=null;});
+  pillCounts.clear();draftChoice=null;});
 async function settingsSaved(result:Row,access?:Row|null){
   if(result.organisation)me!.organisation=result.organisation;if(result.department)me!.department=result.department;
   applyDisplay();leaveCheck=null;keptAccess=access||null;await renderPage();}

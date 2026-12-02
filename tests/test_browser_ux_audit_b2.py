@@ -2,7 +2,7 @@
 search, one way to record leave, the auto-schedule review counts its cards, plain words. Desktop at 1440 and 1024, light
 and dark; the employee views on a phone."""
 import re
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from playwright.sync_api import expect
@@ -11,6 +11,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 
 from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, wait_held, wait_until  # noqa: F401
+from .test_browser import restart_app
+from .governance_support import identity
+from .test_published_operational import issue
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import absence, request_leave, selected
 
@@ -241,6 +244,38 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
         context.close()
 
 
+APPROVED = 'Leave approved · cover being arranged'
+RECORDED = 'Leave recorded · cover being arranged'
+UNAVAILABLE = 'Unavailable for this duty'
+
+
+def expect_published_duty(page, viewport, shift, viewer, notice, *, grid=False):
+    view = page.locator('#schedule-view')
+    agenda = viewport == PHONE and not grid
+    if agenda:
+        duty = view.locator(f'.ag-item.mine[data-session="{shift}"][data-person~="{viewer}"]')
+        if not notice:
+            duty = duty.filter(has_not=page.locator('.ag-leave'))
+    else:
+        state = '.absent' if notice else ':not(.absent)'
+        duty = view.locator(f'.pchip{state}[data-shift="{shift}"][data-person="{viewer}"]').first
+        if notice:
+            expect(duty).to_have_accessible_name(re.compile(re.escape(notice)))
+        else:
+            expect(duty).not_to_have_accessible_name(re.compile(r'absent|leave|unavailab|away at this time', re.I))
+    if notice:
+        mark = duty.locator('.ag-leave') if agenda else duty.get_by_text(notice, exact=True)
+        expect(mark).to_have_text(notice, timeout=15000)
+        expect(mark).to_be_visible()
+        if notice != APPROVED:
+            expect(duty).not_to_contain_text('Leave approved')
+        if notice == UNAVAILABLE:
+            expect(duty).not_to_contain_text('cover being arranged')
+    else:
+        duty = duty.filter(has_not_text=re.compile('Leave (approved|recorded)|Unavailable for this duty'))
+    expect(duty).to_be_visible(timeout=15000)
+
+
 @pytest.mark.parametrize('viewport,theme', [(PHONE, 'light'), (PHONE, 'dark'), DESKTOP[0]], ids=['light', 'dark', 'desktop'])
 def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h, viewport, theme):
     def interval(day, start, end):
@@ -269,37 +304,134 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
     absence(h, kind='actual_absence', **interval(8, '09:00', '12:00'))
     context, page = themed(browser, live_server, 'staff', viewport, theme)
 
-    def expect_duty(day, *, cover, absent):
-        shift = shifts[day]
-        if viewport == PHONE:
-            duty = page.locator(f'.ag-item.mine[data-session="{shift}"][data-person~="{viewer}"]')
-            if cover:
-                mark = duty.locator('.ag-leave')
-                expect(mark).to_have_text('Leave approved · cover being arranged', timeout=15000)
-                expect(mark).to_be_visible()
-            else:
-                duty = duty.filter(has_not=page.locator('.ag-leave'))
-        else:
-            state = '.absent' if absent else ':not(.absent)'
-            duty = page.locator(f'.pchip{state}[data-shift="{shift}"][data-person="{viewer}"]').first
-        expect(duty).to_be_visible(timeout=15000)
+    def expect_duty(day, notice):
+        expect_published_duty(page, viewport, shifts[day], viewer, notice)
 
     try:
-        # Keep the leave cache warm even on a slow runner. Timers and the live refresh still run.
+        # Keep the staff tab open through the changes, with no wall time expiring its reads.
         page.clock.set_fixed_time(page.evaluate('new Date().toISOString()'))
         navigate(page, 'schedule/week/2026-10-05')
-        expect_duty(5, cover=True, absent=True)
-        expect_duty(6, cover=False, absent=False)
-        expect_duty(8, cover=False, absent=True)
-        expect_duty(7, cover=True, absent=True)
+        expect_duty(5, RECORDED)
+        expect_duty(6, None)
+        expect_duty(8, UNAVAILABLE)
+        expect_duty(7, APPROVED)
         h.command('approver', 'request.undo', {'reason': 'Withdraw the approval'}, approved['id'], approved['revision'])
         reconnect(page)
-        expect_duty(7, cover=False, absent=False)
-        expect_duty(5, cover=True, absent=True)
+        expect_duty(7, None)
+        expect_duty(5, RECORDED)
         absence(h, **interval(6, '11:00', '11:30'))
         reconnect(page)
-        expect_duty(6, cover=True, absent=True)
-        expect_duty(7, cover=False, absent=False)
+        expect_duty(6, RECORDED)
+        expect_duty(7, None)
+        meeting = h.command('staff', 'request.create', {'kind': 'meeting', 'person_id': viewer,
+            'private_reason': 'Scheduled meeting', **interval(7, '11:00', '11:30')})['record']
+        h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve meeting'},
+                  meeting['id'], meeting['revision'])
+        protected = next(a for a in h.get('staff', '/api/availability')['availability'] if a['request_id'] == meeting['id'])
+        reconnect(page)
+        expect_duty(7, UNAVAILABLE)
+        edited = h.command('coordinator', 'availability.update', {'kind': 'recorded_leave', 'reason': 'Correct entry'},
+                           protected['id'], protected['revision'])['record']
+        assert (edited['id'], edited['request_id']) == (protected['id'], meeting['id'])
+        reconnect(page)
+        expect_duty(6, RECORDED)
+        expect_duty(7, RECORDED)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['staff', 'linked_coordinator'])
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
+def test_fresh_published_duties_decide_attendance_with_a_warm_check(browser, live_server, h, role, viewport):
+    _, pub, (cleared, changed, surviving, reported) = issue(h, days=(5, 6, 7, 8))
+    viewer = h.seed['people'][0]
+    if role == 'linked_coordinator':
+        identity(h, role, ['coordinator'], person=viewer)
+    decisions = []
+    for day in (5, 6, 7):
+        request = request_leave(h, start=f'2026-10-{day:02}T09:00:00+03:00', end=f'2026-10-{day:02}T10:00:00+03:00')['record']
+        decisions.append(h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve leave'},
+                                   request['id'], request['revision'])['record'])
+    record = next(a for a in h.get('staff', '/api/availability')['availability'] if a['request_id'] == decisions[1]['id'])
+    snapshot = h.get('staff', f'/api/publications/{pub}')['snapshot']
+    assignment = next(s for s in snapshot['shifts'] if s['id'] == reported)['participants'][0]
+    context, page = sign_in(browser, live_server, role, viewport=viewport)
+    try:
+        # Keep the pulse fixed in this tab. The duty windows and both checks use real server replies.
+        pulse = h.get(role, '/api/pulse')
+        page.add_init_script('window.EventSource = undefined')
+        page.route('**/api/pulse', lambda route: route.fulfill(json=pulse))
+        restart_app(page)
+        availability_reads = []
+        coverage = f'/api/publications/{pub}/coverage'
+        page.on('request', lambda r: availability_reads.append(r.url) if r.url.endswith('/api/availability') else None)
+        with page.expect_response(lambda r: r.url.endswith(coverage) and r.ok) as warm:
+            navigate(page, 'schedule/month/2026-10-05?edit=none')
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
+        old_absences = {f['shift_id'] for f in warm.value.json()['evaluation']['findings']
+                        if f['code'] == 'UNAVAILABLE' and f.get('person_id') == viewer}
+        assert old_absences == ({cleared, changed, surviving} if role == 'linked_coordinator' else set())
+        for shift in (cleared, changed, surviving):
+            expect_published_duty(page, viewport, shift, viewer, APPROVED)
+        expect_published_duty(page, viewport, reported, viewer, None)
+        if viewport == PHONE:
+            layout = page.get_by_role('radiogroup', name='Calendar layout')
+            layout.get_by_role('radio', name='Grid', exact=True).click()
+            expect_published_duty(page, viewport, cleared, viewer, APPROVED, grid=True)
+            expect_published_duty(page, viewport, reported, viewer, None, grid=True)
+            layout.get_by_role('radio', name='Agenda', exact=True).click()
+
+        h.command('approver', 'request.undo', {'reason': 'Withdraw approval'}, decisions[0]['id'], decisions[0]['revision'])
+        edited = h.command('coordinator', 'availability.update', {'kind': 'external_commitment', 'reason': 'Correct record kind'},
+                           record['id'], record['revision'])['record']
+        assert edited['id'] == record['id'] and edited['kind'] == 'external_commitment' and edited['counts_as_unavailable']
+        report = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+            'assignment_id': assignment['id'], 'reason': 'Unable to attend'})['record']
+        anchor = date(2026, 10, 5)
+        start = anchor - timedelta(days=(anchor.weekday() - h.get(role, '/api/me')['organisation']['week_start']) % 7)
+        path = f'/api/schedule/sessions?start={start}&end={start + timedelta(days=7)}'
+        expected = ((cleared, None), (changed, UNAVAILABLE), (surviving, APPROVED), (reported, UNAVAILABLE))
+        with holding(page) as held:
+            held.hold('**' + coverage)
+            with page.expect_response(lambda r: r.url.endswith(path) and r.ok) as fresh:
+                navigate(page, 'schedule/week/2026-10-05?edit=none')
+            window = fresh.value.json()
+            assert window['availability_revision'] > warm.value.json()['availability_revision']
+            wait_held(page, held['**' + coverage])
+            expect(page.locator('#schedule-view[data-live-checked]')).to_have_count(0)
+            for shift, notice in expected:
+                expect_published_duty(page, viewport, shift, viewer, notice)
+            with page.expect_response(lambda r: r.url.endswith(coverage) and r.ok) as rechecked:
+                held.release('**' + coverage)
+        assert rechecked.value.json()['availability_revision'] == window['availability_revision']
+        duties = {s['id']: s for s in window['shifts']}
+        assert not duties[cleared].get('double_booking_conflicts') and not duties[cleared]['absence_reports']
+        assert any(c['availability_id'] == record['id'] for c in duties[changed]['double_booking_conflicts'])
+        assert duties[surviving]['own_leave'] == 'approved' and not duties[changed].get('own_leave')
+        assert [r['request_id'] for r in duties[reported]['absence_reports']] == [report['id']]
+        assert not duties[reported].get('double_booking_conflicts')
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
+        for shift, notice in expected:
+            expect_published_duty(page, viewport, shift, viewer, notice)
+        if viewport == PHONE:
+            layout.get_by_role('radio', name='Grid', exact=True).click()
+            for shift, notice in expected:
+                expect_published_duty(page, viewport, shift, viewer, notice, grid=True)
+        else:
+            navigate(page, 'schedule/list/2026-10-05?edit=none&range=week')
+            for shift in (cleared, changed, surviving, reported):
+                row = page.locator(f'#schedule-view tr[data-session="{shift}"]')
+                expect(row).to_be_visible()
+                if shift == cleared:
+                    expect(row).not_to_contain_text('Absent · needs cover')
+                    expect(row).not_to_contain_text('(absent)')
+                else:
+                    expect(row).to_contain_text('Absent · needs cover')
+            navigate(page, 'schedule/day/2026-10-06?edit=none')
+            bar = page.locator('#schedule-view button.sd-bar')
+            expect(bar.get_by_text(UNAVAILABLE, exact=True)).to_be_visible()
+            expect(bar).not_to_contain_text('Leave approved')
+        assert not availability_reads
     finally:
         context.close()
 

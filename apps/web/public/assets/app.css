@@ -1333,6 +1333,9 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 /* An open place or "No one yet" beside the 24 px select target: cut with an ellipsis, the button's label says it whole. */
 .pchip-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .pchip.absent{text-decoration:line-through;text-decoration-color:var(--err)}
+.pchip.absent:has(>.pchip-duty-notice){flex-wrap:wrap;text-decoration:none}
+.pchip:has(>.pchip-duty-notice)>:is(.pchip-name,.pchip-alt){text-decoration:line-through;text-decoration-color:var(--err)}
+.pchip-duty-notice{order:1;flex-basis:100%;white-space:normal;overflow-wrap:anywhere}
 .pchip.gap{background:var(--warn-soft);color:var(--warn-text);border:1px dashed var(--warn);font-weight:600}
 .pchip.empty{background:transparent;color:var(--muted);font-style:italic}
 .pchip.closed{background:var(--sub);color:var(--muted);font-weight:500}
@@ -4005,6 +4008,9 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .sd-track.overlay{--lane-h:50px}
 .sd-bar{position:absolute;top:calc(6px + var(--lane,0)*var(--lane-h,46px));height:40px;display:flex;align-items:center;gap:6px;padding:0 8px;border:1px solid transparent;border-radius:var(--r-sm);background:var(--duty-bg);color:var(--duty-ink);font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-align:left;cursor:pointer}
 .sd-bar.draft{background:var(--surface);border:1.5px dashed var(--duty)}
+.sd-bar:not(.half):has(>.sd-duty-notice){padding-bottom:15px}
+.sd-bar:not(.half)>.sd-duty-notice{position:absolute;inset-inline:8px;bottom:2px;overflow:hidden;text-overflow:ellipsis}
+.sd-bar.half>.sd-duty-notice{order:1;max-width:50%;overflow:hidden;text-overflow:ellipsis}
 .sd-bar.half{top:calc(4px + var(--lane,0)*var(--lane-h,50px));height:21px}
 .sd-bar.half.lower{top:calc(27px + var(--lane,0)*var(--lane-h,50px))}
 .sd-bar.cancelled{background:var(--sub);color:var(--muted);text-decoration:line-through}  /* DL-069 */
