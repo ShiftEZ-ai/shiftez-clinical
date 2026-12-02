@@ -1054,6 +1054,24 @@ def _draft_catalogue_refs(db, workspace):
     return {row[0] for row in refs}, {row[1] for row in refs}, services
 
 
+def _draft_location_ancestors(booked, captured, current, department_id):
+    """Complete the booked rooms' current parent chains in the draft projection."""
+    from .errors import require
+
+    locations = dict(booked)
+    for room in booked.values():
+        parent_id = room['parent_id']
+        while parent_id and parent_id not in locations:
+            parent = current.get(parent_id)
+            require(parent is not None and parent['department_id'] == department_id,
+                    'BOUND_PREVIEW_CONTEXT', 'A booked location has an unavailable parent', 409)
+            # Keep captured catalogue data while following current opening authority.
+            locations[parent_id] = {**captured.get(parent_id, parent), 'parent_id': parent['parent_id'],
+                                    'calendar_id': parent['calendar_id']}
+            parent_id = parent['parent_id']
+    return locations
+
+
 def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_overrides,
                       current_scheduling, mandatory_rules, current_mandatory, shared_inputs,
                       scope_interval_cache, rule_map_bindings, current_goals=False, current_generation_defaults=False,
@@ -1111,8 +1129,10 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     saved.update({ident: current[ident] for ident in ids if ident in current})
                     saved_inputs[key] = saved
                 if location_ids:
-                    # Booked places need their types for validation even when the baseline predates both.
                     locations = saved_inputs['locations']
+                    locations.update(_draft_location_ancestors(catalogue_inputs.get('locations', {}), locations,
+                        (live_inputs or {}).get('locations', {}), workspace.department_id))
+                    # Booked places need their types for validation even when the baseline predates both.
                     location_types = dict(saved_inputs.get('location_types') or {})
                     missing_types = {locations[ident]['location_type_id'] for ident in location_ids & locations.keys()}
                     missing_types -= location_types.keys() | {None}

@@ -1,6 +1,6 @@
 """Independent calendar/capacity arithmetic plus migrated API/lifecycle evidence."""
 import copy
-from datetime import date
+from datetime import date, datetime, timezone
 import uuid
 import pytest
 from pydantic import ValidationError
@@ -134,6 +134,52 @@ def test_clinic_calendar_blocks_duties_and_is_preserved_in_publication(h):
         snapshot = db.get(m.Publication, published['publication_id']).snapshot
         assert snapshot['services'][service['id']]['mode'] == 'virtual'
         assert cal['id'] in snapshot['operating_calendars']
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_new_parent_opening_gates_publication_after_draft_capture(request, backend, monkeypatch):
+    from .clock_support import freeze_clock
+
+    freeze_clock(monkeypatch, datetime(2026, 9, 18, 10, tzinfo=timezone.utc))
+    h = request.getfixturevalue(backend)
+    room_id = h.seed['locations'][0]
+    draft = h.shift(h.workspace('Synthetic room booking'))['workspace']
+    captured = h.snapshot(draft)
+    room = captured['locations'][room_id]
+    submitted = h.lifecycle(draft, 'submit')['workspace']
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+
+    closed = calendar(h, week=[], name='Synthetic closed hours')
+    parent = h.configure('locations', {'name': 'Synthetic parent place', 'location_type_id': room['location_type_id'],
+        'starts_on': room['starts_on'], 'calendar_id': closed['id']})['record']
+    update(h, 'locations', room, parent_id=parent['id'])
+
+    error = h.lifecycle(approved, 'publish', status=422)['error']
+    assert error['code'] == 'VALIDATION_FAILED'
+    assert error['details']['stale_approval']['code'] == 'STALE_APPROVAL'
+    [finding] = [row for row in error['details']['findings'] if row['severity'] == 'error']
+    assert finding['code'] == 'CALENDAR_CLOSED'
+    assert finding['detail']['location_id'] == parent['id']
+    assert finding['detail']['calendar_id'] == closed['id']
+    assert (finding['start'], finding['end']) == ('2026-10-04T05:00:00+00:00', '2026-10-04T09:00:00+00:00')
+    assert h.get('coordinator', '/api/publications')['publications'] == []
+
+    opening = calendar(h)
+    update(h, 'locations', parent, calendar_id=opening['id'])
+    service_id = h.seed['services'][0]
+    update(h, 'services', captured['services'][service_id], calendar_id=opening['id'])
+    reopened = h.lifecycle(approved, 'reopen')['workspace']
+    checked = h.snapshot(reopened)
+    assert checked['baseline']['snapshot_hash'] == captured['baseline']['snapshot_hash']
+    assert evaluate(checked)['valid']
+
+    publication = h.publish(reopened)['publication_id']
+    frozen = h.get('coordinator', f'/api/publications/{publication}')['snapshot']
+    assert frozen['locations'][room_id]['parent_id'] == parent['id']
+    assert frozen['locations'][parent['id']]['calendar_id'] == opening['id']
+    assert frozen['services'][service_id]['calendar_id'] == opening['id']
+    assert frozen['operating_calendars'][opening['id']] == checked['operating_calendars'][opening['id']]
+    assert closed['id'] not in frozen['operating_calendars']
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

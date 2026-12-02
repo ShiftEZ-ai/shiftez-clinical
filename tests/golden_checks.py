@@ -239,6 +239,7 @@ def check_interaction(data, ids, spec):
 
 def check_published_eligibility(data, ids, spec):
     from packages.domain.rota_summary import rota_summary
+    from tests.test_resources_calendars import calendar, update
 
     h, expected = spec['_harness'], spec['expect']['publication']
     draft, person = data['workspace'], ids['trainee']
@@ -262,6 +263,11 @@ def check_published_eligibility(data, ids, spec):
     qualification = {'person_id': person, 'starts_on': expected['qualification_starts_on']}
     h.command('admin', 'membership.create', {**qualification, 'category_id': ids['rank']})
     h.command('credentialer', 'eligibility.create', {**qualification, 'service_id': ids['clinic']})
+    opening = calendar(h, week=[], overrides=[expected['ancestor_opening']])
+    parent = data['locations'][ids['parent']]
+    ancestor = h.configure('locations', {'name': 'Publication scenario ancestor', 'location_type_id': ids['room_type'],
+        'starts_on': parent['starts_on'], 'calendar_id': opening['id']})['record']
+    update(h, 'locations', parent, parent_id=ancestor['id'], name='Renamed publication scenario parent', capacity=1)
     submitted = h.lifecycle(h.detail(draft)['workspace'], 'submit')['workspace']
     approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
     approval_check = h.detail(approved)['workspace']['validation']
@@ -271,6 +277,12 @@ def check_published_eligibility(data, ids, spec):
     window = h.get('coordinator', f"/api/schedule/sessions?start={draft['starts_on']}&end={draft['ends_on']}")
     operational = h.get('coordinator', path + '/coverage')['evaluation']
     assert publication['snapshot']['shifts'][0]['id'] == window['shifts'][0]['id'] == duty['id']
+    locations = publication['snapshot']['locations']
+    assert locations[parent['id']]['name'] == parent['name']
+    assert locations[parent['id']]['parent_id'] == ancestor['id']
+    assert locations[parent['id']]['capacity'] == 1 < parent['capacity']
+    assert locations[ancestor['id']]['calendar_id'] == opening['id']
+    assert publication['snapshot']['operating_calendars'][opening['id']]['definition'] == opening['definition']
     assert window['summary']['must'] == 0
     for check in (approval_check, publication['original_validation'], window, operational):
         summary = rota_summary(check, compact=True)
