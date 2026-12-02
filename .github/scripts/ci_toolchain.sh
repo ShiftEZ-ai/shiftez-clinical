@@ -8,7 +8,7 @@ base=$(jq -er '.base' "$manifest")
 [[ "$(jq -er '.schema' "$manifest")" == 1 ]]
 [[ "$(sha256sum "$recipe" | cut -d' ' -f1)" == "$(jq -er '.recipe_sha256' "$manifest")" ]]
 
-locks=(ci-runtimes.json build.lock test.lock postgres.lock policy.lock hosted-lint.lock ci-toolchain.lock.json)
+locks=(ci-runtimes.json build.lock test.lock postgres.lock runtime.lock policy.lock hosted-lint.lock ci-toolchain.lock.json)
 context=$(mktemp -d "$RUNNER_TEMP/ci-toolchain.XXXXXX")
 trap 'rm -rf -- "$context"' EXIT
 mkdir "$context/requirements"

@@ -20,6 +20,15 @@ def test_toolchain_build_is_lock_triggered_and_read_only_on_pull_requests():
     assert "requirements/ci-toolchain.lock.json" in locks and "package-lock.json" in locks
     assert all(path.endswith((".lock", "-lock.json", ".lock.json")) or path == "requirements/ci-runtimes.json"
                for path in locks)
+    script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
+    copied = next(line.removeprefix("locks=(").removesuffix(")").split()
+                  for line in script.splitlines() if line.startswith("locks=("))
+    assert set(locks) == {"package-lock.json", *(f"requirements/{name}" for name in copied)}
+    for name in copied:
+        if name.endswith(".lock"):
+            for line in (ROOT / "requirements" / name).read_text(encoding="utf-8").splitlines():
+                if line.startswith(("-r ", "-c ")):
+                    assert line[3:] in copied, f"{name} includes {line[3:]}"
     assert workflow["permissions"] == {"contents": "read"}
     assert "permissions" not in workflow["jobs"]["validate"]
     assert workflow["jobs"]["validate"]["if"] == "github.event_name == 'pull_request'"

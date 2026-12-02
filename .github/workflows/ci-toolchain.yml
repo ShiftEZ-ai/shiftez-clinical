@@ -82,6 +82,7 @@ jobs:
     - requirements/build.lock
     - requirements/test.lock
     - requirements/postgres.lock
+    - requirements/runtime.lock
     - requirements/policy.lock
     - requirements/hosted-lint.lock
     - package-lock.json
