@@ -288,29 +288,38 @@ def _wish_budget_has_no_readers(session, row, *, include_archived=False):
     from types import SimpleNamespace
     from . import models as m
     from .services.wishes import period_of, scoring
-    from .workspace_baselines import latest_many
-    W = m.Workspace.__table__.c if include_archived else m.Workspace
-    B = m.WorkspaceBaseline
+    from .workspace_baselines import ranked_baseline_keys
+    W = m.Workspace.__table__.c
+    B = m.WorkspaceBaseline.__table__
     reach = timedelta(days=92)  # A wish period is at most a quarter, so no window reaches further.
     with session.no_autoflush:
-        readers = session.execute(select(W.id, W.starts_on, W.ends_on).where(
+        candidates = select(W.id, W.starts_on, W.ends_on).where(
             W.department_id == row.department_id, W.id != row.id,
-            *(() if include_archived else (W.archived_at.is_(None),)),
-            W.starts_on < row.ends_on + reach, W.ends_on > row.starts_on - reach)).all()
+            W.starts_on < row.ends_on + reach, W.ends_on > row.starts_on - reach)
+        if not include_archived:
+            candidates = candidates.where(W.archived_at.is_(None))
+        candidates = candidates.cte()
+        ranked = ranked_baseline_keys(select(B.c.id).join(candidates, B.c.workspace_id == candidates.c.id))
+        latest = candidates.outerjoin(ranked, and_(ranked.c.workspace_id == candidates.c.id, ranked.c.position == 1))
+        source = latest.outerjoin(B, B.c.id == ranked.c.id)
+        path = ('departments', row.department_id, 'generation_defaults', 'scoring', 'wish_period')
+        query = select(candidates.c.starts_on, candidates.c.ends_on, ranked.c.id.label('baseline_id'),
+                       B.c.canonical_payload[path].as_string().label('frozen_period')).select_from(source)
+        # The department-wide stamp needs private reader periods from this same write transaction.
+        readers = session.connection().execute(query).all()
         if not readers:
             return True
+        if include_archived and any(reader.baseline_id is None for reader in readers):
+            return False  # Missing evidence cannot rule out a longer frozen budget window.
         department = session.get(m.Department, row.department_id)
         week_start = session.get(m.Organisation, department.organisation_id).week_start
         current = scoring(session, row.department_id).wish_period
-        # A rota's baseline may freeze older scoring settings; an absent period there means the default month.
-        baselines = latest_many(session, [reader.id for reader in readers])
-        if include_archived and len(baselines) != len(readers):
-            return False  # Missing evidence cannot rule out a longer frozen budget window.
-        path = ('departments', row.department_id, 'generation_defaults', 'scoring', 'wish_period')
-        frozen = dict(session.execute(select(B.workspace_id, B.canonical_payload[path].as_string()).where(
-            B.id.in_([baseline.id for baseline in baselines.values()]))).all()) if baselines else {}
     for reader in readers:
-        for period in {current, *([frozen.get(reader.id) or 'month'] if reader.id in baselines else [])}:
+        # A rota's baseline may freeze older scoring settings; an absent period there means the default month.
+        periods = {current}
+        if reader.baseline_id is not None:
+            periods.add(reader.frozen_period or 'month')
+        for period in periods:
             settings = SimpleNamespace(wish_period=period)
             lo = period_of(reader.starts_on, settings, week_start)[0]
             hi = period_of(reader.ends_on - timedelta(days=1), settings, week_start)[1]

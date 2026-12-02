@@ -1,8 +1,9 @@
 """Recorded supervisors on paper (schedule_export.ts, planner_people.ts, team_view.ts): the People image names each paired
 duty's supervisor on a line of its own, whole and never cut, with Supervision teams as its switch; the Service image
 continues a row taller than a page on the next pages at whole sessions, teams or trainees, never shrunk, and a staff
-reader's image holds only the pairs their own schedule shows."""
+reader's image holds only the pairs their own schedule shows; a group image keeps the People image's line."""
 import re
+import zipfile
 from dataclasses import replace
 
 import pytest
@@ -11,7 +12,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
-from .test_browser import browser, live_server, sign_in, navigate, view_settings, close_popover, show_names  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, view_settings, close_popover, show_names, route_fetch  # noqa: F401
 from .test_browser_qa_planner import settled
 from .test_browser_schedule_cards import paired
 from .test_browser_schedule_export import open_export
@@ -181,4 +182,139 @@ def test_a_staff_readers_image_holds_only_their_own_pairs(browser, live_server, 
         expect(preview).not_to_contain_text(who[fellow])
         dialog.get_by_role('button', name='Cancel', exact=True).click()
     finally:
+        context.close()
+
+
+TRAINEE, SUPERVISOR = 'Fictional Trainee (test)', 'Fictional Supervisor (test)'
+# Every page saved as an image, as drawn for it (pagePng's offscreen copy): per page, its duties' day, name and line.
+SAVED = '''()=>{window.saved=[];new MutationObserver(ms=>{for(const m of ms)for(const n of m.addedNodes)
+  if(n instanceof HTMLElement&&n.isConnected&&n.matches('.export-offscreen.export-png')&&n.querySelector('.export-doc'))
+    window.saved.push([...n.querySelectorAll('.export-doc>.export-page')].map(p=>[...p.querySelectorAll('.export-body .people-grid .pg-chip')]
+      .map(c=>[c.closest('.pg-cell')?.dataset.day||'',c.getAttribute('aria-label')||'',c.querySelector('.pr')?.textContent||''])));})
+  .observe(document.body,{childList:true});}'''
+
+
+def paired_weeks(h):
+    """Published: a trainee and their named supervisor on one duty on 4 Oct and again on 11 Oct, and a People view
+    whose filter is the two of them."""
+    trainee, supervisor = h.seed['people'][:2]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, trainee).display_name = TRAINEE
+        db.get(m.Person, supervisor).display_name = SUPERVISOR
+    typ = h.configure('assignment_types', {'name': 'Paired group clinic', 'starts_on': '2020-01-01', 'definition': {'supervision': {
+        'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+        'trainees_per_supervisor': 1}}})['record']['id']
+    w = h.workspace('Paired group weeks', '2026-10-04', '2026-10-18')
+    for day in ('04', '11'):
+        s, e = f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00'
+        w = h.shift(w, s, e, typ=typ, people=[
+            {'person_id': trainee, 'start': s, 'end': e, 'participation': 'trainee', 'supervisor_person_id': supervisor},
+            {'person_id': supervisor, 'start': s, 'end': e, 'participation': 'supervisor'}])['workspace']
+    h.publish(w)
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Supervised pair', 'definition': {
+        'planner': {'mode': 'person', 'range': 'week', 'week_start': 0, 'filters': {'person_ids': [trainee, supervisor]}}}})
+
+
+def each_group(page):
+    """Print or export of the People view as images of Each group › Supervised pair, 4–17 Oct, a page per week."""
+    dialog, preview = open_export(page)
+    dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+    dialog.get_by_label('Range', exact=True).select_option('dates')
+    group = dialog.get_by_role('group', name='Dates', exact=True)
+    for field, day in (('First day', '2026-10-04'), ('Last day', '2026-10-17')):
+        group.get_by_label(field, exact=True).fill(day)
+        group.get_by_label(field, exact=True).press('Tab')
+    dialog.get_by_label('Page break', exact=True).select_option('week')
+    dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+    dialog.get_by_role('button', name=re.compile('^Add group')).click()
+    page.locator('.picker').get_by_role('option', name=re.compile('^Supervised pair')).check()
+    page.keyboard.press('Escape')
+    expect(dialog.get_by_label('Group and page', exact=True)).to_contain_text('Supervised pair · page 1 of 2')
+    return dialog, preview
+
+
+def duty(preview, who):
+    return preview.locator('.export-body .people-grid .person-group').filter(
+        has=preview.page.locator('.pg-name', has_text=who)).locator('.pg-chip')
+
+
+def test_group_images_keep_the_supervisor_line_of_the_people_image(browser, live_server, h):
+    """Issue 2456: a trainee's duty on a group image keeps the People image's supervisor line (↳ and the print name), on
+    every page with its own duty, in the preview and in the saved images; the key names it; Supervision teams off, no line."""
+    paired_weeks(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}); errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        navigate(page, 'schedule/people/2026-10-04?edit=none'); settled(page)
+        show_names(page, 'full')
+        dialog, preview = each_group(page)
+        for n, day in ((1, '2026-10-04'), (2, '2026-10-11')):
+            dialog.get_by_label('Group and page', exact=True).select_option(label=f'Supervised pair · page {n} of 2')
+            lined = duty(preview, TRAINEE)
+            expect(lined).to_have_count(1)
+            expect(lined.locator('xpath=..')).to_have_attribute('data-day', day)
+            expect(lined.locator('.pr')).to_have_text('↳ ' + SUPERVISOR)
+            expect(lined).to_have_attribute('aria-label', re.compile(f'^{re.escape(TRAINEE)} · (.+ · )?with {re.escape(SUPERVISOR)}( · |$)'))
+            expect(lined).not_to_have_attribute('aria-label', re.compile('↳'))
+            # The supervisor's own duty draws no line.
+            expect(duty(preview, SUPERVISOR)).to_have_count(1)
+            expect(duty(preview, SUPERVISOR).locator('.pr')).to_have_count(0)
+            expect(preview.locator('.export-page')).to_contain_text('On the same session as their supervisor')
+        page.evaluate(SAVED)
+        with page.expect_download() as download:
+            dialog.get_by_role('button', name='Save images', exact=True).click()
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            images = [n for n in bundle.namelist() if n.endswith('.png')]
+        saved = page.evaluate('window.saved')
+        assert len(images) == len(saved) == 2, (images, saved)
+        for drawn in saved:  # each image is a page of this document
+            assert len(drawn) == 2, drawn
+            for chips, day in zip(drawn, ('2026-10-04', '2026-10-11')):
+                assert sorted((d, line) for d, _, line in chips) == [(day, ''), (day, '↳ ' + SUPERVISOR)], chips
+                label = next(a for _, a, line in chips if line)
+                assert label.startswith(TRAINEE + ' · ') and f'with {SUPERVISOR}' in label and '↳' not in label, label
+        expect(dialog).to_have_count(0)
+        # Supervision teams off: the People image draws no line, so neither does the group image, nor its key.
+        panel = view_settings(page.locator('.planner-toolbar'), 'Properties')
+        panel.get_by_role('button', name='Hide Supervision teams', exact=True).click()
+        close_popover(page)
+        dialog, preview = each_group(page)
+        expect(duty(preview, TRAINEE)).to_have_count(1)
+        expect(preview.locator('.export-page .pr')).to_have_count(0)
+        expect(duty(preview, TRAINEE)).not_to_have_attribute('aria-label', re.compile(' with '))
+        expect(preview.locator('.export-page')).not_to_contain_text('On the same session as their supervisor')
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        assert not errors
+    finally:
+        context.close()
+
+
+def test_a_group_image_draws_no_line_when_the_reply_carries_no_pairing(browser, live_server, h):
+    """The group image never works a pairing out: a sessions reply without the trainee's recorded supervisor (as a role
+    that is not given it would read) draws no line, though both are on the same duty."""
+    paired_weeks(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+
+    def unpaired(route):
+        response = route_fetch(route)
+        body = response.json()
+        for shift in body['shifts']:
+            for p in shift['participants']:
+                p.pop('supervisor_person_id', None)
+        route.fulfill(response=response, json=body)
+    try:
+        page.route('**/api/schedule/sessions?**', unpaired)
+        navigate(page, 'schedule/people/2026-10-04?edit=none'); settled(page)
+        show_names(page, 'full')
+        # The reply is the one drawn: on screen the trainee is without their supervisor.
+        expect(page.get_by_role('grid', name='Duties by person and day').get_by_role(
+            'button', name=re.compile(f'^{re.escape(TRAINEE)} · .* · without their supervisor')).first).to_be_visible()
+        dialog, preview = each_group(page)
+        expect(duty(preview, TRAINEE)).to_have_count(1)
+        expect(preview.locator('.export-page .pr')).to_have_count(0)
+        expect(duty(preview, TRAINEE)).not_to_have_attribute('aria-label', re.compile(' with '))
+        expect(preview.locator('.export-page')).not_to_contain_text('On the same session as their supervisor')
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
