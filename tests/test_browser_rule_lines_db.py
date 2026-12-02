@@ -8,6 +8,8 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.api import models as m
+from packages.contracts.schemas import ROLE_LABELS
+from tests.governance_support import add_department_people, second_department
 from apps.api.db import transaction
 
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
@@ -24,6 +26,10 @@ def cell(row, label):
 def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server, h, width, scheme):
     flag(h)
     weekly(h)
+    second_department(h)
+    outside = f"{ROLE_LABELS['staff']} 04(test)"
+    h.command('separate-admin', 'catalogue.create', {'catalogue': 'people',
+        'value': {'display_name': outside}, 'reason': 'Add synthetic colleague'})
     context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
@@ -61,7 +67,12 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
         expect(main.locator('.rc-crumb .rc-info')).to_have_attribute('data-tip', re.compile('how many duties a person works each week', re.I))
         # + New line naming a clinic adds a line with no numbers yet, opened in the panel to give them.
         main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
-        page.get_by_role('combobox', name='Search New line').fill('Continuity clinic')
+        search = page.get_by_role('combobox', name='Search New line')
+        search.fill(ROLE_LABELS['staff'])
+        local = f"{ROLE_LABELS['staff']} 01(test)"
+        expect(page.get_by_role('option', name=re.compile('^' + re.escape(local))).first).to_be_visible()
+        expect(page.get_by_role('option', name=re.compile('^' + re.escape(outside)))).to_have_count(0)
+        search.fill('Continuity clinic')
         page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
         expect(page.locator('.rc-line-panel').get_by_role('heading', level=2)).to_contain_text('Continuity clinic')
         clinic = main.locator('tr').filter(has_text='Continuity clinic')
@@ -319,8 +330,7 @@ def test_history_shows_a_scope_change_past_the_shortened_list(browser, live_serv
     flag(h)
     with transaction(h.app.state.engine, write=True) as db:
         extra = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Scope person {n}') for n in range(3)]
-        db.add_all(extra)
-        db.flush()
+        add_department_people(h, db, extra)
         people = [*h.seed['people'], *(p.id for p in extra)]
     who = lambda ids: {'conditions': [{'field': 'person_ids', 'values': ids}]}  # noqa: E731
     first = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5}}, who=who(people[:5]))])

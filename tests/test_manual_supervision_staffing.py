@@ -83,6 +83,30 @@ def test_missing_association_blocks_but_manual_plan_and_exact_write_pass(h):
     assert next(p for p in saved if p['person_id'] == supervisor) == original['shifts'][0]['participants'][0]
 
 
+@pytest.mark.parametrize('pairing_only', [True, False], ids=['choices', 'whole-rota'])
+def test_staffing_supervision_cannot_accept_an_empty_measure(h, monkeypatch, pairing_only):
+    _, data, shift, trainee, supervisor, _ = world(h)
+    finding = {'code': 'SUPERVISOR_SCOPED_CAPACITY', 'severity': 'error', 'rule_id': None,
+               'shift_id': shift['id'], 'person_id': supervisor, 'start': START, 'end': END,
+               'message': 'Supervisor capacity could not be measured', 'detail': {'maximum': 2, 'scheduled': None}}
+
+    def checked_trial(source, **kwargs):
+        result = evaluate(source, **kwargs)
+        if bool(source.get('_partial')) == pairing_only:
+            field = 'session_findings' if pairing_only else 'findings'
+            result = {**result, field: [*result[field], finding]}
+        return result
+
+    monkeypatch.setattr(staffing, 'evaluate', checked_trial)
+    row = checked(data, shift, trainee)
+
+    assert row['status'] == 'blocked' and not row['fills']
+    if pairing_only:
+        assert row['supervision']['choices'] == [] and row['supervision']['proposal'] is None
+    else:
+        assert any(f['code'] == finding['code'] for f in row['findings'])
+
+
 @pytest.mark.parametrize('case', ['none', 'partial', 'break', 'absent', 'wrong-capability', 'expired-grant',
                                  'wrong-service-grant', 'capacity-full', 'dated-cap', 'rank-limit', 'commitment', 'lead-only'])
 def test_no_qualified_whole_attendance_spare_place_remains_blocked(h, case):

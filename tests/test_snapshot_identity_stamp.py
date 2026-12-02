@@ -154,9 +154,10 @@ def test_role_binding_writers_stamp_the_binding_scope_once(backend, action):
     h = backend
     other_id, untouched_id, _, other_department = extra_organisations(h)
     blocking_audience_events(h, other_department)
+    person = h.configure('people', {'display_name': 'Synthetic role holder'})['record']
     with transaction(h.app.state.engine, write=True) as db:
         identity = m.Identity(id=m.uid(), issuer='local-development', subject='role-stamp-' + m.uid(),
-                              display_name='Synthetic role target')
+                              display_name='Synthetic role target', person_id=person['id'])
         db.add(identity)
         db.flush()
         identity_id = identity.id

@@ -495,6 +495,8 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // Department settings are checked against the organisation's revision; the previous values carry the department's.
   'department.settings':(p,x)=>({said:p?.generation_defaults||p?.generation_controls?'Auto-schedule defaults saved':'Department settings saved',undo:x?.previous?back('department.settings',{...x.previous,reason:'Undo'},x.organisation&&{id:x.department.id,revision:x.organisation.revision}):[]}),
   'identity.enable':(_,x)=>({said:'Sign-in enabled',undo:back('identity.disable',{reason:'Undo'},x?.record)}),
+  // A sign-in's person link: the same command puts the person before back (refused if that person was linked elsewhere since).
+  'identity.link_person':(_,x)=>({said:x?.record?.person_id?'Person linked':'Person link removed',undo:back('identity.link_person',{person_id:x?.previous_person_id??null,reason:'Undo'},x?.record)}),
   // One rank or skill added: removed again (only unchanged, only by who made it). Ended or revoked: the server's reverse.
   ...Object.fromEntries(['membership.create','grant.create'].map(k=>[k,(_:unknown,x:any)=>({said:'Saved',
     undo:x?.record?[{kind:k.replace('.create','.undo_create'),payload:{items:[{id:x.record.id,revision:x.record.revision}],reason:'Undo'}}]:[]})])),
