@@ -38,10 +38,14 @@ def test_solver_receipt_distinguishes_unfinished_score_from_no_candidate(client_
         'solver_status': 'FEASIBLE', 'score': None, 'score_completed': False, 'change_count': 1}}
     empty = {'kind': 'generation', 'result': {'status': 'needs_more_time',
         'solver_status': 'UNKNOWN', 'score': None, 'score_completed': False, 'change_count': 0}}
+    recovered = {'kind': 'generation', 'result': {'status': 'candidate_with_gaps',
+        'checkpointed': True, 'score_completed': False, 'change_count': 1,
+        'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'with_gaps', 'optimality_proven': False}}}
     text = run(client_modules, "console.log(JSON.stringify(a.map(j=>m.solverReceipt(j).textContent)));",
-               [candidate, empty])
+               [candidate, empty, recovered])
     assert text[0].endswith(' · score unfinished')
     assert text[1].endswith(' · no score: nothing placed')
+    assert text[2].endswith(' · score unfinished')
 
 
 def test_solver_receipt_of_a_stopped_run_ignores_its_capped_summary_score(client_modules):

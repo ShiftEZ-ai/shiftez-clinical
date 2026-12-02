@@ -7,6 +7,10 @@ DIAGNOSTIC_PROPOSAL_MESSAGE = 'Incomplete diagnostic proposal. Review it; it is 
 SCORE_OPTIMISATION_UNFINISHED = 'complete; score optimisation unfinished'
 
 
+def provisional_checkpoint(result):
+    return bool(result and result.get('checkpointed') is True and result.get('checkpoint_validated') is not True)
+
+
 def solver_status(result):
     """Return the literal solver status retained on every generation result."""
     explicit = result.get('solver_status')
@@ -46,7 +50,7 @@ def generation_outcome(result):
         strict = 'INFEASIBLE'
     candidate = 'none'
     if result.get('checkpointed'):
-        candidate = 'with_gaps'
+        candidate = 'none' if provisional_checkpoint(result) else 'with_gaps'
     elif status in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit', 'needs_more_time'}:
         candidate = ('with_gaps' if result.get('diagnostic_proposal') and
                      (validation.get('valid') is not None or validation.get('error_count')) else

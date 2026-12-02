@@ -18,8 +18,9 @@ from .common import scoped, expected
 from .planning import draft, changed, chunks, assignment_source
 from .generation_resume import (clear_generation_resume, generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
-                                generation_resume_days)
+                                generation_resume_days, generation_search_receipt)
 from packages.domain.generation import assignment_fixed, keep_assignment
+from packages.domain.generation_outcome import provisional_checkpoint
 from packages.domain.generation_scope import population_allows, selected_session_ids
 from apps.api.workspace_baselines import baseline_reference, generation_manifest
 from .generation_scope import require_generation_sessions_in_scope
@@ -595,10 +596,11 @@ def continue_generation(db, actor, command, settings):
     snapshot['generation_defaults'] = baseline_defaults.model_dump(mode='json')
     if value.minutes is not None:
         snapshot['generation_options_overridden'] = True
-    previous_continuation = (snapshot.get('continuation') or {}).get('total_search_seconds', 0)
-    if not isinstance(previous_continuation, (int, float)) or previous_continuation < 0:
-        previous_continuation = 0
-    previous_spent = max(previous_continuation, (previous.search_control or {}).get('spent_seconds', 0) or 0)
+    previous_spent, previous_continuation = generation_search_receipt(
+        snapshot, previous.result, (previous.search_control or {}).get('spent_seconds'))
+    if previous_continuation is not None:
+        previous_spent = previous_continuation['total_search_seconds']
+    snapshot.pop('generation_manifest', None)
     snapshot['continuation'] = {'from_job_id': previous.id,
                                 'previous_search_seconds': previous_spent,
                                 'search_seconds': 0,
@@ -607,6 +609,9 @@ def continue_generation(db, actor, command, settings):
     expired = resume_expired(previous, settings.generation_resume_days)
     prepared = None if expired else previous.resume_state
     checkpoint = None if expired else previous.resume_checkpoint
+    if checkpoint and 'result' in checkpoint:
+        # Continue inherits native hints. A recoverable receipt must be staged by the new run.
+        checkpoint = {name: item for name, item in checkpoint.items() if name != 'result'}
     if checkpoint and 'strict_conflict' in checkpoint and (
             (prepared or {}).get('key') != key or not checkpoint_strict_conflict(checkpoint, key, previous.input_fingerprint)):
         checkpoint = {name: item for name, item in checkpoint.items() if name != 'strict_conflict'}
@@ -647,6 +652,8 @@ def cancel_job(db, actor, command):
         job.status, job.completed_at = "cancelled", m.now()
         job.progress = job_progress_record(job.progress)
     if job.kind == 'generation':
+        if provisional_checkpoint(job.result):
+            job.result = None
         if not generation_resume_available(db, job, days=generation_resume_days(db),
                                            error=None,
                                            expired=expired_before_cancel,
@@ -671,6 +678,7 @@ def apply_generation(db, actor, command):
     job, version = load_apply_job(db, actor, value.job_id)
     require(job.workspace_id == workspace.id and job.kind == "generation" and job.status == "succeeded",
             "JOB_STATE", "Select a completed generation job for this workspace", 409)
+    require(not provisional_checkpoint(job.result), "NO_CANDIDATE", "This job did not produce an applicable proposal")
     require(plan['actor_id'] == actor.identity_id and plan['department_id'] == actor.department_id
             and plan['workspace_id'] == workspace.id, 'RECONCILIATION_CONTEXT', 'Reconcile in the current department', 409)
     receipt = plan['receipt']

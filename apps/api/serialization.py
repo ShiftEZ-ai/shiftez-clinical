@@ -8,6 +8,7 @@ from packages.domain.time import aware
 from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
 from packages.domain.generation_scope import selected_session_ids
+from packages.domain.generation_outcome import provisional_checkpoint
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope')
@@ -257,7 +258,7 @@ def candidate_evidence_count(reference):
 
 
 def job_result_summary(result):
-    if result is None:
+    if result is None or provisional_checkpoint(result):
         return None
     value = {k: v for k, v in result.items()
              if k not in {'candidate_evidence', CANDIDATE_EVIDENCE_REF, 'error', 'error_detail',
@@ -310,7 +311,7 @@ def job_error_detail(result):
 
 def job_result_metadata(result, *, include_error_detail=False):
     """History needs the outcome and counts, never the full proposal or its evidence."""
-    if result is None:
+    if result is None or provisional_checkpoint(result):
         return None
     value = {'status': result.get('status')}
     if include_error_detail and (error_detail := job_error_detail(result)) is not None:
@@ -521,7 +522,7 @@ def refresh_job_result_projection(job):
 
 
 def job_result_projection(kind, result, *, retained_evidence=None):
-    if result is None:
+    if result is None or provisional_checkpoint(result):
         return None
 
     def counts(rows, fallback=None):
@@ -628,12 +629,33 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
     result = (row.result if result_summary is ... else result_summary) if include_result else (
         row.result if result_metadata is ... else result_metadata)
     result = job_result_with_reconciliation(row, result)
+    if row.kind == 'generation':
+        from .services.generation_resume import generation_search_receipt
+        if provisional_checkpoint(result):
+            result = None
+        _, continuation = generation_search_receipt(snapshot, result, (row.search_control or {}).get('spent_seconds'))
+        if continuation is not None:
+            value['continuation'] = continuation
+            if result is not None:
+                result = {**result, 'continuation': continuation}
+        elif result is not None and 'continuation' in result:
+            result = {key: value for key, value in result.items() if key != 'continuation'}
     error_detail = job_error_detail(result) if include_error_detail else None
     if include_result:
         value['result'] = job_result_summary(result)
+        if value['result'] is not None:
+            value['result'].pop('checkpoint_validated', None)
     else:
         result = value['result'] = job_result_metadata(result)
         manifest = (result or {}).get('generation_manifest')
+        if isinstance(manifest, dict) and row.kind == 'generation':
+            owner = manifest.get('job') or {}
+            if (owner.get('id') != row.id or owner.get('run_id') != row.id
+                    or (row.completed_at is not None and not owner.get('completed_at'))):
+                result.pop('generation_manifest')
+                manifest = None
+                if result == {'status': None}:
+                    result = value['result'] = None
         retained = manifest.get('result') if isinstance(manifest, dict) else None
         if isinstance(retained, dict):
             if (count := candidate_evidence_count(retained.get(CANDIDATE_EVIDENCE_REF))) is not None:
@@ -657,7 +679,7 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
     if snapshot.get('generation_scope') is not None:
         value['generation_scope'] = deepcopy(snapshot['generation_scope'])
     for key in ('planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context', 'proof_scope',
-                'completion', 'continuation'):
+                'completion'):
         if key in (result or {}) or key in snapshot:
             value[key] = deepcopy((result or {}).get(key, snapshot.get(key)))
     if 'stop_reason' in (result or {}):

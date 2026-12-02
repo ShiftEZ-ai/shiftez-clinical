@@ -1,5 +1,5 @@
 """Read projections leave immutable job inputs and detailed solver evidence in storage."""
-from sqlalchemy import Integer, JSON, case, cast, column, func, literal, select, true, type_coerce
+from sqlalchemy import Integer, JSON, and_, case, cast, column, func, literal, select, true, type_coerce
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 
 from apps.api import models as m
@@ -17,12 +17,19 @@ def job_stamp(db, *, department_id=None, workspace_id=None):
         func.max(m.Job.revision), func.max(m.Job.created_at)).where(scope)).one())
 
 
-def metadata(job, *, load_legacy=True):
+def provisional_checkpoint_column():
+    # Older retained indexes omitted the checkpoint flag. Check only its JSON scalars on the source row.
+    return and_(m.Job.kind == 'generation', m.Job.result['checkpointed'].as_boolean().is_(True),
+                m.Job.result['checkpoint_validated'].as_boolean().is_not(True))
+
+
+def metadata(job, *, load_legacy=True, provisional=False):
     projection = job.read_metadata
     if projection is None:
         projection = job_read_metadata(job.input_snapshot, job_result_with_reconciliation(job, job.result)) if load_legacy else {'input_snapshot': {}, 'result': None}
     # Missing retained context is unknown, not a request to reload the frozen input blob.
-    return {**projection, 'input_snapshot': {'run_context': None, **projection['input_snapshot']}}
+    return {**projection, 'input_snapshot': {'run_context': None, **projection['input_snapshot']},
+            'result': None if provisional else projection['result']}
 
 
 def status_metadata(db, job_id):
@@ -41,7 +48,8 @@ def status_metadata(db, job_id):
     values = db.execute(select(*[m.Job.read_metadata['input_snapshot', key] for key in inputs],
         *[m.Job.read_metadata[('result', *path)] for path in paths], engine_type,
         m.Job.read_metadata['input_fingerprint'].as_string(), m.Job.input_fingerprint,
-        m.Job.read_metadata.is_(None), m.Job.read_metadata[JOB_CANDIDATE_PREPARATION]).where(m.Job.id == job_id)).one()
+        m.Job.read_metadata.is_(None), m.Job.read_metadata[JOB_CANDIDATE_PREPARATION],
+        provisional_checkpoint_column()).where(m.Job.id == job_id)).one()
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
     engine_index = len(inputs) + len(paths)
     if values[engine_index] == 'null':
@@ -56,7 +64,7 @@ def status_metadata(db, job_id):
                 result[path[0]] = value
             else:
                 result.setdefault(path[0], {})[path[1]] = value
-    metadata_fingerprint, column_fingerprint, metadata_missing, preparation = values[metadata_offset:]
+    metadata_fingerprint, column_fingerprint, metadata_missing, preparation, provisional = values[metadata_offset:]
     if metadata_missing or snapshot.get('_deferred_generation'):
         fingerprint = None
     elif metadata_fingerprint is not None:
@@ -64,7 +72,8 @@ def status_metadata(db, job_id):
     else:
         # Legacy retained projections have the frozen value only on the row.
         fingerprint = column_fingerprint if snapshot else None
-    return {'input_snapshot': snapshot, 'result': job_result_metadata(result, include_error_detail=True) if result else None,
+    return {'input_snapshot': snapshot,
+            'result': job_result_metadata(result, include_error_detail=True) if result and not provisional else None,
             # A null projection has no safe fingerprint.  In particular, never expose
             # the deferred request token stored in jobs.input_fingerprint.
             'input_fingerprint': fingerprint, JOB_CANDIDATE_PREPARATION: preparation}
@@ -171,21 +180,21 @@ def proposals(db, actor, workspaces):
             m.Job.department_id == actor.department_id, m.Job.workspace_id.in_(drafts),
             m.Job.kind == 'generation', m.Job.status == 'succeeded').subquery()
     from .jobs import superseded_flag
-    rows = db.execute(select(m.Job, superseded_flag(db, m.Job)).join(ranked, ranked.c.id == m.Job.id)
+    rows = db.execute(select(m.Job, superseded_flag(db, m.Job), provisional_checkpoint_column())
+                      .join(ranked, ranked.c.id == m.Job.id)
                       .where(ranked.c.position == 1).options(
                           load_only(m.Job.id, m.Job.workspace_id, m.Job.input_fingerprint,
                                     m.Job.read_metadata, m.Job.created_at))).all()
-    superseded = {job.id for job, flag in rows if flag}
     found = {}
-    for job, _ in rows:
-        projection = metadata(job, load_legacy=False)
+    for job, superseded, provisional in rows:
+        projection = metadata(job, load_legacy=False, provisional=provisional)
         result = projection['result'] or {}
         outcome = job_outcome('succeeded', result)
         if outcome in {'complete', 'partial'} and not result.get('applied'):
             found[job.workspace_id] = {'job_id': job.id, 'outcome': outcome, 'created_at': job.created_at,
                                        'summary': result.get('summary') or {},
                                        'currency': generation_currency(job, projection, stale=None,
-                                                                        superseded=job.id in superseded),
+                                                                        superseded=superseded),
                                        'reconciliation': result.get('reconciliation')}
     return found
 

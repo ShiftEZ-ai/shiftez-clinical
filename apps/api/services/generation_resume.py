@@ -1,5 +1,6 @@
 """Keep only the current generation's private, disposable preparation and hint."""
 from datetime import timedelta
+from math import isfinite
 
 from sqlalchemy import and_, exists, func, not_, null, or_, select, update
 from sqlalchemy.orm import aliased, load_only
@@ -30,6 +31,27 @@ def has_generation_checkpoint(job):
                      or checkpoint.get('strict_conflict')))
 
 
+def search_seconds(value):
+    return value if (type(value) is int or type(value) is float and isfinite(value)) and value >= 0 else 0
+
+
+def generation_search_receipt(snapshot, result, spent_seconds):
+    """The frozen link carries earlier runs' time; the row carries this run's time across leases."""
+    result = result or {}
+    current = max(search_seconds(spent_seconds), search_seconds(result.get('search_elapsed_seconds')))
+    link = snapshot.get('continuation')
+    if not isinstance(link, dict) or not link.get('from_job_id'):
+        return current, None
+    predecessor = link['from_job_id']
+    previous = search_seconds(link.get('previous_search_seconds', link.get('total_search_seconds')))
+    saved = result.get('continuation')
+    if isinstance(saved, dict) and saved.get('from_job_id') == predecessor:
+        current = max(current, search_seconds(saved.get('search_seconds')),
+                      search_seconds(saved.get('total_search_seconds')) - previous)
+    return current, {'from_job_id': predecessor, 'previous_search_seconds': previous,
+                     'search_seconds': current, 'total_search_seconds': previous + current}
+
+
 def may_run(db, identity, job):
     """Current requester access: planners' checks/solves, or staff's open-offer audience work."""
     roles = current_roles(db, identity.id, job.department_id)
@@ -40,7 +62,7 @@ def may_run(db, identity, job):
     return "coordinator" in roles or (job.kind in {"feasibility", "catalogue_proof"} and "approver" in roles)
 
 
-def generation_resume_available(db, job, *, days, error=None, expired=None, completed_before_cancel=False):
+def generation_resume_available(db, job, *, days, error=None, expired=None, completed_before_cancel=False, result=...):
     """Whether this job still owns private preparation that its requester may continue."""
     if job.kind != 'generation' or not (job.resume_state and job.resume_checkpoint):
         return False
@@ -51,7 +73,7 @@ def generation_resume_available(db, job, *, days, error=None, expired=None, comp
         expired = resume_expired(job, days)
     if expired or not resume_current(db, job):
         return False
-    result = job.result or {}
+    result = (job.result if result is ... else result) or {}
     if error is not None and error not in RECOVERABLE_RUN_FAILURES:
         return False
     if result.get('status') in GENERATION_RUN_ERROR_RESULTS:
@@ -109,6 +131,7 @@ def prune_generation_resume(db, *, days, limit=None):
         m.Workspace.status != 'draft', m.Workspace.archived_at.is_not(None))))
     checkpoint_candidate = and_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None), or_(
         m.Job.result['checkpointed'].as_boolean().is_(True),
+        m.Job.resume_checkpoint['has_solution'].as_boolean().is_(True),
         func.coalesce(m.Job.result['status'].as_string(), '').in_(('candidate_feasible', 'candidate_with_gaps'))))
     checkpoint_candidate = or_(checkpoint_candidate,
         and_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None),
