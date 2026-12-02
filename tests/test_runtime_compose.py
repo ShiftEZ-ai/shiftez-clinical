@@ -31,7 +31,12 @@ def test_runtime_uses_pinned_images_without_host_exposure():
         assert not {"build", "ports", "container_name", "network_mode", "pid", "privileged"} & service.keys()
         assert all(mount["read_only"] and mount["bind"]["create_host_path"] is False
                    for mount in service["volumes"] if isinstance(mount, dict))
+        assert all(mount.split(":")[0] in config["volumes"] for mount in service["volumes"] if isinstance(mount, str))
+        assert "devices" not in service
+        assert service.get("cap_add", []) == (["NET_BIND_SERVICE"] if service is services["edge"] else [])
     assert services["api"]["image"] == services["worker"]["image"] == services["migration"]["image"]
+    assert all(services[name]["restart"] == "unless-stopped" for name in ("db", "api", "worker", "edge"))
+    assert "restart" not in services["migration"]
     for volume in config["volumes"].values():
         assert volume["external"] is True
         assert re.fullmatch(r"\$\{[A-Z_]+:\?required\}", volume["name"])

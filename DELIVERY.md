@@ -236,7 +236,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 
 ## Deploys
 
-[The Compose definition](infra/compose.yml) owns the service graph and container health probes.
+[The Compose definition](infra/compose.yml) owns the service graph, restart policies and container health probes.
 Each receiver supplies the digest inputs, private service configuration, mounted credentials, SSD volumes,
 resource limits and private ingress. The receiver pins the current Compose source and resolves and checks
 those inputs before startup. It runs migration checks through the operations profile before any approved
