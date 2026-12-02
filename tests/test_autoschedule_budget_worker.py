@@ -505,15 +505,22 @@ def test_finish_keeps_new_result_when_prior_result_is_not_checkpointed(h):
         assert row.result == new
 
 
-@pytest.mark.parametrize('checkpoint,solver_status', [
-    pytest.param('empty', 'FEASIBLE', id='empty'),
-    pytest.param('invalid', 'FEASIBLE', id='invalid'),
-    pytest.param('valid', 'FEASIBLE', id='valid'),
-    pytest.param('valid', 'OPTIMAL', id='valid-terminal-optimal'),
-    pytest.param('valid', 'INFEASIBLE', id='valid-terminal-infeasible'),
-    pytest.param('valid', None, id='valid-no-terminal-status'),
+@pytest.mark.parametrize('checkpoint,solver_status,condition', [
+    pytest.param('empty', 'FEASIBLE', 'current', id='empty'),
+    pytest.param('invalid', 'FEASIBLE', 'current', id='invalid'),
+    pytest.param('valid', 'FEASIBLE', 'current', id='valid'),
+    pytest.param('valid', 'OPTIMAL', 'current', id='valid-terminal-optimal'),
+    pytest.param('valid', 'INFEASIBLE', 'current', id='valid-terminal-infeasible'),
+    pytest.param('valid', None, 'current', id='valid-no-terminal-status'),
+    pytest.param('none', 'FEASIBLE', 'expired', id='expired-no-checkpoint'),
+    pytest.param('empty', 'FEASIBLE', 'expired', id='expired-empty'),
+    pytest.param('invalid', 'FEASIBLE', 'expired', id='expired-invalid'),
+    pytest.param('valid', 'FEASIBLE', 'expired', id='expired-valid'),
+    pytest.param('valid', 'FEASIBLE', 'submitted', id='submitted'),
+    pytest.param('valid', 'FEASIBLE', 'superseded', id='superseded'),
 ])
-def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(budget_h, checkpoint, solver_status):
+def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(
+        budget_h, checkpoint, solver_status, condition):
     h = budget_h
     duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
@@ -535,46 +542,67 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
     saved = {'status': 'candidate_with_gaps', 'checkpointed': True,
              'algorithm_version': claim['input']['compiler_version'],
              'input_fingerprint': claim['input_fingerprint'], 'additions': additions, 'removals': []}
-    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {
-        'key': 'prepared', 'model': 'synthetic model', 'hint': [1], 'has_solution': True, 'result': saved,
-    }))
+    if checkpoint != 'none':
+        assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {
+            'key': 'prepared', 'model': 'synthetic model', 'hint': [1], 'has_solution': True, 'result': saved,
+        }))
+    stale = condition in {'submitted', 'superseded'}
+    if condition != 'current':
+        with transaction(engine, write=True) as db:
+            row = db.get(m.Job, job_id)
+            if condition == 'expired':
+                row.created_at -= timedelta(days=h.settings.generation_resume_days + 1)
+            elif condition == 'submitted':
+                db.get(m.Workspace, row.workspace_id).status = 'submitted'
+            else:
+                db.add(m.Job(kind='generation', department_id=row.department_id, workspace_id=row.workspace_id,
+                    requested_by=row.requested_by, input_fingerprint=row.input_fingerprint,
+                    input_snapshot=row.input_snapshot, created_at=row.created_at + timedelta(microseconds=1)))
     error = {'status': 'translation_error', 'optimality_proven': False, 'additions': [], 'removals': []}
     if solver_status is not None:
         error['solver_status'] = solver_status
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, error, None))
+    recovered = checkpoint == 'valid' and not stale
+    resumable = recovered and condition == 'current'
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         result = row.result
-        if checkpoint == 'valid':
+        if recovered:
             assert result['status'] == 'candidate_feasible' and result['validation']['valid']
             assert result['additions'] == additions
             assert result['checkpointed'] and not result['optimality_proven']
-            assert result['resume_available'] and row.resume_state and row.resume_checkpoint
-            assert 'result' not in row.resume_checkpoint
+            assert bool(result.get('resume_available')) is resumable
+            if resumable:
+                assert row.resume_state and row.resume_checkpoint
+                assert 'result' not in row.resume_checkpoint
         else:
-            assert result == error
+            assert result == (None if stale else error)
+        if not resumable:
             assert row.resume_state is None and row.resume_checkpoint is None
 
     path = f'/api/jobs/{job_id}'
     detail = h.get('coordinator', path)['job']
     status = h.get('coordinator', path + '/status')['job']
     for view in (detail, status):
+        if stale:
+            assert view['status'] == 'failed' and view['outcome'] == 'failed'
+            assert view['error_code'] == 'STALE_INPUTS' and view['result'] is None
+            assert 'solver_status' not in view
+            continue
         assert view['status'] == 'succeeded'
         assert view.get('solver_status') == view['result'].get('solver_status') == solver_status
         if solver_status is None:
             assert 'solver_status' not in view and 'solver_status' not in view['result']
-        if checkpoint == 'valid':
+        if recovered:
             assert view['outcome'] == 'partial'
             assert view['result']['generation_outcome'] == {
                 'status': 'UNKNOWN', 'candidate': 'with_gaps', 'strict_status': None, 'optimality_proven': False,
             }
         else:
             assert view['outcome'] == 'failed' and view['result']['status'] == 'translation_error'
-    if checkpoint == 'valid':
+    if recovered:
         assert detail['result']['checkpointed'] and detail['result']['optimality_proven'] is False
-        assert detail['result']['resume_available']
-    else:
-        assert not detail['result'].get('resume_available')
+    assert bool((detail['result'] or {}).get('resume_available')) is resumable
 
 
 def test_generation_result_metadata_retains_immutable_manifest(h):

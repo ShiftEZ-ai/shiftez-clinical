@@ -2,13 +2,15 @@
 import copy
 import time
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
 from packages.contracts.schemas import GenerationOptions
 from packages.domain import cp_sat, solver_resume
 from packages.domain.cp_sat_score import SCORE_SCALE
-from packages.domain.solver_control import SolverControl
+from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
+from packages.domain.solver_control import SolverControl, StopGraceExpired
 from packages.domain.validation import finding_observations
 from tests.test_scheduler_performance import _budget
 from tests.test_solver_search_budget import store_checkpoints
@@ -181,7 +183,8 @@ def test_coverage_search_does_not_plateau_stop_with_unfilled_places(h, monkeypat
     assert checked and all(value is None for value in checked)
 
 
-def test_worker_generation_enables_same_job_diagnostic_continuation(h, monkeypatch):
+@pytest.mark.parametrize('ending', ['completed', 'stopped', 'stopped_after_expiry', 'stopped_with_unmatched_proof'])
+def test_worker_generation_enables_same_job_diagnostic_continuation(h, monkeypatch, ending):
     from apps.api import models as m
     from apps.api.db import transaction
     from apps.worker import main as worker
@@ -198,23 +201,85 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(h, monkeypat
         job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION}
     generate = cp_sat.generate
     calls = []
+    incumbent = []
 
-    def run(snapshot, **kwargs):
+    def run(snapshot, *, checkpoint, **kwargs):
         assert kwargs['_diagnostic_continuation']
+        assert not snapshot.get('diagnostic_proposal')
         calls.append(snapshot['workspace']['id'])
         kwargs['workers'] = 1
-        return generate(snapshot, 3, deterministic=True, **kwargs)
+
+        def save(state):
+            saved = state.get('result') or {}
+            if state.get('diagnostic_proposal') and saved.get('checkpointed') and saved.get('additions'):
+                assert 'validation' not in saved and 'diagnostic_proposal' not in saved
+                incumbent[:] = [copy.deepcopy(state)]
+                if ending == 'stopped_with_unmatched_proof':
+                    state = {**state, 'strict_conflict': {**state['strict_conflict'], 'input_fingerprint': 'other-input'}}
+            checkpoint(state)
+
+        result = generate(snapshot, 3, deterministic=True, checkpoint=save, **kwargs)
+        if ending != 'completed':
+            assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+        return result
 
     monkeypatch.setattr(cp_sat, 'generate', run)
+    if ending != 'completed':
+        monkeypatch.setattr(cp_sat, 'CHECKPOINT_INTERVAL_SECONDS', 0)
+        solve = SolverControl.solve
+
+        def stop_after_checkpoint(control, *args, **kwargs):
+            status = solve(control, *args, **kwargs)
+            if incumbent:
+                if ending == 'stopped_after_expiry':
+                    with transaction(engine, write=True) as db:
+                        job = db.get(m.Job, job_id)
+                        assert worker.checkpoint_job(db, {'id': job_id, 'attempt': job.attempts}, incumbent[0])
+                        job.created_at -= timedelta(days=h.settings.generation_resume_days + 1)
+                control.stopped = True
+                control.mark_stop('operator_stop')
+                raise StopGraceExpired()
+            return status
+
+        monkeypatch.setattr(SolverControl, 'solve', stop_after_checkpoint)
     assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'))
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
         assert job.status == 'succeeded', job.error_code
         result = job.result
+        if ending == 'stopped_after_expiry':
+            assert job.resume_state is None and job.resume_checkpoint is None
+            assert 'resume_available' not in result
     assert calls == [workspace['id']]
     assert result['status'] == 'candidate_with_gaps', result
-    assert result['diagnostic_continued'] and result['preparation_reused']
     assert not result['validation']['valid'] and not result['optimality_proven']
+    if ending == 'completed':
+        assert result['diagnostic_continued'] and result['preparation_reused']
+        return
+
+    saved, proof = incumbent[0]['result'], incumbent[0]['strict_conflict']
+    assert proof['strict_status'] == 'INFEASIBLE' and proof['proven']
+    assert result['checkpointed'] and result['diagnostic_proposal']
+    assert result['additions'] == saved['additions'] and result['removals'] == saved['removals']
+    assert result['message'] == DIAGNOSTIC_PROPOSAL_MESSAGE
+    proven = ending != 'stopped_with_unmatched_proof'
+    assert result.get('conflict') == (proof if proven else None)
+    path = f'/api/jobs/{job_id}'
+    detail = h.get('coordinator', path)['job']
+    status = h.get('coordinator', path + '/status')['job']
+    history = h.get('coordinator', f"/api/jobs?workspace_id={workspace['id']}")['jobs']
+    for view in (detail, status, next(row for row in history if row['id'] == job_id)):
+        assert view['status'] == 'succeeded' and view['outcome'] == 'partial'
+        assert view['solver_status'] == view['result']['solver_status'] == 'UNKNOWN'
+        assert view['stop_reason'] == 'operator_stop'
+        assert view['result']['diagnostic_proposal']
+        assert view['result']['generation_outcome'] == {
+            'status': 'INFEASIBLE' if proven else 'UNKNOWN',
+            'strict_status': 'INFEASIBLE' if proven else None,
+            'candidate': 'with_gaps',
+            'optimality_proven': False,
+        }
+    assert (detail['result'].get('conflict') or {}).get('strict_status') == ('INFEASIBLE' if proven else None)
 
 
 @pytest.mark.cpu_budget
