@@ -77,11 +77,10 @@ def held_for_check(page, words=WAITS, press=False):
     tip = re.compile('^' + reason + '$')
     expect(submit).to_have_attribute('data-tip', tip, timeout=20000)
     expect(submit).to_have_accessible_description(re.compile(reason))
-    why = submit.evaluate("b => (b.getAttribute('aria-describedby') || '').split(' ')"
-                          ".map(id => document.getElementById(id)).find(n => n?.matches('.why-unavailable'))?.id || ''")
-    assert why, "the reason is the held step's description"
-    expect(page.locator('#' + why)).to_be_visible()
-    expect(page.locator('#' + why)).to_have_text(tip)
+    # The planner redraws the bar and assigns the description a new ID.
+    why = submit.locator('xpath=following-sibling::*[1]').and_(page.locator('.why-unavailable'))
+    expect(why).to_be_visible()
+    expect(why).to_have_text(tip)
     if press:
         submit.click(force=True)  # a real press on the held control (Playwright waits for aria-disabled ones otherwise)
         expect(page.locator('#toast-tray .toast').first).to_have_text(tip)
