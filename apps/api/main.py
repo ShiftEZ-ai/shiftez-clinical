@@ -1540,10 +1540,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     return (hit if fresh else None), building, owner
                 hit, building, owner = cached()
                 if building is not None:
-                    # After a write, every open page asks at once.  Do not pin a
-                    # request worker to a cold build: a prior fragment is safe for
-                    # this display-only picker (commands re-check current rows),
-                    # while a cold miss gets a retryable response.
+                    # Concurrent readers can reuse a prior fragment on timeout.
+                    # Person labels require the current stamp because access can change.
                     if building.wait(settings.catalogue_build_wait_seconds):
                         hit, _, owner = cached()
                     else:
@@ -1551,7 +1549,7 @@ def create_app(settings: Settings | None = None, engine=None):
                             hit = list_cache.get(key)
                             if hit is not None:
                                 list_cache.move_to_end(key)
-                        if hit is None or (kind == 'people' and hit[1] != current_stamp):
+                        if hit is None or (kind in {'people', 'programme_memberships'} and hit[1] != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         response.headers["X-FMUC-Stale"] = "1"
