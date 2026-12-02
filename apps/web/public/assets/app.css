@@ -853,6 +853,7 @@ button.health-pill:hover{filter:brightness(.97)}
 .issue-text small{font-size:12px;color:var(--muted)}
 .issue-text .issue-since{align-self:flex-start}
 .popover .menu-list{max-height:min(420px,60vh);overflow:auto}
+.dt-saved-menu{scrollbar-gutter:stable;overflow-anchor:none}
 /* Schedule tools: the whole menu uses the room below its button (the popover scrolls only when that is too short) */
 .popover .menu-list.sched-tools{max-height:none;overflow:visible}
 /* The draft switcher: wide enough that every rota's dates and status show whole (DESIGN: dates are never cut) */
