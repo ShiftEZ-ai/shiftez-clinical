@@ -110,8 +110,10 @@ def _conflicts(db, actor, value, rotations, source):
             findings.append(finding)
     if not actor.permits(*s.TEAM_READER_ROLES):
         findings = staff_overlap_labels(findings)
-    return [s.TimelineConflict.model_validate({**finding, "detail": finding.get("detail") or {}}).model_dump(mode="json")
-            for finding in findings]
+    # Validator findings also carry comparison and leave fields this contract does not expose.
+    fields = s.TimelineConflict.model_fields
+    return [s.TimelineConflict.model_validate({**{key: val for key, val in finding.items() if key in fields},
+        "detail": finding.get("detail") or {}}).model_dump(mode="json") for finding in findings]
 
 
 def _apply(db, actor, value, rotations, source, requires_approval):
