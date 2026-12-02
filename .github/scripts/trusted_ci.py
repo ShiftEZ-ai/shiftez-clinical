@@ -23,7 +23,9 @@ import make_known_failures as maker
 from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, decode_registry, utc_today
 
 TRUSTED = Path(__file__).resolve().parents[2]
-PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", "tests/test_browser_schedule_smoke.py"}
+PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
+PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE}
+TEST_SOURCE_GUARDS = {"tests/test_clock_guard.py", "tests/test_cpu_budget.py", "tests/test_timing_guard.py"}
 TOP_LEVEL_TEST = policy.re.compile(r"tests/test_[\w-]+\.py")
 
 
@@ -97,6 +99,8 @@ def pr_scope(data, git, trusted_sha, base, candidate):
             or any(label["name"] == "full-ci" for label in pr["labels"])):
         return None
     changed = pr_changed_files(base, candidate, git)
+    if not changed:
+        return None
     if any(policy.protected(path.encode()) or path.rsplit("/", 1)[-1] == "generated.ts"
            or path.startswith(("migrations/", "packages/contracts/")) or path.endswith((".lock", "-lock.json"))
            for path in changed):
@@ -128,15 +132,14 @@ def ordinary_test_module(path, before, after, inventory):
         return False
 
 
-def affected_files(changed, files, *, release_base=None):
-    required = PR_SMOKE | (changed & files)
-    # The guard scans top-level Python tests without importing them.
+def affected_files(changed, files, *, exact_base=False, release_base=None):
+    if not changed or not PR_SMOKE <= files:
+        return None
+    required = (PR_SMOKE - {PR_BROWSER_SMOKE}) | (changed & files)
     if any(TOP_LEVEL_TEST.fullmatch(path) for path in changed):
-        required.add("tests/test_cpu_budget.py")
+        required |= TEST_SOURCE_GUARDS
     if not required <= files:
         return None
-    if not changed:
-        return required
     try:
         read_owners = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))["direct_test_owners"]
         paths = sorted(changed)
@@ -156,7 +159,16 @@ def affected_files(changed, files, *, release_base=None):
     except Exception as error:
         print("::warning::PR selector failed (" + type(error).__name__ + "); running the full suite")
         return None
-    return required | owners if isinstance(owners, set) and owners <= files else None
+    if not isinstance(owners, set) or not owners <= files:
+        return None
+    selected = required | owners
+    # The owner graph comes from the protected checkout, which must match the diff base for this decision.
+    narrow = exact_base and all(TOP_LEVEL_TEST.fullmatch(path) or
+                               (path.endswith(".md") and ("/" not in path or path.startswith("docs/")))
+                               for path in changed)
+    if not narrow or any(Path(path).name.startswith("test_browser") for path in selected):
+        selected.add(PR_BROWSER_SMOKE)
+    return selected
 
 
 def test_inventory():
@@ -201,7 +213,8 @@ def plan(base, measurement):
         changed = pr_scope(event, policy.git, trusted_sha, base, candidate)
         if changed is not None:
             release_base = base if policy.release_branch(branch) else None
-            selected_files = affected_files(changed, set(files), release_base=release_base)
+            selected_files = affected_files(changed, set(files), exact_base=trusted_sha == base,
+                                            release_base=release_base)
     if selected_files is not None:
         result["selection"] = {"reason": "affected"}
         files = sorted(selected_files)
@@ -214,7 +227,8 @@ def plan(base, measurement):
             median = statistics.median(seconds.values())
             total = sum(seconds.get(path, median) for path in selected)
             count = min(count, len(selected), max(1, math.ceil(total / 120)))
-        result["suites"][suite] = {"shards": hosted.balance(selected, seconds, count),
+        shards = hosted.balance(selected, seconds, count) if count else []
+        result["suites"][suite] = {"shards": shards,
                                   "median_files": sorted(set(selected) - seconds.keys())}
     return result
 
