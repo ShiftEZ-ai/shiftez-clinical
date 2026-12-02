@@ -1,0 +1,89 @@
+{
+  "id": "A-RANK-AUTHORITY-01",
+  "check": "check_duty_rank_authority",
+  "revision": 1,
+  "title": "Duty placement and supervision use effective ranks",
+  "intent": "Require a current rank for restricted cover and supervision of a newly effective trainee even when recorded as staff.",
+  "pressure": "A continuing membership loses its required rank on the second day. On the same day another rank becomes effective and requires supervision.",
+  "covers": {
+    "condition.category_ids": [
+      "captured_scope"
+    ]
+  },
+  "commands": [
+    {"key":"rank","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"categories","value":{"name":"Synthetic continuing rank","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"expiring","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"categories","value":{"name":"Captured synthetic duty rank","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"trainee","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"categories","value":{"name":"Synthetic upcoming trainee rank","starts_on":"2027-01-06"},"reason":"Synthetic scenario"}},
+    {"key":"service","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"services","value":{"name":"Synthetic rank service","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"room_type","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"location_types","value":{"name":"Synthetic rank room type","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"room","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"locations","value":{"name":"Synthetic rank room","starts_on":"2027-01-01","location_type_id":"$room_type"},"reason":"Synthetic scenario"}},
+    {"key":"practitioner","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"people","value":{"display_name":"Synthetic practitioner (rank authority)","tags":["golden"]},"reason":"Synthetic scenario"}},
+    {"key":"holds_rank","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$practitioner","category_id":"$rank","starts_on":"2027-01-01"}},
+    {"key":"holds_expiring","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$practitioner","category_id":"$expiring","starts_on":"2027-01-01"}},
+    {"key":"holds_trainee","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$practitioner","category_id":"$trainee","starts_on":"2027-01-01"}},
+    {"key":"eligibility","role":"credentialer","kind":"eligibility.create",
+     "payload": {"person_id":"$practitioner","service_id":"$service","starts_on":"2027-01-01"}},
+    {"key":"skill","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"capabilities","value":{"name":"Synthetic supervision skill","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"rank_duty","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"assignment_types","value":{"name":"Synthetic rank-limited duty","starts_on":"2027-01-01","definition":{"allowed_category_ids":["$expiring"],"requirements":[{"minimum":1,"maximum":1}]}},"reason":"Synthetic scenario"}},
+    {"key":"supervised_duty","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"assignment_types","value":{"name":"Synthetic supervised duty","starts_on":"2027-01-01","definition":{"allowed_category_ids":["$rank"],"requirements":[{"minimum":1,"maximum":2}],"supervision":{"trainee_category_ids":["$trainee"],"capability_id":"$skill","require_pairing":true}}},"reason":"Synthetic scenario"}},
+    {"key":"workspace","role":"coordinator","kind":"workspace.create",
+     "payload": {"name":"A-RANK-AUTHORITY-01","starts_on":"2027-01-04","ends_on":"2027-01-06"}},
+    {"key":"before_expiry","role":"coordinator","kind":"shift.create","revision":"$workspace.revision",
+     "payload": {"workspace_id":"$workspace","assignment_type_id":"$rank_duty","location_id":"$room","service_ids":["$service"],"start":"2027-01-04T08:00:00+03:00","end":"2027-01-04T10:00:00+03:00","participants":[]}},
+    {"key":"after_expiry","role":"coordinator","kind":"shift.create","revision":"$workspace.revision",
+     "payload": {"workspace_id":"$workspace","assignment_type_id":"$rank_duty","location_id":"$room","service_ids":["$service"],"start":"2027-01-05T08:00:00+03:00","end":"2027-01-05T10:00:00+03:00","participants":[]}},
+    {"key":"before_trainee_start","role":"coordinator","kind":"shift.create","revision":"$workspace.revision",
+     "payload": {"workspace_id":"$workspace","assignment_type_id":"$supervised_duty","location_id":"$room","service_ids":["$service"],"start":"2027-01-04T13:00:00+03:00","end":"2027-01-04T15:00:00+03:00","participants":[]}},
+    {"key":"after_trainee_start","role":"coordinator","kind":"shift.create","revision":"$workspace.revision",
+     "payload": {"workspace_id":"$workspace","assignment_type_id":"$supervised_duty","location_id":"$room","service_ids":["$service"],"start":"2027-01-05T13:00:00+03:00","end":"2027-01-05T15:00:00+03:00","participants":[]}},
+    {"key":"end_duty_rank","role":"admin","kind":"catalogue.update","target":"$expiring","revision":"$expiring.revision",
+     "payload": {"catalogue":"categories","value":{"name":"Current synthetic duty rank","starts_on":"2027-01-01","ends_on":"2027-01-05"},"reason":"End the duty rank after capture"}},
+    {"key":"advance_trainee_rank","role":"admin","kind":"catalogue.update","target":"$trainee","revision":"$trainee.revision",
+     "payload": {"catalogue":"categories","value":{"name":"Synthetic upcoming trainee rank","starts_on":"2027-01-05"},"reason":"Advance the trainee rank after capture"}}
+  ],
+  "inputs": {
+    "refresh_baseline": false,
+    "generation_options": {
+      "shortlist_width": 0
+    }
+  },
+  "expect": {
+    "binding_rules": [
+      "rank_duty",
+      "supervised_duty"
+    ],
+    "captured_scope": {"session": "after_expiry", "rank": "expiring"},
+    "validator": {
+      "before_expiry": [],
+      "after_expiry": [
+        "NOT_ELIGIBLE",
+        "COVERAGE_GAP"
+      ],
+      "before_trainee_start": [],
+      "after_trainee_start": [
+        "SUPERVISION_GAP"
+      ]
+    },
+    "seed_robustness": {
+      "seeds": [
+        11,
+        29,
+        47
+      ],
+      "workers": 1
+    }
+  }
+}

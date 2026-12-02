@@ -5197,6 +5197,7 @@ class WorkspaceBaselineScope(Schema):
 class WorkspaceBaselineRefreshInput(Schema):
     """Three-way refresh decisions; unresolved conflicts stay blocked."""
     expected_baseline_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
+    expected_comparison_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     decisions: dict[BaselineSourceName, Literal["use_department", "keep_draft", "accept", "keep"]] = Field(default_factory=dict)
     reason: Reason | None = None
 

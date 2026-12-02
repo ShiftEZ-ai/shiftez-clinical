@@ -810,11 +810,12 @@ def feasibility_fingerprints(db, workspaces, *, shared_inputs=None):
 
 
 def tag_data(db, department_ids, *, acquired=None) -> dict:
-    """The departments' tags with their members, as conditions.with_tags reads them: {id: {id, name, labels, members: {kind: [ids]}}}."""
+    """Project the departments' tags with their ownership and members grouped by kind."""
     if acquired is None:
         acquired = records_many(db, {'tags': (m.Tag, m.Tag.department_id.in_(department_ids)),
             'tag_members': (m.TagMember, m.TagMember.department_id.in_(department_ids))})
-    tags = {t['id']: {"id": t['id'], "name": t['name'], "labels": list(t['labels'] or []), "members": {}}
+    tags = {t['id']: {"id": t['id'], "department_id": t['department_id'], "name": t['name'],
+                      "labels": list(t['labels'] or []), "members": {}}
             for t in acquired['tags']}
     for member in sorted(acquired['tag_members'], key=lambda row: row['member_id']):
         tags[member['tag_id']]["members"].setdefault(member['kind'], []).append(member['member_id'])
@@ -1322,10 +1323,6 @@ def _complete_draft_location_ancestry(locations, captured, live, referenced):
         while parent and parent not in locations and parent in live:
             locations[parent] = live[parent]
             parent = live[parent].get('parent_id')
-    for ident in referenced & captured.keys():
-        row = locations[ident]
-        if row.get('parent_id') and row['parent_id'] not in locations:
-            locations[ident] = {**row, 'parent_id': captured[ident].get('parent_id')}
 
 
 def _draft_catalogue_refs(db, workspace):
@@ -1360,7 +1357,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
     live_inputs = shared_inputs
     if not current_scheduling:
         from .workspace_baselines import (CAPTURED_GENERATION_STATES, LIVE_VALIDITY_SOURCES,
-                                          _current_safety_inputs, follow_uncaptured_inputs,
+                                          _OPENING_KEYS, _current_safety_inputs, follow_uncaptured_inputs,
                                           live_safety_inputs, projection as baseline_projection)
         baseline, verified_inputs = draft_inputs or _verified_baseline(db, workspace)
         if baseline is not None:
@@ -1374,7 +1371,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             if draft_capacity:
                 live_inputs = _current_safety_inputs(db, workspace, org, live_inputs)
                 follow_uncaptured_inputs(saved_inputs, live_inputs, sources)
-                captured_locations = validity_baseline.get('locations', {})
+                captured_locations = saved_inputs.get('locations') or {}
             # Drafts keep the captured department inputs even when callers prepared a live shared-input batch.
             # A draft may add a local duty after capture. Keep only the referenced
             # catalogue rows needed to interpret that local content. The captured
@@ -1397,10 +1394,15 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     catalogue_inputs[key] = catalogue
                 if people_ids and workspace.status not in {"draft", "submitted", "approved"}:
                     catalogue_inputs['people'] = {ident: json_value(row) for ident, row in current_people.items()}
+                # These links must resolve together with the draft's calendars and date sets.
+                frozen_fields = {"locations": ("parent_id", "calendar_id"), "services": ("calendar_id",)}
                 for key, ids in (("types", type_ids), ("locations", location_ids), ("services", service_ids), ("people", people_ids)):
                     saved = dict(saved_inputs.get(key) or {})
                     current = catalogue_inputs.get(key) or {}
-                    saved.update({ident: current[ident] for ident in ids if ident in current})
+                    for ident in ids & current.keys():
+                        row = saved.get(ident, {})
+                        saved[ident] = {**current[ident], **{field: row[field]
+                            for field in frozen_fields.get(key, ()) if field in row and draft_capacity}}
                     saved_inputs[key] = saved
                 shared_inputs = saved_inputs
             else:
@@ -1417,11 +1419,14 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline, current_openings=current_openings,
+                                              validity_baseline=validity_baseline,
                                               policies_captured=policies_captured, operational=operational)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
+                if current_openings:
+                    shared_inputs['_current_openings'] = {key: live_inputs[key]
+                        for key in (*_OPENING_KEYS, "locations", "services", "resource_pools")}
             if rule_map_bindings and workspace.status in {"draft", "submitted", "approved"}:
                 from packages.domain.rule_lines import seeded_policies
 
@@ -2025,7 +2030,7 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     import pickle
     state = db.info.get('_planning_preparation')
     writer = db.connection().info.get('rota_write')
-    supported = not args and all(key in {'shared_inputs', 'own_shifts', 'mandatory_rules', 'current_mandatory',
+    supported = not args and all(key in {'shared_inputs', 'own_shifts', 'mandatory_rules', 'current_mandatory', 'current_openings',
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
                                          'include_manifest'} or value is None
                                  for key, value in kwargs.items())

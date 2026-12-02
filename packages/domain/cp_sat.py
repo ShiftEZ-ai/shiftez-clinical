@@ -948,7 +948,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                      data.get('programme_memberships', []), data.get('rotations', []),
                      list(data.get('programmes', {}).values()), list(data.get('cohorts', {}).values()),
                      data.get('rotation_types', {}).values(), data['categories'].values(), data['capabilities'].values(),
-                     data.get('_duty_capabilities', {}).values())
+                     data.get('_duty_capabilities', {}).values(), data.get('_duty_categories', {}).values())
         for r in rows for field in ('starts_on', 'ends_on') if r.get(field)}
     peer_bounds = {aware(s[k]) for s in shifts for k in ('start', 'end')}
     peer_bounds.update(aware(p[k]) for p in participants.values() for k in ('start', 'end'))

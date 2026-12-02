@@ -285,6 +285,75 @@ def test_publication_checks_current_pool_calendar_for_the_reserved_interval(h):
     assert h.detail(approved)["workspace"]["status"] == "approved"
 
 
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_publication_checks_the_new_parent_against_current_openings(request, backend):
+    h = request.getfixturevalue(backend)
+    opening = calendar(h)
+    room = attach(h, opening)
+    draft = h.shift(h.workspace("Room under a new parent"))["workspace"]
+
+    holiday = h.configure("date_sets", {"name": "Synthetic closed date", "entries": [
+        {"name": "Synthetic closure", "first_day": "2026-10-04", "last_day": "2026-10-04"},
+    ]})["record"]
+    closed = calendar(h, name="Synthetic parent opening", definition={
+        **opening["definition"], "date_set_rules": [{"date_set_id": holiday["id"], "windows": []}],
+    })
+    parent = h.configure("locations", {"name": "Synthetic new parent", "starts_on": "2026-01-01",
+        "location_type_id": room["location_type_id"], "capacity": 12, "calendar_id": closed["id"]})["record"]
+    update(h, "locations", room, parent_id=parent["id"])
+
+    submitted = h.lifecycle(draft, "submit")["workspace"]
+    approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
+    reviewed = h.snapshot(approved)
+    assert parent["id"] not in reviewed["locations"]
+    assert parent["id"] in reviewed["place_capacity"]["limits"]
+    assert evaluate(reviewed)["valid"]
+    refusal = h.lifecycle(approved, "publish", status=422)["error"]
+    assert refusal["code"] == "VALIDATION_FAILED"
+    assert "stale_approval" not in refusal["details"]
+    [finding] = [row for row in refusal["details"]["findings"] if row["code"] == "CALENDAR_CLOSED"]
+    assert finding["detail"] == {"location_id": parent["id"], "calendar_id": closed["id"]}
+    assert not any(row["code"] == "CALENDAR_UNKNOWN" for row in refusal["details"]["findings"])
+
+
+def test_publication_checks_a_service_relinked_to_a_new_open_calendar(h):
+    old = calendar(h)
+    service = next(row for row in h.get("admin", "/api/catalogues")["services"]
+                   if row["id"] == h.seed["services"][0])
+    service = update(h, "services", service, calendar_id=old["id"])
+    draft = h.shift(h.workspace("Service opening changed"))["workspace"]
+    opening = h.configure("date_sets", {"name": "Synthetic open date", "entries": [
+        {"name": "Synthetic opening", "first_day": "2026-10-04", "last_day": "2026-10-04"},
+    ]})["record"]
+    new = calendar(h, name="Synthetic service opening", definition={
+        **old["definition"], "week": [], "date_set_rules": [{
+            "date_set_id": opening["id"], "windows": [{"start_time": "08:00", "end_time": "12:00"}],
+        }],
+    })
+    update(h, "services", service, calendar_id=new["id"])
+
+    reviewed = h.snapshot(draft)
+    assert reviewed["services"][service["id"]]["calendar_id"] == old["id"]
+    assert new["id"] not in reviewed["operating_calendars"]
+    assert evaluate(reviewed)["valid"]
+    issued = h.publish(draft)
+    assert issued["publication_id"]
+
+
+def test_unused_skill_added_after_approval_keeps_publication_current(h):
+    draft = h.shift(h.workspace("Approval with unused skill"))["workspace"]
+    submitted = h.lifecycle(draft, "submit")["workspace"]
+    approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
+    unused = h.configure("capabilities", {"name": "Synthetic unused skill", "starts_on": "2026-01-01"})["record"]
+    issued = h.lifecycle(approved, "publish")
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, approved["id"])
+        publication = db.get(m.Publication, issued["publication_id"])
+        assert publication.fingerprint == workspace.submitted_fingerprint
+        assert publication.validation["fingerprint"] == publication.fingerprint
+        assert unused["id"] not in publication.snapshot["capabilities"]
+
+
 def test_unrelated_calendar_before_resubmission_does_not_stale_publication(h):
     opening = calendar(h)
     attach(h, opening)

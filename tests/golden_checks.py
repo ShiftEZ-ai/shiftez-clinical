@@ -243,6 +243,43 @@ def check_duty_skill_validity(data, ids, spec):
 
 
 @register_check
+def check_duty_rank_authority(data, ids, spec):
+    from packages.domain.conditions import scope_matches_throughout
+    from packages.domain.time import aware
+
+    person = ids['practitioner']
+    placed = copy.deepcopy(data)
+    for name in spec['expect']['validator']:
+        place(placed, ids[name], [person])
+    observations = list(finding_observations(evaluate(placed)))
+    for name, codes in spec['expect']['validator'].items():
+        actual = {row['code'] for row in observations if row['shift_id'] == ids[name] and row['severity'] == 'error'}
+        if codes:
+            assert set(codes) <= actual, observations
+        else:
+            assert not actual, observations
+
+    captured = spec['expect']['captured_scope']
+    expired = shift(data, ids[captured['session']])
+    scope = {'conditions': {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [ids[captured['rank']]]}]}}
+    assert scope_matches_throughout(data, scope, person, expired, aware(expired['start']), aware(expired['end']))
+
+    for seed in spec['expect']['seed_robustness']['seeds']:
+        for name, failures in spec['expect']['validator'].items():
+            sid = ids[name]
+            single = {**data, 'shifts': [shift(data, sid)], 'focus_ids': [sid]}
+            result = solve(single, seed, feasibility_only=bool(failures))
+            if failures:
+                assert result['solver_status'] == 'INFEASIBLE' and not result['additions'], result
+            else:
+                candidate = feasible(single, result)
+                assert [row['person_id'] for row in shift(candidate, sid)['participants']] == [person]
+    return {'assertions': {'validator', 'captured_scope', 'seed_robustness'},
+            'bindings': {'rank_duty': len(spec['expect']['validator']['after_expiry']),
+                         'supervised_duty': len(spec['expect']['validator']['after_trainee_start'])}}
+
+
+@register_check
 def check_published_eligibility(data, ids, spec):
     from packages.domain.rota_summary import rota_summary
 

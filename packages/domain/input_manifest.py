@@ -37,6 +37,7 @@ FIELDS = {
     'categories': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'capabilities': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     '_duty_capabilities': ('id', 'department_id', 'active', 'starts_on', 'ends_on'),
+    '_duty_categories': ('id', 'department_id', 'active', 'starts_on', 'ends_on'),
     'location_types': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'types': ('id', 'department_id', 'definition', 'draft_safety', 'tags', 'active', 'starts_on', 'ends_on'),
     'operating_calendars': ('id', 'department_id', 'definition', 'active', 'starts_on', 'ends_on'),
@@ -114,6 +115,14 @@ def manifest(data, *, content_revision=None, include_sources=True):
     # Fairness leave accounting can extend the objective horizon for the selected population.
     lo = min([lo, *[aware(r['start']) for r in data.get('rotation_leave_availability', []) if r['person_id'] in people]])
     first = lo.date().isoformat()
+    services = {None, *(service for shift in data['shifts'] for service in shift['service_ids'])}
+    duty_authority = {
+        '_duty_categories': {row['category_id'] for row in data['memberships']
+                             if row['person_id'] in people and row['department_id'] in departments and dated(row)},
+        '_duty_capabilities': {row['capability_id'] for row in data['grants']
+                               if row['person_id'] in people and row['department_id'] in departments and dated(row)
+                               and not row.get('revoked') and row.get('service_id') in services},
+    }
     sources, components = {}, {'content': {}, 'mandatory_inputs': {}, 'objective_inputs': {}, 'toolchain': {}}
     def add(group, kind, key, value, source=None):
         source_key = kind + ':' + str(key)
@@ -158,6 +167,8 @@ def manifest(data, *, content_revision=None, include_sources=True):
             if kind == 'people' and row['id'] not in people or row.get('person_id') and row['person_id'] not in people:
                 continue
             if row.get('department_id') and row['department_id'] not in departments or not dated(row):
+                continue
+            if kind in duty_authority and row['id'] not in duty_authority[kind]:
                 continue
             if kind == 'closures' and not (aware(row['start']) < hi and aware(row['end']) > lo):
                 continue
@@ -212,6 +223,11 @@ def manifest(data, *, content_revision=None, include_sources=True):
         scope_inputs = {kind: {ident: project(row, FIELDS[kind]) for ident, row in rows.items()
                                if row.get('department_id', period['department_id']) in departments}
                         for kind, rows in current.items() if kind in FIELDS}
+        if 'capabilities' in scope_inputs:
+            relevant = {ident: row for ident, row in scope_inputs.pop('capabilities').items()
+                        if ident in duty_authority['_duty_capabilities']}
+            if relevant:
+                scope_inputs['capabilities'] = relevant
         if 'date_sets' in current:
             scope_inputs['date_sets'] = {ident: project(row, ('id', 'department_id', 'active', 'entries'))
                 for ident, row in current['date_sets'].items() if row.get('department_id') in departments}

@@ -37,7 +37,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 54: invalidate checks made without overtime permission for extra-cover placements.
 # 55: invalidate checks without the counted population of supervision capacity findings.
 # 56: bind current safety scopes with their current department definitions.
-ENGINE_VERSION = "manual-core-56"
+# 57: qualify against current ranks and check current opening ancestry at publication.
+ENGINE_VERSION = "manual-core-57"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -219,15 +220,16 @@ def within_dates(item: dict, a: datetime, b: datetime, zone: str) -> bool:
             and (not item.get("ends_on") or a < _midnight(item["ends_on"], zone)))
 
 
-def categories_for(data, person_id, a, b):
+def categories_for(data, person_id, a, b, *, for_duty=False):
     cache = data.get('_categories_cache')
-    key = person_id, a, b
+    key = person_id, a, b, for_duty
     if cache is not None and key in cache:
         return cache[key]
     zone = data["organisation"]["timezone"]
+    definitions = data.get("_duty_categories", data["categories"]) if for_duty else data["categories"]
     result = {r["category_id"] for r in person_rows(data, "memberships", person_id)
-            if valid_dates(r, a, b, zone) and r["category_id"] in data["categories"]
-            and valid_dates(data["categories"][r["category_id"]], a, b, zone)}
+              if valid_dates(r, a, b, zone) and r["category_id"] in definitions
+              and valid_dates(definitions[r["category_id"]], a, b, zone)}
     if cache is not None:
         cache[key] = result
     return result
@@ -284,8 +286,13 @@ def authority_intervals(data, a, b):
 
 
 def is_trainee(data, supervision, participant, a, b):
-    return participant['participation'] == 'trainee' or bool(
-        set(supervision['trainee_category_ids']) & categories_for(data, participant['person_id'], a, b))
+    if participant['participation'] == 'trainee':
+        return True
+    pid = participant['person_id']
+    ranks = set(supervision['trainee_category_ids'])
+    # Either authority can require supervision; only current authority can qualify someone to work.
+    return bool(ranks & categories_for(data, pid, a, b) or (
+        "_duty_categories" in data and ranks & categories_for(data, pid, a, b, for_duty=True)))
 
 
 def trainee_cap(cap, trainees):
@@ -518,7 +525,7 @@ def lead_qualified(data, person_id, shift, lead, a, b):
     if '_requirements' in lead:
         return leadership.qualified(data, person_id, shift, a, b)
     return ((not lead['capability_ids'] or bool(set(lead['capability_ids']) & capabilities_for(data, person_id, shift, a, b)))
-            and (not lead['category_ids'] or bool(set(lead['category_ids']) & categories_for(data, person_id, a, b)))
+            and (not lead['category_ids'] or bool(set(lead['category_ids']) & categories_for(data, person_id, a, b, for_duty=True)))
             and conditions_match(data, lead.get('conditions'), person_id, shift, a, b))
 
 
@@ -526,7 +533,7 @@ def department_memberships(data, person_id, department_id, a, b):
     """Department membership with valid dated rank authority throughout this interval."""
     return [m for m in person_rows(data, "memberships", person_id) if m["department_id"] == department_id
             and valid_dates(m, a, b, data["organisation"]["timezone"])
-            and m["category_id"] in categories_for(data, person_id, a, b)]
+            and m["category_id"] in categories_for(data, person_id, a, b, for_duty=True)]
 
 
 def person_active_on(active, inactive_from, day):
@@ -1276,7 +1283,7 @@ def coverage_boundary_inputs(data):
     # boundary once while retaining every membership/authority transition.
     dated_rows = (data["memberships"], data.get("programme_memberships", []), data["policies"],
                   data.get("rotations", []), data["eligibilities"], data["grants"],
-                  data.get("_duty_capabilities", {}).values(),
+                  data.get("_duty_capabilities", {}).values(), data.get("_duty_categories", {}).values(),
                   *(source.get(key, {}).values() for source in (data, data.get('_current_safety_scope_inputs') or {})
                     for key in ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')))
     authority_bounds = {local_midnight(date.fromisoformat(value), zone)

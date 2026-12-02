@@ -110,6 +110,28 @@ def test_replayed_snapshots_are_detached_and_equal_to_canonical_inputs(harness):
             assert not plan['restored_snapshots']
 
 
+def test_writer_reuses_each_opening_basis_without_reusing_the_other(harness, monkeypatch):
+    from apps.api import models as m
+    from apps.api.db import transaction
+
+    h = harness
+    draft = h.shift(h.workspace())['workspace']
+    acquired = []
+    original = snapshots._domain_snapshot
+
+    def acquire(db, workspace, **kwargs):
+        acquired.append(kwargs['current_openings'])
+        return original(db, workspace, **kwargs)
+
+    monkeypatch.setattr(snapshots, '_domain_snapshot', acquire)
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, draft['id'])
+        for check_live in (False, True, False, True):
+            data = snapshots.domain_snapshot(db, row, current_openings=check_live)
+            assert ('_current_openings' in data) is check_live
+    assert acquired == [False, True]
+
+
 def test_preconditioned_edit_replays_the_same_snapshot_sequence(harness, monkeypatch):
     from uuid import uuid4
     h = harness

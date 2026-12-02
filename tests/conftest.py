@@ -229,9 +229,10 @@ class Harness:
         preview = self.command(role, "workspace.baseline.refresh.preview", {}, draft["id"], draft["revision"])
         applied = self.command(role, "workspace.baseline.refresh.apply", {
             "expected_baseline_hash": preview["baseline"]["snapshot_hash"],
+            "expected_comparison_hash": preview["comparison_hash"],
             "decisions": {source: "use_department" for source in preview["conflicts"]},
             "reason": "Refresh the draft baseline for reviewed fixture inputs",
-        }, draft["id"], draft["revision"])
+        }, draft["id"], preview["revision"])
         return applied["workspace"]
 
     def publish(self, w):

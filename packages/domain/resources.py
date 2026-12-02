@@ -132,16 +132,12 @@ def resource_timeline(entries):
 
 def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates):
     current = data.get("_current_openings")
-    opening_data = None
-    if current is not None:
-        opening_data = {**data, "operating_calendars": current["operating_calendars"],
-                        "date_sets": current["date_sets"], "_date_set_cache": None}
+    live = ({**current, "organisation": data["organisation"], "workspace": data.get("workspace"), "shifts": shifts}
+            if current is not None else None)
 
-    def openings(kind, ident, row, start, end, sid, owner):
-        if calendar_id := row.get("calendar_id"):
-            check_calendar(data, calendar_id, start, end, sid, add, owner)
-        if current is not None and (calendar_id := current[kind].get(ident, {}).get("calendar_id")):
-            check_calendar(opening_data, calendar_id, start, end, sid, add, owner)
+    def opening(source, kind, ident, start, end, sid, owner):
+        if calendar_id := source[kind].get(ident, {}).get("calendar_id"):
+            check_calendar(source, calendar_id, start, end, sid, add, owner)
 
     pools = data.get("resource_pools", {})
     reservations = defaultdict(list)
@@ -152,12 +148,13 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
         start, end = aware(shift["start"]), aware(shift["end"])
         if sid in focus:
             for service_id in shift["service_ids"]:
-                service = data["services"].get(service_id, {})
-                openings("services", service_id, service, start, end, sid, {"service_id": service_id})
-            for location_id in ancestor_ids(data, shift["location_id"]):
-                # A scoped issued duty can retain capacity evidence without an ordinary place row.
-                location = data["locations"].get(location_id, {})
-                openings("locations", location_id, location, start, end, sid, {"location_id": location_id})
+                owner = {"service_id": service_id}
+                opening(data, "services", service_id, start, end, sid, owner)
+                if live is not None:
+                    opening(live, "services", service_id, start, end, sid, owner)
+            for source in (data,) if live is None else (data, live):
+                for location_id in ancestor_ids(source, shift["location_id"]):
+                    opening(source, "locations", location_id, start, end, sid, {"location_id": location_id})
         for demand, a, requested_end, b in resource_intervals(shift, definitions[sid]):
             pool_id = demand["resource_pool_id"]
             pool = pools.get(pool_id)
@@ -179,7 +176,9 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
             if pool.get("location_id") and pool["location_id"] not in ancestor_ids(data, shift["location_id"]):
                 add("RESOURCE_LOCATION", "This pool is limited to a different location subtree", sid,
                     a=a, b=b, extra={"resource_pool_id": pool_id})
-            openings("resource_pools", pool_id, pool, a, b, sid, {"resource_pool_id": pool_id})
+            opening(data, "resource_pools", pool_id, a, b, sid, {"resource_pool_id": pool_id})
+            if live is not None:
+                opening(live, "resource_pools", pool_id, a, b, sid, {"resource_pool_id": pool_id})
     for pool_id, entries in reservations.items():
         pool = pools.get(pool_id)
         if not pool or not any(sid in focus for sid, *_ in entries):

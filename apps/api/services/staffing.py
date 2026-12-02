@@ -611,7 +611,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     from datetime import timedelta
     from zoneinfo import ZoneInfo
     from packages.domain.time import aware
-    from packages.domain.validation import (qualification_failures, categories_for, PERSON_ROWS, index_person_rows,
+    from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         workload_selected, workload_gaps, workload_weekend_violations, participation_start_day, exception_for,
         effective_type_definition)
@@ -941,7 +941,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         status = candidate_status(new)
         fills = False
         supervision = definition.get('supervision') or {}
-        trainee = bool(supervision) and bool(set(supervision.get('trainee_category_ids', [])) & categories_for(index['fast'], pid, start, end))
+        trainee = bool(supervision) and is_trainee(index['fast'], supervision,
+                                               {'person_id': pid, 'participation': 'staff'}, start, end)
         # Recheck session/global safety with coverage enabled; reduced candidate checks
         # intentionally skip this expensive path but cannot certify lead/cover safety.
         if trainee or status != 'blocked' and (not best or status == 'ok' or cover):
