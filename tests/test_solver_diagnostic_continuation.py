@@ -2,6 +2,8 @@
 import copy
 import time
 from dataclasses import replace
+from datetime import timedelta
+from threading import Event, get_ident
 
 import pytest
 
@@ -9,6 +11,7 @@ from packages.contracts.schemas import GenerationOptions
 from packages.domain import cp_sat, solver_resume
 from packages.domain.solver_control import SolverControl
 from packages.domain.validation import finding_observations
+from tests.test_autoschedule_budget_api import budget_h
 from tests.test_scheduler_performance import _budget
 from tests.test_solver_search_budget import store_checkpoints
 
@@ -61,15 +64,40 @@ def test_diagnostic_continues_once_and_keeps_maximum_and_blocking_findings(h, mo
 
 
 def test_diagnostic_continuation_survives_checkpoint_and_never_reprepares(h, monkeypatch):
+    assert_checkpoint_proof_binding(h, monkeypatch, 'matching')
+
+
+@pytest.mark.parametrize('binding', ['fingerprint', 'implementation_error', 'preparation'])
+def test_diagnostic_continuation_rejects_unbound_checkpoint_proof(h, monkeypatch, binding):
+    assert_checkpoint_proof_binding(h, monkeypatch, binding)
+
+
+def assert_checkpoint_proof_binding(h, monkeypatch, binding):
+    from apps.worker.main import RESUME_CHECKPOINT_FIELDS
+
     data, saved = shortfall(h, quota=True), []
     original = cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved), _diagnostic_continuation=True)
     assert original['status'] == 'candidate_with_gaps', original
-    monkeypatch.setattr(cp_sat, '_prepare', lambda *args: pytest.fail('Diagnostic continuation rebuilt preparation'))
+    [state] = saved
+    native = {key: val for key, val in state.items() if key not in RESUME_CHECKPOINT_FIELDS}
+    checkpoint = {key: val for key, val in state.items() if key in (RESUME_CHECKPOINT_FIELDS | {'key'}) and key != 'result'}
+    if binding == 'preparation':
+        native['key'] = 'different-preparation'
+    else:
+        monkeypatch.setattr(cp_sat, '_prepare', lambda *args: pytest.fail('Diagnostic continuation rebuilt preparation'))
+    if binding == 'fingerprint':
+        checkpoint['strict_conflict']['input_fingerprint'] = 'different-run'
+    if binding == 'implementation_error':
+        checkpoint['strict_conflict']['implementation_error'] = True
+    resume = {**solver_resume.compress_state(native), 'checkpoint': checkpoint}
     progress = []
-    resumed = cp_sat.generate(data, 3, deterministic=True, resume_state=solver_resume.compress_state(saved[0]), progress=progress.append)
+    resumed = cp_sat.generate(data, 3, deterministic=True, resume_state=resume, progress=progress.append,
+                              diagnostic_proposal=binding == 'preparation')
     assert resumed['status'] == 'candidate_with_gaps', resumed
-    assert resumed['preparation_reused'] and resumed['diagnostic_proposal']
-    assert resumed['conflict'] == original['conflict']
+    assert resumed['preparation_reused'] is (binding != 'preparation')
+    assert resumed['diagnostic_proposal']
+    assert resumed.get('conflict') == (original['conflict'] if binding == 'matching' else None)
+    assert resumed['generation_outcome']['strict_status'] == ('INFEASIBLE' if binding == 'matching' else None)
     assert progress and all(row['diagnostic_proposal'] for row in progress)
     assert resumed['additions'] == original['additions'] and resumed['removals'] == original['removals']
 
@@ -178,11 +206,40 @@ def test_coverage_search_does_not_plateau_stop_with_unfilled_places(h, monkeypat
     assert checked and all(value is None for value in checked)
 
 
-def test_worker_generation_enables_same_job_diagnostic_continuation(h, monkeypatch):
+def generation_views(h, workspace_id, job_id):
+    path = f'/api/jobs/{job_id}'
+    history = h.get('coordinator', f'/api/jobs?workspace_id={workspace_id}')['jobs']
+    return (h.get('coordinator', path)['job'], h.get('coordinator', path + '?full=true')['job'],
+            h.get('coordinator', path + '/status')['job'], next(row for row in history if row['id'] == job_id))
+
+
+def commit_worker_checkpoint(engine, job_id, state):
     from apps.api import models as m
-    from apps.api.db import transaction
+    from apps.api.db import retry_write
     from apps.worker import main as worker
-    from packages.domain.solver_rules import COMPILER_VERSION
+
+    def write(db):
+        row = db.get(m.Job, job_id)
+        return worker.checkpoint_job(db, {'id': job_id, 'attempt': row.attempts}, state)
+
+    assert retry_write(engine, write)
+
+
+def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, monkeypatch):
+    assert_diagnostic_worker_outcome(budget_h, monkeypatch, 'completed')
+
+
+@pytest.mark.parametrize('ending', ['pending_expiry', 'heartbeat_expiry', 'pruned_expiry',
+                                   'proof_only', 'proof_lease', 'matching_proof', 'mismatched_proof'])
+def test_worker_diagnostic_recovery_retains_only_bound_evidence(budget_h, monkeypatch, ending):
+    assert_diagnostic_worker_outcome(budget_h, monkeypatch, ending)
+
+
+def assert_diagnostic_worker_outcome(h, monkeypatch, ending):
+    from apps.api import models as m
+    from apps.api.db import retry_write, transaction
+    from apps.worker import main as worker
+    from .test_autoschedule_budget_worker import expire
 
     data = shortfall(h, quota=True)
     workspace = h.detail(data['workspace']['id'])['workspace']
@@ -190,28 +247,272 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(h, monkeypat
                        'generation_options': {'on_conflict': 'continue_flagged'}},
                        revision=workspace['revision'])['job']['id']
     engine = h.app.state.engine
-    with transaction(engine, write=True) as db:
-        job = db.get(m.Job, job_id)
-        job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION}
     generate = cp_sat.generate
-    calls = []
+    proof, incumbents, renewals = [], [], []
+    proof_only = ending in {'proof_only', 'proof_lease'}
+    expired = ending.endswith('_expiry')
+    watch_heartbeat = ending in {'heartbeat_expiry', 'pruned_expiry'}
+    heartbeat_write = Event()
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01 if watch_heartbeat else 60)
 
-    def run(snapshot, **kwargs):
+    if watch_heartbeat:
+        worker_thread = get_ident()
+        checkpoint_job = worker.checkpoint_job
+
+        def observe_checkpoint(db, claim, state, **kwargs):
+            alive = checkpoint_job(db, claim, state, **kwargs)
+            if get_ident() != worker_thread and state.get('score_verified') and (state.get('result') or {}).get('additions'):
+                renewals.append(alive)
+                heartbeat_write.set()
+            return alive
+
+        monkeypatch.setattr(worker, 'checkpoint_job', observe_checkpoint)
+
+    def age_job():
+        with transaction(engine, write=True) as db:
+            db.get(m.Job, job_id).created_at -= timedelta(days=h.settings.generation_resume_days + 1)
+
+    def run(snapshot, *, checkpoint, **kwargs):
         assert kwargs['_diagnostic_continuation']
-        calls.append(snapshot['workspace']['id'])
-        kwargs['workers'] = 1
-        return generate(snapshot, 3, deterministic=True, **kwargs)
+        assert snapshot['workspace']['id'] == workspace['id']
+        control = SolverControl(kwargs['progress'], kwargs['cancelled'], search_control=kwargs['search_control'])
+
+        def save(state):
+            result = state.get('result') or {}
+            reset = state.get('diagnostic_proposal') and state.get('has_solution') is False
+            if reset:
+                assert not result and not state['hint']
+                proof.append(copy.deepcopy(state['strict_conflict']))
+            if ending == 'mismatched_proof' and state.get('strict_conflict'):
+                state = {**state, 'strict_conflict': {**state['strict_conflict'], 'input_fingerprint': 'different-run'}}
+            confirmed = result.get('checkpointed') and result.get('additions') and state.get('score_verified')
+            if confirmed:
+                incumbents.append(copy.deepcopy(result))
+                if ending in {'pending_expiry', 'heartbeat_expiry'}:
+                    age_job()
+            checkpoint(state)
+            if ending == 'completed' or not (reset and proof_only or confirmed and not proof_only):
+                return
+            if ending == 'proof_lease':
+                raise SystemExit('Simulated worker loss before the diagnostic search')
+            if watch_heartbeat:
+                assert heartbeat_write.wait(5), 'The heartbeat did not write the confirmed incumbent'
+                if ending == 'pruned_expiry':
+                    age_job()
+                    assert worker.prune_generation_state(engine.execution_options(), settings=h.settings) == 0
+                with transaction(engine, write=True) as db:
+                    job = db.get(m.Job, job_id)
+                    assert job.resume_checkpoint['strict_conflict'] == proof[0]
+                    assert job.result['checkpointed'] and job.resume_checkpoint['score_verified']
+            if ending == 'pending_expiry':
+                with transaction(engine) as db:
+                    job = db.get(m.Job, job_id)
+                    assert job.result is None and not job.resume_checkpoint['has_solution']
+            control.stopped = True
+            control.mark_stop('operator_stop')
+            control.stop_deadline = 0
+            control.check_stop_grace()
+
+        return generate(snapshot, 3, deterministic=True, checkpoint=save, _control=control, **kwargs)
 
     monkeypatch.setattr(cp_sat, 'generate', run)
-    assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'))
+    if ending == 'proof_lease':
+        with pytest.raises(SystemExit, match='before the diagnostic search'):
+            worker.process_one(engine)
+        retry_write(engine, lambda db: expire(db, job_id, exhausted=True))
+        worker.process_one(engine)
+    else:
+        assert worker.process_one(engine)
+    if watch_heartbeat:
+        assert renewals and all(renewals)
+    [strict] = proof
+    assert strict['strict_status'] == 'INFEASIBLE' and strict['proven']
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
         assert job.status == 'succeeded', job.error_code
         result = job.result
-    assert calls == [workspace['id']]
-    assert result['status'] == 'candidate_with_gaps', result
-    assert result['diagnostic_continued'] and result['preparation_reused']
-    assert not result['validation']['valid'] and not result['optimality_proven']
+        resumable = not expired and ending != 'completed'
+        assert bool(job.resume_state and job.resume_checkpoint) is resumable
+        assert bool(result.get('resume_available')) is resumable
+    assert not result['optimality_proven']
+    if ending == 'completed':
+        assert result['status'] == 'candidate_with_gaps' and not result['validation']['valid']
+        assert result['diagnostic_continued'] and result['preparation_reused']
+        return
+
+    if proof_only:
+        assert not incumbents and result['status'] == 'needs_more_time'
+        assert not result['additions'] and not result['removals'] and not result.get('checkpointed')
+    else:
+        [kept] = incumbents
+        assert result['status'] == 'candidate_with_gaps' and not result['validation']['valid']
+        assert result['checkpointed'] and result['additions'] == kept['additions'] and result['removals'] == kept['removals']
+    expected_proof = None if ending == 'mismatched_proof' else strict
+    assert result.get('conflict') == expected_proof
+    strict_status = 'INFEASIBLE' if expected_proof else None
+    for view in generation_views(h, workspace['id'], job_id):
+        assert view['status'] == 'succeeded' and view['outcome'] == ('needs_more_time' if proof_only else 'partial')
+        assert view['solver_status'] == view['result']['solver_status'] == 'UNKNOWN'
+        assert view['result']['generation_outcome'] == {
+            'status': strict_status or 'UNKNOWN', 'strict_status': strict_status,
+            'candidate': 'none' if proof_only else 'with_gaps', 'optimality_proven': False,
+        }
+        assert 'checkpoint_assignments' not in view['result']
+
+    if expired:
+        rejected = h.command('coordinator', 'job.continue', {'reason': 'Continue from the saved candidate'},
+                             job_id, status=409)
+        assert rejected['error']['code'] == 'JOB_STATE'
+    elif ending in {'matching_proof', 'mismatched_proof'}:
+        continued = h.command('coordinator', 'job.continue', {'minutes': 2, 'reason': 'Continue diagnostic search'},
+                              job_id)['job']
+        with transaction(engine) as db:
+            next_job = db.get(m.Job, continued['id'])
+            assert next_job.resume_state['encoding'] == 'gzip'
+            assert next_job.resume_checkpoint.get('strict_conflict') == expected_proof
+        monkeypatch.setattr(cp_sat, 'generate', lambda snapshot, **kwargs: generate(snapshot, 3, deterministic=True, **kwargs))
+        assert worker.process_one(engine)
+        for view in generation_views(h, workspace['id'], continued['id']):
+            assert view['status'] == 'succeeded' and view['outcome'] == 'partial'
+            assert view['result']['generation_outcome']['strict_status'] == strict_status
+            assert view['solver_status'] in {'OPTIMAL', 'FEASIBLE'}
+        full = h.get('coordinator', f"/api/jobs/{continued['id']}?full=true")['job']['result']
+        assert full['preparation_reused'] and not full['optimality_proven']
+        assert full.get('conflict') == expected_proof
+        assert all(row.get('input_fingerprint') != 'different-run' for row in full.get('diagnostics', []))
+
+
+@pytest.mark.parametrize('boundary', ['staged_error', 'lost_error_receipt', 'interrupted_completion'])
+def test_worker_reclaim_checks_native_score_evidence_when_finish_is_lost(budget_h, monkeypatch, boundary):
+    from ortools.sat.python import cp_model
+
+    from apps.api import models as m
+    from apps.api.db import retry_write, transaction
+    from apps.worker import main as worker
+    from .test_autoschedule_budget_worker import expire
+    from .test_generation_population import create
+
+    h = budget_h
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job = create(h, workspace, generation_options={'shortlist_width': 0})
+    engine, job_id = h.app.state.engine, job['id']
+    generate, solve = cp_sat.generate, SolverControl.solve
+    interrupted, second_attempt = [], []
+    staged = boundary == 'staged_error'
+    valid_incumbent = boundary == 'interrupted_completion'
+
+    def run(snapshot, *, checkpoint, **kwargs):
+        def save(state):
+            checkpoint(state)
+            if not interrupted and (state.get('result') or {}).get('checkpointed'):
+                assert not state['score_verified']
+                commit_worker_checkpoint(engine, job_id, state)
+                interrupted.append(state['hint'][:])
+
+        return generate(snapshot, 3, deterministic=True, checkpoint=save, **kwargs)
+
+    def reject_score_completion(control, solver, model, tier):
+        if tier is None:
+            assert interrupted, 'Score completion started before a native incumbent was saved'
+            if valid_incumbent:
+                raise SystemExit('Simulated loss before score completion')
+            # A contradiction in the compiled score model leaves the earlier coverage model satisfiable.
+            model.add_bool_or([])
+        status = solve(control, solver, model, tier)
+        if tier is None:
+            assert status == cp_model.INFEASIBLE
+        return status
+
+    def lose_finish(db, claim, result, error, **kwargs):
+        assert result['status'] == 'translation_error' and error is None
+        assert (db.get(m.Job, job_id).result['status'] == 'translation_error') is staged
+        raise SystemExit('Simulated loss of terminal write')
+
+    monkeypatch.setattr(SolverControl, 'solve', reject_score_completion)
+    monkeypatch.setattr(cp_sat, 'generate', run)
+    with monkeypatch.context() as crash:
+        crash.setattr(worker, 'finish_job', lose_finish)
+        if not staged:
+            crash.setattr(worker, 'persist_generation_result', lambda *args, **kwargs: False)
+        with pytest.raises(SystemExit, match='loss before score completion' if valid_incumbent else 'loss of terminal write'):
+            worker.process_one(engine)
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running'
+        assert row.resume_checkpoint['hint'] == interrupted[0] and not row.resume_checkpoint['score_verified']
+
+    def check_restarted_incumbent(control, solver, model, tier):
+        assert not staged, 'A durable terminal error must complete without another solve'
+        if not second_attempt:
+            assert tier is None, 'The reclaimed worker must check its saved native decisions before searching'
+            assert [list(variable.domain) for variable in list(model.proto.variables)[:len(interrupted[0])]] == [
+                [value, value] for value in interrupted[0]]
+        second_attempt.append(tier)
+        return (solve if valid_incumbent else reject_score_completion)(control, solver, model, tier)
+
+    monkeypatch.setattr(SolverControl, 'solve', check_restarted_incumbent)
+    retry_write(engine, lambda db: expire(db, job_id))
+    worker.process_one(engine)
+    assert bool(second_attempt) is not staged
+    for view in generation_views(h, workspace['id'], job_id):
+        assert view['attempts'] == (1 if staged else 2)
+        if valid_incumbent:
+            assert view['outcome'] == 'complete' and view['result']['status'] == 'candidate_feasible'
+            assert view['solver_status'] in {'FEASIBLE', 'OPTIMAL'}
+        else:
+            assert view['outcome'] == 'failed' and view['result']['status'] == 'translation_error'
+            assert view['solver_status'] == 'UNKNOWN' and view['search_stop']['reason'] == 'failed'
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert bool(row.result['additions']) is valid_incumbent and not row.result['removals']
+        assert row.resume_state is None and row.resume_checkpoint is None
+
+
+def test_recovered_scoped_native_candidate_reaches_apply(budget_h, monkeypatch):
+    from apps.api.db import retry_write
+    from apps.api.services import jobs
+    from apps.worker import main as worker
+    from .test_autoschedule_budget_worker import expire
+    from .test_generation_population import apply, create, scope
+
+    h = budget_h
+    person = h.seed['people'][0]
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job = create(h, workspace, scope('person_ids', person))
+    engine, job_id = h.app.state.engine, job['id']
+    generate = cp_sat.generate
+
+    def run(snapshot, *, checkpoint, **kwargs):
+        def save(state):
+            checkpoint(state)
+            result = state.get('result') or {}
+            if result.get('additions') and result.get('checkpointed') and state.get('score_verified'):
+                commit_worker_checkpoint(engine, job_id, state)
+                raise SystemExit('Simulated loss after a checked scoped incumbent')
+
+        return generate(snapshot, 3, deterministic=True, checkpoint=save, **kwargs)
+
+    monkeypatch.setattr(cp_sat, 'generate', run)
+    with pytest.raises(SystemExit, match='loss after a checked scoped incumbent'):
+        worker.process_one(engine)
+    retry_write(engine, lambda db: expire(db, job_id))
+    worker.process_one(engine)
+    for view in generation_views(h, workspace['id'], job_id):
+        assert view['attempts'] == 1 and view['status'] == 'succeeded' and view['outcome'] == 'partial'
+        assert view['result_stale'] is False and view['currency'] == 'current'
+        assert view['result']['generation_scope'] == job['generation_scope']
+        assert view['result']['generation_scope_source'] == jobs.catalogue_proof_identity()['source_digest']
+        assert 'solver_status' not in view and not view['result']['generation_outcome']['optimality_proven']
+
+    with monkeypatch.context() as stale:
+        stale.setattr(jobs, 'catalogue_proof_identity', lambda: {'source_digest': 'different-build'})
+        assert apply(h, workspace, job, status=409)['error']['code'] == 'STALE_SCHEDULER'
+        assert not h.detail(workspace)['shifts'][0]['participants']
+    applied = apply(h, workspace, job)
+    assert applied['reconciliation']['status'] == 'applied'
+    [assignment] = h.detail(workspace)['shifts'][0]['participants']
+    assert assignment['person_id'] == person and assignment['source_run_id'] == job_id
+    assert assignment['source_actor_id'] == job['requested_by'] == h.seed['identities']['coordinator']
 
 
 @pytest.mark.cpu_budget

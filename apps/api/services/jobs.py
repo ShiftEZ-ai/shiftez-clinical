@@ -574,9 +574,10 @@ def continue_generation(db, actor, command, settings):
             'STALE_SCHEDULER', 'The scheduler changed; start a fresh run', 409)
     baseline_defaults, _ = baseline_generation_context(db, workspace)
     options = s.GenerationOptions.model_validate(snapshot.get('generation_options') or {})
-    from packages.domain.solver_resume import resume_key
+    from packages.domain.solver_resume import checkpoint_strict_conflict, resume_key
     current_snapshot = {**snapshot, 'generation_defaults': baseline_defaults.model_dump(mode='json')}
-    require(resume_key(snapshot, options, False, False) == resume_key(current_snapshot, options, False, False),
+    key = resume_key(snapshot, options, False, False)
+    require(key == resume_key(current_snapshot, options, False, False),
             'STALE_INPUTS', 'The draft scheduling inputs changed; start a fresh run', 409)
     minutes = value.minutes if value.minutes is not None else options.search_minutes
     require(minutes <= baseline_defaults.max_search_minutes, 'SEARCH_MINUTES_LIMIT',
@@ -604,10 +605,14 @@ def continue_generation(db, actor, command, settings):
                                 'total_search_seconds': previous_spent}
     guard_frozen_generation(db, actor, workspace, snapshot)
     expired = resume_expired(previous, settings.generation_resume_days)
+    prepared = None if expired else previous.resume_state
+    checkpoint = None if expired else previous.resume_checkpoint
+    if checkpoint and 'strict_conflict' in checkpoint and (
+            (prepared or {}).get('key') != key or not checkpoint_strict_conflict(checkpoint, key, previous.input_fingerprint)):
+        checkpoint = {name: item for name, item in checkpoint.items() if name != 'strict_conflict'}
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
         kind='generation', input_fingerprint=previous.input_fingerprint, input_snapshot=snapshot,
-        resume_state=None if expired else previous.resume_state,
-        resume_checkpoint=None if expired else previous.resume_checkpoint,
+        resume_state=prepared, resume_checkpoint=checkpoint,
         search_control={'minutes': minutes, 'stop': False, 'spent_seconds': 0},
         created_at=generation_created_at(db, workspace.id), supersedes=[])
     clear_generation_resume(db, workspace_id=workspace.id)

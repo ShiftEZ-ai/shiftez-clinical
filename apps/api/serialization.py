@@ -575,8 +575,7 @@ def job_outcome(status, result):
         return 'complete'
     if final['candidate'] == 'with_gaps' or result.get('checkpointed'):
         return 'partial'
-    if result.get('diagnostic_proposal') and result.get('status') in {
-            'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit', 'needs_more_time'}:
+    if result.get('diagnostic_proposal') and result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}:
         return 'partial'
     outcome = {'requirements_conflict': 'infeasible', 'candidate_with_gaps': 'partial',
                'invalid_inputs': 'failed', 'unsupported_rules': 'failed', 'translation_error': 'failed',

@@ -552,17 +552,23 @@ def test_late_checkpoint_cannot_resurrect_invalidated_preparation(h, invalidate)
         h.shift(workspace, people=[])
     else:
         with transaction(engine, write=True) as db:
-            db.get(m.Job, job_id).created_at = m.now() - timedelta(days=8)
-    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state)) == (invalidate == 'inputs')
+            db.get(m.Job, job_id).created_at = m.now() - timedelta(days=h.settings.generation_resume_days + 1)
+    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state)) == (invalidate != 'new_run')
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        if invalidate == 'inputs':
+        if invalidate != 'new_run':
             assert row.resume_state is not None and row.resume_checkpoint is not None
         else:
             assert row.resume_state is None and row.resume_checkpoint is None
         if invalidate == 'new_run':
             assert list(db.scalars(select(m.Job.id).where(m.Job.workspace_id == row.workspace_id,
                 m.Job.resume_state.is_not(None)))) == [newest['id']]
+    if invalidate == 'ttl':
+        result = {'status': 'needs_more_time'}
+        assert retry_write(engine, lambda db: worker.finish_job(db, claim, result, None))
+        with transaction(engine) as db:
+            row = db.get(m.Job, job_id)
+            assert row.result == result and row.resume_state is None and row.resume_checkpoint is None
 
 
 @pytest.mark.parametrize('cache_name,sweep_name', [
@@ -712,7 +718,7 @@ def test_checkpointed_finish_retains_only_non_error_stops(h, error, stop_reason,
                 **({'stop_reason': stop_reason} if stop_reason else {})}
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim,
         {'key': worker.generation_preparation_key(claim['input']), 'model': 'data', 'hint': [1],
-         'has_solution': True, 'checkpoint_assignments': [], 'result': proposal}))
+         'has_solution': True, 'score_verified': True, 'checkpoint_assignments': [], 'result': proposal}))
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, proposal, error))
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)

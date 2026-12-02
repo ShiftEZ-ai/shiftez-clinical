@@ -2,6 +2,7 @@
 
 
 SOLVER_STATUSES = frozenset({'OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'})
+GENERATION_RUN_ERROR_RESULTS = frozenset({'invalid_inputs', 'model_invalid', 'translation_error', 'implementation_error'})
 DIAGNOSTIC_PROPOSAL_MESSAGE = 'Incomplete diagnostic proposal. Review it; it is not a feasible operational rota.'
 SCORE_OPTIMISATION_UNFINISHED = 'complete; score optimisation unfinished'
 

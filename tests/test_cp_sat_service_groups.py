@@ -386,22 +386,12 @@ def test_pooled_cover_worker_lease_recovery_preserves_current_proof(h, monkeypat
             nonlocal captured
             assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
             result = state.get('result')
-            if result and bool(result.get('checkpointed')) == (boundary == 'compact'):
+            if result and (not result.get('checkpointed') if boundary == 'final' else
+                           result.get('checkpointed') and state.get('score_verified')):
                 captured = copy.deepcopy(result)
                 assert 'checkpoint_assignments' not in captured
-            if captured is not None and boundary == 'final':
                 raise SystemExit('Stop after the checkpoint commits')
 
-        if boundary == 'compact':
-            native_solve = SolverControl.solve
-
-            def interrupt_after_native_solve(*args):
-                status = native_solve(*args)
-                if captured is not None:
-                    raise SystemExit('Stop after the checkpoint commits')
-                return status
-
-            monkeypatch.setattr(SolverControl, 'solve', interrupt_after_native_solve)
         with pytest.raises(SystemExit, match='Stop after the checkpoint commits'):
             generate(data, 5, deterministic=True, checkpoint=commit_checkpoint)
         with transaction(engine) as db:

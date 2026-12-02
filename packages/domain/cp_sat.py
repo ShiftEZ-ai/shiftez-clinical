@@ -37,7 +37,7 @@ from .solver_control import SolverControl, Cancelled, TimeLimit, StopGraceExpire
 from .solver_progress import precheck_issues
 from .solver_provenance import policy_name
 from .generation_scope import pooled_anchor, population_allows, protects_existing, scope_receipt, selected_session_ids
-from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
+from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, GENERATION_RUN_ERROR_RESULTS
 from .cp_sat_score import ScorePrecisionError
 from .recurrence import inactive, with_series_state, series_candidate_allowed, series_definition
 from .fill_priority import STAGE_ORDER, stage_label
@@ -146,7 +146,8 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                         and not snapshot['workspace'].get('base_publication_id')}
             result['summary'] = summarise(current, evaluate(current), result.get('candidate_evidence', []), editable,
                                            diagnostics=result.get('diagnostics', []))
-        control.check()
+        if result['status'] not in GENERATION_RUN_ERROR_RESULTS:
+            control.check()
     except ScorePrecisionError as error:
         result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
                 'input_fingerprint': snapshot['fingerprint'], 'status': 'invalid_inputs',
@@ -189,7 +190,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         search_stop_detail = (result.get('conflict') or {}).get('message', 'The strict requirements conflict.')
     elif result.get('status') == 'cancelled':
         search_stop_reason, search_stop_detail = 'cancelled', 'The run was cancelled.'
-    elif result.get('status') in {'translation_error', 'model_invalid', 'invalid_inputs'}:
+    elif result.get('status') in GENERATION_RUN_ERROR_RESULTS:
         search_stop_reason, search_stop_detail = 'failed', result.get('message', 'The run stopped with an error.')
     else:
         search_stop_reason = {'target_gap': 'gap', 'target_score': 'score', 'stop_by': 'clock',
@@ -1768,7 +1769,7 @@ def _diagnostic_mode(prepared, enabled):
 
 def _generate(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
               deterministic=False, _on_model=None, _on_objectives=None, resume_state=None, checkpoint=None, _diagnostic_continuation=False, _candidate_evidence=None):
-    from .solver_resume import resume_key, prepared_state, restore, decompress_state
+    from .solver_resume import checkpoint_strict_conflict, resume_key, prepared_state, restore, decompress_state
     def check_resume():
         # Stop must restore an incumbent for score completion; cancellation must avoid decoding it.
         if control.cancelled():
@@ -1818,9 +1819,12 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     resume_state = None
     check_resume()
     prepared['result'] = copy.deepcopy(prepared['result'])
-    if state.get('strict_conflict'):
-        prepared['result']['conflict'] = state['strict_conflict']
-        prepared['result']['diagnostics'] = [*prepared['shortages'], state['strict_conflict']]
+    conflict = checkpoint_strict_conflict(state, key, snapshot['fingerprint'])
+    if conflict is None:
+        state.pop('strict_conflict', None)
+    else:
+        prepared['result']['conflict'] = conflict
+        prepared['result']['diagnostics'] = [*prepared['shortages'], conflict]
     check_resume()
     prepared['result']['preparation_reused'] = reused
     prepared['result']['effective_options'] = options.model_dump(mode='json')
@@ -1864,19 +1868,22 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
                     for (sid, pid), participant in sorted(original.items()) if (sid, pid) not in selected_set]
         return {'status': 'candidate_with_gaps', 'checkpointed': True,
                 'input_fingerprint': snapshot['fingerprint'], 'algorithm_version': COMPILER_VERSION,
-                'additions': additions, 'removals': removals}
+                'additions': additions, 'removals': removals, **scope_receipt(snapshot)}
 
-    def keep_hint(values, force=False):
+    def keep_hint(values, *, score_verified=False):
         # Score arithmetic is completed outside the search budget before a proposal is validated.
-        state['hint'] = values[:prepared['score_variable_start']]
+        hint = values[:prepared['score_variable_start']]
+        verified = state.get('score_verified') is True and state.get('hint') == hint
+        state['hint'] = hint
         state['has_solution'] = True
+        state['score_verified'] = score_verified or verified
         selected_pairs = [(sid, pid) for (sid, pid), variable in sorted(prepared['choices'].items())
             if sid in prepared['selected'] and values[variable.index]]
         state['checkpoint_assignments'] = [list(pair) for pair in selected_pairs]
         state['result'] = checkpoint_candidate(selected_pairs)
         state['search_elapsed_seconds'] = control.timings()['search_seconds']
         now = time.monotonic()
-        if checkpoint is not None and ((force and last_checkpoint[0] is None)
+        if checkpoint is not None and (score_verified and not verified
                 or last_checkpoint[0] is None or now - last_checkpoint[0] >= CHECKPOINT_INTERVAL_SECONDS):
             checkpoint(state)
             last_checkpoint[0] = now
@@ -1905,7 +1912,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
             prepared['result']['diagnostics'] = result['diagnostics']
             state['strict_conflict'] = result['conflict']
         prepared['model'].clear_hints()
-        state.update(diagnostic_proposal=True, hint=[], has_solution=False)
+        state.update(diagnostic_proposal=True, hint=[], has_solution=False, score_verified=False)
         state.pop('result', None)
         hint_saved_assignments()
         if checkpoint is not None:
@@ -2053,7 +2060,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             spent[0] += control.last_solve_deterministic_time
         return evaluator, completion_status
 
-    def keep_incumbent(solution=None):
+    def keep_incumbent(solution=None, *, score_verified=True):
         """Read the solution and hint all of it, so the next objective starts from a complete, valid schedule.
         A partial or stale hint (one that breaks the previous objective's bound) left each objective searching
         for any solution for minutes, so the plateau stop never started."""
@@ -2065,7 +2072,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         hint = model.proto.solution_hint
         hint.vars.extend(range(len(incumbent)))
         hint.values.extend(incumbent)
-        control.checkpoint_solution(incumbent, force=True)
+        control.checkpoint_solution(incumbent, score_verified=score_verified)
         return found
 
     compiled_score_complete = True
@@ -2078,7 +2085,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             values, pairs, overtime_values, lead_values = keep_incumbent()
         elif status == cp_model.UNKNOWN and control.stopped:
-            values, pairs, overtime_values, lead_values = keep_incumbent(hint)
+            values, pairs, overtime_values, lead_values = keep_incumbent(hint, score_verified=False)
             compiled_score_complete = False
         elif status == cp_model.INFEASIBLE:
             return {**result, 'status': 'translation_error', 'message': 'The saved solution no longer satisfies its prepared model.'}
@@ -2311,7 +2318,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                                 'message': 'A coverage candidate could not be evaluated by the compiled score.'}
                     if completion_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                         if completion_status == cp_model.UNKNOWN and control.stopped:
-                            values, pairs, overtime_values, lead_values = keep_incumbent(solver.response_proto.solution)
+                            values, pairs, overtime_values, lead_values = keep_incumbent(
+                                solver.response_proto.solution, score_verified=False)
                             compiled_score_complete = False
                             break
                         status = completion_status

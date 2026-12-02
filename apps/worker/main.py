@@ -31,13 +31,14 @@ from apps.api.schema import require_current_schema
 from apps.api.serialization import JOB_CANDIDATE_PREPARATION, job_progress_record, job_read_metadata
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
-from apps.api.services.generation_resume import (GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
+from apps.api.services.generation_resume import (RESUMABLE_GENERATION_RESULTS,
                                                  clear_generation_resume, generation_resume_available,
                                                  has_generation_checkpoint, may_run, prune_generation_resume,
                                                  resume_current, resume_expired)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
 from packages.domain.generation import generate
-from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
+from packages.domain.generation_outcome import (DIAGNOSTIC_PROPOSAL_MESSAGE, GENERATION_RUN_ERROR_RESULTS,
+                                                generation_outcome)
 from packages.domain.validation import evaluate
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
@@ -554,22 +555,23 @@ def saved_generation_candidate(job, *, compact=False):
     checkpoint = job.resume_checkpoint or {}
     legacy_pairs = result.get('checkpoint_assignments')
     pairs = checkpoint.get('checkpoint_assignments')
-    if (checkpoint.get('key') != preparation['key'] or checkpoint.get('has_solution') is not True
+    if ((job.resume_state or {}).get('key') != preparation['key'] or checkpoint.get('key') != preparation['key']
+            or checkpoint.get('has_solution') is not True or checkpoint.get('score_verified') is not True
             or not isinstance(pairs, list) or (legacy_pairs is not None and legacy_pairs != pairs)):
         return None
 
+    from packages.domain.generation_scope import scope_receipt
     from packages.domain.proposal_reconciliation import overlay
 
+    scope = scope_receipt(result)
+    if scope != scope_receipt(snapshot):
+        return None
     diagnostic = bool(snapshot.get('diagnostic_proposal') or checkpoint.get('diagnostic_proposal'))
     # A checkpoint has a native incumbent but no terminal solver receipt or objective proof.
     result = {key: result[key] for key in ('checkpointed', 'input_fingerprint', 'algorithm_version',
                                           'additions', 'removals') if key in result}
     if diagnostic:
         result['diagnostic_proposal'] = True
-        conflict = checkpoint.get('strict_conflict') or {}
-        if (conflict.get('strict_status') == 'INFEASIBLE' and not conflict.get('implementation_error')
-                and conflict.get('input_fingerprint') == job.input_fingerprint):
-            result['conflict'] = conflict
     additions = list(range(len(result.get('additions') or [])))
     removals = list(range(len(result.get('removals') or [])))
     candidate = overlay(snapshot, result, additions, removals)
@@ -577,25 +579,48 @@ def saved_generation_candidate(job, *, compact=False):
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
-    return {**result, 'status': status, 'validation': validation,
+    return {**result, **scope, 'status': status, 'validation': validation,
             'optimality_proven': False,
             'message': (DIAGNOSTIC_PROPOSAL_MESSAGE
                         if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')}
 
 
-def persist_generation_candidate(engine, claim, result, *, deadline=None):
-    """Durably retain a valid solver candidate before display-only summarisation begins."""
-    if not validated_proposal(result, claim.get('input_fingerprint')):
-        return False
+def retain_checkpoint_strict_conflict(job, result):
+    checkpoint = job.resume_checkpoint or {}
+    if not result or result.get('conflict') or not checkpoint.get('strict_conflict'):
+        return result
+    from packages.domain.solver_resume import checkpoint_strict_conflict
+
+    key = generation_preparation_key(job.input_snapshot)
+    if (job.resume_state or {}).get('key') != key:
+        return result
+    conflict = checkpoint_strict_conflict(checkpoint, key, job.input_fingerprint)
+    if conflict is None:
+        return result
+    result = {**result, 'conflict': conflict}
+    diagnostics = result.get('diagnostics') or []
+    if conflict not in diagnostics:
+        result['diagnostics'] = [*diagnostics, conflict]
+    if checkpoint.get('diagnostic_proposal'):
+        result['diagnostic_proposal'] = True
+    result['generation_outcome'] = generation_outcome(result)
+    return result
+
+
+def persist_generation_result(engine, claim, result, *, deadline=None):
+    """Save an authoritative result before the worker attempts finalisation."""
     key = (generation_preparation_key(claim['input'])
-           if claim['input'].get('generation_engine') == 'cp_sat' else None)
+           if claim['input'].get('generation_engine') == 'cp_sat'
+           and validated_proposal(result, claim.get('input_fingerprint')) else None)
 
     def persist(db):
         job = db.get(m.Job, claim['id'], with_for_update=True,
-                     options=[load_only(m.Job.status, m.Job.attempts, m.Job.input_fingerprint, m.Job.result,
+                     options=[load_only(m.Job.status, m.Job.attempts, m.Job.worker_id, m.Job.input_fingerprint, m.Job.result,
                                         m.Job.revision, m.Job.department_id, m.Job.read_metadata)])
-        if (not job or job.status != 'running' or job.attempts != claim['attempt']
+        if (not job or job.status != 'running' or job.attempts != claim['attempt'] or job.worker_id != WORKER_ID
                 or job.input_fingerprint != claim.get('input_fingerprint')):
+            return False
+        if (job.result or {}).get('status') in GENERATION_RUN_ERROR_RESULTS:
             return False
         store_generation_result(job, result, key)
         job.revision += 1
@@ -662,8 +687,11 @@ def claim_job(db, *, recovering_worker=None):
         old.status = "queued" if old.attempts < 3 else "failed"
         old.error_code = "WORKER_LEASE_EXPIRED"
         native_cp_sat = old.kind == "generation" and old.input_snapshot.get('generation_engine') == 'cp_sat'
-        validated = saved_generation_candidate(old) if native_cp_sat else None
-        if native_cp_sat and validated is None and not resume_current(db, old):
+        terminal_error = (old.result if native_cp_sat
+                          and (old.result or {}).get('status') in GENERATION_RUN_ERROR_RESULTS else None)
+        validated = saved_generation_candidate(old) if native_cp_sat and terminal_error is None else None
+        current = native_cp_sat and resume_current(db, old)
+        if native_cp_sat and terminal_error is None and validated is None and not current:
             store_generation_result(old, None)
             old.status, old.error_code, old.completed_at = 'failed', 'STALE_INPUTS', m.now()
             old.progress = job_progress_record(old.progress)
@@ -672,28 +700,32 @@ def claim_job(db, *, recovering_worker=None):
             old.revision += 1
             continue
         checkpoint = {}
-        if native_cp_sat and validated is None:
+        if native_cp_sat and terminal_error is None and validated is None:
             checkpoint = old.resume_checkpoint or {}
             if (old.result or {}).get('checkpointed'):
                 validated = saved_generation_candidate(old, compact=True)
             if validated is None:
-                # Old proofs cannot complete this attempt, but private assignment IDs can still guide a new solve.
+                # Unverified incumbents must pass native score completion. An obsolete preparation can only supply hints.
                 store_generation_result(old, None)
         controls = old.search_control or {}
         has_hint = checkpoint.get('checkpoint_assignments') or checkpoint.get('has_solution', bool(checkpoint.get('hint')))
         budget_exhausted = (controls.get('minutes') is not None and controls.get('spent_seconds', 0) >= controls['minutes'] * 60
                             and not has_hint)
         expired_cache = native_cp_sat and resume_expired(old, resume_days(db))
-        if native_cp_sat and (validated is not None or old.status == "failed" or budget_exhausted or expired_cache):
+        if native_cp_sat and (terminal_error is not None or validated is not None
+                              or old.status == "failed" or budget_exhausted or expired_cache):
             identity = db.get(m.Identity, old.requested_by)
             if identity and not identity.disabled and may_run(db, identity, old):
                 old.status, old.error_code = "succeeded", None
-                store_generation_result(old, validated if validated is not None else needs_more_time(old))
+                receipt = terminal_error if terminal_error is not None else validated or needs_more_time(old)
+                if current and terminal_error is None:
+                    receipt = retain_checkpoint_strict_conflict(old, receipt)
+                store_generation_result(old, receipt)
                 old.completed_at = m.now()
                 live.signal(db, live.job_topic(old.department_id, old.id), scope="jobs", id=old.id)
             else:
                 old.status, old.error_code = "failed", "ACCESS_REVOKED"
-                if (old.result or {}).get('checkpointed'):
+                if terminal_error is not None or (old.result or {}).get('checkpointed'):
                     store_generation_result(old, None)
         if old.status == "failed":
             old.completed_at = m.now()
@@ -833,6 +865,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     identity = db.get(m.Identity, job.requested_by)
     generation = job.kind == 'generation'
     cache_expired = generation and resume_expired(job, resume_days(db, claim))
+    if generation and (job.result or {}).get('status') in GENERATION_RUN_ERROR_RESULTS:
+        result = job.result
     if generation and validated_proposal(result, job.input_fingerprint):
         key = (generation_preparation_key(claim['input'])
                if claim['input'].get('generation_engine') == 'cp_sat' else None)
@@ -923,6 +957,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             result = saved_generation_candidate(job)
             if result is None and not error and cache_expired:
                 result = needs_more_time(job)
+        if can_recover and not error and (result or {}).get('status') not in GENERATION_RUN_ERROR_RESULTS | {'cancelled'}:
+            result = retain_checkpoint_strict_conflict(job, result)
     job.status = "failed" if error else "succeeded"
     job.completed_at = m.now()
     if job.kind == 'generation' and not error:
@@ -1019,34 +1055,36 @@ def heartbeat_job(db, claim, progress):
 
 
 RESUME_CHECKPOINT_FIELDS = frozenset({'hint', 'has_solution', 'result', 'checkpoint_assignments',
-                                      'search_elapsed_seconds', 'diagnostic_proposal', 'strict_conflict'})
+                                      'search_elapsed_seconds', 'diagnostic_proposal', 'strict_conflict', 'score_verified'})
 
 
 def checkpoint_job(db, claim, state, *, prepared=None):
-    """Commit only the current authorised attempt's private prepared model and best hint."""
-    job = db.get(m.Job, claim['id'], with_for_update=True, options=[load_only(
+    """Commit the current authorised attempt's preparation and evidence until it finishes."""
+    job = db.get(m.Job, claim['id'], with_for_update=True, populate_existing=True, options=[load_only(
         m.Job.status, m.Job.attempts, m.Job.requested_by, m.Job.department_id, m.Job.kind, m.Job.resume_checkpoint,
-        m.Job.workspace_id, m.Job.input_fingerprint, m.Job.created_at, m.Job.completed_at, m.Job.search_control,
-        m.Job.result, m.Job.read_metadata)])
-    if not job or job.attempts != claim['attempt']:
+        m.Job.workspace_id, m.Job.input_fingerprint, m.Job.search_control, m.Job.result, m.Job.read_metadata, m.Job.worker_id)])
+    if not job or job.attempts != claim['attempt'] or job.worker_id != WORKER_ID:
         return False
     if job.status != 'running':
         if job.status in {'cancelled', 'failed'}:
             clear_generation_resume(db, job_id=job.id)
         return False
     candidate = state.get('result')
-    if validated_proposal(candidate, job.input_fingerprint):
+    terminal_error = (job.result or {}).get('status') in GENERATION_RUN_ERROR_RESULTS
+    if not terminal_error and validated_proposal(candidate, job.input_fingerprint):
         # Canonical proposals survive cache expiry/input invalidation before the terminal write.
         store_generation_result(job, candidate, state.get('key'))
     identity = db.get(m.Identity, job.requested_by)
     if not identity or identity.disabled or not may_run(db, identity, job):
         clear_generation_resume(db, job_id=job.id)
         return False
-    if not resume_current(db, job, days=resume_days(db, claim)):
+    if not resume_current(db, job):
         clear_generation_resume(db, job_id=job.id)
         return False
+    if terminal_error:
+        return True
     previous = job.resume_checkpoint or {}
-    if not previous or previous.get('key') != state.get('key'):
+    if prepared is not None or not previous or previous.get('key', state.get('key')) != state.get('key'):
         clear_generation_resume(db, workspace_id=job.workspace_id, keep_job_id=job.id)
         from packages.domain.solver_resume import compress_state
         job.resume_state = prepared if prepared is not None else compress_state(
@@ -1056,6 +1094,8 @@ def checkpoint_job(db, claim, state, *, prepared=None):
     if (state.get('key') and state.get('has_solution') is True and matching_proposal(candidate, job.input_fingerprint)
             and candidate.get('checkpointed') and not validated_proposal(job.result, job.input_fingerprint)):
         store_generation_result(job, candidate, state['key'])
+    elif state.get('has_solution') is False and (job.result or {}).get('checkpointed'):
+        store_generation_result(job, None)
     search_spent(job, state)
     return True
 
@@ -1511,8 +1551,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         checkpoint_write_lock = threading.Lock()
         pending_checkpoint = None
         encoded_preparation = None
-        prepared_key = (claim['resume_state'].get('key') if claim.get('resume_state') is not None
-                        and claim.get('resume_checkpoint') else object())
+        saved_key = (claim.get('resume_state') or {}).get('key')
+        prepared_key = (saved_key if saved_key and (claim.get('resume_checkpoint') or {}).get('key', saved_key) == saved_key
+                        else object())
         # Start before the successful write: its database timestamp can precede commit.
         lease_settings = engine.get_execution_options().get("rota_write_settings") or settings
         heartbeat_seconds = GENERATION_HEARTBEAT_SECONDS if claim['kind'] == 'generation' else JOB_HEARTBEAT_SECONDS
@@ -1546,18 +1587,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 else:
                     progress = dict(update)
         def persist_checkpoint():
-            nonlocal pending_checkpoint
             with checkpoint_write_lock:
-                with checkpoint_lock:
-                    snapshot = (pending_checkpoint, encoded_preparation) if pending_checkpoint is not None else None
+                snapshot = checkpoint_snapshot()
                 if snapshot is None:
                     return
                 state, prepared = snapshot
                 try:
                     if retry_write(engine, lambda db: checkpoint_job(db, claim, state, prepared=prepared), deadline=lease_deadline):
-                        with checkpoint_lock:
-                            if pending_checkpoint is state:
-                                pending_checkpoint = None
+                        clear_checkpoint(state)
                     else:
                         stopped.set()
                 except DatabaseWriteTimeout:
@@ -1582,8 +1619,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             with checkpoint_lock:
                 return ((pending_checkpoint, encoded_preparation) if pending_checkpoint is not None else None)
         def clear_checkpoint(state):
-            nonlocal pending_checkpoint
+            nonlocal pending_checkpoint, encoded_preparation
             with checkpoint_lock:
+                if state.get('key') == prepared_key:
+                    encoded_preparation = None
                 if pending_checkpoint is state:
                     pending_checkpoint = None
         def search_control():
@@ -1662,6 +1701,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         '_diagnostic_continuation': diagnostic_continuation,
                                         '_candidate_evidence': candidate_evidence} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
+                if native_cp_sat and result.get('status') in GENERATION_RUN_ERROR_RESULTS:
+                    try:
+                        persist_generation_result(engine, claim, result, deadline=lease_deadline)
+                    except DatabaseWriteTimeout:
+                        log.warning('generation_error_receipt_write_timeout', extra={'job_id': claim['id']})
                 continuation = claim['input'].get('continuation')
                 if isinstance(result, dict) and isinstance(continuation, dict):
                     previous_seconds = continuation.get('previous_search_seconds', 0)
@@ -1679,7 +1723,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 if isinstance(result.get('validation'), dict) and {'findings', 'coverage'} <= result['validation'].keys():
                     presentation_error = result.pop('_fix_list_presentation_error', None)
                     if validated_proposal(result, claim.get('input_fingerprint')):
-                        persist_generation_candidate(engine, claim, result, deadline=lease_deadline)
+                        persist_generation_result(engine, claim, result, deadline=lease_deadline)
                     from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
                     try:
                         projection = generation_fix_lists(claim['input'], result,

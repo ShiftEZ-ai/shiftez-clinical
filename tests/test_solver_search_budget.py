@@ -254,7 +254,12 @@ def test_prepared_state_compression_roundtrip_and_legacy_raw_support(monkeypatch
     before = deepcopy(raw)
     assert solver_resume.decompress_state(raw) == {**state, **checkpoint}
     assert raw == before
-    assert solver_resume.decompress_state({**encoded, 'checkpoint': {'key': 'changed-input'}})['key'] == 'changed-input'
+    assert solver_resume.decompress_state({**encoded, 'checkpoint': {**checkpoint,
+        'model': 'disallowed replacement', 'strict_conflict': {'strict_status': 'INFEASIBLE'}}}) == {
+        **state, **checkpoint}
+    mismatched = {**checkpoint, 'key': 'changed-input', 'checkpoint_assignments': [['session', 'person']]}
+    assert solver_resume.decompress_state({**encoded, 'checkpoint': mismatched}) == {
+        'checkpoint_assignments': mismatched['checkpoint_assignments']}
     assert 'checkpoint' not in state and 'checkpoint' not in encoded
     with pytest.raises(ValueError, match='does not match'):
         solver_resume.decompress_state({**encoded, 'key': 'different-input'})

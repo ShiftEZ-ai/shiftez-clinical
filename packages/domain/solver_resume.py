@@ -64,7 +64,17 @@ def decompress_state(state, *, check=None):
             raise ValueError('Prepared-state envelope does not match its contents')
     if check is not None:
         check()
-    return {**restored, **state['checkpoint']} if state.get('checkpoint') else restored
+    checkpoint = state.get('checkpoint')
+    if not checkpoint:
+        return restored
+    if checkpoint.get('key', restored.get('key')) != restored.get('key'):
+        # Stable assignment IDs can guide a rebuild. The overlay cannot relabel the native preparation.
+        return {'checkpoint_assignments': checkpoint.get('checkpoint_assignments')}
+    immutable = {'model', 'prepared', 'key'}
+    if 'key' not in checkpoint:
+        # Legacy overlays can supply a hint. Proofs require their own preparation binding.
+        immutable.update({'strict_conflict', 'score_verified'})
+    return {**restored, **{name: value for name, value in checkpoint.items() if name not in immutable}}
 
 
 def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
@@ -82,6 +92,17 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
         **preparation_semantics(), 'inputs': inputs, 'defaults': defaults,
         'fingerprint': snapshot['fingerprint'], 'options': semantic, 'feasibility_only': feasibility_only,
     }, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def checkpoint_strict_conflict(checkpoint, key, fingerprint):
+    if checkpoint.get('key') != key:
+        return None
+    conflict = checkpoint.get('strict_conflict')
+    # The strict solve can prove infeasibility even when the explanation cannot name a core.
+    if (isinstance(conflict, dict) and conflict.get('strict_status') == 'INFEASIBLE'
+            and conflict.get('implementation_error') is False and conflict.get('input_fingerprint') == fingerprint):
+        return conflict
+    return None
 
 
 def pack(value):

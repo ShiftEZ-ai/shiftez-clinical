@@ -6,13 +6,13 @@ from sqlalchemy.orm import aliased, load_only
 
 from apps.api import models as m
 from apps.api.auth import current_roles
+from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS
 from packages.domain.time import aware
 
 
 RESUMABLE_GENERATION_RESULTS = frozenset({'needs_more_time', 'unknown_time_limit'})
 RESUMABLE_GENERATION_STOP_REASONS = frozenset({'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by', 'slice_limit', 'operator_stop'})
 RECOVERABLE_RUN_FAILURES = frozenset({'WORKER_LEASE_EXPIRED', 'STALE_INPUTS', 'ACCESS_REVOKED'})
-GENERATION_RUN_ERROR_RESULTS = frozenset({'invalid_inputs', 'model_invalid', 'translation_error', 'implementation_error'})
 
 
 def generation_resume_days(db):
@@ -88,9 +88,7 @@ def resume_expired(job, days):
     return aware(job.completed_at or job.created_at) < m.now() - timedelta(days=days)
 
 
-def resume_current(db, job, *, days=None):
-    if days is not None and resume_expired(job, days):
-        return False
+def resume_current(db, job):
     latest = db.scalar(select(m.Job.id).where(m.Job.workspace_id == job.workspace_id, m.Job.kind == 'generation')
                        .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).limit(1))
     if latest != job.id:
@@ -117,7 +115,9 @@ def prune_generation_resume(db, *, days, limit=None):
              m.Job.resume_checkpoint['strict_conflict']['strict_status'].as_string() == 'INFEASIBLE'))
     terminal = and_(m.Job.status.not_in(['queued', 'running']), not_(checkpoint_candidate),
         func.coalesce(m.Job.result['status'].as_string(), '').not_in(RESUMABLE_GENERATION_RESULTS))
-    expired = func.coalesce(m.Job.completed_at, m.Job.created_at) < m.now() - timedelta(days=days)
+    # The running attempt still needs its checkpoint to finish or recover an abandoned lease.
+    expired = and_(m.Job.status != 'running',
+                   func.coalesce(m.Job.completed_at, m.Job.created_at) < m.now() - timedelta(days=days))
     eligible = m.Job.kind == 'generation'
     eligible = and_(eligible, or_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None)),
                     or_(expired, terminal, superseded, invalid_workspace))

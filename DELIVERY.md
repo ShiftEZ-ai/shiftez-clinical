@@ -208,6 +208,10 @@ contract in DESIGN.md.
   wheel bytecode generation. An unverified input or any other finding blocks publication.
 - Security reports go through GitHub's private vulnerability reporting.
 
+## Data retention
+- Solver checkpoints expire for Continue under `generation_resume_days`. A running attempt keeps its checkpoint
+  through completion or lease recovery so the worker can retain verified results before clearing expired state.
+
 ## Speed and quality gates
 - Measure before setting any limit (timeout, deadline, budget, cap). Run first with generous limits and timing
   instrumentation to see every failure and the real timings, then set the limit from measured data plus a generous

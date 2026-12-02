@@ -71,7 +71,7 @@ def test_worker_lease_recovery_promotes_checkpoint_candidate_for_review_and_resu
                  'algorithm_version': claim['input']['compiler_version'],
                  'input_fingerprint': claim['input_fingerprint'], 'additions': [], 'removals': [],
                  'checkpoint_assignments': [['checkpoint-session', 'checkpoint-person']]}
-    state = {'key': worker.generation_preparation_key(claim['input']), 'hint': [1], 'has_solution': True,
+    state = {'key': worker.generation_preparation_key(claim['input']), 'hint': [1], 'has_solution': True, 'score_verified': True,
              'checkpoint_assignments': candidate['checkpoint_assignments'], 'result': candidate}
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
     with transaction(engine, write=True) as db:
