@@ -1,5 +1,6 @@
 """Golden witnesses for preserving assignments and enforcing an exact programme count."""
 from copy import deepcopy
+from datetime import date
 
 import pytest
 from pydantic import ValidationError
@@ -7,6 +8,7 @@ from pydantic import ValidationError
 from packages.contracts.schemas import PolicyDefinition, Scope
 from packages.domain.assignment_override import assignment_reason_allowed
 from packages.domain.overlap import per_session_overlaps
+from packages.domain.time import local_midnight
 from packages.domain.validation import evaluate, finding_observations
 from tests.golden_checks import feasible, place, register_check, retime, shift, solve
 from tests.scheduler_departments import _id, apply
@@ -117,58 +119,84 @@ def check_exact_count(data, ids, spec):
     expected = spec['expect']
     witness, boundary = expected['validator'], expected['boundary']
     rule, person = ids['workload'], ids[witness['person']]
-    long, clinic, extra = (ids[key] for key in ('long', 'clinic', 'extra'))
+    long, clinic, extra, later_long, later_clinic = (
+        ids[key] for key in ('long', 'clinic', 'extra', 'later_long', 'later_clinic'))
+    exact, under, over = (boundary[key] for key in ('exact', 'one_under', 'one_over'))
+    lower, upper = witness['lower'], witness['upper']
+    weeks = [tuple(week) for week in boundary['weeks']]
+    assert data['organisation']['week_start'] == boundary['week_start']
+    zone = data['organisation']['timezone']
+    instants = [tuple(local_midnight(date.fromisoformat(day), zone).isoformat() for day in week) for week in weeks]
 
     def result(work):
         validation = evaluate(work)
         report = validation['quota_report']
         assert report['complete'], report
-        rows = [r for r in report['rows'] if r['policy_id'] == rule]
-        assert len(rows) == 2 and {r['person_id'] for r in rows} == {person}, rows
-        assert {r['comparison'] for r in rows} == {'minimum', 'maximum'}, rows
-        assert {r['amount'] for r in rows} == {boundary['exact']}, rows
-        assert len({r['line_id'] for r in rows}) == 1
-        return validation, {r['actual'] for r in rows}
+        return validation, [r for r in report['rows'] if r['policy_id'] == rule]
 
-    short = deepcopy(data)
-    place(short, long, [person])
-    within = deepcopy(short)
-    place(within, clinic, [person])
-    validation, units = result(within)
-    assert validation['valid'] and units == {boundary['exact']}
+    observed_codes = set()
+
+    def check(work, actuals, violations=()):
+        validation, rows = result(work)
+        assert len(rows) == 2 * len(weeks) and {r['person_id'] for r in rows} == {person}, rows
+        assert {r['amount'] for r in rows} == {exact}, rows
+        assert len({r['line_id'] for r in rows}) == 1, rows
+        assert {(r['starts_on'], r['ends_on'], r['comparison'], r['actual']) for r in rows} == {
+            (*week, comparison, actual) for week, actual in zip(weeks, actuals, strict=True)
+            for comparison in ('minimum', 'maximum')}, rows
+        observations = [r for r in finding_observations(validation) if r.get('rule_id') == rule]
+        assert len(observations) == len(violations), observations
+        assert {(r['code'], r['person_id'], r['severity'], r['start'], r['end'],
+                 r['detail']['actual'], r['detail']['amount']) for r in observations} == {
+            (code, person, 'error', *instants[i], actuals[i], exact) for i, code in violations}, observations
+        assert validation['valid'] == (not violations), validation
+        observed_codes.update(r['code'] for r in observations)
+        return rows
+
+    within = deepcopy(data)
+    for sid in (long, clinic, later_long, later_clinic):
+        place(within, sid, [person])
+    check(within, (exact, exact))
+
     outside = deepcopy(within)
     place(outside, extra, [ids[witness['outside_programme']]])
-    validation, units = result(outside)
-    assert validation['valid'] and units == {boundary['exact']}
+    check(outside, (exact, exact))
+
+    short = deepcopy(within)
+    place(short, clinic, [])
+    check(short, (under, exact), ((0, lower),))
+
     above = deepcopy(within)
     place(above, extra, [person])
-    bound = set()
-    for work, actual, code in ((short, boundary['one_under'], witness['lower']),
-                               (above, boundary['one_over'], witness['upper'])):
-        checked, units = result(work)
-        assert units == {actual}
-        [observation] = [r for r in finding_observations(checked) if r.get('rule_id') == rule]
-        assert (observation['code'], observation['person_id'], observation['severity']) == (code, person, 'error')
-        bound.add(observation['code'])
+    check(above, (over, exact), ((0, upper),))
+
+    # Moving one unit into the next calendar week leaves the fortnight total unchanged.
+    split = deepcopy(within)
+    retime(split, clinic, boundary['clinic_after_boundary'])
+    rows = check(split, (under, over), ((0, lower), (1, upper)))
+    assert sum(r['actual'] for r in rows if r['comparison'] == 'minimum') == 2 * exact
 
     def lines(work):
         return next(p for p in work['policies'] if p['id'] == rule)['definition']['rule']['lines']
-
-    def counts(work):
-        return [r for r in evaluate(work)['quota_report']['rows'] if r['policy_id'] == rule]
 
     inheritance = expected['inheritance']
     inherited = deepcopy(short)
     [broader] = lines(inherited)
     specific = deepcopy(broader)
     specific.update(id=inheritance['person_line'], who={'conditions': [{'field': 'person_ids', 'values': [person]}]},
-                    numbers={'max': {'value': boundary['exact'], 'level': None}})
+                    numbers={'max': {'value': exact, 'level': None}})
     lines(inherited).append(specific)
-    assert {(r['comparison'], r['line_id'], r['severity']) for r in counts(inherited)} == {
-        ('minimum', broader['id'], 'mandatory'), ('maximum', specific['id'], 'mandatory')}
+    _, rows = result(inherited)
+    assert len(rows) == 2 * len(weeks), rows
+    assert {(r['starts_on'], r['ends_on'], r['comparison'], r['line_id'], r['severity']) for r in rows} == {
+        (*week, comparison, line, 'mandatory') for week in weeks
+        for comparison, line in (('minimum', broader['id']), ('maximum', specific['id']))}, rows
     specific['numbers']['min'] = {'value': None, 'level': 'mandatory'}
-    assert {(r['comparison'], r['line_id']) for r in counts(inherited)} == {('maximum', specific['id'])}
-    assert evaluate(inherited)['valid']
+    validation, rows = result(inherited)
+    assert len(rows) == len(weeks), rows
+    assert {(r['starts_on'], r['ends_on'], r['comparison'], r['line_id']) for r in rows} == {
+        (*week, 'maximum', specific['id']) for week in weeks}, rows
+    assert validation['valid'], validation
 
     separate = expected['separate_scope']
     scoped = deepcopy(above)
@@ -178,9 +206,13 @@ def check_exact_count(data, ids, spec):
                     where={'conditions': [{'field': 'assignment_type_ids', 'values': [ids['long_type']]}]},
                     numbers={'max': {'value': separate['maximum'], 'level': 'mandatory'}})
     lines(scoped).append(narrower)
-    assert {(r['line_id'], r['amount'], r['actual']) for r in counts(scoped) if r['comparison'] == 'maximum'} == {
-        (broader['id'], boundary['exact'], boundary['one_over']),
-        (narrower['id'], separate['maximum'], separate['actual'])}
+    _, rows = result(scoped)
+    maxima = [r for r in rows if r['comparison'] == 'maximum']
+    assert len(maxima) == 2 * len(weeks), maxima
+    assert {(r['starts_on'], r['ends_on'], r['line_id'], r['amount'], r['actual']) for r in maxima} == {
+        (*week, line, amount, count) for week, actual in zip(weeks, (over, exact), strict=True)
+        for line, amount, count in ((broader['id'], exact, actual),
+                                    (narrower['id'], separate['maximum'], separate['actual']))}, maxima
 
     location_kind = expected['location_kind']
     with pytest.raises(ValidationError, match=location_kind['field']):
@@ -210,23 +242,26 @@ def check_exact_count(data, ids, spec):
         place(off_limits, ids[case['session']], [ids[witness['outside_programme']]])
     assert not restrictions(off_limits)
 
-    for duty in above['shifts']:
-        for participant in duty['participants']:
-            participant['fixed'] = True
+    for work in (above, split):
+        for duty in work['shifts']:
+            for participant in duty['participants']:
+                participant['fixed'] = True
     uncapped = deepcopy(above)
     [line] = lines(uncapped)
     line['numbers'].pop('max')
     outcomes = expected['counterfactual']
     for seed in expected['seed_robustness']['seeds']:
         planned = feasible(data, solve(data, seed, feasibility_only=True))
-        assert result(planned)[1] == {boundary['exact']}
-        assert [p['person_id'] for p in shift(planned, long)['participants']] == [person]
-        assert solve(above, seed, feasibility_only=True)['status'] == outcomes['with_added_clinic']
+        check(planned, (exact, exact))
+        for sid in (long, later_long):
+            assert [p['person_id'] for p in shift(planned, sid)['participants']] == [person]
+        for work in (above, split):
+            blocked = solve(work, seed, feasibility_only=True)
+            assert blocked['status'] == outcomes['with_added_clinic'], blocked
         off = solve(uncapped, seed, feasibility_only=True)
         assert off['status'] == outcomes['upper_off'], off
         off_draft = feasible(uncapped, off)
         off_draft['policies'] = above['policies']
-        checked, units = result(off_draft)
-        assert units == {boundary['one_over']} and not checked['valid']
+        check(off_draft, (over, exact), ((0, upper),))
     return {'assertions': {'validator', 'boundary', 'counterfactual', 'inheritance', 'separate_scope', 'location_kind',
-                           'programme_restrictions', 'seed_robustness'}, 'bindings': {'workload': len(bound)}}
+                           'programme_restrictions', 'seed_robustness'}, 'bindings': {'workload': len(observed_codes)}}

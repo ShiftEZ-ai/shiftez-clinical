@@ -1,10 +1,10 @@
 {
   "id": "A-EXACT-COUNT-01",
   "check": "check_exact_count",
-  "revision": 1,
-  "title": "Exactly three units for a programme",
+  "revision": 2,
+  "title": "Exactly three units per calendar week for a programme",
   "intent": "A programme uses one line for the lower and upper bound. A long duty contributes two units and a clinic contributes one.",
-  "pressure": "Only two clinic duties are available. The lower bound forces the long duty, and adding both clinics would exceed the upper bound.",
+  "pressure": "The lower bound forces a long duty in each week, and an extra clinic breaches the first cap. Moving one clinic across the boundary keeps six units in total but fails both weeks.",
   "covers": {
     "kind.restriction.weekdays": ["programme_restrictions"],
     "kind.block_quota": [
@@ -32,14 +32,16 @@
     {"key": "member1", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p1", "category_id": "$rank", "starts_on": "2020-01-01"}},
     {"key": "eligible1", "role": "admin", "kind": "eligibility.create", "payload": {"person_id": "$p1", "service_id": "$service", "starts_on": "2020-01-01"}},
     {"key": "programme", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "programmes", "value": {"name": "Synthetic programme", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
-    {"key": "programme_person", "role": "coordinator", "kind": "catalogue.create", "payload": {"catalogue": "programme_memberships", "value": {"person_id": "$p0", "programme_id": "$programme", "starts_on": "2027-03-01", "ends_on": "2027-03-08"}, "reason": "Reviewed synthetic golden scenario"}},
-    {"key": "workspace", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Synthetic exact-count week", "starts_on": "2027-03-01", "ends_on": "2027-03-08"}},
-    {"key": "workload", "role": "coordinator", "kind": "rule.propose", "payload": {"catalogue_id": "workload_limit", "catalogue_version": 2, "lines": [{"id": "00000000-0000-4000-8000-000000009172", "who": {"conditions": [{"field": "programme_ids", "values": ["$programme"]}]}, "starts_on": "2027-03-01", "ends_on": "2027-03-08", "measure": "session_units", "period": {"kind": "block", "starts_on": "2027-03-01", "ends_on": "2027-03-08"}, "settings": {}, "numbers": {"min": {"value": 3, "level": "mandatory"}, "max": {"value": 3, "level": "mandatory"}}}], "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "programme_person", "role": "coordinator", "kind": "catalogue.create", "payload": {"catalogue": "programme_memberships", "value": {"person_id": "$p0", "programme_id": "$programme", "starts_on": "2027-02-28", "ends_on": "2027-03-14"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "workspace", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Synthetic exact-count weeks", "starts_on": "2027-02-28", "ends_on": "2027-03-14"}},
+    {"key": "workload", "role": "coordinator", "kind": "rule.propose", "payload": {"catalogue_id": "workload_limit", "catalogue_version": 2, "lines": [{"id": "00000000-0000-4000-8000-000000009172", "who": {"conditions": [{"field": "programme_ids", "values": ["$programme"]}]}, "starts_on": "2027-02-27", "ends_on": "2027-03-14", "measure": "session_units", "period": {"kind": "calendar_week", "starts_on": "2027-02-27", "ends_on": "2027-03-14"}, "settings": {}, "numbers": {"min": {"value": 3, "level": "mandatory"}, "max": {"value": 3, "level": "mandatory"}}}], "reason": "Reviewed synthetic golden scenario"}},
     {"key": "long_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "long type", "starts_on": "2020-01-01", "definition": {"requirements": [], "session_units": 2}}, "reason": "Reviewed synthetic golden scenario"}},
     {"key": "clinic_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "clinic type", "starts_on": "2020-01-01", "definition": {"requirements": [], "session_units": 1}}, "reason": "Reviewed synthetic golden scenario"}},
     {"key": "long", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$long_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-01T08:00:00+03:00", "end": "2027-03-01T16:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
     {"key": "clinic", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-02T08:00:00+03:00", "end": "2027-03-02T12:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
     {"key": "extra", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-03T08:00:00+03:00", "end": "2027-03-03T12:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "later_long", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$long_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-07T08:00:00+03:00", "end": "2027-03-07T16:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "later_clinic", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-08T08:00:00+03:00", "end": "2027-03-08T12:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
     {"key": "workload_activate", "role": "approver", "kind": "policy.activate", "target": "$workload", "revision": "$workload.revision", "payload": {"acknowledge_unresolved": true, "reason": "Reviewed synthetic golden scenario"}}
   ],
   "expect": {
@@ -55,7 +57,10 @@
     "boundary": {
       "exact": 3,
       "one_under": 2,
-      "one_over": 4
+      "one_over": 4,
+      "week_start": 6,
+      "weeks": [["2027-02-28", "2027-03-07"], ["2027-03-07", "2027-03-14"]],
+      "clinic_after_boundary": "2027-03-07T16:00:00+03:00"
     },
     "counterfactual": {
       "with_added_clinic": "requirements_conflict",
