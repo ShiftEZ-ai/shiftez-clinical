@@ -860,15 +860,32 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
 export const plannerPutBack={end:()=>{},fit:(measure:()=>void)=>measure()};
 declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
 export const PLANNER_BOX_CHANGE='planner-box-change';
+export const plannerScrollWrites=new WeakMap<HTMLElement,()=>void>();
 // A custom element reacts inside a style write. Read the actual range before a second write can grow it again.
 if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box')){
-  customElements.define('planner-scroll-box',class extends HTMLElement{
+  class PlannerScrollBox extends HTMLElement{
     static observedAttributes=['style','class','hidden'];
     private changed(){this.dispatchEvent(new Event(PLANNER_BOX_CHANGE));}
     attributeChangedCallback(){if(this.isConnected)this.changed();}
     connectedCallback(){this.changed();}
     disconnectedCallback(){this.changed();}
-  });
+  }
+  // The native scroll event is queued. Sample a completed CSSOM move before the caller can erase its offset.
+  for(const axis of ['scrollTop','scrollLeft'] as const){
+    Object.defineProperty(PlannerScrollBox.prototype,axis,{
+      configurable:true,enumerable:true,
+      get(this:HTMLElement){return Reflect.get(Element.prototype,axis,this);},
+      set(this:HTMLElement,value:number){Reflect.set(Element.prototype,axis,value,this);plannerScrollWrites.get(this)?.();}
+    });
+  }
+  for(const name of ['scroll','scrollTo','scrollBy'] as const){
+    PlannerScrollBox.prototype[name]=function(this:HTMLElement,...args:unknown[]){
+      const result=Reflect.apply(Element.prototype[name],this,args);
+      plannerScrollWrites.get(this)?.();
+      return result;
+    };
+  }
+  customElements.define('planner-scroll-box',PlannerScrollBox);
 }
 /** The client's own scroll of anything in the Schedule's planner (a session or cell brought into view): the put-back ends
  *  first, or the next size change would put the older place back. Every such scroll goes through here. */

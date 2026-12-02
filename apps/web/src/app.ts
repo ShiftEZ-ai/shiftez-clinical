@@ -148,7 +148,7 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
 import {couldntLoad,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
-import {PLANNER_BOX_CHANGE,plannerPutBack,scrollPlannerTo} from './dom.js';
+import {PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
 
 applyTheme();
 const root=document.querySelector('#app')!;
@@ -1952,7 +1952,7 @@ async function drawPage(live=false){
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
     drawFailure={what:failedPageName(),cause:e};
     const unreachable=e instanceof ApiError&&(e.status===0||e.status>=500)&&!sessionChanged(e);
-    if(unreachable&&(keep&&!main.querySelector('.planner-main[inert]')||shownBefore.length)){if(!keep){main.replaceChildren(...shownBefore.filter(n=>!(n instanceof Element&&n.matches('.stale-banner'))));staleShown(main).inert=false;restoreTableScroll(main);restoreRulesScroll(main);}
+    if(unreachable&&(keep&&main.querySelector('.planner-main:not([inert])')||shownBefore.length)){if(!keep){main.replaceChildren(...shownBefore.filter(n=>!(n instanceof Element&&n.matches('.stale-banner'))));staleShown(main).inert=false;restoreTableScroll(main);restoreRulesScroll(main);}
       refreshFailed=true;main.setAttribute('data-loaded-view',view);showStale(true,e);orient();return;}
     // maintenance: this tab runs an older bundle than the server's: reload onto it once, or with something unsaved open
     // offer Reload to update (the update bar stays too). A connection failure is not the bundle's fault.
@@ -4822,7 +4822,9 @@ function plannerScroll(){
     const positions=new Map<HTMLElement,KeptScroll>(),host=document.querySelector('#main');
     const off=new AbortController(),signal=off.signal,end=()=>plannerPutBack.end();
     let runs=0,measuring=false,owed=false;
-    const geometry=()=>{
+    const geometry=(event:Event)=>{
+      const box=event.currentTarget as HTMLElement;
+      if(!box.isConnected&&positions.has(box))return end();
       if(measuring)return;
       let clamped=false;
       for(const position of positions.values())if(position.read())clamped=true;
@@ -4849,20 +4851,25 @@ function plannerScroll(){
         if(!node.isConnected)return;
         // An owned fit already captured both coordinates before measuring. Its temporary writes have no scroll intent.
         if(!afterMeasure)read();
-        if(node.scrollTop!==top.wanted)node.scrollTop=top.wanted;
-        if(node.scrollLeft!==left.wanted)node.scrollLeft=left.wanted;
+        if(node.scrollTop!==top.wanted||node.scrollLeft!==left.wanted){
+          // Restoration owns this write. Only a caller's move can replace the wanted offset.
+          Reflect.apply(Element.prototype.scrollTo,node,[{top:top.wanted,left:left.wanted,behavior:'instant'}]);
+        }
         top.seen=node.scrollTop;left.seen=node.scrollLeft;
       }
       positions.set(node,{capture:()=>{read();return [top.wanted,left.wanted];},read,put});
       put();
+      const moved=()=>{if(!measuring)read();};
+      plannerScrollWrites.set(node,moved);
+      node.addEventListener('focusin',moved,{capture:true,signal});
       for(const e of ['wheel','pointerdown','keydown','touchstart'])node.addEventListener(e,end,{passive:true,signal});
       node.addEventListener('scroll',()=>put(),{passive:true,signal});
       const boxes=[node,...node.children];
       for(const box of [node.parentElement,...boxes])box?.addEventListener(PLANNER_BOX_CHANGE,geometry,{signal});
-      return boxes.map(box=>observeSize(box,()=>{
+      return [()=>plannerScrollWrites.delete(node),...boxes.map(box=>observeSize(box,()=>{
         if(key()!==view)return end();
         put();settle();
-      },read));
+      },read))];
     });
     document.body.addEventListener('keydown',e=>{if(e.target===document.body)end();},{passive:true,signal});
     host?.setAttribute('data-placing-scroll','');settle();scrollKept={view,positions};

@@ -635,6 +635,18 @@ def open_rota(page,workspace_id):
     navigate(page,"planner/"+workspace_id)
 
 
+def retained_grid_scroll_listeners(page):
+    """Count listeners on this grid, including after the page has discarded it."""
+    cdp = page.context.new_cdp_session(page)
+    node = cdp.send('Runtime.evaluate', {'expression': "document.querySelector('.planner-main .wk-scroller')"})['result']['objectId']
+
+    def count():
+        listeners = cdp.send('DOMDebugger.getEventListeners', {'objectId': node})['listeners']
+        return sum(listener['type'] == 'scroll' for listener in listeners)
+
+    return count
+
+
 def new_draft(page):
     """New draft: the toolbar primary while no draft is open, otherwise from the draft switcher."""
     button=page.locator(".planner-toolbar").get_by_role("button",name="New rota",exact=True)

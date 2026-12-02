@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, choose_radio, close_popover  # noqa: F401
+from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, choose_radio, close_popover, retained_grid_scroll_listeners  # noqa: F401
 from datetime import date, timedelta
 
 from .test_browser_schedule import at, checked, october, show, settled, today
@@ -453,14 +453,27 @@ def test_schedule_tools_live_in_the_top_bar_with_or_without_a_draft(browser, liv
         context.close()
 
 
-def test_opening_another_rota_never_mixes_its_bar_with_the_old_body(browser, live_server, h):
+def restored_week(page, day='2026-12-09', edit='none'):
+    """Open a second week on the same layout and retain its active scroll listener for inspection."""
+    show(page, f'schedule/week/2026-12-02?edit={edit}')
+    old = page.locator('.planner-main .wk-scroller').element_handle()
+    show(page, f'schedule/week/{day}?edit={edit}')
+    page.wait_for_function('old => !old.isConnected', arg=old)
+    page.wait_for_function("() => !document.querySelector('#main[data-placing-scroll]')")
+    count = retained_grid_scroll_listeners(page)
+    assert count(), 'the displayed week has an active scroll restore'
+    return count
+
+
+@pytest.mark.parametrize('fail', [False, True], ids=['year-loaded', 'year-read-failed'])
+def test_opening_another_rota_never_mixes_its_bar_with_the_old_body(browser, live_server, h, fail):
     """S-27: from the published week, opening a draft's Year view while its days still load: the top bar names the draft
     and the old body (its New rota toolbar, its empty week) has already given way to the loading skeleton."""
     _, d = october(h)
     held = []
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        show(page, 'schedule/week/2026-12-09?edit=none')
+        scroll_listeners = restored_week(page)
         expect(page.locator('#main .planner-body .empty-state')).to_be_visible()
         page.route(re.compile(r'/api/schedule/days\?'), lambda route: held.append(route))
         page.evaluate("r => location.hash = r", f"schedule/year/2026-11-01?edit={d['id']}")
@@ -470,31 +483,69 @@ def test_opening_another_rota_never_mixes_its_bar_with_the_old_body(browser, liv
         expect(body.locator('.loading')).to_be_visible()
         expect(body.locator('.empty-state')).to_have_count(0)
         expect(body.get_by_role('button', name='New rota', exact=True)).to_have_count(0)
+        assert not scroll_listeners(), 'the skeleton retained the outgoing grid listener'
         for route in held:
-            route.continue_()
+            if fail:
+                route.fulfill(status=500, json={'detail': 'Calendar read failed'})
+            else:
+                route.continue_()
         page.unroute(re.compile(r'/api/schedule/days\?'))
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
         expect(view(page, 'Year')).to_be_visible()
+        if fail:
+            expect(view(page, 'Year').get_by_role('alert')).to_contain_text('Couldn’t load the calendar.')
+            assert not scroll_listeners(), 'the idle calendar error retained the outgoing grid listener'
     finally:
         context.close()
 
 
-def test_a_rota_that_fails_to_load_is_a_page_error_not_stale_data(browser, live_server, h):
+@pytest.mark.parametrize('from_draft', [False, True], ids=['published-week', 'another-draft'])
+def test_a_rota_that_fails_to_load_is_a_page_error_not_stale_data(browser, live_server, h, from_draft):
     """S-28 (lane test "500 → page error"): opening a draft whose read fails says this page didn't load, with Retry and a
     way to the schedule without it, instead of "Couldn't refresh" over the previous, unrelated page."""
     _, d = october(h)
+    origin = 'none'
+    if from_draft:
+        other = h.workspace('December draft', '2026-12-01', '2026-12-16')
+        origin = checked(h, h.shift(other, *at(9, month=12), people=[h.seed['people'][0]])['workspace'])['id']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        show(page, 'schedule/week/2026-12-09?edit=none')
-        page.route(re.compile(r'/api/workspaces/' + d['id'] + r'(\?|$)'), lambda route: route.fulfill(status=500, json={'detail': 'Draft read failed'}))
+        scroll_listeners = restored_week(page, edit=origin)
+        held = []
+        page.route(re.compile(r'/api/workspaces/' + d['id'] + r'(\?|$)'), lambda route: held.append(route))
         page.evaluate("r => location.hash = r", f"schedule/week/2026-10-14?edit={d['id']}")
+        wait_held(page, held)
+        if from_draft:
+            expect(page.locator('.planner-main[inert] .wk-scroller')).to_have_count(1)
+        assert scroll_listeners(), 'the old grid still exists while the draft read is pending'
+        for route in held:
+            route.fulfill(status=500, json={'detail': 'Draft read failed'})
         alert = page.locator('#main').get_by_role('alert')
         expect(alert).to_contain_text('Couldn’t load the schedule.')
         expect(page.locator('.stale-banner')).to_have_count(0)
         expect(page.locator('#main .planner-body')).to_have_count(0)  # not the old week under a banner
         expect(alert.get_by_role('button', name='Retry', exact=True)).to_be_visible()
+        assert not scroll_listeners(), 'the idle page error retained the outgoing grid listener'
         page.get_by_role('button', name='Show the schedule without this rota', exact=True).click()
         expect(page.locator('#main .planner-body')).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_a_stale_banner_keeps_the_grid_and_its_scroll_listener(browser, live_server, h):
+    publication, _ = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        scroll_listeners = restored_week(page, '2026-10-07')
+        grid = page.locator('.planner-main .wk-scroller').element_handle()
+        path = re.compile(r'/api/publications/' + publication + r'$')
+        page.route(path, lambda route: route.fulfill(status=500, json={'detail': 'Publication read failed'}))
+        with page.expect_response(path) as failure:
+            page.evaluate("r => location.hash = r", f'schedule/week/2026-10-07?edit=none&source={publication}')
+        assert failure.value.status == 500
+        expect(page.locator('#main .stale-banner')).to_be_visible()
+        assert grid.evaluate("g => g === document.querySelector('#main .planner-main:not([inert]) .wk-scroller')")
+        assert scroll_listeners(), 'the usable week lost its scroll restore'
     finally:
         context.close()
 

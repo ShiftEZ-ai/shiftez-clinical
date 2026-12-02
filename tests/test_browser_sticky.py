@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, new_context, planner_tool, SCHEDULE_VIEWS  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
 from .test_browser_overflow import adversarial, crawl, surfaces, settle
 
 pytestmark = pytest.mark.browser
@@ -407,13 +407,7 @@ def test_the_grid_keeps_the_latest_scroll_around_a_redraw(browser, live_server, 
         other = open_app(context, live_server)
         account = other.get_by_role('button', name=re.compile(r'^Account menu, '))
         expect(account).to_be_visible()
-        cdp = context.new_cdp_session(page)
-        node = cdp.send('Runtime.evaluate', {'expression': "document.querySelector('.planner-main .wk-scroller')"})['result']['objectId']
-
-        def scroll_listeners():
-            listeners = cdp.send('DOMDebugger.getEventListeners', {'objectId': node})['listeners']
-            return [listener for listener in listeners if listener['type'] == 'scroll']
-
+        scroll_listeners = retained_grid_scroll_listeners(page)
         assert scroll_listeners(), 'the idle grid has an active scroll restore'
         account.click()
         other.get_by_role('menuitem', name='Sign out', exact=True).click()
@@ -481,8 +475,9 @@ def test_grid_focus_during_fitting_keeps_its_axis_while_the_other_clamps(browser
         context.close()
 
 
-@pytest.mark.parametrize('quiet', [True, False], ids=['prevent-scroll', 'native-scroll'])
-def test_grid_focus_after_a_clamp_keeps_only_the_movement_focus_made(browser, live_server, h, quiet):
+@pytest.mark.parametrize('quiet,focus_first', [(True, False), (False, False), (False, True)],
+                         ids=['prevent-scroll', 'native-scroll', 'native-scroll-before-clamp'])
+def test_grid_focus_after_a_clamp_keeps_only_the_movement_focus_made(browser, live_server, h, quiet, focus_first):
     w = busy_draft(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -501,29 +496,35 @@ def test_grid_focus_after_a_clamp_keeps_only_the_movement_focus_made(browser, li
         page.wait_for_function(PUT_BACK_DONE)
         start = grid.evaluate("""g => { g.scrollTop = g.scrollHeight - g.clientHeight;
           return [g.scrollLeft, g.scrollTop]; }""")
-        move_during_fit(grid, start, """(g, quiet) => {
+        move_during_fit(grid, start, """(g, [quiet, first]) => {
           const view = g.getBoundingClientRect(), from = g.scrollTop, range = g.scrollHeight - g.clientHeight;
           const target = [...g.querySelectorAll('.wk-cell button.pchip:not(:disabled):not([tabindex="0"])')].find(n => {
             const r = n.getBoundingClientRect();
-            return r.height && r.bottom < view.top && r.top + from > view.bottom;
+            return r.height && r.bottom < view.top && r.top + from > view.bottom + parseFloat(getComputedStyle(n).scrollMarginTop);
           });
           if (!target) return {missingTarget: true, from, range};
           const child = g.firstElementChild;
+          if (first) target.focus();
+          const beforeClamp = g.scrollTop;
           child.style.setProperty('display', 'none');
           const short = g.scrollTop;
           child.style.removeProperty('display');
           const regrown = g.scrollHeight - g.clientHeight, beforeFocus = g.scrollTop;
           const below = target.getBoundingClientRect().top > g.getBoundingClientRect().bottom;
-          target.focus({preventScroll: quiet});
-          return {from, range, short, regrown, beforeFocus, below, focused: document.activeElement === target, top: g.scrollTop};
-        }""", quiet)
+          if (!first) target.focus({preventScroll: quiet});
+          return {from, range, beforeClamp, short, regrown, beforeFocus, below,
+            focused: document.activeElement === target, top: g.scrollTop};
+        }""", [quiet, focus_first])
         search.fill('')
         page.wait_for_function('() => window.fitMove')
         move = page.evaluate('window.fitMove')
         assert move.get('focused') and move['below'], move
         assert move['short'] == move['beforeFocus'] == 0 and move['range'] == move['regrown'], move
         assert abs(move['from'] - start[1]) <= 1, move
-        if quiet:
+        if focus_first:
+            assert 0 < move['beforeClamp'] < start[1] - 1 and move['top'] == 0, move
+            wanted = move['beforeClamp']
+        elif quiet:
             assert move['top'] == 0, move
             wanted = start[1]
         else:
@@ -536,6 +537,45 @@ def test_grid_focus_after_a_clamp_keeps_only_the_movement_focus_made(browser, li
         page.wait_for_function('old => !old.isConnected', arg=old)
         page.wait_for_function(PUT_BACK_DONE)
         put_back(page, wanted)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('relative', [False, True], ids=['scrollTop', 'scrollBy'])
+def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, live_server, h, relative):
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_view(page, 'Week')
+        grid = page.locator('.planner-main .wk-scroller')
+        start = grid.evaluate('g => { g.scrollTop = 100; return [g.scrollLeft, g.scrollTop]; }')
+        assert start[1] == 100
+        move_during_fit(grid, start, """(g, relative) => {
+          const range = () => g.scrollHeight - g.clientHeight, full = range(), before = g.scrollTop, child = g.firstElementChild;
+          g.addEventListener('scroll', e => { window.scrollDelivered = e.isTrusted; }, {once:true});
+          if (relative) g.scrollBy({top:-60, behavior:'instant'}); else g.scrollTop = 40;
+          const moved = g.scrollTop;
+          child.style.setProperty('display', 'none');
+          const short = g.scrollTop, shortRange = range();
+          child.style.removeProperty('display');
+          return {full, before, moved, short, shortRange, regrown:range()};
+        }""", relative)
+        search = page.get_by_role('searchbox').first
+        search.fill('Extended')
+        page.wait_for_function('() => window.fitMove')
+        move = page.evaluate('window.fitMove')
+        assert move.get('before') == 100 and move['moved'] == 40 and move['short'] == move['shortRange'] == 0, move
+        assert move['regrown'] == move['full'] > 100, move
+        page.wait_for_function('() => window.scrollDelivered === true')
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, 40)
+        old = grid.element_handle()
+        search.fill('')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, 40)
     finally:
         context.close()
 
