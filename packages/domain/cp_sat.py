@@ -2007,7 +2007,7 @@ def _diagnostic_mode(prepared, enabled):
 
 def _generate(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
               deterministic=False, _on_model=None, _on_objectives=None, resume_state=None, checkpoint=None, _diagnostic_continuation=False, _candidate_evidence=None):
-    from .solver_resume import resume_key, prepared_state, restore, decompress_state
+    from .solver_resume import checkpoint_strict_conflict, resume_key, prepared_state, restore, decompress_state
     def check_resume():
         # Stop must restore an incumbent for score completion; cancellation must avoid decoding it.
         if control.cancelled():
@@ -2015,12 +2015,15 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         control.poll()
         control.check_stop_grace()
     check_resume()
+    prepared_key = (resume_state or {}).get('key')
     resume_state = decompress_state(resume_state, check=check_resume)
     saved_checkpoint = dict(resume_state or {})
     check_resume()
     key = resume_key(snapshot, options, feasibility_only, diagnostic_proposal)
     check_resume()
-    prepared = restore(resume_state, key, check=check_resume) if _on_model is None and _on_objectives is None else None
+    # The mutable checkpoint cannot relabel the immutable model with a different key.
+    prepared = (restore(resume_state, key, check=check_resume)
+                if prepared_key == key and _on_model is None and _on_objectives is None else None)
     saved_checkpoint.pop('model', None)
     saved_checkpoint.pop('prepared', None)
     check_resume()
@@ -2060,9 +2063,12 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     resume_state = None
     check_resume()
     prepared['result'] = copy.deepcopy(prepared['result'])
-    if state.get('strict_conflict'):
-        prepared['result']['conflict'] = state['strict_conflict']
-        prepared['result']['diagnostics'] = [*prepared['shortages'], state['strict_conflict']]
+    conflict = checkpoint_strict_conflict(state, key, snapshot['fingerprint'])
+    if conflict is None:
+        state.pop('strict_conflict', None)
+    else:
+        prepared['result']['conflict'] = conflict
+        prepared['result']['diagnostics'] = [*prepared['shortages'], conflict]
     check_resume()
     prepared['result']['preparation_reused'] = reused
     prepared['result']['effective_options'] = options.model_dump(mode='json')
@@ -2139,6 +2145,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
             state['strict_conflict'] = result['conflict']
         prepared['model'].clear_hints()
         state.update(diagnostic_proposal=True, hint=[], has_solution=False)
+        state.pop('result', None)
         if checkpoint is not None:
             checkpoint(state)
         result = _search(snapshot, diagnostic_budget, workers, control, options, feasibility_only,
@@ -2307,24 +2314,26 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         return found
 
     compiled_score_complete = True
-    if has_solution or repair_fixations is not None:
+    # Stop can finish checking an existing incumbent. Unconfirmed fixations wait for a new search.
+    if has_solution or (repair_fixations is not None and not control.stopped):
         if has_solution and len(hint) != score_variable_start:
             raise ValueError('Prepared solution hint does not match its model')
         if available_search() <= 0:
             control.stage('scoring')
-        evaluator, status = complete_score(enumerate(hint) if has_solution else sorted(repair_fixations.items()))
-        if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        evaluator, completion_status = complete_score(
+            enumerate(hint) if has_solution else sorted(repair_fixations.items()))
+        if completion_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             solver = evaluator
             values, pairs, overtime_values, lead_values = keep_incumbent()
-        elif status == cp_model.UNKNOWN and control.stopped and has_solution:
+        elif completion_status == cp_model.UNKNOWN and control.stopped and has_solution:
             values, pairs, overtime_values, lead_values = keep_incumbent(hint)
             compiled_score_complete = False
-        elif status == cp_model.INFEASIBLE:
+        elif completion_status == cp_model.INFEASIBLE:
             if has_solution:
                 return {**result, 'status': 'translation_error', 'message': 'The saved solution no longer satisfies its prepared model.'}
             # Stale pairs are advisory. Search the original model if they cannot be completed.
         else:
-            return {**result, 'status': 'model_invalid' if status == cp_model.MODEL_INVALID else
+            return {**result, 'status': 'model_invalid' if completion_status == cp_model.MODEL_INVALID else
                     'unknown_time_limit' if feasibility_only else 'needs_more_time', 'candidate_evidence': evidence}
 
     # Two passes over the priorities. The first searches a shortlist of candidates per duty (a few times its places,
@@ -2440,7 +2449,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             break
         narrow(shortlist)
         if values is None:
-            status = cp_model.UNKNOWN  # a shortlist without a schedule says nothing about the whole department
+            status = cp_model.UNKNOWN
         for tier in searched:
             coverage_tier = next((index for index, name in enumerate(names) if name == 'coverage'), None)
             if (values is not None and coverage_tier is not None and tier > coverage_tier and coverage_tier in searched
@@ -2567,8 +2576,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 if is_fill:
                     fill_spent += max(0, clock() - solve_started)
                 if search_model is not model and status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                    solution = solver.response_proto.solution
                     evaluator, completion_status = complete_score(
-                        enumerate(solver.response_proto.solution[:score_variable_start]))
+                        (index, solution[index]) for index in range(score_variable_start))
                     if completion_status == cp_model.INFEASIBLE:
                         return {**result, 'status': 'translation_error', 'optimality_proven': False,
                                 'message': 'A coverage candidate could not be evaluated by the compiled score.'}
@@ -2612,6 +2622,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                             and compiled_score_complete and not control.stopped and available_search() > 0):
                         bound(tier, objective, current())
                         continue
+                elif shortlist and status == cp_model.INFEASIBLE:
+                    status = cp_model.UNKNOWN  # the shortlisted domains cannot prove a strict conflict
                 break
             if not compiled_score_complete:
                 # The kept coverage incumbent has a deficit value even without compiled score values.

@@ -506,15 +506,19 @@ def test_finish_keeps_new_result_when_prior_result_is_not_checkpointed(h):
         assert row.result == new
 
 
-@pytest.mark.parametrize('checkpoint,solver_status', [
-    pytest.param('empty', 'FEASIBLE', id='empty'),
-    pytest.param('invalid', 'FEASIBLE', id='invalid'),
-    pytest.param('valid', 'FEASIBLE', id='valid'),
-    pytest.param('valid', 'OPTIMAL', id='valid-terminal-optimal'),
-    pytest.param('valid', 'INFEASIBLE', id='valid-terminal-infeasible'),
-    pytest.param('valid', None, id='valid-no-terminal-status'),
+@pytest.mark.parametrize('checkpoint,solver_status,condition', [
+    pytest.param('empty', 'FEASIBLE', 'current', id='empty'),
+    pytest.param('invalid', 'FEASIBLE', 'current', id='invalid'),
+    pytest.param('valid', 'FEASIBLE', 'current', id='valid'),
+    pytest.param('valid', 'OPTIMAL', 'current', id='valid-terminal-optimal'),
+    pytest.param('valid', 'INFEASIBLE', 'current', id='valid-terminal-infeasible'),
+    pytest.param('valid', None, 'current', id='valid-no-terminal-status'),
+    pytest.param('empty', 'FEASIBLE', 'expired', id='expired-empty'),
+    pytest.param('invalid', 'FEASIBLE', 'expired', id='expired-invalid'),
+    pytest.param('valid', 'FEASIBLE', 'submitted', id='submitted'),
 ])
-def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(budget_h, checkpoint, solver_status):
+def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(
+        budget_h, checkpoint, solver_status, condition):
     h = budget_h
     duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
@@ -537,8 +541,19 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
              'algorithm_version': claim['input']['compiler_version'],
              'input_fingerprint': claim['input_fingerprint'], 'additions': additions, 'removals': []}
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {
-        'key': 'prepared', 'model': 'synthetic model', 'hint': [1], 'has_solution': True, 'result': saved,
+        'key': worker.generation_preparation_key(claim['input']), 'model': 'synthetic model',
+        'hint': [1], 'has_solution': True, 'checkpoint_assignments': [] if checkpoint == 'empty' else [[duty['id'], person]],
+        'result': saved,
     }))
+    stale = condition == 'submitted'
+    if condition != 'current':
+        with transaction(engine, write=True) as db:
+            row = db.get(m.Job, job_id)
+            if stale:
+                db.get(m.Workspace, row.workspace_id).status = 'submitted'
+            else:
+                row.created_at -= timedelta(days=h.settings.generation_resume_days + 1)
+    recovered = checkpoint == 'valid' and not stale
     error = {'status': 'translation_error', 'optimality_proven': False, 'additions': [], 'removals': []}
     if solver_status is not None:
         error['solver_status'] = solver_status
@@ -546,36 +561,40 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         result = row.result
-        if checkpoint == 'valid':
+        if recovered:
             assert result['status'] == 'candidate_feasible' and result['validation']['valid']
             assert result['additions'] == additions
             assert result['checkpointed'] and not result['optimality_proven']
             assert result['resume_available'] and row.resume_state and row.resume_checkpoint
             assert 'result' not in row.resume_checkpoint
         else:
-            assert result == error
+            assert result == (None if stale else error)
             assert row.resume_state is None and row.resume_checkpoint is None
 
     path = f'/api/jobs/{job_id}'
     detail = h.get('coordinator', path)['job']
     status = h.get('coordinator', path + '/status')['job']
     for view in (detail, status):
+        if stale:
+            assert view['status'] == 'failed' and view['outcome'] == 'failed'
+            assert view['error_code'] == 'STALE_INPUTS' and view['result'] is None
+            continue
         assert view['status'] == 'succeeded'
         assert view.get('solver_status') == view['result'].get('solver_status') == solver_status
         if solver_status is None:
             assert 'solver_status' not in view and 'solver_status' not in view['result']
-        if checkpoint == 'valid':
+        if recovered:
             assert view['outcome'] == 'partial'
             assert view['result']['generation_outcome'] == {
                 'status': 'UNKNOWN', 'candidate': 'with_gaps', 'strict_status': None, 'optimality_proven': False,
             }
         else:
             assert view['outcome'] == 'failed' and view['result']['status'] == 'translation_error'
-    if checkpoint == 'valid':
+    if recovered:
         assert detail['result']['checkpointed'] and detail['result']['optimality_proven'] is False
         assert detail['result']['resume_available']
     else:
-        assert not detail['result'].get('resume_available')
+        assert not (detail['result'] or {}).get('resume_available')
 
 
 def test_generation_result_metadata_retains_immutable_manifest(h):
@@ -715,15 +734,29 @@ def test_crash_after_final_checkpoint_preserves_proposal_across_ttl_and_input_in
 
 
 @pytest.mark.parametrize('restored', [False, True], ids=['rebuild', 'restore-replacement'])
-def test_expired_lease_discards_old_result_when_native_completion_is_interrupted(budget_h, monkeypatch, restored):
+@pytest.mark.parametrize('infeasible', [False, True], ids=['unknown', 'infeasible-fixed-pairs'])
+def test_expired_lease_discards_old_result_when_native_completion_is_interrupted(
+        budget_h, monkeypatch, restored, infeasible):
     from ortools.sat.python import cp_model
 
     h = budget_h
-    _, job = start(h)
-    job_id = job['id']
     engine = h.app.state.engine
+    if infeasible:
+        duty_type = h.configure('assignment_types', {'name': 'Two-seat duty', 'starts_on': '2020-01-01',
+            'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
+        workspace = h.shift(h.workspace(), typ=duty_type, people=[])['workspace']
+        job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                        revision=workspace['revision'])['job']
+    else:
+        _, job = start(h)
+    job_id = job['id']
     claim = retry_write(engine, worker.claim_job)
+    if infeasible:
+        worker.prepare_deferred_generation(engine, claim, h.settings)
     snapshot = claim['input']
+    if infeasible:
+        unrestricted = cp_sat.generate(snapshot, 5, deterministic=True, feasibility_only=True)
+        assert unrestricted['solver_status'] in {'OPTIMAL', 'FEASIBLE'}, unrestricted
     pairs = [[snapshot['focus_ids'][0], h.seed['people'][0]]]
     old = {'key': 'old-cover-preparation', 'hint': [1], 'has_solution': True, 'checkpoint_assignments': pairs}
     stale_result = {'status': 'candidate_feasible', 'algorithm_version': COMPILER_VERSION,
@@ -747,18 +780,20 @@ def test_expired_lease_discards_old_result_when_native_completion_is_interrupted
             cp_sat.generate(snapshot, 5, deterministic=True, resume_state=old, checkpoint=save_replacement)
 
     attempted = []
+    native_solve = SolverControl.solve
 
-    def interrupted(control, _solver, _model, tier):
+    def interrupted(control, solver, model, tier):
         assert tier is None
-        attempted.append(True)
+        status = native_solve(control, solver, model, tier) if infeasible else cp_model.UNKNOWN
+        attempted.append(status)
         control.search_control = lambda: {'stop': True}
         control.poll()
-        return cp_model.UNKNOWN
+        return status
 
     monkeypatch.setattr(SolverControl, 'solve', interrupted)
     retry_write(engine, lambda db: expire(db, job_id))
     assert worker.process_one(engine, settings=h.settings, kinds={'generation'})
-    assert attempted == [True]
+    assert attempted == [cp_model.INFEASIBLE if infeasible else cp_model.UNKNOWN]
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.attempts == 2
@@ -767,6 +802,7 @@ def test_expired_lease_discards_old_result_when_native_completion_is_interrupted
         assert row.result['preparation_reused'] is restored
         assert row.result['additions'] == row.result['removals'] == []
         assert 'validation' not in row.result and not row.result.get('optimality_proven')
+        assert 'conflict' not in row.result and 'strict_conflict' not in row.resume_checkpoint
     path = f'/api/jobs/{job_id}'
     for suffix in ('', '?full=true', '/status'):
         view = h.get('coordinator', path + suffix)['job']
@@ -774,15 +810,26 @@ def test_expired_lease_discards_old_result_when_native_completion_is_interrupted
         assert view['solver_status'] == view['result']['solver_status'] == 'UNKNOWN'
         assert view.get('score') is None and view['result']['generation_outcome']['candidate'] == 'none'
         assert view['result']['generation_outcome']['optimality_proven'] is False
+        assert view['result']['generation_outcome']['strict_status'] is None
         assert view['search_stop']['reason'] == 'operator_stop'
 
 
 @pytest.mark.parametrize('diagnostic', [False, True], ids=['complete', 'partial'])
-def test_worker_recovers_finalized_receipt_after_checkpoint_commit(budget_h, monkeypatch, diagnostic):
+def test_worker_recovers_finalized_continuation_receipt_after_checkpoint_commit(budget_h, monkeypatch, diagnostic):
+    from apps.api.snapshots import snapshot_hash
+    from tests.test_autoschedule_budget_api import exhausted
+
     h = budget_h
-    _, job = start(h)
-    job_id = job['id']
+    _, previous = start(h)
+    exhausted(h, previous)
     engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, previous['id'])
+        row.search_control = {**row.search_control, 'spent_seconds': 12}
+    job = h.command('coordinator', 'job.continue', {
+        'reason': 'Continue the previous search', 'minutes': 10,
+    }, previous['id'])['job']
+    job_id = job['id']
     if diagnostic:
         with transaction(engine, write=True) as db:
             row = db.get(m.Job, job_id)
@@ -825,9 +872,25 @@ def test_worker_recovers_finalized_receipt_after_checkpoint_commit(budget_h, mon
 
     retry_write(engine, lambda db: expire(db, job_id))
     assert retry_write(engine, worker.claim_job) is None
+    assert final['search_elapsed_seconds'] > 0
+    continuation = {'from_job_id': previous['id'], 'previous_search_seconds': 12,
+                    'search_seconds': final['search_elapsed_seconds'],
+                    'total_search_seconds': 12 + final['search_elapsed_seconds']}
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        assert row.status == 'succeeded' and row.attempts == 1 and row.result == final
+        assert row.status == 'succeeded' and row.attempts == 1
+        # Completed evidence moves out of the receipt into its own rows.
+        from apps.api.serialization import CANDIDATE_EVIDENCE_REF
+        stored = {**final, 'continuation': continuation}
+        if 'candidate_evidence' in stored:
+            assert row.result[CANDIDATE_EVIDENCE_REF]['count'] == len(stored.pop('candidate_evidence'))
+            stored[CANDIDATE_EVIDENCE_REF] = row.result[CANDIDATE_EVIDENCE_REF]
+        assert row.result == stored
+        manifest = row.input_snapshot['generation_manifest']
+        assert manifest == row.read_metadata['result']['generation_manifest']
+        assert manifest['job']['status'] == 'succeeded' and manifest['job']['id'] == job_id
+        assert manifest['job']['completed_at'] and manifest['result']['status'] == stored['status']
+        assert manifest['result']['hash'] == snapshot_hash(stored)
     path = f'/api/jobs/{job_id}'
     for suffix in ('', '?full=true', '/status'):
         view = h.get('coordinator', path + suffix)['job']
@@ -835,10 +898,69 @@ def test_worker_recovers_finalized_receipt_after_checkpoint_commit(budget_h, mon
         assert view['solver_status'] == final['solver_status']
         assert view.get('score') == final['score']
         assert view['search_stop'] == final['search_stop']
+        assert view['continuation'] == continuation
         assert view['result']['generation_outcome'] == final['generation_outcome']
         if suffix != '/status':
             assert view['result']['validation']['findings'] == final['validation']['findings']
             assert view['result']['optimality_proven'] == final['optimality_proven']
+
+
+@pytest.mark.parametrize('mismatch', [None, 'proof', 'assignments'])
+def test_worker_recovers_automatic_diagnostic_incumbent_with_its_strict_proof(budget_h, monkeypatch, mismatch):
+    from tests.test_solver_diagnostic_continuation import shortfall
+
+    h = budget_h
+    data = shortfall(h, quota=True)
+    workspace = h.detail(data['workspace']['id'])['workspace']
+    job_id = h.command('coordinator', 'job.create', {
+        'workspace_id': workspace['id'], 'kind': 'generation',
+        'generation_options': {'on_conflict': 'continue_flagged'},
+    }, revision=workspace['revision'])['job']['id']
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    monkeypatch.setattr(cp_sat, 'CHECKPOINT_INTERVAL_SECONDS', 0)
+
+    def save(state):
+        result = state.get('result') or {}
+        if state.get('diagnostic_proposal') and result.get('checkpointed') and result['additions']:
+            assert state['strict_conflict']['strict_status'] == 'INFEASIBLE'
+            assert 'validation' not in result and 'checkpoint_assignments' not in result
+            if mismatch == 'proof':
+                state = {**state, 'strict_conflict': {**state['strict_conflict'], 'input_fingerprint': 'different-input'}}
+            assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+            raise SystemExit('Interrupted after the first diagnostic incumbent')
+        assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+
+    with pytest.raises(SystemExit, match='first diagnostic incumbent'):
+        cp_sat.generate(claim['input'], 5, deterministic=True, checkpoint=save)
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job_id)
+        if mismatch == 'assignments':
+            row.resume_checkpoint = {**row.resume_checkpoint, 'checkpoint_assignments': []}
+        expire(db, job_id, exhausted=mismatch == 'assignments')
+
+    assert retry_write(engine, worker.claim_job) is None
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        if mismatch == 'assignments':
+            assert row.result['status'] == 'needs_more_time'
+            assert not row.result['additions']
+        else:
+            assert row.result['status'] == 'candidate_with_gaps'
+            assert row.result['additions'] and not row.result['validation']['valid']
+            assert row.result.get('conflict') == (row.resume_checkpoint['strict_conflict'] if not mismatch else None)
+
+    for suffix in ('', '?full=true', '/status'):
+        view = h.get('coordinator', f'/api/jobs/{job_id}{suffix}')['job']
+        assert view['status'] == 'succeeded'
+        assert view['outcome'] == ('needs_more_time' if mismatch == 'assignments' else 'partial')
+        outcome = view['result']['generation_outcome']
+        if mismatch != 'assignments':
+            assert outcome['strict_status'] == ('INFEASIBLE' if not mismatch else None)
+        assert outcome['candidate'] == ('none' if mismatch == 'assignments' else 'with_gaps')
+        assert not outcome['optimality_proven']
+        assert 'candidate_digest' not in view['result'] and 'checkpoint_assignments' not in view['result']
 
 
 @pytest.mark.parametrize('has_solution', [False, True])
@@ -901,7 +1023,8 @@ def test_checkpointed_finish_retains_only_non_error_stops(h, error, stop_reason,
                 'input_fingerprint': claim['input']['fingerprint'], 'additions': [], 'removals': [],
                 **({'stop_reason': stop_reason} if stop_reason else {})}
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim,
-        {'key': 'prepared', 'model': 'data', 'hint': [1], 'has_solution': True, 'result': proposal}))
+        {'key': worker.generation_preparation_key(claim['input']), 'model': 'data', 'hint': [1],
+         'has_solution': True, 'checkpoint_assignments': [], 'result': proposal}))
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, proposal, error))
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)

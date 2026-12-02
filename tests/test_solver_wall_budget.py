@@ -196,7 +196,7 @@ def test_generation_uses_existing_options_budget(clock, monkeypatch, configured_
     def generate(snapshot, budget, workers, control, options, *args):
         observed.append((budget, control.deadline))
         clock[0] += configured_seconds + 1 if deterministic else 7
-        return {'status': 'model_ready', 'additions': [], 'removals': [], 'optimality_proven': False}
+        return {'status': 'model_ready', 'additions': [], 'removals': [], 'optimality_proven': False}, None
 
     monkeypatch.setattr(cp_sat, '_generate', generate)
     result = cp_sat.generate({'fingerprint': 'budget-source', 'generation_options': {'search_seconds': configured_seconds}},
@@ -297,7 +297,8 @@ def test_strict_probe_charges_native_attempts_only(h, clock, monkeypatch, search
         for candidates, core, budget in expected]
 
 
-def test_shortlist_infeasibility_still_searches_every_candidate(h, clock, monkeypatch):
+@pytest.mark.parametrize('stop', [False, True], ids=['widen', 'stop-before-widening'])
+def test_shortlist_infeasibility_is_not_a_strict_verdict(h, clock, monkeypatch, stop):
     data, _ = department(h, 7, people=10, days=7, rules='full', leave_rate=.05)
     data['generation_options'] = {'shortlist_width': 1}
     original, attempts = SolverControl.solve, []
@@ -306,11 +307,19 @@ def test_shortlist_infeasibility_still_searches_every_candidate(h, clock, monkey
         if tier is not None:
             attempts.append(control.context['candidates'])
             if control.context['candidates'] == 'shortlist':
+                if stop:
+                    control.search_control = lambda: {'stop': True}
+                    control.poll()
                 return cp_model.INFEASIBLE
         return original(control, solver, model, tier)
 
     monkeypatch.setattr(SolverControl, 'solve', solve)
     result = cp_sat.generate(data, 45)
+    if stop:
+        assert attempts == ['shortlist']
+        assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+        assert result['generation_outcome']['strict_status'] is None and 'conflict' not in result
+        return
     assert attempts[0] == 'shortlist' and 'all' in attempts
     assert result['status'] == 'candidate_feasible' and result['validation']['valid']
     assert result['additions']
