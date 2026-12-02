@@ -7,7 +7,7 @@ from threading import Event, get_ident
 
 import pytest
 
-from packages.contracts.schemas import GenerationOptions
+from packages.contracts.schemas import GenerationOptions, JobResult
 from packages.domain import cp_sat, solver_resume
 from packages.domain.cp_sat_score import SCORE_SCALE
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
@@ -194,7 +194,8 @@ def generation_views(h, workspace_id, job_id):
 
 @pytest.mark.parametrize('ending', [
     'completed', 'stopped', 'pending_expiry', 'renewed_expiry', 'pruned_expiry',
-    'proof_only', 'proof_lease', 'mismatched_proof', 'implementation_error', 'incompatible_model',
+    'proof_only', 'proof_lease', 'proof_exception', 'mismatched_proof', 'implementation_error',
+    'incompatible_model', 'incompatible_checkpoint',
 ])
 def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, monkeypatch, ending):
     from apps.api import models as m
@@ -210,7 +211,7 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
     engine = h.app.state.engine
     generate, solve = cp_sat.generate, SolverControl.solve
     expired = ending.endswith('_expiry') or ending == 'proof_lease'
-    no_candidate = ending in {'proof_only', 'proof_lease'}
+    no_candidate = ending in {'proof_only', 'proof_lease', 'proof_exception'}
     rejected_proof = ending in {'mismatched_proof', 'implementation_error'}
     proof, incumbent = [], []
     heartbeat_write, renewals = Event(), []
@@ -269,6 +270,8 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
 
     def stop_at_checkpoint(control, *args, **kwargs):
         if proof and no_candidate:
+            if ending == 'proof_exception':
+                raise RuntimeError('Diagnostic search interrupted after the strict proof')
             if ending == 'proof_lease':
                 age_job()
                 with transaction(engine, write=True) as db:
@@ -296,6 +299,25 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
     if wait_for_heartbeat:
         assert renewals and all(renewals)
     assert proof[0]['strict_status'] == 'INFEASIBLE' and proof[0]['proven']
+    if ending == 'proof_exception':
+        assert not incumbent
+        with transaction(engine) as db:
+            job = db.get(m.Job, job_id)
+            assert job.status == 'failed' and job.error_code == 'RuntimeError'
+            assert job.resume_state is None and job.resume_checkpoint is None
+            assert job.result['conflict'] == proof[0] and job.result['diagnostics'] == proof
+            assert not job.result['additions'] and not job.result['removals']
+        for view in generation_views(h, workspace['id'], job_id):
+            JobResult.model_validate(view['result'])
+            assert view['status'] == view['outcome'] == view['result']['status'] == 'failed'
+            assert view['error_code'] == 'RuntimeError'
+            assert view['solver_status'] == view['result']['solver_status'] == 'UNKNOWN'
+            assert view['result']['generation_outcome'] == {
+                'status': 'INFEASIBLE', 'strict_status': 'INFEASIBLE', 'candidate': 'none',
+                'optimality_proven': False,
+            }
+            assert 'checkpoint_assignments' not in view['result']
+        return
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
         assert job.status == 'succeeded', job.error_code
@@ -331,13 +353,16 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
             'optimality_proven': False,
         }
 
-    if ending not in {'stopped', 'incompatible_model'} and not rejected_proof:
+    if ending not in {'stopped', 'incompatible_model', 'incompatible_checkpoint'} and not rejected_proof:
         return
-    if ending == 'incompatible_model':
+    if ending in {'incompatible_model', 'incompatible_checkpoint'}:
         with transaction(engine, write=True) as db:
             job = db.get(m.Job, job_id)
-            old_preparation = solver_resume.decompress_state(job.resume_state)
-            job.resume_state = solver_resume.compress_state({**old_preparation, 'key': 'other-model'})
+            if ending == 'incompatible_model':
+                old_preparation = solver_resume.decompress_state(job.resume_state)
+                job.resume_state = solver_resume.compress_state({**old_preparation, 'key': 'other-model'})
+            else:
+                job.resume_checkpoint = {**job.resume_checkpoint, 'key': 'other-checkpoint'}
             job.input_snapshot = {**job.input_snapshot, 'diagnostic_proposal': True}
     with transaction(engine) as db:
         saved_proof = db.get(m.Job, job_id).resume_checkpoint['strict_conflict']
@@ -345,13 +370,32 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
                           job_id)['job']
     with transaction(engine, write=True) as db:
         job = db.get(m.Job, continued['id'])
-        compatible = ending != 'incompatible_model'
+        compatible = ending not in {'incompatible_model', 'incompatible_checkpoint'}
         keeps_proof = compatible and not rejected_proof
         assert job.resume_checkpoint.get('strict_conflict') == (saved_proof if keeps_proof else None)
         # Check the solver's own guard against a legacy queued row as well as Continue's copy.
         job.resume_checkpoint = {**job.resume_checkpoint, 'strict_conflict': saved_proof}
 
     monkeypatch.setattr(cp_sat, 'generate', lambda snapshot, **kwargs: generate(snapshot, 3, deterministic=True, **kwargs))
+    if ending == 'incompatible_checkpoint':
+        def stop_after_preparation(control, *args, **kwargs):
+            control.stopped = True
+            control.mark_stop('operator_stop')
+            raise StopGraceExpired()
+
+        monkeypatch.setattr(SolverControl, 'solve', stop_after_preparation)
+        assert worker.process_one(engine)
+        with transaction(engine) as db:
+            rebuilt = db.get(m.Job, continued['id'])
+            assert rebuilt.status == 'succeeded' and rebuilt.result['status'] == 'needs_more_time'
+            saved = solver_resume.decompress_state(rebuilt.resume_state)
+            assert saved['model'] and saved['prepared']
+            assert saved['key'] == rebuilt.resume_checkpoint['key'] and saved['key'] != 'other-checkpoint'
+            assert 'strict_conflict' not in rebuilt.resume_checkpoint
+        continued = h.command('coordinator', 'job.continue', {'minutes': 2, 'reason': 'Resume rebuilt search'},
+                              continued['id'])['job']
+        compatible = True
+
     monkeypatch.setattr(SolverControl, 'solve', solve)
     assert worker.process_one(engine)
     with transaction(engine) as db:

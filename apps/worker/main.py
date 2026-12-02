@@ -630,7 +630,9 @@ def retain_checkpoint_strict_conflict(job, result):
     conflict = checkpoint_strict_conflict(checkpoint, key, job.input_fingerprint)
     if conflict is None:
         return result
-    result = {**(result or {}), 'conflict': conflict}
+    if result is None:
+        result = {**needs_more_time(job), 'status': 'failed'}
+    result = {**result, 'conflict': conflict}
     diagnostics = result.get('diagnostics') or []
     if conflict not in diagnostics:
         result['diagnostics'] = [*diagnostics, conflict]
@@ -1134,7 +1136,7 @@ def checkpoint_job(db, claim, state, *, prepared=None, clear_terminal=True):
         return False
     candidate = state.get('result')
     validated = validated_proposal(candidate, job.input_fingerprint)
-    if validated:
+    if validated and not validated_proposal(job.result, job.input_fingerprint):
         # Canonical proposals survive cache expiry/input invalidation before the terminal write.
         job.result = candidate
     identity = db.get(m.Identity, job.requested_by)
@@ -1153,7 +1155,8 @@ def checkpoint_job(db, claim, state, *, prepared=None, clear_terminal=True):
             {key: value for key, value in state.items() if key not in RESUME_CHECKPOINT_FIELDS})
     job.resume_checkpoint = {key: value for key, value in state.items()
                              if key != 'result' and (key in RESUME_CHECKPOINT_FIELDS or key == 'key')}
-    if not validated and matching_proposal(candidate, job.input_fingerprint) and candidate.get('checkpointed'):
+    if (not validated and matching_proposal(candidate, job.input_fingerprint) and candidate.get('checkpointed')
+            and not validated_proposal(job.result, job.input_fingerprint)):
         job.result = candidate
     search_spent(job, state)
     return True
@@ -1628,8 +1631,6 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         checkpoint_write_lock = threading.Lock()
         pending_checkpoint = None
         encoded_preparation = None
-        prepared_key = (claim['resume_state'].get('key') if claim.get('resume_state') is not None
-                        and claim.get('resume_checkpoint') else object())
         # Start before the successful write: its database timestamp can precede commit.
         lease_settings = engine.get_execution_options().get("rota_write_settings") or settings
         heartbeat_seconds = GENERATION_HEARTBEAT_SECONDS if claim['kind'] == 'generation' else JOB_HEARTBEAT_SECONDS
@@ -1676,20 +1677,20 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     alive = retry_write(engine, lambda db: checkpoint_job(
                         db, claim, state, prepared=prepared, clear_terminal=False), deadline=lease_deadline)
                     if alive:
-                        clear_checkpoint(state)
+                        clear_checkpoint(state, prepared)
                     else:
                         stopped.set()
                 except DatabaseWriteTimeout:
                     log.warning('job_checkpoint_write_timeout', extra={'job_id': claim['id'], 'kind': claim['kind']})
         def checkpoint(state):
-            nonlocal pending_checkpoint, encoded_preparation, prepared_key
+            nonlocal pending_checkpoint, encoded_preparation
             # Serialise callbacks and heartbeat retries so an older snapshot cannot overwrite the newest hint.
             with checkpoint_lock:
-                if state.get('key') != prepared_key:
+                # A rebuild emits the full model even if only the mutable checkpoint's key was stale.
+                if 'model' in state:
                     from packages.domain.solver_resume import compress_state
                     encoded_preparation = compress_state({key: value for key, value in state.items()
                                                           if key not in RESUME_CHECKPOINT_FIELDS})
-                    prepared_key = state.get('key')
                 # A blocked write retains only small mutable state, never the uncompressed preparation.
                 pending_checkpoint = {key: copy.deepcopy(value) for key, value in state.items()
                                       if key in RESUME_CHECKPOINT_FIELDS or key == 'key'}
@@ -1700,10 +1701,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         def checkpoint_snapshot():
             with checkpoint_lock:
                 return ((pending_checkpoint, encoded_preparation) if pending_checkpoint is not None else None)
-        def clear_checkpoint(state):
+        def clear_checkpoint(state, prepared):
             nonlocal pending_checkpoint, encoded_preparation
             with checkpoint_lock:
-                if state.get('key') == prepared_key:
+                if encoded_preparation is prepared:
                     encoded_preparation = None
                 if pending_checkpoint is state:
                     pending_checkpoint = None
@@ -1733,7 +1734,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             engine.execution_options(rota_defer_busy_writer=True),
                             lambda db: renew(db, snapshot), deadline=lease_deadline)
                         if alive and snapshot is not None:
-                            clear_checkpoint(snapshot[0])
+                            clear_checkpoint(*snapshot)
                     if alive:
                         lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
                         with control_lock:

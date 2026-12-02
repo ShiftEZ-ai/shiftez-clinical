@@ -521,17 +521,23 @@ def selected_supervision_case(budget_h, request):
 
     h = budget_h
     spec = next(spec for spec in load_pack() if spec['id'] == 'A-SUPERVISION-SPREAD-01')
-    if getattr(request, 'param', None) == 'zero_gap':
-        spec['id'] += '-CURRENCY'
+    variant = getattr(request, 'param', None)
+    if variant in {'zero_gap', 'pairs_only'}:
+        spec['id'] += '-CURRENCY' if variant == 'zero_gap' else '-PAIR-REPLACEMENT'
         commands = {row['key']: row['payload'] for row in spec['commands']}
-        commands['spread']['definition']['rule']['maximum_gap'] = 0
+        if variant == 'zero_gap':
+            commands['spread']['definition']['rule']['maximum_gap'] = 0
+        else:
+            other_trainees = {f't{i}_service' for i in range(4, 9)}
+            spec['commands'] = [row for row in spec['commands'] if row['key'] not in other_trainees]
         duty = commands['duty']
         span = {'start': duty['start'], 'end': duty['end']}
+        supervisors = ('$s0', '$s0', '$s1', '$s2' if variant == 'zero_gap' else '$s1')
         duty['participants'] = [
             {'person_id': pid, 'participation': 'supervisor', **span} for pid in ('$s0', '$s1', '$s2')
         ] + [
             {'person_id': f'$t{i}', 'participation': 'trainee', 'supervisor_person_id': supervisor, **span}
-            for i, supervisor in enumerate(('$s0', '$s0', '$s1', '$s2'))
+            for i, supervisor in enumerate(supervisors)
         ]
     compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed,
                                 work=lambda: process_one(h.app.state.engine, solver_workers=1))
@@ -718,6 +724,66 @@ def test_generation_api_balances_selected_supervision_despite_skewing_preference
     pairs = [p['supervisor_person_id'] for p in additions if p['participation'] == 'trainee']
     assert len(pairs) == 4 and set(pairs) == supervisors
     assert sorted(pairs.count(pid) for pid in supervisors) == [1, 1, 2]
+
+
+@pytest.mark.parametrize('selected_supervision_case', ['empty', 'pairs_only'], indirect=True)
+def test_stopped_native_incumbent_keeps_balanced_supervisor_pairs(selected_supervision_case, monkeypatch):
+    from apps.worker import main as worker
+    from packages.domain import cp_sat
+    from packages.domain.proposal_reconciliation import overlay
+    from packages.domain.solver_control import StopGraceExpired
+
+    h, workspace, ids = selected_supervision_case
+    before = h.snapshot(workspace)
+    original = next(shift['participants'] for shift in before['shifts'] if shift['id'] == ids['duty'])
+    supervisors = {ids[f's{i}'] for i in range(3)}
+    if original:
+        assert sorted(sum(p.get('supervisor_person_id') == pid for p in original) for pid in supervisors) == [0, 2, 2]
+        assert any(f['code'] == 'SUPERVISION_LEVEL' and f['severity'] == 'error'
+                   for f in finding_observations(evaluate(before)))
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                    revision=workspace['revision'])['job']
+    incumbents = []
+    solve = SolverControl.solve
+
+    def run(snapshot, *, checkpoint, **kwargs):
+        def capture(state):
+            result = state.get('result') or {}
+            if result.get('checkpointed'):
+                incumbents.append(copy.deepcopy(result))
+            checkpoint(state)
+
+        return generate(snapshot, 3, deterministic=True, checkpoint=capture, **kwargs)
+
+    def stop_before_translation(control, *args, **kwargs):
+        status = solve(control, *args, **kwargs)
+        if incumbents:
+            control.stopped = True
+            control.mark_stop('operator_stop')
+            raise StopGraceExpired()
+        return status
+
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', 60)
+    monkeypatch.setattr(cp_sat, 'generate', run)
+    monkeypatch.setattr(SolverControl, 'solve', stop_before_translation)
+    assert h.process_jobs(solver_workers=1)
+    assert incumbents
+    finished = h.get('coordinator', f"/api/jobs/{job['id']}?full=true")['job']
+    assert finished['status'] == 'succeeded' and finished['solver_status'] == 'UNKNOWN'
+    result = finished['result']
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+    assert result['checkpointed'] and not result['optimality_proven'] and result['stop_reason'] == 'operator_stop'
+    assert 'checkpoint_assignments' not in result
+    after = overlay(before, result, range(len(result['additions'])), range(len(result['removals'])), transient=True)
+    proposed = next(shift['participants'] for shift in after['shifts'] if shift['id'] == ids['duty'])
+    pairs = [p['supervisor_person_id'] for p in proposed if p['participation'] == 'trainee']
+    assert len(pairs) == 4 and set(pairs) == supervisors
+    assert sorted(pairs.count(pid) for pid in supervisors) == [1, 1, 2]
+    if original:
+        assert {p['person_id'] for p in proposed} == {p['person_id'] for p in original}
+        assert {r['person_id'] for r in result['removals']} == {
+            row['participant']['person_id'] for row in result['additions']}
+        assert result['removals']
 
 
 def test_fixed_clinician_with_verified_grant_can_be_named_supervisor(h):

@@ -326,6 +326,82 @@ def test_recovery_returns_the_already_validated_proposal_without_another_search_
         assert row.resume_state is None and row.resume_checkpoint is None
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_h, monkeypatch):
+    h = budget_h
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']['id']
+    engine = h.app.state.engine
+    owner = threading.get_ident()
+    raw_ready, captured, canonical_written, heartbeat_done, reclaimed = (threading.Event() for _ in range(5))
+    raw_writes, canonical = [], []
+    generate = cp_sat.generate
+    checkpoint_job = worker.checkpoint_job
+    persist = worker.persist_generation_candidate
+
+    def background_heartbeat(*args, **kwargs):
+        if threading.get_ident() != owner:
+            assert raw_ready.wait(5)
+            if captured.is_set():
+                assert reclaimed.wait(5)
+
+    def delayed_write(engine, operation, *args, **kwargs):
+        if (threading.get_ident() != owner and engine.get_execution_options().get('rota_defer_busy_writer')
+                and not captured.is_set()):
+            # The heartbeat has taken its snapshot but has not acquired the database writer lock.
+            captured.set()
+            assert canonical_written.wait(5)
+            result = retry_write(engine, operation, *args, **kwargs)
+            heartbeat_done.set()
+            return result
+        return retry_write(engine, operation, *args, **kwargs)
+
+    def observe_write(db, claim, state, **kwargs):
+        saved = state.get('result') or {}
+        if threading.get_ident() != owner and saved.get('checkpointed'):
+            raw_writes.append(saved)
+        return checkpoint_job(db, claim, state, **kwargs)
+
+    def run(snapshot, *, checkpoint, **kwargs):
+        def publish(state):
+            checkpoint(state)
+            if (state.get('result') or {}).get('checkpointed') and not raw_ready.is_set():
+                raw_ready.set()
+                assert captured.wait(5)
+
+        return generate(snapshot, 3, deterministic=True, checkpoint=publish, **kwargs)
+
+    def persist_and_reclaim(engine, claim, result, **kwargs):
+        assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'} and result['additions']
+        assert result['validation']['valid'] and result['score'] is not None
+        assert persist(engine, claim, result, **kwargs)
+        canonical.append({key: result[key] for key in ('solver_status', 'score', 'validation', 'additions', 'removals')})
+        canonical_written.set()
+        try:
+            assert heartbeat_done.wait(5)
+            retry_write(engine, lambda db: expire(db, job_id))
+            assert worker.claim_pending(engine) is None
+        finally:
+            reclaimed.set()
+
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
+    monkeypatch.setattr(worker, 'heartbeat', background_heartbeat)
+    monkeypatch.setattr(worker, 'retry_write', delayed_write)
+    monkeypatch.setattr(worker, 'checkpoint_job', observe_write)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', persist_and_reclaim)
+    monkeypatch.setattr(cp_sat, 'generate', run)
+    assert worker.process_one(engine)
+    assert len(raw_writes) == len(canonical) == 1 and 'validation' not in raw_writes[0]
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.attempts == 1 and row.error_code is None
+        assert not row.result.get('checkpointed') and row.resume_state is None and row.resume_checkpoint is None
+        assert {key: row.result[key] for key in canonical[0]} == canonical[0]
+    public = h.get('coordinator', f'/api/jobs/{job_id}/status')['job']
+    assert public['outcome'] == 'complete' and public['solver_status'] == canonical[0]['solver_status']
+
+
 @pytest.mark.parametrize('invalid', ['fingerprint', 'permission'])
 def test_first_recovery_does_not_return_an_unmatched_or_unauthorised_saved_proposal(h, invalid):
     job_id = generation_job(h)
@@ -456,7 +532,7 @@ def test_native_worker_compresses_preparation_once_outside_write_transactions(h,
     def solving(snapshot, *, checkpoint, **kwargs):
         state = {'key': 'compressed-once', 'model': 'x' * 200_000, 'prepared': {'data': [1, 2]}, 'hint': []}
         checkpoint(state)
-        checkpoint({**state, 'hint': [1], 'search_elapsed_seconds': 2})
+        checkpoint({'key': state['key'], 'hint': [1], 'search_elapsed_seconds': 2})
         return {'status': 'needs_more_time', 'additions': [], 'removals': []}
 
     monkeypatch.setattr(worker, 'retry_write', tracked_write)
@@ -643,16 +719,22 @@ def test_late_checkpoint_cannot_resurrect_invalidated_preparation(h, invalidate)
     else:
         with transaction(engine, write=True) as db:
             db.get(m.Job, job_id).created_at = m.now() - timedelta(days=8)
-    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state)) == (invalidate == 'inputs')
+    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state)) == (invalidate != 'new_run')
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        if invalidate == 'inputs':
+        if invalidate != 'new_run':
             assert row.resume_state is not None and row.resume_checkpoint is not None
         else:
             assert row.resume_state is None and row.resume_checkpoint is None
         if invalidate == 'new_run':
             assert list(db.scalars(select(m.Job.id).where(m.Job.workspace_id == row.workspace_id,
                 m.Job.resume_state.is_not(None)))) == [newest['id']]
+    if invalidate == 'ttl':
+        assert retry_write(engine, lambda db: worker.finish_job(db, claim, {'status': 'needs_more_time'}, None))
+        with transaction(engine) as db:
+            row = db.get(m.Job, job_id)
+            assert row.status == 'succeeded' and row.result['status'] == 'needs_more_time'
+            assert row.resume_state is None and row.resume_checkpoint is None
 
 
 @pytest.mark.parametrize('cache_name,sweep_name', [
@@ -793,10 +875,12 @@ def test_finish_failure_preserves_already_validated_proposal_evidence(h, failure
     ('RuntimeError', None, False),
     (None, 'operator_stop', True),
 ])
-def test_checkpointed_finish_retains_only_non_error_stops(h, error, stop_reason, kept):
+def test_checkpointed_finish_retains_only_non_error_stops(budget_h, error, stop_reason, kept):
+    h = budget_h
     job_id = generation_job(h)
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
+    worker.prepare_deferred_generation(engine, claim, h.settings)
     proposal = {'status': 'candidate_feasible', 'checkpointed': True,
                 'input_fingerprint': claim['input']['fingerprint'], 'additions': [], 'removals': [],
                 **({'stop_reason': stop_reason} if stop_reason else {})}
