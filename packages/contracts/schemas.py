@@ -17,6 +17,8 @@ from packages.domain.worker_contract import OUTBOX_STATES
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160)]
+# A short code for dense grids and print (people, ranks, duty types, services, locations): A-Z and 0-9, up to 6; '' = none.
+ShortCode = Annotated[str, StringConstraints(max_length=6, pattern=r'^[A-Z0-9]{0,6}$')]
 Email = Annotated[str, StringConstraints(pattern=r"^[^@\s\"]+@[^@\s\"]+\.[^@\s\"]+$", max_length=254)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 # A tag's length, and how many one person carries: the person form checks them under its field (generated.ts).
@@ -1162,12 +1164,13 @@ class ServiceInput(NamedInput):
     mode: Literal['unspecified', 'physical', 'virtual'] = Field(default='unspecified', json_schema_extra={"bulk": True})
     calendar_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     colour: Colour = Field(default='', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 class CategoryInput(NamedInput):
     sort_order: int = Field(default=1000, ge=0, le=100000, strict=True, json_schema_extra={"bulk": True})
     colour: Colour = Field(default='', json_schema_extra={"bulk": True})
-    short_code: str = Field(default='', max_length=6, pattern=r'^[A-Z0-9]{0,6}$', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 # What a tag can label (a catalogue name each).
@@ -1977,7 +1980,7 @@ class PersonInput(Schema):
     pager: str = Field(default="", max_length=40, json_schema_extra={"bulk": True})
     directory_section: str = Field(default="", max_length=160, json_schema_extra={"bulk": True, "property": True})
     directory_order: int = Field(default=1000, ge=0, le=100000, json_schema_extra={"bulk": True})
-    short_code: str = Field(default="", max_length=6, pattern=r"^[A-Z0-9]{0,6}$", json_schema_extra={"bulk": True, "property": True})
+    short_code: ShortCode = Field(default="", json_schema_extra={"bulk": True, "property": True})
     rota_name: str = Field(default='', max_length=160)
     rota_aliases: list[Name] = Field(default_factory=list, max_length=30)
     tags: list[Tag] = Field(default_factory=list, max_length=TAG_LIMITS["per_person"], json_schema_extra={"bulk": True})
@@ -2556,6 +2559,7 @@ class LocationInput(EffectiveInput):
     parent_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     calendar_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     capacity: int = Field(default=1, ge=1, le=1000, json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 class MembershipBulkInput(Schema):
@@ -2841,7 +2845,7 @@ class TypeDefinition(Schema):
 
 
 class AssignmentTypeInput(NamedInput):
-    short_code: str = Field(default='', max_length=6, pattern=r'^[A-Z0-9]{0,6}$', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
     definition: TypeDefinition = Field(json_schema_extra={"bulk": True})
 
 
@@ -5582,16 +5586,27 @@ class WorkspaceUndoInput(Decision):
     undo_of: ID | None = None
 
 
-class ApprovalNote(Schema):
-    """An independent approval needs no invented reason; retain the legacy reason input."""
+class ApprovalText(Schema):
     note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
     reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ''
 
     @model_validator(mode='after')
+    def one_approval_text(self):
+        if self.note is not None and self.reason and self.reason != self.note:
+            raise ValueError('Supply one approval note')
+        return self
+
+    @property
+    def recorded_reason(self) -> str:
+        return self.reason or self.note or ''
+
+
+class ApprovalNote(ApprovalText):
+    """An independent approval needs no invented reason; retain the legacy reason input."""
+
+    @model_validator(mode='after')
     def approval_note(self):
         if self.note is not None:
-            if self.reason and self.reason != self.note:
-                raise ValueError('Supply one approval note')
             self.reason = self.note
         self.note = self.reason or None
         return self
@@ -9490,7 +9505,7 @@ class RotaItemDecision(Schema):
         return self
 
 
-class ReviewDecisionInput(ApprovalNote):
+class ReviewDecisionInput(ApprovalText):
     delegation_id: ID | None = None
     decisions: list[RotaItemDecision] = Field(default_factory=list)
     rejected_review_item_ids: list[str] = Field(default_factory=list)
