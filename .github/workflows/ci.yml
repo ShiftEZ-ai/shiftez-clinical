@@ -249,7 +249,7 @@ jobs:
         echo "$RUNNER_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
         npm ci --ignore-scripts
     - name: Prepare the locked Chromium bundle
-      if: steps.affected-scope.outputs.scope == ''
+      if: steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
       env:
         PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/public-ci-playwright
       run: python -m playwright install --no-shell chromium
@@ -264,7 +264,7 @@ jobs:
           ${{ runner.temp }}/public-ci-playwright
         key: public-ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}
     - name: Download browser system packages
-      if: steps.affected-scope.outputs.scope == ''
+      if: steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
       run: |
         apt_work=$(mktemp -d "$RUNNER_TEMP/ci-apt.XXXXXX")
         chmod 755 "$apt_work" # The APT download sandbox must be able to reach the lists and archives.
@@ -347,9 +347,10 @@ jobs:
         if [ "${#debs[@]}" -gt 0 ]; then cp -- "${debs[@]}" "$apt_bundle/"; fi
     - name: Archive the shared downloads
       if: steps.affected-scope.outputs.scope == ''
-      run: |
-        tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ci-dependencies.tar" runtime-archives public-ci-wheels public-ci-npm/_cacache
-        tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ci-browser.tar" public-ci-playwright public-ci-apt
+      run: tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ci-dependencies.tar" runtime-archives public-ci-wheels public-ci-npm/_cacache
+    - name: Archive the browser downloads
+      if: steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
+      run: tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ci-browser.tar" public-ci-playwright public-ci-apt
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: steps.affected-scope.outputs.scope == ''
       with:
@@ -358,7 +359,7 @@ jobs:
         if-no-files-found: error
         retention-days: 1
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: steps.affected-scope.outputs.scope == ''
+      if: steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
       with:
         name: ci-browser-${{ github.run_attempt }}
         path: ${{ runner.temp }}/ci-browser.tar
@@ -388,7 +389,7 @@ jobs:
       && needs.checks.outputs.quota_scope == ''
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main')) && 256 || 10 }}
+      max-parallel: ${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 10 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -415,9 +416,10 @@ jobs:
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.checks.outputs.queue_run == ''
       && needs.checks.outputs.quota_scope == ''
+      && needs.checks.outputs.browser_count != '0'
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main')) && 256 || 8 }}
+      max-parallel: ${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 8 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -516,8 +518,12 @@ jobs:
             if (os.environ["GITHUB_EVENT_NAME"] != "push" or os.getenv("GITHUB_REF") != "refs/heads/main"
                     or results != {"checks": "success", "static": "success", "unit": "skipped", "browser": "skipped"}):
                 raise SystemExit("Queue reuse does not match the push or producer results")
-        elif any(result != "success" for result in results.values()):
-            raise SystemExit(f"Every selected CI producer must succeed: {results}")
+        else:
+            expected = dict.fromkeys(results, "success")
+            if checks.get("browser_count") == "0" and os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+                expected["browser"] = "skipped"
+            if results != expected:
+                raise SystemExit(f"Every selected CI producer must succeed: {results}")
         with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
             print("NEEDS_JSON=" + json.dumps(needs), file=env)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
@@ -788,7 +794,21 @@ jobs:
     - name: Typecheck
       run: npm run typecheck
     - name: Generated contracts
+      id: contracts
       run: python scripts/generate_contracts.py --check
+    # Only pull request authors need the recovery artifact.
+    - name: Regenerate contracts for the author
+      id: regenerate-contracts
+      if: failure() && github.event_name == 'pull_request' && steps.contracts.outcome == 'failure'
+      run: python scripts/generate_contracts.py
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: failure() && steps.regenerate-contracts.outcome == 'success'
+      with:
+        name: generated-contracts-${{ github.run_attempt }}
+        path: |
+          candidate/apps/web/src/generated.ts
+          candidate/packages/contracts/public-schemas.json
+        if-no-files-found: error
     - name: Require exactly one migration head
       run: |
         python - <<'PY'

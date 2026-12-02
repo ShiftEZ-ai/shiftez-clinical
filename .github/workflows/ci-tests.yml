@@ -55,7 +55,7 @@ jobs:
       with:
         ref: ${{ inputs.trusted_sha }}
         path: .trusted-controls
-        fetch-depth: 1
+        fetch-depth: 0
         persist-credentials: false
         submodules: false
         lfs: false
@@ -79,7 +79,7 @@ jobs:
       with:
         ref: ${{ github.event.pull_request.head.sha }}
         path: .trusted-controls
-        fetch-depth: 1
+        fetch-depth: 0
         persist-credentials: false
         submodules: false
         lfs: false
@@ -87,7 +87,6 @@ jobs:
       with:
         ref: ${{ inputs.candidate_sha }}
         path: candidate
-        # The protected plan checks ancestry in the candidate checkout.
         fetch-depth: 0
         persist-credentials: false
         submodules: false
@@ -96,7 +95,7 @@ jobs:
       with:
         ref: ${{ inputs.census_base_sha }}
         path: .base-census
-        fetch-depth: 1
+        fetch-depth: 0
         persist-credentials: false
         submodules: false
         lfs: false

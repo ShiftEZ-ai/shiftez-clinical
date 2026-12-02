@@ -23,34 +23,26 @@ import make_known_failures as maker
 from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, decode_registry, utc_today
 
 TRUSTED = Path(__file__).resolve().parents[2]
-PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", "tests/test_browser_schedule_smoke.py"}
+PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
+PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE}
+TEST_SOURCE_GUARDS = {"tests/test_clock_guard.py", "tests/test_cpu_budget.py", "tests/test_timing_guard.py"}
 TOP_LEVEL_TEST = policy.re.compile(r"tests/test_[\w-]+\.py")
 
 
 def settings(*, plan=None):
     data = policy.decode((TRUSTED / "ci/bootstrap-settings.json").read_bytes())
     group_shards = data.pop("merge_group_shards", None)
-    full_pr_shards = data.pop("full_pr_shards", group_shards)
     if (set(data) != {"schema", "unit_shards", "browser_shards", "unstable_limit", "unstable_issue",
                      "unstable_expires_on", "cleanup_issue"} or data["schema"] != 1
             or any(type(data[k]) is not int or data[k] < 1 for k in ("unit_shards", "browser_shards", "unstable_limit"))):
         raise ValueError("Protected bootstrap configuration is invalid")
-    for widths in (group_shards, full_pr_shards):
-        if widths is not None and (
-                not isinstance(widths, dict) or set(widths) != {"unit_shards", "browser_shards"}
-                or any(type(n) is not int or n < 1 for n in widths.values())):
-            raise ValueError("Protected full-suite shard counts are invalid")
-    event = os.getenv("GITHUB_EVENT_NAME")
-    full_main = (event == "push" and os.getenv("GITHUB_REF") == "refs/heads/main"
-                 and maker.single_replica_event())
-    if event == "merge_group" or full_main:
-        widths = group_shards
-    elif event == "pull_request" and plan is not None and "selection" not in plan:
-        widths = full_pr_shards
-    else:
-        widths = None
-    if widths is not None:
-        data.update(widths)
+    if group_shards is not None:
+        if (not isinstance(group_shards, dict) or set(group_shards) != {"unit_shards", "browser_shards"}
+                or any(type(n) is not int or n < 1 for n in group_shards.values())):
+            raise ValueError("Protected merge-group shard counts are invalid")
+        event = os.getenv("GITHUB_EVENT_NAME")
+        if event == "merge_group" or (event == "pull_request" and plan is not None and "selection" not in plan):
+            data.update(group_shards)
     return data
 
 
@@ -107,6 +99,8 @@ def pr_scope(data, git, trusted_sha, base, candidate):
             or any(label["name"] == "full-ci" for label in pr["labels"])):
         return None
     changed = pr_changed_files(base, candidate, git)
+    if not changed:
+        return None
     if any(policy.protected(path.encode()) or path.rsplit("/", 1)[-1] == "generated.ts"
            or path.startswith(("migrations/", "packages/contracts/")) or path.endswith((".lock", "-lock.json"))
            for path in changed):
@@ -138,22 +132,30 @@ def ordinary_test_module(path, before, after, inventory):
         return False
 
 
-def affected_files(changed, files):
-    required = PR_SMOKE | (changed & files)
-    # The guard scans top-level Python tests without importing them.
+def affected_files(changed, files, *, exact_base=False):
+    if not changed or not PR_SMOKE <= files:
+        return None
+    required = (PR_SMOKE - {PR_BROWSER_SMOKE}) | (changed & files)
     if any(TOP_LEVEL_TEST.fullmatch(path) for path in changed):
-        required.add("tests/test_cpu_budget.py")
+        required |= TEST_SOURCE_GUARDS
     if not required <= files:
         return None
-    if not changed:
-        return required
     try:
         selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
         owners = selector["direct_test_owners"](sorted(changed), files)
     except Exception as error:
         print("::warning::PR selector failed (" + type(error).__name__ + "); running the full suite")
         return None
-    return required | owners if isinstance(owners, set) and owners <= files else None
+    if not isinstance(owners, set) or not owners <= files:
+        return None
+    selected = required | owners
+    # The owner graph comes from the protected checkout, which must match the diff base for this decision.
+    narrow = exact_base and all(TOP_LEVEL_TEST.fullmatch(path) or
+                               (path.endswith(".md") and ("/" not in path or path.startswith("docs/")))
+                               for path in changed)
+    if not narrow or any(Path(path).name.startswith("test_browser") for path in selected):
+        selected.add(PR_BROWSER_SMOKE)
+    return selected
 
 
 def test_inventory():
@@ -197,7 +199,7 @@ def plan(base, measurement):
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         changed = pr_scope(event, policy.git, trusted_sha, base, candidate)
         if changed is not None:
-            selected_files = affected_files(changed, set(files))
+            selected_files = affected_files(changed, set(files), exact_base=trusted_sha == base)
     if selected_files is not None:
         result["selection"] = {"reason": "affected"}
         files = sorted(selected_files)
@@ -210,7 +212,8 @@ def plan(base, measurement):
             median = statistics.median(seconds.values())
             total = sum(seconds.get(path, median) for path in selected)
             count = min(count, len(selected), max(1, math.ceil(total / 120)))
-        result["suites"][suite] = {"shards": hosted.balance(selected, seconds, count),
+        shards = hosted.balance(selected, seconds, count) if count else []
+        result["suites"][suite] = {"shards": shards,
                                   "median_files": sorted(set(selected) - seconds.keys())}
     return result
 
