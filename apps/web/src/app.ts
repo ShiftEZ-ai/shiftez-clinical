@@ -217,7 +217,7 @@ window.addEventListener('rota-auto-schedule',e=>{const id=String((e as CustomEve
 // both draw from memory; the flag left for the second was consumed by the first, which then read everything (maintenance, 444ac3e).
 /** The sessions the Schedule last drew, before its filters (Print or export › Each group reads them). */
 let exportSessions:PlannerSession[]=[];
-let plannerMemo:{id:string;offset:number;page:{workspaces:Row[];total:number;has_more:boolean};views:SavedView<PlannerSaved>[];window?:WorkspaceData}|null=null,reusePlanner=false,reuseFor=0;
+let plannerMemo:{id:string;offset:number;page?:RotaList;views:SavedView<PlannerSaved>[];window?:WorkspaceData;windowKey?:string}|null=null,reusePlanner=false,reuseFor=0;
 function redraw(){reusePlanner=view==='schedule';return renderPage();}
 /** The rota and revision your own Undo left (its reply): Redo is offered there until the rota changes again (H-11). */
 let redoAfter:{id:string;revision:number}|null=null;
@@ -423,7 +423,7 @@ function patchDraft(r:Row,kind:string):boolean{
     lastJobs=job&&kept&&kept.id===job.workspace_id&&kept.activity===seenActivity&&jobs.some(j=>j.id===job.id)
       ?{...kept,jobs:{...kept.jobs,jobs:jobs.map(j=>j.id===job.id&&j.revision<=job.revision?job:j)}}:null;
   }else if(kind==='department.settings'||kind.startsWith('workspace.baseline.'))lastJobs=null;
-  const id:string=r?.workspace?.id||'',row=plannerMemo?.page.workspaces.find(x=>x.id===id),held=scheduleCache.drafts.get(id);
+  const id:string=r?.workspace?.id||'',row=plannerMemo?.page?.workspaces.find(x=>x.id===id),held=scheduleCache.drafts.get(id);
   // SW3-B-03: a submit or an approval answers with the rota's new state (no health): the list takes it too, so the page
   // redraws in that state reading only the rota, not the whole rota list (minutes under load, and a failed read left
   // "Waiting for approval" with Approve still offered after the approval).
@@ -431,23 +431,23 @@ function patchDraft(r:Row,kind:string):boolean{
   const lifecycle=ROTA_DECISIONS.has(kind)&&kind!=='workspace.publish';
   const drawn=plannerMemo?.window?.workspace.id===id?plannerMemo.window:undefined;
   if(kind==='workspace.approve'&&id){
-    const revision=r.workspace.revision,known=knownRevision(id)??0;
-    if(!r.publication_id&&['submitted','approved'].includes(r.workspace.status)){
-      const next=applyDecision(held,row,drawn,r,known);
+    const next=applyDecision(held,row,drawn,r,knownRevision(id));
+    if(next){
       if(next.draft)scheduleCache.drafts.set(id,next.draft);else scheduleCache.drafts.delete(id);
       if(plannerMemo&&drawn)plannerMemo.window=next.window;
-      if(plannerMemo&&row){
+      if(plannerMemo?.page&&row){
         if(next.row)plannerMemo.page.workspaces[plannerMemo.page.workspaces.indexOf(row)]=next.row;
-        else plannerMemo=null;  // Intervening edits may have changed list-only fields.
+        else plannerMemo.page=undefined;  // Re-read list-only fields while retaining any current detail or window.
       }
       if(next.draft!==held||next.row!==row||next.window!==drawn||!held&&!row&&!drawn){
         forgetChanges(r.workspace.base_publication_id);
         scheduleEpoch++;windowCuts++;
-        for(const path of scheduleCache.windows.keys())if(path.includes(id))scheduleCache.windows.delete(path);
+        for(const path of scheduleCache.windows.keys()){
+          if(path.includes(id)&&!(next.window&&path===plannerMemo?.windowKey))scheduleCache.windows.delete(path);
+        }
       }
       return true;
     }
-    if(Math.max(known,held?.workspace.revision??0,row?.revision??0,drawn?.workspace.revision??0)>revision)return true;
   }
   if(lifecycle)forgetChanges(r?.workspace?.base_publication_id);
   // Final swap approval can publish the rota in the same command. Hand off both publication replies before refreshing.
@@ -469,14 +469,14 @@ function patchDraft(r:Row,kind:string):boolean{
   // other reply, a stale delta or a revision that does not follow on drops it and the draft is read whole (edit_delta.ts).
   const patched=applyEditDelta(held,r);
   if(patched)scheduleCache.drafts.set(id,patched);else scheduleCache.drafts.delete(id);
-  if(row&&plannerMemo){const list=plannerMemo.page.workspaces;list[list.indexOf(row)]={...row,...r.workspace,health:r.health??row.health};}
+  if(row&&plannerMemo?.page){const list=plannerMemo.page.workspaces;list[list.indexOf(row)]={...row,...r.workspace,health:r.health??row.health};}
   // Advance the drawn window only from this page's save receipt, not from a background read of a newer rota.
   if(plannerMemo?.window?.workspace.id===id){const window=plannerMemo.window;
     plannerMemo.window={...window,workspace:{...window.workspace,revision:r.workspace.revision}};}
   for(const path of [...scheduleCache.windows.keys()])if(path.includes(id))scheduleCache.windows.delete(path);
   windowCuts++;
   if(kind.startsWith('job.'))lastJobs=null;
-  if(plannerMemo&&!workspaceListOffset&&!plannerMemo.page.has_more){const b=scheduleBadge(plannerMemo.page.workspaces);if(b)navBadges.schedule=b;else delete navBadges.schedule;applyNavBadges();}
+  if(plannerMemo?.page&&!workspaceListOffset&&!plannerMemo.page.has_more){const b=scheduleBadge(plannerMemo.page.workspaces);if(b)navBadges.schedule=b;else delete navBadges.schedule;applyNavBadges();}
   if(kind!=='generation.apply'&&lastJobs?.jobs?.jobs?.some((j:Row)=>j.status==='applied'))lastJobs=null;  // an undone auto-schedule is no longer applied
   return true;
 }
@@ -2999,7 +2999,8 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // Search in the People layout finds people; in every other layout it finds sessions.
   const filters:PlannerViewDefinition={schema_version:1,mode:'week',search:schedView==='people'||schedSearch?'':searchText,location_id:null,assignment_type_id:null,person_id:mineOnly&&me!.person_id?me!.person_id:null};  // the other filters: filterSessions
   const plannerSaved=await savedViews;
-  plannerMemo={id:w?.id||'',offset:workspaceListOffset,page,views:plannerSaved,window:windowDraft?draftData!:undefined};
+  plannerMemo={id:w?.id||'',offset:workspaceListOffset,page,views:plannerSaved,window:windowDraft?draftData!:undefined,
+    windowKey:windowDraft?windowKey(workspaceId):undefined};
   // A view chosen while this draw was reading (an Undo bringing a deleted view back) is kept for the draw it starts.
   if(plannerViewId&&plannerViewId===viewAtStart&&!plannerSaved.some(x=>x.id===plannerViewId))plannerViewId='';
   writeRoute();
@@ -8461,7 +8462,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const labels:Record<string,string>={needs_more_time:'More search time needed',candidate_feasible:result?.validation?'Ready for review':'No candidate validation available',requirements_conflict:'Some places cannot be filled',model_invalid:'Scheduling needs attention',translation_error:'Scheduling needs attention',feasible:'Rule check passed',inconclusive:'Rule check inconclusive',configuration_needs_attention:'Configuration needs attention',implementation_error:'Scheduling needs attention',candidate_with_gaps:'Ready for review · gaps remain',unknown_time_limit:result?.validation?'Ran out of time · best proposal found so far':'Ran out of time · no proposal yet',invalid_inputs:'Resolve draft conflicts before generating',unsupported_period:'Planning period exceeds the supported limit',unsupported_size:'Planning scope exceeds the supported limit',unsupported_rules:'Some active rules are not supported'};
       const fits=latest.status==='succeeded'&&!rechecked(latest)?currency(latest,data.current_fingerprint):'',stale=!!fits,discarded=dismissedJobs.has(latest.id)||latest.status==='dismissed';
       const currentDraft=w.status==='draft'&&!w.archived_at,reviewable=currentGeneration(latest,data);
-      const submissionIssue=latest.kind==='validation'?(result?.submission_issue??fixSummaryOf(plannerMemo?.page.workspaces.find(r=>r.id===w.id)?.health?.summary)?.submission_issue):null;
+      const submissionIssue=latest.kind==='validation'?(result?.submission_issue??fixSummaryOf(plannerMemo?.page?.workspaces.find(r=>r.id===w.id)?.health?.summary)?.submission_issue):null;
       const text=discarded?'Proposal discarded · nothing was applied':fits?(fits==='superseded'?`${SUPERSEDED.state} · review the latest run`:{rota:'Rota changed',scheduler:'Scheduler changed',unknown:'Older run · not confirmed current'}[fits]+' · run auto-schedule again'):latest.status==='succeeded'?(latest.kind==='validation'?(autoChecking&&workspaceId===w.id?'Checking the rota…':submissionIssue?.message||(result?.valid?TERMS.backgroundCheck+' passed':'Must fix found · see the Fix list')):!currentDraft?'This stored result is read-only':result?.status==='candidate_feasible'&&result.validation?.valid===false?`${latest.generation_scope?'This group':'Selected sessions'} checked · whole rota still has mandatory findings`:readyWords(latest,reviewable,data.current_fingerprint)||labels[result?.status]||'Review the result'):latest.status==='applied'?'Assignments added to draft':latest.status==='cancelled'?'Auto-schedule cancelled':'Auto-schedule could not finish';
       const changes=(result?.additions||[]).length+(result?.removals||[]).length;
       sub.textContent=w.name||'';

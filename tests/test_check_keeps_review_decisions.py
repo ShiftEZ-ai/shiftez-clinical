@@ -6,6 +6,8 @@ import json
 import subprocess
 import uuid
 
+import pytest
+
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import planning
@@ -49,14 +51,22 @@ def first_step(h, w, decisions):
     return reply
 
 
-def test_approval_updates_match_each_reviewers_schedule_and_list(h, client_modules, monkeypatch):
+@pytest.mark.parametrize('legacy', [False, True], ids=['current', 'legacy'])
+def test_approval_updates_match_each_reviewers_schedule_and_list(h, client_modules, monkeypatch, legacy):
     from tests.test_swap_name_privacy import SUFFIX
     freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=UTC))
     w, decisions = submitted_with_review_items(h, name='Review (test)' + SUFFIX + 'Earlier label (test)')
+    if legacy:
+        with transaction(h.app.state.engine, write=True) as db:
+            workspace = db.get(m.Workspace, w['id'])
+            workspace.review_snapshot = workspace.submitted_at = None
     detail_path = '/api/workspaces/' + w['id'] + '?view=schedule'
     module = (client_modules / 'edit_delta.js').as_uri()
     for role, status in [('programme', 'submitted'), ('approver', 'approved')]:
         held = h.get(role, detail_path)
+        if legacy and role == 'programme':
+            assert held['workspace']['review_snapshot'] is None and held['workspace']['submitted_at'] is None
+            assert held['current_fingerprint'] == held['workspace']['submitted_fingerprint']
         def list_row():
             return next(row for row in h.get(role, '/api/workspaces')['workspaces'] if row['id'] == w['id'])
         row = list_row()
@@ -76,6 +86,8 @@ console.log(JSON.stringify(applyDecision(held,row,undefined,reply)));"""
         patched = json.loads(run.stdout)
         assert patched['draft'] == fresh
         assert patched['row'] == list_row()
+        assert patched['draft']['workspace']['review_snapshot'] and 'review_snapshot' not in patched['row']
+        assert patched['row']['submitted_at'] == fresh['workspace']['submitted_at'] is not None
         gap, = [item for item in fresh['review_items'] if item['kind'] == 'acknowledged_gap']
         assert len(gap['source']['decisions']) == (1 if status == 'submitted' else 2)
         assert len(fresh['approvals']) == (0 if status == 'submitted' else 1)

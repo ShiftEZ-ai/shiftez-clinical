@@ -93,8 +93,11 @@ for(const revision of [6,7]){
     const next=applyDecision(held,summary,window,reply);
     assert.equal(next.draft,held);assert.equal(next.row,summary);assert.equal(next.window,window);
 }
-const newer=row(7), held=detail(5);
-assert.equal(applyDecision(held,newer,undefined,reply).row,newer);
+const newer=row(7), held=detail(5),newDetail=detail(7),newWindow={...detail(7),partial:true};
+assert.deepEqual(applyDecision(detail(6),newer,detail(6),reply),{draft:undefined,row:newer,window:undefined});
+assert.deepEqual(applyDecision(newDetail,row(6),detail(6),reply),{draft:newDetail,row:undefined,window:undefined});
+assert.deepEqual(applyDecision(detail(6),row(6),newWindow,reply),{draft:undefined,row:undefined,window:newWindow});
+assert.deepEqual(applyDecision(detail(6),row(6),detail(6),reply,7),{draft:undefined,row:undefined,window:undefined});
 const skipped=applyDecision(detail(4),row(4),detail(4),reply);
 assert.equal(skipped.draft,undefined);assert.equal(skipped.row,undefined);assert.equal(skipped.window,undefined);
 const current=row(6), mixed=applyDecision(detail(4),current,undefined,reply);

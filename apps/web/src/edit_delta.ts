@@ -102,10 +102,11 @@ export function applyDecision(held:WorkspaceData|undefined,row:Row|undefined,win
   const revision=w.revision, base=reply.approval_base_revision;
   const latest=Math.max(known,held?.workspace.revision??0,row?.revision??0,window?.workspace.revision??0);
   if(latest>revision)return {
-    draft:held&&held.workspace.revision>=revision?held:undefined,
-    row:row&&row.revision>=revision?row:undefined,
-    window:window&&window.workspace.revision>=revision?window:undefined,
+    draft:held?.workspace.revision===latest?held:undefined,
+    row:row?.revision===latest?row:undefined,
+    window:window?.workspace.revision===latest?window:undefined,
   };
+  if(reply.publication_id||!['submitted','approved'].includes(w.status))return null;
   const follows=(prior:Row)=>prior.id===w.id&&prior.revision===base&&revision===base+1&&prior.content_revision===w.content_revision;
   const fields=detail?.workspace;
   let draft=held;
@@ -114,7 +115,7 @@ export function applyDecision(held:WorkspaceData|undefined,row:Row|undefined,win
     if(!held.partial&&follows(held.workspace)&&fields&&progress&&held.current_fingerprint===detail.current_fingerprint){
       const {validation,validation_current,review_items,approvals,current_fingerprint,current_input_revision,
         current_availability_revision}=detail;
-      draft={...held,workspace:{...held.workspace,...fields,validation,validation_current},review_progress:progress,
+      draft={...held,workspace:{...held.workspace,...fields,review_snapshot:detail.review_snapshot,validation,validation_current},review_progress:progress,
         approvals,review_items,current_fingerprint,current_input_revision,current_availability_revision,
         ...(detail.planning_context?{planning_context:detail.planning_context,linked_summary:detail.linked_summary}:{})};
     }

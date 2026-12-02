@@ -40,10 +40,11 @@ def approval_reply(db, actor, result):
               'current_input_revision', 'current_availability_revision')}
     if 'planning_context' in view:
         detail.update(planning_context=view['planning_context'], linked_summary=view['planning_context']['held'])
-    fields = {key: meta[key] for key in ('name', 'status', 'revision', 'accepted_issues', 'allowed_actions')}
+    fields = {key: meta[key] for key in ('name', 'status', 'revision', 'submitted_at', 'accepted_issues', 'allowed_actions')}
     return {**result, 'workspace': {**saved, **fields, 'rule_adjustments': meta['rule_adjustments'],
                                     'target_overrides': meta['target_overrides']}, 'review_progress': view['review_progress'],
-            'approval_detail': {**detail, 'workspace': fields, 'validation_current': meta['validation_current'],
+            'approval_detail': {**detail, 'workspace': fields, 'review_snapshot': workspace.review_snapshot,
+                                'validation_current': meta['validation_current'],
                                 'validation': schedule_check(reader_validation(db, actor, workspace)), 'health': view['health']}}
 
 
