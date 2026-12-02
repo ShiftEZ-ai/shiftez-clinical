@@ -1051,6 +1051,23 @@ def _kinds(rule, line):
     return sorted({_slot(entry, k, rule, line, keys)['kind'] for k in keys})
 
 
+def preserve_quota_maximum(rule, source, fragment):
+    """Keep a quota maximum on the same measure after a rota adjustment splits its source line."""
+    if 'max' not in fragment['numbers']:
+        return
+    entry = _entry(rule)
+    slots = entry['numbers']['max']
+    if (len(slots) < 2 or _slot(entry, 'max', rule, source, source['numbers'])['kind'] != 'block_quota'
+            or _slot(entry, 'max', rule, fragment, fragment['numbers'])['kind'] == 'block_quota'):
+        return
+    # Without the sibling number, local settings must select the same quota slot through schema validation.
+    settings = fragment.setdefault('settings', {})
+    for slot in slots:
+        if slot['kind'] != 'block_quota':
+            settings.pop(slot['kind'], None)
+    settings.setdefault('block_quota', {})
+
+
 def _measure_settings(entry, kind, settings, *, block=False, maximum=False):
     fields = entry['line_settings'][kind]
     if kind == 'balance_goal':
