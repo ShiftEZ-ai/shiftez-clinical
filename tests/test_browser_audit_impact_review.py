@@ -467,9 +467,9 @@ def test_contact_only_preview_explains_unchanged_scheduling_without_an_empty_fin
         dialog = page.get_by_role('dialog', name='Edit person')
         expect(dialog.get_by_text('Configuration checked.', exact=True)).to_be_visible()
         with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and r.request.method == 'POST') as preview:
-            dialog.get_by_label('Work phone', exact=True).fill('+966 11 000 1234')
+            dialog.get_by_label('Work phone', exact=True).fill('+1 555 0124')
         assert preview.value.status == 200
-        assert preview.value.json()['proposed']['work_phone'] == '+966 11 000 1234'
+        assert preview.value.json()['proposed']['work_phone'] == '+1 555 0124'
         impact = dialog.locator('section').filter(has=page.get_by_role('heading', name='Review configuration consequences', exact=True))
         expect(impact.get_by_text('Configuration checked.', exact=True)).to_be_visible()
         expect(impact.get_by_text(re.compile(r'active rotas? checked\.'))).to_have_count(0)
@@ -484,6 +484,6 @@ def test_contact_only_preview_explains_unchanged_scheduling_without_an_empty_fin
         dialog.get_by_role('button', name='Save version', exact=True).click()
         expect(dialog).to_have_count(0)
         saved = next(row for row in h.get('admin', '/api/catalogues')['people'] if row['id'] == person['id'])
-        assert saved['work_phone'] == '+966 11 000 1234'
+        assert saved['work_phone'] == '+1 555 0124'
     finally:
         context.close()
