@@ -53,9 +53,11 @@ def checks_steps():
 def test_checks_prepares_one_image_bound_apt_bundle():
     steps = checks_steps()
     download = steps["Download browser system packages"]
-    archive = steps["Archive the shared downloads"]
+    archive = steps["Archive the browser downloads"]
     script = download["run"]
-    assert download["if"] == archive["if"] == "steps.affected-scope.outputs.scope == ''"
+    prepared = "steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'"
+    assert download["if"] == archive["if"] == steps["Prepare the locked Chromium bundle"]["if"] == prepared
+    assert steps["Archive the shared downloads"]["if"] == "steps.affected-scope.outputs.scope == ''"
     assert "apt_retry install --download-only -y --no-install-recommends" in script
     assert "mirror+file:" in script and script.count("https://") >= 3
     assert "arch=amd64" in script and 'Acquire::Languages "none"' in script
