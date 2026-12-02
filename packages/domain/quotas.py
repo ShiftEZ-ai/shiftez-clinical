@@ -14,19 +14,21 @@ import csv
 import io
 import json
 import math
+from typing import get_args
 from zoneinfo import ZoneInfo
-from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, TypeDefinition,
+from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, _canonical_tree)
 from .patterns import presence_weekends
 from .recurrence import inactive
 from .participation import presence_intervals
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
-                         has_session_lines, scope_tree, counting_key, counting_views,
+                         has_session_lines, scope_tree, counting_key, counting_views, flat_scope_values,
                          quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import aware, local_midnight, local_stamp, overlaps, union_hours, duration_hours
 
 METRIC_VERSION = "block-quota-v6"
+_ALL_PARTICIPATION = frozenset(get_args(ParticipationKind))
 QUOTA_DEVIATION_CODES = {
     "above_maximum": "QUOTA_ABOVE_MAXIMUM",
     "above_target": "QUOTA_ABOVE_TARGET",
@@ -143,6 +145,9 @@ def quota_bound(policy, person=None):
     # A finding already binds its person. A broad and a named line can count exactly the same duties for them.
     flat_scope = {key: sorted(value) if isinstance(value, list) else value
                   for key, value in scope.items() if key not in {'conditions', 'person_id', 'person_ids'}}
+    if not flat_scope.get('service_ids') or not flat_scope.get('service_id'):
+        flat_scope['service_ids'] = flat_scope_values(flat_scope, 'service_ids', 'service_id')
+        flat_scope.pop('service_id', None)
     if flat_scope.get('tags'):
         flat_scope['tags'] = sorted(tag.lower() for tag in flat_scope['tags'])
     first, last = rule['starts_on'], rule['ends_on']
@@ -155,8 +160,10 @@ def quota_bound(policy, person=None):
             tree = {'conditions': [tree]}
         if tree is True:
             tree = None
+    participation = set(rule['participation'])
     return digest([flat_scope, False if tree is False else _canonical_tree(tree), span,
-                   sorted(rule['assignment_type_ids']), sorted(rule['participation']), rule['overtime'],
+                   sorted(rule['assignment_type_ids']),
+                   [] if participation == _ALL_PARTICIPATION else sorted(participation), rule['overtime'],
                    (rule.get('weekend_start', WEEKEND_START_DEFAULT), rule.get('weekend_days', WEEKEND_DAYS_DEFAULT))
                    if rule['metric'] == 'weekends' else None,
                    (policy.get('_quota_full_window') or (first, last),
@@ -934,9 +941,12 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 row['display'] += f" (prorated: {days})"
             if calculation is not None:
                 row['target_calculation'] = calculation
-            if state not in {"met", "unresolved"}:
+            if comparison == 'target' or state not in {"met", "unresolved"}:
                 if bound is None or person_predicate:
                     bound = quota_bound(policy, pid if person_predicate else None)
+                if comparison == 'target' and state != 'unresolved':
+                    row['quota_bound'] = bound
+            if state not in {"met", "unresolved"}:
                 code = "RULE_EXCEPTION" if exc else QUOTA_DEVIATION_CODES[state]
                 severity = "warning" if exc or comparison == "target" or row["severity"] == "advisory" else "error"
                 add(code, "Approved full-block quota exception applies" if exc else policy["name"],

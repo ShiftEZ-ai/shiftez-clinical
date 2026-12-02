@@ -1648,10 +1648,14 @@ def _copies(p, replaced_by, line_field, line_rule):
     return out
 
 
+def flat_scope_values(scope, many, single):
+    return scope.get(many) or ([scope[single]] if scope.get(single) else [])
+
+
 def _requirements(scope):
     """A scope as lines that must all hold: the older flat fields as lines, then its own conditions."""
     def one(many, single):
-        return scope.get(many) or ([scope[single]] if scope.get(single) else [])
+        return flat_scope_values(scope, many, single)
     lines = [{'field': f, 'op': 'any', 'values': v} for f, v in (
         ('person_ids', one('person_ids', 'person_id')), ('category_ids', one('category_ids', 'category_id')),
         ('service_ids', one('service_ids', 'service_id')), ('programme_ids', one('', 'programme_id')),

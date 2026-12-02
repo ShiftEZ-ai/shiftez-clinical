@@ -117,13 +117,16 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
     if code == 'BALANCE_GOAL' and detail.get('status') in {'below', 'above'}:
         from .fairness import parse_quota_goal_id
         below = detail['status'] == 'below'
-        quota = parse_quota_goal_id(detail.get('goal_id')) is not None
+        quota = bool(detail.get('quota_bounds')) or parse_quota_goal_id(detail.get('goal_id')) is not None
         bound = 'expected' if quota else 'low' if below else 'high'
         if {bound, 'actual'} <= detail.keys() and add_measure(detail, bound, 'actual', 1 if below else -1):
-            detail.pop('planned', None)
-            if quota:
-                for field in ('low', 'high'):  # These repeat the exact quota target.
-                    detail.pop(field, None)
+            for field in ('planned', 'expected', 'low', 'high'):
+                detail.pop(field, None)
+            if not quota:
+                # The attainable band can move as other people's counts change. Compare distance to that band.
+                limit, actual = measures[0]
+                measures[0] = (0, min(0, actual - limit))
+                detail.pop('prior', None)
     for values in (semantic, detail):
         for required, available, direction in (('required', 'available', 1), ('required', 'available_upper_bound', 1),
                                               ('required_hours', 'actual_hours', 1), ('maximum', 'scheduled', -1),
@@ -132,6 +135,16 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
             if required in values and available in values:
                 add_measure(values, required, available, direction)
                 break
+    if code == 'BALANCE_PAIR' and 'partners' in detail:
+        partners = detail.pop('partners')
+        deficits = {}
+        for partner in partners:
+            if not add_measure(dict(partner), 'expected', 'actual', 1):
+                missing_measure = True
+                break
+            limit, actual = measures.pop()
+            deficits[partner['partner_id']] = max(0, limit - actual)
+        measures = deficits
     if aggregate and not missing_measure:
         # A scoped generation may move an already-authorised unfilled place to a
         # different session. Compare that bounded deficit as one rule budget;
@@ -153,6 +166,16 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
             semantic.pop('end')
     key = citation_finding_key(semantic) if citation_sensitive else json.dumps(semantic, sort_keys=True)
     return key, measures, interval, missing_measure
+
+
+def _no_worse(measures, old):
+    if isinstance(measures, dict) or isinstance(old, dict):
+        # A cleared partner can disappear from the grouped warning while another becomes worse.
+        return isinstance(measures, dict) and isinstance(old, dict) and all(
+            deficit <= old.get(partner, 0) for partner, deficit in measures.items())
+    return len(old) == len(measures) and all(
+        required <= old_required and actual >= old_actual
+        for (required, actual), (old_required, old_actual) in zip(measures, old))
 
 
 def compare_findings(baseline, proposed, *, severities=('error',), aggregate_coverage=False,
@@ -211,8 +234,7 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
                 if len(matches) > 1 and len(measures) == 1 and (finding.get('detail') or {}).get('quota_bound'):
                     # Equivalent counting scopes share the attendance measure; use the nearest sufficient bound.
                     matches.sort()
-                match = next((i for i, old in enumerate(matches) if len(old) == len(measures)
-                              and all(r <= old_r and a >= old_a for (r, a), (old_r, old_a) in zip(measures, old))), None)
+                match = next((i for i, old in enumerate(matches) if _no_worse(measures, old)), None)
                 if match is not None:
                     matches.pop(match)
                 else:

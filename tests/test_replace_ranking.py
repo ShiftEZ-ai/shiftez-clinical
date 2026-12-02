@@ -129,9 +129,9 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
             else:
                 yield row
 
-    def reason(finding):
+    def reason(finding, pid):
         row = {key: finding.get(key) for key in ('code', 'severity', 'rule_id', 'message', 'detail', 'start', 'end')}
-        if finding.get('person_id') is None or is_quota(finding) or standalone_goal(finding):
+        if finding.get('person_id') != pid or is_quota(finding) or standalone_goal(finding):
             row.update(person_id=finding.get('person_id'), shift_id=finding.get('shift_id'))
         return {**row, 'kind': REASON_KIND.get(finding['code'], 'RULE')}
 
@@ -189,8 +189,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
             exact = evaluate({**full, 'shifts': quota_source['shifts']}, explain_findings=False)
             trial = {**trial, '_plain_findings': True, 'findings': [
                 *(f for f in finding_observations(trial) if not standalone_goal(f)),
-                *(f for f in finding_observations(exact) if standalone_goal(f)
-                  and (f.get('person_id') is None or f['person_id'] in subjects))]}
+                *(f for f in finding_observations(exact) if standalone_goal(f))]}
         unresolved = {quota_key(f): f for check in (trial, base_quota)
                       if not (check.get('quota_report') or {}).get('complete', True)
                       for f in finding_observations(check)
@@ -198,7 +197,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
                           'QUOTA_BELOW_MINIMUM', 'QUOTA_ABOVE_MAXIMUM'}}
         new = new_findings(baseline, {'findings': list(delta_quota(base_quota, trial)), '_plain_findings': True})
         new = [*unresolved.values(), *(f for f in new if not is_quota(f) or quota_key(f) not in unresolved)]
-        reasons = [reason(f) for f in new]
+        reasons = [reason(f, pid) for f in new]
         status = 'blocked' if any(f['severity'] == 'error' for f in new) else 'warn' if new else 'ok'
         fills = False
         supervision = definition.get('supervision') or {}
@@ -210,10 +209,9 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
                                 '_skip_staffing_quota': True,
                                 'shifts': [proposal if row['id'] == shift['id'] else row for row in keep]},
                                explain_findings=False)
-            extra = [reason(f) for f in new_findings(baseline, covered) if f['severity'] == 'error']
+            extra = [reason(f, pid) for f in new_findings(baseline, covered)]
             reasons.extend(f for f in extra if f not in reasons)
-            if extra:
-                status = 'blocked'
+            status = 'blocked' if any(f['severity'] == 'error' for f in reasons) else 'warn' if reasons else 'ok'
             fills = status != 'blocked' and not any(r.get('places_open', 0) > 0 for r in covered['coverage'])
         return {**info, 'status': status, 'fills': fills, 'findings': reasons[:12]}
 

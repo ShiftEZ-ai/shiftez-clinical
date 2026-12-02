@@ -21,6 +21,14 @@ def enqueue(h, workspace, shift_id, request_id=None, **extra):
     return response.json()
 
 
+def completed_options(h, workspace, shift_id, **extra):
+    job_id = enqueue(h, workspace, shift_id, **extra)['job']['id']
+    assert process_one(h.app.state.engine, kinds={'fill_options'})
+    detail = h.get('coordinator', f'/api/jobs/{job_id}')['job']
+    assert detail['status'] == 'succeeded'
+    return detail['result']
+
+
 def test_async_fill_options_finishes_with_exact_envelope_and_status_fallback(h):
     workspace = h.shift(h.workspace('Async fill options'), people=[])['workspace']
     shift = h.detail(workspace)['shifts'][0]

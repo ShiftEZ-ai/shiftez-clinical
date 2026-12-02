@@ -3062,6 +3062,9 @@ DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
 
 
+ParticipationKind = Literal["staff", "trainee", "supervisor"]
+
+
 class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
@@ -3077,7 +3080,7 @@ class BlockQuota(Schema):
     target_amount: float | None = Field(default=None, ge=0, le=100000)
     target_strength: Strength | None = None  # empty: the rule's strength
     assignment_type_ids: list[ID] = Field(default_factory=list, max_length=32)
-    participation: list[Literal["staff", "trainee", "supervisor"]] = Field(default_factory=list, max_length=3)
+    participation: list[ParticipationKind] = Field(default_factory=list, max_length=3)
     overtime: Literal["include", "exclude", "only"] = "include"
     window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
@@ -5253,7 +5256,7 @@ class WorkspaceInput(Schema):
 
 class ParticipationInterval(InstantInterval):
     fixed: bool = False
-    participation: Literal["staff", "trainee", "supervisor"] = "staff"
+    participation: ParticipationKind = "staff"
     overtime: bool = False
     supervisor_person_id: ID | None = None
     team_lead: bool = False

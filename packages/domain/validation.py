@@ -38,7 +38,7 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 56: invalidate quota checks that could omit truncated catalogues or distinct overlaid bounds.
 # 57: invalidate scoped checks that could discard an unresolved global quota finding.
 # 58: retain the counting scope of ordinary quotas in stored findings.
-ENGINE_VERSION = "manual-core-58"
+ENGINE_VERSION = "manual-core-59"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -2111,9 +2111,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         # Quota-only rule admission consumes the complete quota report, never a full-rota validity claim.
         from .quotas import evaluate_quotas
         quota_report = evaluate_quotas(data, add, ancestor_ids, exception_for, explain=causes.quota if causes else None, contribution_cache=contribution_cache)
-        if quota_goals and (quota_report is not None or '_staffing_goal_subjects' in data):
+        include_goals = data.get('_include_staffing_goals', False)
+        if quota_goals and (quota_report is not None or include_goals):
             from .fairness import evaluate_goals
-            evaluate_goals(data, add, quota_report=quota_report or {}, quota_only='_staffing_goal_subjects' not in data)
+            evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
         return {'scope': 'quotas', 'findings': grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
                 'quota_report': quota_report}
 

@@ -26,6 +26,8 @@ def finding_substance(value):
         if isinstance(substance.get('detail'), dict):
             if substance['detail'].get('quota_bound'):
                 ignored.add('live_zero')  # The bound keeps its effective span; this marker cites the live source.
+            if value.get('code') == 'BALANCE_GOAL' and substance['detail'].get('quota_bounds'):
+                ignored.add('goal_id')  # The navigation key cites the policy and lines.
             substance['detail'] = {k: v for k, v in substance['detail'].items() if k not in ignored}
         return substance
     if isinstance(value, list):
