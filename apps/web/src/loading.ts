@@ -29,7 +29,8 @@ const node=(tag:string,cls:string,text='')=>{const n=document.createElement(tag)
  * size (whole pixels) it already ran for, and a box off the page: one built off-page runs once it is shown, one that was
  * shown and has left is let go. Returns the stop. (Here, not dom.ts: this module has no imports, so api.ts can use it.) */
 type SizeRun=(el:Element,size:{width:number;height:number})=>void;
-type Sized={runs:Map<SizeRun,string>;size:{width:number;height:number};key:string;shown?:boolean;attached?:boolean;ref:WeakRef<Element>};
+type SizeWatch={run:SizeRun;last:string;read?:()=>void};
+type Sized={runs:Set<SizeWatch>;size:{width:number;height:number};key:string;shown?:boolean;attached?:boolean;ref:WeakRef<Element>};
 const sized=new WeakMap<Element,Sized>();let sizes:ResizeObserver|null=null,sizesDue=new Set<Element>(),sizesFrame=0;
 // Every box observed now. A box observed while hidden (0×0: display:none, a closed tab) and removed while still hidden
 // is never reported, so the observer would hold it for good: once a frame, one that was on the page and has left goes.
@@ -44,21 +45,24 @@ function sizesLater(){if(!sizesFrame)sizesFrame=requestAnimationFrame(()=>{sizes
     if(!el.isConnected){if(s.shown)letGo(el);continue;}
     // One run that throws must not take the frame's other runs with it: a skipped run keeps the size it last ran for, so
     // its box coming back to that size (a grid restored after a collapse) is skipped too. The error is still raised.
-    s.shown=true;for(const [run,ran] of [...s.runs])if(ran!==s.key&&s.runs.has(run)){s.runs.set(run,s.key);
+    s.shown=true;for(const watch of [...s.runs])if(watch.last!==s.key&&s.runs.has(watch)){watch.last=s.key;const {run}=watch;
       try{run(el,s.size);}catch(e){queueMicrotask(()=>{throw e;});}}}});}
-export function observeSize(el:Element,run:SizeRun):()=>void{
+/** An optional layout read runs at delivery, before later frames can change the measured geometry. Writes stay in run. */
+export function observeSize(el:Element,run:SizeRun,read?:()=>void):()=>void{
   if(typeof ResizeObserver==='undefined')return ()=>{};
   sizes??=new ResizeObserver(list=>{for(const e of list){const s=sized.get(e.target);if(!s)continue;
     const b=e.borderBoxSize?.[0],width=Math.round(b?.inlineSize??e.contentRect.width),height=Math.round(b?.blockSize??e.contentRect.height);
-    s.size={width,height};s.key=`${width}x${height}`;sizesDue.add(e.target);}
+    s.size={width,height};s.key=`${width}x${height}`;sizesDue.add(e.target);
+    if(e.target.isConnected)for(const watch of s.runs)if(watch.read){
+      watch.last='';  // A reported size may return to its previous value before the frame.
+      try{watch.read();}catch(e){queueMicrotask(()=>{throw e;});}}}
     if(sizesDue.size)sizesLater();});
-  // A run wrapped per call, so the same function watching a box twice is two watches.
-  const mine:SizeRun=(e,size)=>run(e,size);
+  const mine:SizeWatch={run,read,last:''};
   let s=sized.get(el);
-  if(!s){sized.set(el,s={runs:new Map(),size:{width:0,height:0},key:'',attached:el.isConnected,ref:new WeakRef(el)});sizes.observe(el,{box:'border-box'});observed.add(s.ref);}
+  if(!s){sized.set(el,s={runs:new Set(),size:{width:0,height:0},key:'',attached:el.isConnected,ref:new WeakRef(el)});sizes.observe(el,{box:'border-box'});observed.add(s.ref);}
   else if(s.key){sizesDue.add(el);}  // already observed: the observer reports changes only, so hear this size
   sweepDue=true;sizesLater();
-  s.runs.set(mine,'');
+  s.runs.add(mine);
   // The stop holds its box and run weakly: one kept after the box left (a hook of a page left behind) never keeps that
   // page alive; `sized` holds the run as long as the box lives.
   const box=s.ref,watch=new WeakRef(mine);

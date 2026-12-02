@@ -94,3 +94,22 @@ def test_a_run_that_throws_never_skips_the_runs_after_it(client_modules):
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout.strip().splitlines()[-1]) == {'calls': ['a', 'b'], 'raised': ['broken run'], 'frameThrew': False}
+
+
+def test_a_layout_read_sees_a_size_that_returns_before_the_next_frame(client_modules):
+    loading = (client_modules / 'loading.js').as_uri()
+    script = (
+        "const frames=[];globalThis.requestAnimationFrame=f=>{frames.push(f);return frames.length;};"
+        "const flush=()=>{while(frames.length)frames.shift()(0);};"
+        "let report;globalThis.ResizeObserver=class{constructor(f){report=f;}observe(){}unobserve(){}};"
+        f"const m=await import({json.dumps(loading)});"
+        "const box={isConnected:true},calls=[];let height;"
+        "const resize=n=>{height=n;report([{target:box,contentRect:{width:10,height}}]);};"
+        "m.observeSize(box,()=>calls.push(['ordinary',height]));"
+        "m.observeSize(box,()=>calls.push(['write',height]),()=>calls.push(['read',height]));"
+        "resize(80);flush();resize(40);resize(80);const before=[...calls];flush();"
+        "console.log(JSON.stringify({before,calls}));")
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    before = [['read', 80], ['ordinary', 80], ['write', 80], ['read', 40], ['read', 80]]
+    assert json.loads(run.stdout) == {'before': before, 'calls': [*before, ['write', 80]]}

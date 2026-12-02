@@ -126,9 +126,8 @@ def test_the_guard_finds_a_gap_a_cover_and_a_lost_header(browser):
 # The put-back of a redraw has landed (or none is in force): a scroll from here on is newer than it, with or without an
 # input event. Before it lands, any scroll of the grid is put back (app.ts plannerScroll).
 PUT_BACK_DONE = "() => !document.querySelector('#main[data-placing-scroll]')"
-# Arms the next redraw: at the first animation frame after it swaps the grid in (before its put-back can land), the grid's
-# content moves up out of its range and back in one script turn, so no box changes size. The clamp's scroll event comes at
-# the next rendering update, after the range is back. Resolves to the clamped place.
+# Arms the next redraw: at the first animation frame after the swap, hide and show the grid in one script turn.
+# Reading while hidden forces the clamp. The scroll event arrives after the grid's range has already returned.
 CLAMP_AFTER_REDRAW = """() => { window.clampedAfterRedraw = new Promise(done => {
   const old = document.querySelector('.planner-main .wk-scroller');
   new MutationObserver((_, seen) => {
@@ -136,9 +135,9 @@ CLAMP_AFTER_REDRAW = """() => { window.clampedAfterRedraw = new Promise(done => 
     if (!g || g === old) return;
     seen.disconnect();
     requestAnimationFrame(() => { const grid = g.firstElementChild;
-      grid.style.setProperty('margin-top', `-${g.scrollHeight}px`);
-      const top = g.scrollTop;  // laid out now: clamped
-      grid.style.removeProperty('margin-top'); done(top); });
+      grid.style.setProperty('display', 'none');
+      const top = g.scrollTop;
+      grid.style.removeProperty('display'); done(top); });
   }).observe(document.querySelector('#main'), {childList: true, subtree: true}); }); }"""
 # Every input that ends a put-back (app.ts plannerScroll), heard from here on, for a timeout's report.
 HEAR_INPUT = """() => { window.inputsHeard = [];
@@ -209,6 +208,7 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         # The grid's own room grows (the page around it laid out later) while what it holds, the boxes around it and every
         # scrollbar keep their size (its layout clips it), clamping its scroll short of the place, and is then given back:
         # the scroll is put back (the scroller's own size is watched, not only what it holds).
+        page.wait_for_function(PUT_BACK_DONE)
         roomy = page.locator('.planner-main .wk-scroller').evaluate("""g => new Promise(done => {
           const frames = (n, then) => n ? requestAnimationFrame(() => frames(n - 1, then)) : then();
           const room = g.closest('.wk-layout'), short = Math.floor(g.scrollTop / 2);
@@ -219,13 +219,11 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         })""")
         assert roomy < at - 1, 'the roomier grid clamps its scroll'
         put_back(page, at)
-        # The next redraw (the search cleared) is being put back, as a slow fitting would leave it: its content moves up out
-        # of its range and back between two frames, changing no size. The grid is put back, whenever the clamp's scroll
-        # event arrives (read by position at a size run, or at that event, the clamp looked like a page scroll and ended
-        # the put-back with the grid at the top: this test's failures in the merge queue).
+        # Clearing the search redraws the grid. Hide and show its content before that frame finishes, so the clamp
+        # can only be detected from the scroll event that arrives after the range has returned.
         page.evaluate(CLAMP_AFTER_REDRAW)
         page.get_by_role('searchbox').first.fill('')
-        assert page.evaluate('window.clampedAfterRedraw') == 0, 'the grid moved up clamps its scroll'
+        assert page.evaluate('window.clampedAfterRedraw') == 0, 'the grid hidden during the redraw clamps its scroll'
         put_back(page, at)
         # Another rota is another view: it starts at the top.
         old = page.locator('.planner-main .wk-scroller').element_handle()
