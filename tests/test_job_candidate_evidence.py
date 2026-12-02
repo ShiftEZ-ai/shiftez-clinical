@@ -331,11 +331,13 @@ def test_department_generation_finish_prepares_before_the_writer(scale_harness, 
         return prepare_candidate(dialect, result)
 
     def checkpoint_receipt(db, claim, state, **kwargs):
-        alive = checkpoint_job(db, claim, state, **kwargs)
-        if alive and len((state.get('result') or {}).get('candidate_evidence', [])) == len(rows):
+        full_candidate = len((state.get('result') or {}).get('candidate_evidence', [])) == len(rows)
+        if full_candidate:
             assert getattr(held, 'phase', None) == 'heartbeat'
             callback_writing.set()
             assert save_waiting.wait(10), 'The concurrent save did not reach the held writer'
+        alive = checkpoint_job(db, claim, state, **kwargs)
+        if full_candidate and alive:
             db.info['saved_native_callback'] = True
         return alive
 
@@ -344,9 +346,9 @@ def test_department_generation_finish_prepares_before_the_writer(scale_harness, 
         result['candidate_evidence'] = rows
         return result
 
-    def native(snapshot, *, checkpoint=None, **kwargs):
+    def native(snapshot, *args, checkpoint=None, **kwargs):
         if checkpoint is None:
-            return generate(snapshot, **kwargs)
+            return generate(snapshot, *args, **kwargs)
 
         def receive(state):
             checkpoint(state)
@@ -357,7 +359,7 @@ def test_department_generation_finish_prepares_before_the_writer(scale_harness, 
                     assert job.status == 'running' and job.result['candidate_evidence'] == rows
                     assert job.result_summary['evidence']['candidate_evidence']['all']['total'] == len(rows)
 
-        return generate(snapshot, deterministic=True, checkpoint=receive, **kwargs)
+        return generate(snapshot, *args, deterministic=True, checkpoint=receive, **kwargs)
 
     def inspect_json(value, *args, **kwargs):
         if getattr(held, 'phase', None) and isinstance(value, dict) and (
@@ -460,16 +462,16 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
                 'validation': checked, 'additions': [], 'removals': [],
                 'unmet_requirements': generation.unmet_requirements(checked)}
 
-    def native(snapshot, *, checkpoint=None, **kwargs):
+    def native(snapshot, *args, checkpoint=None, **kwargs):
         if checkpoint is None:
-            return original_generate(snapshot, **kwargs)
+            return original_generate(snapshot, *args, **kwargs)
 
         def receive(state):
             if state.get('result'):
                 callbacks.append(state['result'])
             checkpoint(state)
 
-        return original_generate(snapshot, deterministic=True, checkpoint=receive, **kwargs)
+        return original_generate(snapshot, *args, deterministic=True, checkpoint=receive, **kwargs)
 
     def interrupt_after_checkpoint(engine, operation, **kwargs):
         stored = write(engine, operation, **kwargs)
