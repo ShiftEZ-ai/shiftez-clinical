@@ -124,7 +124,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         raise ValueError('Model capture requires feasibility-only compilation')
     if _on_objectives is not None and feasibility_only:
         raise ValueError('Objective capture requires full compilation')
-    stop_message = None
+    stop_message, final_checkpoint = None, None
     try:
         if snapshot.get('planning_group_id') and snapshot.get('lookahead') == 'coupled' and not feasibility_only:
             from .group_generation import generate as group_generate, witness_progress
@@ -141,7 +141,10 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                     control.validated_result = None
             result = group_generate(snapshot, solve_joint, control=control)
         else:
-            result = _generate(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic, _on_model, _on_objectives, resume_state, checkpoint, _diagnostic_continuation, _candidate_evidence)
+            result, final_checkpoint = _generate(
+                snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
+                deterministic, _on_model, _on_objectives, resume_state, checkpoint, _diagnostic_continuation,
+                _candidate_evidence)
         if (not feasibility_only and '_minimum_repair_people' not in snapshot
                 and '_group_witness_population' not in snapshot and snapshot.get('lookahead') != 'coupled'
                 and result['status'] == 'candidate_with_gaps' and control.stop_reason in {'slice_limit', 'time_limit'}):
@@ -218,7 +221,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     search_seconds = result.get('search_elapsed_seconds', control.search_spent)
     if not isinstance(search_seconds, (int, float)) or search_seconds < 0:
         search_seconds = 0
-    return {**result, 'on_conflict': options.on_conflict, 'stop_reason': final_stop_reason, 'search_stop': {
+    result = {**result, 'on_conflict': options.on_conflict, 'stop_reason': final_stop_reason, 'search_stop': {
                 'reason': search_stop_reason, 'search_seconds': search_seconds, 'detail': search_stop_detail},
             'generation_outcome': outcome, **scope_receipt(snapshot), 'phase_timings': control.timings(),
             'score_completion_seconds': control.completion_spent,
@@ -227,6 +230,9 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             'search_elapsed_seconds': control.search_spent,
             'time_limit_seconds': control.search_budget if control.search_budget is not None else time_budget_seconds,
             'elapsed_seconds': time.monotonic() - control.started}
+    if final_checkpoint is not None and result['status'] in {'candidate_feasible', 'candidate_with_gaps'}:
+        checkpoint({**final_checkpoint, 'search_elapsed_seconds': control.search_spent, 'result': result})
+    return result
 
 
 def validation_reserve(data, measured_seconds):
@@ -2023,7 +2029,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         prepared = _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
                             diagnostic_proposal, deterministic, _on_model, _on_objectives, _diagnostic_continuation, _candidate_evidence)
         if 'status' in prepared:
-            return prepared
+            return prepared, None
         if checkpoint is not None:
             control.phase('checkpoint_preparation')
         state = prepared_state(key, prepared) if checkpoint is not None else {'key': key, 'hint': []}
@@ -2067,34 +2073,18 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
 
     hint = state.get('hint', [])
     has_solution = state.get('has_solution', bool(hint))
-    hint_repaired = False
+    repair_fixations = None
     if not has_solution and state.get('checkpoint_assignments'):
         selected_pairs = {tuple(pair) for pair in state['checkpoint_assignments']
                           if isinstance(pair, (list, tuple)) and len(pair) == 2}
-        repaired = [0] * prepared['score_variable_start']
-        # Preserve the preparation's safe defaults (lead/supervision and
-        # existing assignments), then overlay only assignment ids that still
-        # exist in the new model.  Ineligible/stale checkpoint pairs are left
-        # out and the normal search can repair them.
-        original_hint = prepared['model'].proto.solution_hint
-        for index, value in zip(original_hint.vars, original_hint.values):
-            if index < len(repaired):
-                repaired[index] = value
-        for pair, variable in prepared['choices'].items():
-            if variable.index < len(repaired):
-                repaired[variable.index] = int(pair in selected_pairs)
-        if repaired:
-            # Only the search can confirm this reconstructed hint for the durable checkpoint.
-            hint = repaired
-            has_solution = True
-            hint_repaired = True
+        # Fixed bookings may share a constant index. Let the model fill in derived choices.
+        repair_fixations = {prepared['choices'][pair].index: int(pair in selected_pairs)
+                            for pair in prepared['decisions']}
 
-    last_checkpoint = [None]
+    last_checkpoint = None
 
-    def checkpoint_candidate(values):
+    def checkpoint_candidate(selected_pairs):
         """Build a small, applyable incumbent envelope without running the validator."""
-        selected_pairs = sorted((sid, pid) for (sid, pid), variable in prepared['choices'].items()
-                                if sid in prepared['selected'] and values[variable.index])
         selected_set = set(selected_pairs)
         original = {(shift['id'], participant['person_id']): participant
                     for shift in snapshot['shifts'] for participant in shift['participants']
@@ -2105,27 +2095,28 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
                     for (sid, pid), participant in sorted(original.items()) if (sid, pid) not in selected_set]
         return {'status': 'candidate_with_gaps', 'checkpointed': True,
                 'input_fingerprint': snapshot['fingerprint'], 'algorithm_version': COMPILER_VERSION,
-                'additions': additions, 'removals': removals,
-                'checkpoint_assignments': [[sid, pid] for sid, pid in selected_pairs]}
+                'diagnostic_proposal': state['diagnostic_proposal'],
+                'additions': additions, 'removals': removals}
 
-    def keep_hint(values, force=False):
+    def keep_hint(values):
         # Score arithmetic is completed outside the search budget before a proposal is validated.
+        nonlocal last_checkpoint
         state['hint'] = values[:prepared['score_variable_start']]
         state['has_solution'] = True
-        state['checkpoint_assignments'] = [[sid, pid] for (sid, pid), variable in sorted(prepared['choices'].items())
-            if sid in prepared['selected'] and values[variable.index]]
-        state['result'] = checkpoint_candidate(values)
+        selected_pairs = sorted((sid, pid) for (sid, pid), variable in prepared['choices'].items()
+                                if sid in prepared['selected'] and values[variable.index])
+        state['checkpoint_assignments'] = [[sid, pid] for sid, pid in selected_pairs]
+        state['result'] = checkpoint_candidate(selected_pairs)
         state['search_elapsed_seconds'] = control.timings()['search_seconds']
         now = time.monotonic()
-        if checkpoint is not None and ((force and last_checkpoint[0] is None)
-                or last_checkpoint[0] is None or now - last_checkpoint[0] >= CHECKPOINT_INTERVAL_SECONDS):
+        if checkpoint is not None and (last_checkpoint is None or now - last_checkpoint >= CHECKPOINT_INTERVAL_SECONDS):
             checkpoint(state)
-            last_checkpoint[0] = now
+            last_checkpoint = now
 
     control.checkpoint_solution = keep_hint
     result = _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
                      diagnostic_proposal, deterministic, hint=hint, has_solution=has_solution,
-                     hint_repaired=hint_repaired,
+                     repair_fixations=repair_fixations,
                      strict_probe_seconds=(options.diagnostic_seconds
                                            if options.on_conflict == 'report' and not feasibility_only
                                            and not diagnostic_proposal and not _diagnostic_continuation else None),
@@ -2154,16 +2145,11 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
                          True, deterministic, hint=[], has_solution=False,
                          strict_probe_seconds=None, **prepared)
     result.pop('_deterministic_search_seconds', None)
-    if result['status'] in {'candidate_feasible', 'candidate_with_gaps'} and checkpoint is not None:
-        checkpoint({**state, 'search_elapsed_seconds': control.search_spent,
-                    'result': {**result, 'phase_timings': control.timings(),
-                                      'search_elapsed_seconds': control.search_spent,
-                                      'time_limit_seconds': control.search_budget or time_budget_seconds}})
-    return result
+    return result, state if checkpoint is not None else None
 
 
 def _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
-            deterministic, *, hint, has_solution, hint_repaired=False, result, data, selected, editable, tolerated, gap_before, choices, pairings,
+            deterministic, *, hint, has_solution, repair_fixations=None, result, data, selected, editable, tolerated, gap_before, choices, pairings,
             overtime_choices, lead_vars, participants, by_shift, decisions, counted_shifts, objectives, objective_order,
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
@@ -2269,7 +2255,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 f"Skipped later stages after {stage_label(names[coverage_tier])}: "
                 f"{', '.join(skipped)} were not run because coverage was not proven.")
 
-    def complete_score(partial):
+    def complete_score(fixations):
         """Evaluate derived score variables at fixed coverage decisions, keeping a valid full-model hint."""
         control.check()
         if control.stopped and snapshot.get('_group_witness_population') is not None:
@@ -2278,13 +2264,16 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         completed = model.clone()
         completed.clear_objective()
         completed.clear_hints()
-        for index, variable in enumerate(completed.proto.variables):
-            if index >= score_variable_start:
-                break
-            if index % 1000 == 0:
+        for offset, (index, value) in enumerate(fixations):
+            if offset % 1000 == 0:
                 control.check()
-            variable.domain.clear()
-            variable.domain.extend([partial[index], partial[index]])
+            domain = completed.proto.variables[index].domain
+            if len(domain) == 2 and domain[0] == domain[1] == value:
+                continue
+            if not any(domain[i] <= value <= domain[i + 1] for i in range(0, len(domain), 2)):
+                return None, cp_model.INFEASIBLE
+            domain.clear()
+            domain.extend([value, value])
         # control.solve enforces diagnostic_seconds across completions, separately from search minutes.
         budget = options.diagnostic_seconds
         evaluator = new_solver()
@@ -2314,32 +2303,26 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         hint = model.proto.solution_hint
         hint.vars.extend(range(len(incumbent)))
         hint.values.extend(incumbent)
-        control.checkpoint_solution(incumbent, force=True)
+        control.checkpoint_solution(incumbent)
         return found
 
     compiled_score_complete = True
-    if has_solution:
-        if len(hint) != score_variable_start:
+    if has_solution or repair_fixations is not None:
+        if has_solution and len(hint) != score_variable_start:
             raise ValueError('Prepared solution hint does not match its model')
         if available_search() <= 0:
             control.stage('scoring')
-        solver, status = complete_score(hint)
+        evaluator, status = complete_score(enumerate(hint) if has_solution else sorted(repair_fixations.items()))
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            solver = evaluator
             values, pairs, overtime_values, lead_values = keep_incumbent()
-        elif status == cp_model.UNKNOWN and control.stopped:
+        elif status == cp_model.UNKNOWN and control.stopped and has_solution:
             values, pairs, overtime_values, lead_values = keep_incumbent(hint)
             compiled_score_complete = False
         elif status == cp_model.INFEASIBLE:
-            if hint_repaired:
-                # Rules or eligibility may have changed since the checkpoint.
-                # A repaired hint is advisory; discard it and solve the new
-                # model rather than turning a stale hint into a translation
-                # failure.
-                has_solution = False
-                hint = []
-                model.clear_hints()
-            else:
+            if has_solution:
                 return {**result, 'status': 'translation_error', 'message': 'The saved solution no longer satisfies its prepared model.'}
+            # Stale pairs are advisory. Search the original model if they cannot be completed.
         else:
             return {**result, 'status': 'model_invalid' if status == cp_model.MODEL_INVALID else
                     'unknown_time_limit' if feasibility_only else 'needs_more_time', 'candidate_evidence': evidence}
@@ -2584,7 +2567,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 if is_fill:
                     fill_spent += max(0, clock() - solve_started)
                 if search_model is not model and status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-                    evaluator, completion_status = complete_score(solver.response_proto.solution)
+                    evaluator, completion_status = complete_score(
+                        enumerate(solver.response_proto.solution[:score_variable_start]))
                     if completion_status == cp_model.INFEASIBLE:
                         return {**result, 'status': 'translation_error', 'optimality_proven': False,
                                 'message': 'A coverage candidate could not be evaluated by the compiled score.'}

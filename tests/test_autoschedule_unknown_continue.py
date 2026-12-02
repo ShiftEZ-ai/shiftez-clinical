@@ -1,6 +1,7 @@
 """SR-25: a timed-out attempt can keep its private model and continue with more time."""
 from copy import deepcopy
 from datetime import timedelta
+import json
 
 import pytest
 from sqlalchemy import select
@@ -71,20 +72,29 @@ def test_worker_lease_recovery_promotes_checkpoint_candidate_for_review_and_resu
                  'algorithm_version': claim['input']['compiler_version'],
                  'input_fingerprint': claim['input_fingerprint'], 'additions': [], 'removals': [],
                  'checkpoint_assignments': [['checkpoint-session', 'checkpoint-person']]}
-    state = {'key': 'checkpoint-key', 'hint': [1], 'has_solution': True,
+    state = {'key': worker.generation_preparation_key(claim['input']), 'hint': [1], 'has_solution': True,
              'checkpoint_assignments': candidate['checkpoint_assignments'], 'result': candidate}
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, job['id'])
         row.heartbeat_at = m.now() - timedelta(seconds=worker.JOB_LEASE_SECONDS + 1)
     retry_write(engine, worker.claim_job)
-    with transaction(engine) as db:
+    with transaction(engine, write=True) as db:
         row = db.get(m.Job, job['id'])
         assert row.status == 'succeeded' and row.result['checkpointed']
         assert row.result['validation']['fingerprint']
         assert row.result['status'] in {'candidate_feasible', 'candidate_with_gaps'}
         assert row.resume_checkpoint['checkpoint_assignments'] == candidate['checkpoint_assignments']
-    assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['outcome'] == 'partial'
+        # Older workers materialized the duplicate pairs in the detail projection too.
+        row.result_summary = {**row.result_summary, 'result': {
+            **row.result_summary['result'], 'checkpoint_assignments': candidate['checkpoint_assignments']}}
+    for suffix in ('', '?full=true', '/status'):
+        view = h.get('coordinator', '/api/jobs/' + job['id'] + suffix)['job']
+        assert view['outcome'] == 'partial'
+        public = json.dumps(view)
+        assert all(key not in public for key in ('checkpoint_assignments', '_scoped_cover_key',
+                                                  '_scoped_cover_policy', '_advisory_catalogue_slot',
+                                                  '_candidate_preparation_key'))
     continued = h.command('coordinator', 'job.continue',
         {'minutes': 10, 'reason': 'Continue from the best schedule found before the worker stopped'}, job['id'])['job']
     assert continued['status'] == 'queued'

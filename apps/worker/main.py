@@ -30,7 +30,7 @@ from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings
 from apps.api.schema import require_current_schema
-from apps.api.serialization import job_progress_record
+from apps.api.serialization import job_progress_record, job_read_metadata
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.errors import Problem
@@ -568,6 +568,23 @@ def validated_proposal(result, fingerprint):
                 and not (result.get('diagnostic_proposal') and result.get('status') == 'candidate_feasible'))
 
 
+def generation_preparation_key(snapshot):
+    from packages.domain.solver_resume import resume_key
+
+    options = s.GenerationOptions.model_validate(snapshot.get('generation_options', {}))
+    return resume_key(snapshot, options, False, bool(snapshot.get('diagnostic_proposal')))
+
+
+def store_generation_candidate(job, result, preparation_key):
+    job.result = result
+    if preparation_key is not None:
+        metadata = job.read_metadata
+        if metadata is None:
+            metadata = job_read_metadata(job.input_snapshot, result)
+        # Compatibility must survive expiry of the disposable model and hint.
+        job.read_metadata = {**metadata, '_candidate_preparation_key': preparation_key}
+
+
 def coerce_diagnostic_candidate(snapshot, result):
     diagnostic = bool((snapshot or {}).get('diagnostic_proposal') or (result or {}).get('diagnostic_proposal'))
     if diagnostic and result and result.get('status') == 'candidate_feasible':
@@ -602,15 +619,17 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
     """Durably retain a valid solver candidate before display-only summarisation begins."""
     if not validated_proposal(result, claim.get('input_fingerprint')):
         return False
+    key = (generation_preparation_key(claim['input'])
+           if claim['input'].get('generation_engine') == 'cp_sat' else None)
 
     def persist(db):
         job = db.get(m.Job, claim['id'], with_for_update=True,
                      options=[load_only(m.Job.status, m.Job.attempts, m.Job.input_fingerprint, m.Job.result,
-                                        m.Job.revision, m.Job.department_id)])
+                                        m.Job.revision, m.Job.department_id, m.Job.read_metadata)])
         if (not job or job.status != 'running' or job.attempts != claim['attempt']
                 or job.input_fingerprint != claim.get('input_fingerprint')):
             return False
-        job.result = result
+        store_generation_candidate(job, result, key)
         job.revision += 1
         live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
         return True
@@ -687,13 +706,19 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             old.revision += 1
             queue_generation_outcome(db, old)
             continue
-        validated = (old.result or {}) if native_cp_sat else {}
-        checkpoint = {}
-        if native_cp_sat and not validated_proposal(validated, old.input_fingerprint):
-            checkpoint = old.resume_checkpoint or {}
-            validated = checkpoint.get('result') or {}
-        if native_cp_sat:
-            validated = recover_checkpoint_candidate(old.input_snapshot, validated)
+        validated = old.result if native_cp_sat else None
+        checkpoint = (old.resume_checkpoint or {}) if native_cp_sat else {}
+        if validated:
+            if (validated_proposal(validated, old.input_fingerprint)
+                    and (old.read_metadata or {}).get('_candidate_preparation_key')
+                    == generation_preparation_key(old.input_snapshot)):
+                validated = recover_checkpoint_candidate(old.input_snapshot, validated)
+            else:
+                # Keep private assignment pairs for a new solve. The old result cannot certify this model.
+                old.result = validated = None
+                if old.read_metadata is not None:
+                    old.read_metadata = {key: value for key, value in old.read_metadata.items()
+                                         if key != '_candidate_preparation_key'}
         has_proposal = validated_proposal(validated, old.input_fingerprint)
         if native_cp_sat and not has_proposal and not resume_current(db, old):
             old.status, old.error_code, old.completed_at = 'failed', 'STALE_INPUTS', m.now()
@@ -704,7 +729,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             queue_generation_outcome(db, old)
             continue
         controls = old.search_control or {}
-        has_hint = checkpoint.get('has_solution', bool(checkpoint.get('hint')))
+        has_hint = checkpoint.get('checkpoint_assignments') or checkpoint.get('has_solution', bool(checkpoint.get('hint')))
         budget_exhausted = (controls.get('minutes') is not None and controls.get('spent_seconds', 0) >= controls['minutes'] * 60
                             and not has_hint)
         expired_cache = native_cp_sat and resume_expired(old, resume_days(db))
@@ -952,8 +977,17 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             # A worker exception after an incumbent checkpoint must still leave a
             # freshly validated review candidate; wording remains optional.
             checkpoint_result = job.result or {}
-            if checkpoint_result.get('checkpointed'):
-                result = recover_checkpoint_candidate(job.input_snapshot, checkpoint_result)
+            translation_failed = (result or {}).get('status') == 'translation_error'
+            has_edits = checkpoint_result.get('additions') or checkpoint_result.get('removals')
+            if checkpoint_result.get('checkpointed') and (not translation_failed or has_edits):
+                recovered = recover_checkpoint_candidate(job.input_snapshot, checkpoint_result)
+                if not translation_failed or (validated_proposal(recovered, job.input_fingerprint)
+                        and recovered['validation'].get('valid') and not recovered['validation'].get('error_count')):
+                    # The terminal model status carries no proof for the recovered incumbent.
+                    terminal = result or {}
+                    result = {**recovered, 'optimality_proven': False}
+                    if 'solver_status' in terminal:
+                        result['solver_status'] = terminal['solver_status']
         if result is None and validated_proposal(job.result, job.input_fingerprint):
             result = job.result
     job.status = "failed" if error else "succeeded"
@@ -1060,7 +1094,7 @@ def checkpoint_job(db, claim, state, *, prepared=None, clear_terminal=True):
     job = db.get(m.Job, claim['id'], with_for_update=True, populate_existing=True, options=[load_only(
         m.Job.status, m.Job.attempts, m.Job.requested_by, m.Job.department_id, m.Job.kind, m.Job.resume_checkpoint,
         m.Job.workspace_id, m.Job.input_fingerprint, m.Job.created_at, m.Job.completed_at, m.Job.search_control,
-        m.Job.worker_id)])
+        m.Job.worker_id, m.Job.read_metadata)])
     if not job or job.attempts != claim['attempt'] or job.worker_id != WORKER_ID:
         return False
     if job.status != 'running':
@@ -1069,7 +1103,7 @@ def checkpoint_job(db, claim, state, *, prepared=None, clear_terminal=True):
         return False
     if validated_proposal(state.get('result'), job.input_fingerprint):
         # Canonical proposals survive cache expiry/input invalidation before the terminal write.
-        job.result = state['result']
+        store_generation_candidate(job, state['result'], state.get('key'))
     identity = db.get(m.Identity, job.requested_by)
     if not identity or identity.disabled or not may_run(db, identity, job):
         clear_generation_resume(db, job_id=job.id)

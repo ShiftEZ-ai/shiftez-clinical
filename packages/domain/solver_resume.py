@@ -28,7 +28,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_v2_validation_definition', '_v2_base_variants', '_v2_base_exclusions',
 })
 # Cover compiler and validator compatibility composes with the general format version.
-_PREPARATION_SEMANTICS = {'scoped_cover_format': 1}
+_PREPARATION_SEMANTICS = {'scoped_cover_format': 2}
 
 
 def compress_state(state):

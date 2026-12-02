@@ -260,7 +260,8 @@ def job_result_summary(result):
     if result is None:
         return None
     value = {k: v for k, v in result.items()
-             if k not in {'candidate_evidence', CANDIDATE_EVIDENCE_REF, 'error', 'error_detail'}}
+             if k not in {'candidate_evidence', CANDIDATE_EVIDENCE_REF, 'error', 'error_detail',
+                          'checkpoint_assignments'}}
     if (error_detail := job_error_detail(result)) is not None:
         value['error_detail'] = error_detail
     if result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'requirements_conflict',
@@ -574,7 +575,8 @@ def job_outcome(status, result):
              else result.get('generation_outcome') or generation_outcome(result))
     if final['candidate'] == 'valid':
         return 'complete'
-    if result.get('checkpointed'):
+    # Compact job reads retain the proposal outcome without the checkpoint envelope.
+    if final['candidate'] == 'with_gaps' or result.get('checkpointed'):
         return 'partial'
     if result.get('diagnostic_proposal') and result.get('status') in {
             'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit', 'needs_more_time'}:

@@ -239,6 +239,76 @@ def test_pooled_cover_distinct_floor_proofs_survive_checkpoint_rebuild_and_resto
         assert all(key not in public for key in ('_scoped_cover_key', '_scoped_cover_policy', '_advisory_catalogue_slot'))
 
 
+@pytest.mark.parametrize('path', ['confirmed', 'interrupted_rebuild', 'interrupted_restore'])
+def test_reconstructed_checkpoint_preserves_aliased_fixed_bookings(monkeypatch, path):
+    from ortools.sat.python import cp_model
+    from packages.domain import solver_resume
+    from packages.domain.solver_control import SolverControl
+    from .test_solver_search_budget import store_checkpoints
+
+    data = _pooled_receipt_fixture()
+    first, second, _ = data['people']
+    place(data, 'pooled-a', [first])
+    place(data, 'pooled-b', [second])
+    data['policies'] = []
+    data['generation_session_ids'] = ['pooled-a']
+    selected_pairs = [['pooled-a', first]]
+    old = {'key': 'old-preparation', 'checkpoint_assignments': selected_pairs,
+           'has_solution': True, 'hint': [1]}
+    updates = {}
+    saved = []
+    store = store_checkpoints(saved)
+
+    def interrupted_after_preparation(state):
+        store(state)
+        raise SystemExit('Worker lost after preparing the replacement')
+
+    if path == 'interrupted_restore':
+        with pytest.raises(SystemExit, match='preparing the replacement'):
+            generate(data, 5, deterministic=True, resume_state=old, checkpoint=interrupted_after_preparation)
+        assert saved[0]['has_solution'] is False and saved[0]['hint'] == []
+        old = solver_resume.compress_state(saved[0])
+
+    original_solve = SolverControl.solve
+    completed = []
+
+    def complete(control, solver, model, tier):
+        assert tier is None
+        prepared = solver_resume.restore(saved[0], saved[0]['key'])
+        fixed_a = prepared['choices']['pooled-a', first].index
+        fixed_b = prepared['choices']['pooled-b', second].index
+        assert fixed_a == fixed_b
+        assert list(model.proto.variables[fixed_a].domain) == [1, 1]
+        assert [str(row) for row in model.proto.constraints] == [
+            str(row) for row in prepared['model'].proto.constraints]
+        completed.append(fixed_a)
+        updates['stop'] = True
+        control.poll()
+        return original_solve(control, solver, model, tier) if path == 'confirmed' else cp_model.UNKNOWN
+
+    monkeypatch.setattr(SolverControl, 'solve', complete)
+    result = generate(data, 5, deterministic=True, resume_state=old, checkpoint=store,
+                      search_control=lambda: updates)
+    [fixed] = completed
+    assert result['preparation_reused'] is (path == 'interrupted_restore')
+    assert result['additions'] == result['removals'] == []
+    assert saved[0]['checkpoint_assignments'] == selected_pairs
+    if path == 'confirmed':
+        assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        assert saved[0]['has_solution'] and saved[0]['hint'][fixed] == 1
+        # A serialized value outside the original domain cannot broaden the completion model.
+        inconsistent = copy.deepcopy(saved[0])
+        inconsistent['hint'][fixed] = 0
+        rejected = generate(data, 5, deterministic=True, resume_state=inconsistent, checkpoint=store)
+        assert rejected['status'] == 'translation_error' and not rejected.get('optimality_proven')
+        assert completed == [fixed]
+    else:
+        assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+        assert not result.get('optimality_proven') and result['generation_outcome']['candidate'] == 'none'
+        assert saved[0]['has_solution'] is False and saved[0]['hint'] == []
+        assert 'result' not in saved[0]
+
+
 def test_greedy_pooled_cover_fills_the_scope_that_reports_the_gap():
     from packages.domain.generation import generate as generate_greedy
 
