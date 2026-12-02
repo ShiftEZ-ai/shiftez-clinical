@@ -1115,7 +1115,8 @@ and a desktop window narrowed below it gets the same rule at once.
   `00 Contents.csv` first, accounting for every day asked; at most 24 sets.
 - *Images for › Each group* (team readers, images only) adds groups to the sets: saved Schedule views and *Everyone
   else*, each a People image of the published schedule rebuilt from an allow-list (members' names, codes and duties; a
-  duty outside the group's filter dashed; leave as Away alone, never its type); a group with no one is skipped and named.
+  trainee's supervisor line only where the People image draws it, never worked out by the group; a duty outside the
+  group's filter dashed; leave as Away alone, never its type); a group with no one is skipped and named.
 - A saved Schedule view keeps the settings last printed from it; Print from that view starts with them, before the
   session's settings and the personal and department presets.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
