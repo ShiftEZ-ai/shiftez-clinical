@@ -8467,15 +8467,16 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       // Ran out of time (SR-25): not a failure. It continues from its saved preparation with twice the search time;
       // already at the department maximum it cannot, so it runs again from the start with the time you choose.
       const was=Number(latest.effective_options?.search_minutes)||AUTO_SCHEDULE_LIMITS.default_minutes,doubled=Math.min(was*2,maxMinutes);
-      const canContinue=current&&result?.status==='unknown_time_limit'&&editable&&cpSat&&doubled>was;
+      const continuationAllowed=editable&&cpSat&&!latest.sequence_bound;
+      const canContinue=current&&result?.status==='unknown_time_limit'&&continuationAllowed&&doubled>was;
       const outOfTime=current&&result?.status==='unknown_time_limit'&&!reviewable;
       // Stopped, failed or ended early with a saved checkpoint (result.resume_available): the best found so far can be
       // reviewed and the search continued. A cancelled run keeps none (Cancel discards).
-      const resumable=editable&&cpSat&&currentDraft&&!stale&&latest.currency!=='superseded'&&!discarded&&['succeeded','failed'].includes(latest.status)&&!!result?.resume_available
+      const resumable=continuationAllowed&&currentDraft&&!stale&&latest.currency!=='superseded'&&!discarded&&['succeeded','failed'].includes(latest.status)&&!!result?.resume_available
         &&!['needs_more_time','requirements_conflict'].includes(result?.status)&&!['optimal','model_proven'].includes(result?.search_stop?.reason)&&!canContinue;
       if(current&&result?.status==='needs_more_time'){
-        feedback.append(outcome('neutral',text,GENERATION_RESUME_NOTE));
-        if(editable&&cpSat){const {more,go}=resumeControls(latest,'primary');continuation=go;feedback.append(more.wrap);}
+        feedback.append(outcome('neutral',text,latest.sequence_bound?'The linked scheduling step stopped.':GENERATION_RESUME_NOTE));
+        if(continuationAllowed){const {more,go}=resumeControls(latest,'primary');continuation=go;feedback.append(more.wrap);}
       }else if(outOfTime){
         feedback.append(outcome('neutral',text,'The rota is unchanged.'));
         if(editable&&cpSat&&!canContinue){
@@ -8487,10 +8488,10 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           more.input.addEventListener('input',()=>{again.textContent=`Run again for ${said()}`;});
           continuation=again;feedback.append(more.wrap);
         }
-      }else if(infeasible){shortfall=latest;const firstId=(result.summary?.open_places||[])[0]?.shift_id||(result.diagnostics||[]).find((d:Row)=>d.shift_id)?.shift_id,
+      }else if(infeasible){shortfall=latest.sequence_bound?null:latest;const firstId=(result.summary?.open_places||[])[0]?.shift_id||(result.diagnostics||[]).find((d:Row)=>d.shift_id)?.shift_id,
           first=data.shifts.find(x=>x.id===firstId);
-        reasons=shortfallBlock(result,cpSat&&editable?'Fill everything else now; these places stay open for you.':'Nothing was changed.');
-        const facts=runFacts(latest),clash=isClash(facts),act=clash&&editable&&cpSat;
+        reasons=shortfallBlock(result,continuationAllowed?'Fill everything else now; these places stay open for you.':'Nothing was changed.');
+        const facts=runFacts(latest),clash=isClash(facts),act=clash&&continuationAllowed;
         // Nothing more happens until the person chooses (on_conflict 'report', the owner's default). A clash: two choices.
         // Stop and fix the rules (this rota's rules beside the schedule), or Fill everything else (each broken rule a
         // must-fix that blocks publishing). Without a clash the footer offers Fill everything else (shortfall).

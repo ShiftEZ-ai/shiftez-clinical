@@ -333,3 +333,56 @@ def test_golden_micro_pack_requires_three_distinct_seeds_and_one_worker(tmp_path
     monkeypatch.setattr(golden, 'PACK', tmp_path)
     with pytest.raises(ValueError, match='three distinct seeds and one worker'):
         golden.load_pack()
+
+
+
+@pytest.mark.parametrize('default_mode,next_mode', [('rebalance', 'fill_gaps'), ('fill_gaps', 'rebalance')])
+def test_golden_continuation_resolves_the_next_runs_mode(golden_harness, default_mode, next_mode):
+    from apps.worker.main import process_one
+    from scripts.golden_scenarios import compile_scenario
+    from .test_staff_wishes import department_settings
+
+    spec = next(spec for spec in load_pack() if spec['id'] == 'A-CONTINUATION-01')
+    # Without the quota, the only route to full cover is to reassign the existing afternoon placement.
+    spec = {**spec, 'commands': [row for row in spec['commands'] if row['key'] not in {'quota', 'quota_active'}]}
+    with golden_harness() as h:
+        h.command('admin', 'department.settings', {
+            **department_settings(h), 'generation_defaults': {'mode': default_mode},
+        })
+
+        def work():
+            return process_one(h.app.state.engine, settings=h.settings, solver_workers=1)
+
+        compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed, work=work)
+        ids = compiled['ids']
+        earlier = h.detail(ids['earlier'])['workspace']
+        later = h.detail(ids['workspace'])['workspace']
+        assert h.snapshot(later)['generation_options']['mode'] == default_mode
+        sequence = h.command('coordinator', 'generation.sequence.start', {
+            'steps': [{'workspace_id': earlier['id'], 'expected_revision': earlier['revision']},
+                      {'workspace_id': later['id'], 'expected_revision': later['revision'],
+                       'generation_options': {'mode': next_mode}}],
+            'reason': 'Check both synthetic scheduling modes',
+        })['sequence_id']
+        assert work() and work()
+        path = f'/api/planner/generation-sequences/{sequence}'
+        reviewed = h.get('coordinator', path)
+        if next_mode == 'fill_gaps':
+            assert reviewed['error_code'] == 'CONTINUATION_CONFLICT', reviewed
+            assert reviewed['solver_status'] == 'INFEASIBLE'
+            assert 'apply_receipt_id' not in reviewed['steps'][0] and 'job_id' not in reviewed['steps'][1]
+            assert h.detail(earlier)['workspace']['content_revision'] == earlier['content_revision']
+        else:
+            assert reviewed['steps'][0]['status'] == 'applied', reviewed
+            assert reviewed['steps'][0]['saved_content_revision'] == h.detail(earlier)['workspace']['content_revision']
+            job_id = reviewed['steps'][1]['job_id']
+            assert work()
+            child = h.get('coordinator', f'/api/jobs/{job_id}')['job']
+            assert child['effective_options']['mode'] == next_mode
+            assert {r['person_id'] for r in child['result']['removals']} == {ids['p0']}
+            assert work()
+            assert h.get('coordinator', path)['status'] == 'applied'
+            saved = h.detail(later)
+            afternoon = next(row for row in saved['shifts'] if row['id'] == ids['afternoon'])
+            assert [p['person_id'] for p in afternoon['participants']] == [ids['p1']]
+            assert saved['workspace']['validation']['valid']

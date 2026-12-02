@@ -167,12 +167,18 @@ def private_operation(db, command, result):
     private = workspace is not None and access_record(db, workspace)['visibility'] == 'private'
     if private:
         db.info.setdefault('private_workspace_ids', set()).add(workspace.id)
-    return private or command.kind in {'bulk.apply', 'workspace.archive_due'} and bool(db.info.get('private_workspace_ids'))
+    if command.kind == 'generation.apply' and db.info.get('_private_sequence_apply'):
+        return True
+    return private or command.kind in {'bulk.apply', 'workspace.archive_due', 'generation.sequence.start'} and bool(
+        db.info.get('private_workspace_ids'))
 
 
 def audit_envelope(db, command, result, event):
     """Minimize this private operation only; mixed batches retain unrelated governance evidence."""
     if private_operation(db, command, result):
+        if command.kind == 'generation.sequence.start' or db.info.get('_private_sequence_apply'):
+            event.target_id = None
+            event.correlation_id = m.uid()
         event.reason = 'Private draft operation'
         event.detail = {'private': True,
                         **({'assignment_override_blockers': event.detail['assignment_override_blockers']}

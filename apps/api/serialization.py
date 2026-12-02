@@ -20,7 +20,7 @@ JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version
                     'quota_policy_limit', 'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                     'proof_scope', 'completion', 'planning_population', 'generation_session_ids', 'generation_manifest', 'continuation',
                     'planner_command_kind', 'planner_source_fingerprint', 'planner_expected_revision', 'fill_options',
-                    '_deferred_generation')
+                    '_deferred_generation', 'sequence_bound')
 
 
 def projection_json_value(value):
@@ -362,7 +362,10 @@ def job_result_metadata(result, *, include_error_detail=False):
 
 def job_read_metadata(snapshot, result):
     # Always recorded (None when not recoverable), so a detail read never reloads the frozen input to find it again.
+    from .services.generation_sequence import BINDING
     snapshot = {**snapshot, 'run_context': job_run_context(snapshot) if 'workspace' in snapshot else None}
+    if snapshot.get(BINDING):
+        snapshot['sequence_bound'] = True
     if snapshot.get('input_manifest'):
         snapshot['input_manifest'] = {key: snapshot['input_manifest'][key] for key in (
             'format', 'token', 'components', 'dirty_hint') if key in snapshot['input_manifest']}
@@ -640,6 +643,11 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
         if isinstance(retained, dict):
             if (count := candidate_evidence_count(retained.get(CANDIDATE_EVIDENCE_REF))) is not None:
                 result['candidate_evidence_count'] = count
+    from .services.generation_sequence import BINDING
+    if snapshot.get('sequence_bound') or snapshot.get(BINDING):
+        value['sequence_bound'] = True
+        if value['result'] is not None:
+            value['result'].pop('resume_available', None)
     if error_detail is not None:
         value['error_detail'] = error_detail
         if isinstance(value['result'], dict):

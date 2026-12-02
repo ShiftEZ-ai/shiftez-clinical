@@ -1175,6 +1175,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         conditional_cancel_missed = command.kind == 'job.cancel' and result.get('cancelled') is False
         changes = (None if conditional_cancel_missed else
                    live.command_changes(command.kind, command.payload, result, target_id=command.target_id))
+        # The job wake is scoped to authorised readers. The workspace delta goes to the department.
+        if (generation_step is not None and command.target_id in db.info.get('private_workspace_ids', ())
+                and changes):
+            changes = [change for change in changes if change['scope'] != 'workspace']
         # Unknown command kinds are deliberately silent: the periodic pulse remains the last-resort
         # recovery path, while no writer emits an unscoped invalidation.
         for change in changes or ():

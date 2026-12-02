@@ -221,12 +221,15 @@ def require_current_continuation(db, actor, value, before):
             'STALE_INPUTS', 'The proposal or scheduling inputs changed during the check', 409)
 
 
-def solve_continuation(data, *, cancelled=None):
+def solve_continuation(data, *, cancelled=None, budget_seconds=None):
     from packages.domain.cp_sat import generate
     from .jobs import FEASIBILITY_CHECK_SECONDS
 
-    deadline = monotonic() + FEASIBILITY_CHECK_SECONDS
-    result = generate(data, FEASIBILITY_CHECK_SECONDS, workers=1, feasibility_only=True,
+    budget = FEASIBILITY_CHECK_SECONDS if budget_seconds is None else budget_seconds
+    if budget <= 0:
+        return 'inconclusive', 'UNKNOWN'
+    deadline = monotonic() + budget
+    result = generate(data, budget, workers=1, feasibility_only=True,
                       cancelled=lambda: monotonic() >= deadline or (cancelled is not None and cancelled()))
     validation = result.get('validation') or {}
     status = 'inconclusive'
@@ -235,4 +238,5 @@ def solve_continuation(data, *, cancelled=None):
     elif (result['status'] == 'candidate_feasible' and validation.get('valid') is True
           and (validation.get('quota_report') or {}).get('complete', True)):
         status = 'feasible'
-    return status, result['solver_status']
+    from packages.domain.generation_outcome import solver_status
+    return status, solver_status(result)

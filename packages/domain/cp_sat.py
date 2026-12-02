@@ -616,7 +616,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Greedy repair uses the original generation boundaries and can move its own suggestions.
     greedy_repair = snapshot.get('_greedy_required_cover', False)
     minimum_repair_people = snapshot.get('_minimum_repair_people')
-    generating = not feasibility_only or greedy_repair
+    generating = not feasibility_only or greedy_repair or snapshot.get('_generation_feasibility', False)
     greedy_placements = snapshot.get('_greedy_placements', frozenset())
     if generating:
         # Fixed usual pools cannot substitute absent members; retain only existing gaps as visible diagnostics.

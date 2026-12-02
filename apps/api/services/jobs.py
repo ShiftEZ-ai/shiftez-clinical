@@ -187,30 +187,35 @@ def _job_request(db, actor, command):
     return value, workspace
 
 
+def resolve_generation_options(defaults, requested_options):
+    override = requested_options.model_dump(exclude_unset=True) if requested_options else {}
+    requested = override.get('scoring') or {}
+    governed = defaults.scoring.model_dump()
+    # Older full payloads remain valid when they agree with current department policy.
+    changed_fields = [f'scoring.{key}' for key in ('wish_budget_points', 'wish_period',
+                      'wish_priority_decay', 'wish_granted_credit', 'wish_history_periods')
+                      if key in requested and requested[key] != governed[key]]
+    changed_fields += [f'scoring.weights.{key}' for key, amount in (requested.get('weights') or {}).items()
+                       if amount != governed['weights'][key]]
+    if 'max_search_minutes' in override and override['max_search_minutes'] != defaults.max_search_minutes:
+        changed_fields.append('max_search_minutes')
+    require(not changed_fields, 'DEPARTMENT_OPTIONS_ONLY',
+            'Change department limits, score weights, preference points and renewal in Configuration, not a single run', 422,
+            [{'field': 'generation_options.' + field, 'message': 'Use department Auto-schedule & scoring settings'}
+             for field in changed_fields])
+    # Resolve run preferences before loading their canonical wish weights and fairness history.
+    options = s.GenerationOptions.model_validate(merged(defaults.model_dump(), override))
+    preset_weights = s.GENERATION_WEIGHT_PRESETS[options.weight_preset]['weights']
+    if preset_weights is not None:
+        options.scoring.weights = s.ScoreWeights.model_validate(preset_weights)
+    return options
+
+
 def create_job(db, actor, command, settings):
     value, workspace = _job_request(db, actor, command)
     if value.kind == 'generation':
         defaults, baseline = baseline_generation_context(db, workspace)
-        override = value.generation_options.model_dump(exclude_unset=True) if value.generation_options else {}
-        requested = override.get('scoring') or {}
-        governed = defaults.scoring.model_dump()
-        # Older full payloads remain valid when they agree with current department policy.
-        changed_fields = [f'scoring.{key}' for key in ('wish_budget_points', 'wish_period',
-                          'wish_priority_decay', 'wish_granted_credit', 'wish_history_periods')
-                          if key in requested and requested[key] != governed[key]]
-        changed_fields += [f'scoring.weights.{key}' for key, amount in (requested.get('weights') or {}).items()
-                           if amount != governed['weights'][key]]
-        if 'max_search_minutes' in override and override['max_search_minutes'] != defaults.max_search_minutes:
-            changed_fields.append('max_search_minutes')
-        require(not changed_fields, 'DEPARTMENT_OPTIONS_ONLY',
-                'Change department limits, score weights, preference points and renewal in Configuration, not a single run', 422,
-                [{'field': 'generation_options.' + field, 'message': 'Use department Auto-schedule & scoring settings'}
-                 for field in changed_fields])
-        # Resolve run preferences before loading their canonical wish weights and fairness history.
-        options = s.GenerationOptions.model_validate(merged(defaults.model_dump(), override))
-        preset_weights = s.GENERATION_WEIGHT_PRESETS[options.weight_preset]['weights']
-        if preset_weights is not None:
-            options.scoring.weights = s.ScoreWeights.model_validate(preset_weights)
+        options = resolve_generation_options(defaults, value.generation_options)
         require(not value.automatic, 'INVALID_OPTIONS', 'Only rota checks may run automatically')
         identity = None
         if value.generation_scope is not None:
@@ -591,6 +596,9 @@ def continue_generation(db, actor, command, settings):
     require_latest_run(db, previous)
     from .planning_groups import guard_generation, guard_job_control
     guard_job_control(db, actor, previous)
+    from .generation_sequence import BINDING
+    require(not previous.input_snapshot.get(BINDING), 'SEQUENCE_ONLY',
+            'A linked scheduling step cannot be continued on its own', 409)
     checkpoint_candidate = has_generation_checkpoint(previous)
     resumable_result = (previous.result or {}).get('status') in RESUMABLE_GENERATION_RESULTS
     require(previous.kind == 'generation' and previous.status in {'succeeded', 'failed', 'cancelled'}

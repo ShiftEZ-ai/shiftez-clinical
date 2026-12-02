@@ -872,10 +872,10 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     if not job or job.status != "running" or job.attempts != claim["attempt"] or job.worker_id != WORKER_ID:
         return False
     if job.kind == generation_sequence.KIND:
-        outcome, code, reason, evidence = result or (
+        outcome = result or generation_sequence.StepOutcome(
             'stale' if error and error.startswith('STALE_') else 'failed',
-            error or 'ACCESS_REVOKED', 'The active scheduling step did not finish', {})
-        generation_sequence.stop(db, job, outcome, code, reason, **evidence)
+            error or 'ACCESS_REVOKED', 'The active scheduling step did not finish')
+        generation_sequence.finish(db, job, outcome)
         return True
     if job.kind == 'feasibility' and result is not None and not error:
         raise ValueError('Feasibility proof must be staged before completion')
@@ -1791,8 +1791,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 try:
                     result = generation_sequence.run_step(engine, claim, settings, WORKER_ID, stopped.is_set)
                 except Problem as refused:
-                    result = ('stale' if refused.code.startswith('STALE_') else 'failed',
-                              refused.code, refused.message, {})
+                    result = generation_sequence.StepOutcome.refused(refused)
             elif claim['kind'] == 'feasibility':
                 if interactive:
                     # The proof row is written outside the guarded finish transaction.
