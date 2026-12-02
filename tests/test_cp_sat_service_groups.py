@@ -179,14 +179,7 @@ def test_pooled_cover_keeps_the_stricter_person_scope(shared_source):
     assert probe['solver_status'] == 'INFEASIBLE', probe
 
 
-@pytest.mark.parametrize('diagnostic', [False, True], ids=['advisory-target', 'mandatory-shortages'])
-def test_pooled_cover_checkpoint_preserves_candidate_and_proof(diagnostic, monkeypatch):
-    from apps.worker.main import RESUME_CHECKPOINT_FIELDS
-    from packages.contracts.schemas import GenerationOptions
-    from packages.domain import solver_resume
-    from packages.domain.solver_control import SolverControl
-    from .test_solver_search_budget import store_checkpoints
-
+def _checkpoint_cover_fixture(diagnostic):
     data = _pooled_receipt_fixture(people_count=2)
     assignments = dict(zip(data['focus_ids'], data['people']))
     data['planning_population'] = {sid: [pid] for sid, pid in assignments.items()}
@@ -207,6 +200,35 @@ def test_pooled_cover_checkpoint_preserves_candidate_and_proof(diagnostic, monke
         _catalogue_cover(data, line(numbers={'min': {'value': 2, 'level': 'mandatory'},
                                             'target': {'value': 3, 'level': 'medium'}}))
         expected_gaps, expected_deficit = [('warning', 3, 2)], 0
+    return data, assignments, expected_gaps, expected_deficit
+
+
+def _pre_fix_checkpoint(data, confirmed, diagnostic, monkeypatch):
+    from apps.worker.main import RESUME_CHECKPOINT_FIELDS
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain import solver_resume
+
+    prepared = solver_resume.restore(confirmed, confirmed['key'])
+    options = GenerationOptions.model_validate(data['generation_options'])
+    with monkeypatch.context() as legacy:
+        # Recreate the pre-fix key and private payload, leaving the native model untouched.
+        legacy.setattr(solver_resume, '_PREPARATION_SEMANTICS', {})
+        legacy.setattr(solver_resume, 'SEMANTIC_PREPARATION_KEYS', solver_resume.SEMANTIC_PREPARATION_KEYS -
+                       {'_advisory_catalogue_slot', '_scoped_cover_key'})
+        old_key = solver_resume.resume_key(data, options, False, diagnostic)
+        old = solver_resume.prepared_state(old_key, prepared)
+    old.update({key: confirmed[key] for key in RESUME_CHECKPOINT_FIELDS if key in confirmed})
+    return old
+
+
+@pytest.mark.parametrize('diagnostic', [False, True], ids=['advisory-target', 'mandatory-shortages'])
+def test_pooled_cover_checkpoint_preserves_candidate_and_proof(diagnostic, monkeypatch):
+    from apps.worker.main import RESUME_CHECKPOINT_FIELDS
+    from packages.domain import solver_resume
+    from packages.domain.solver_control import SolverControl
+    from .test_solver_search_budget import store_checkpoints
+
+    data, assignments, expected_gaps, expected_deficit = _checkpoint_cover_fixture(diagnostic)
 
     def worker_state(state):
         packed = solver_resume.compress_state({key: value for key, value in state.items()
@@ -240,22 +262,15 @@ def test_pooled_cover_checkpoint_preserves_candidate_and_proof(diagnostic, monke
     [confirmed] = saved
     assert confirmed['has_solution'] and confirmed['hint']
     assert confirmed['checkpoint_assignments'] == sorted([sid, pid] for sid, pid in assignments.items())
+    for field in ('solver_status', 'score', 'search_stop', 'generation_outcome'):
+        assert confirmed['result'][field] == fresh[field]
     resumed = generate(data, 5, deterministic=True, diagnostic_proposal=diagnostic,
                        resume_state=worker_state(confirmed))
     assert resumed['preparation_reused']
     assert_receipt(fresh)
     assert_receipt(resumed)
 
-    prepared = solver_resume.restore(confirmed, confirmed['key'])
-    options = GenerationOptions.model_validate(data['generation_options'])
-    with monkeypatch.context() as legacy:
-        # Recreate the release's pre-fix key and private payload, leaving the native model untouched.
-        legacy.setattr(solver_resume, '_PREPARATION_SEMANTICS', {}, raising=False)
-        legacy.setattr(solver_resume, 'SEMANTIC_PREPARATION_KEYS', solver_resume.SEMANTIC_PREPARATION_KEYS -
-                       {'_advisory_catalogue_slot', '_scoped_cover_key'})
-        old_key = solver_resume.resume_key(data, options, False, diagnostic)
-        old = solver_resume.prepared_state(old_key, prepared)
-    old.update({key: confirmed[key] for key in RESUME_CHECKPOINT_FIELDS if key in confirmed})
+    old = _pre_fix_checkpoint(data, confirmed, diagnostic, monkeypatch)
 
     before_search = []
 
@@ -280,7 +295,7 @@ def test_pooled_cover_checkpoint_preserves_candidate_and_proof(diagnostic, monke
         rebuilt = generate(data, 5, deterministic=True, diagnostic_proposal=diagnostic,
                            resume_state=worker_state(old), checkpoint=checkpoint)
     [pending] = before_search
-    assert searched and pending['key'] != old_key
+    assert searched and pending['key'] != old['key']
     assert pending['checkpoint']['checkpoint_assignments'] == old['checkpoint_assignments']
     assert not pending['checkpoint']['has_solution'] and not pending['checkpoint']['hint']
     assert not rebuilt['preparation_reused']
@@ -291,6 +306,140 @@ def test_pooled_cover_checkpoint_preserves_candidate_and_proof(diagnostic, monke
     assert stopped['preparation_reused'] and stopped['status'] == 'needs_more_time', stopped
     assert stopped['solver_status'] == 'UNKNOWN' and not stopped['optimality_proven']
     assert not stopped['additions'] and not stopped['removals']
+
+
+@pytest.mark.parametrize('boundary', ['pre-fix', 'compact', 'final'])
+def test_pooled_cover_worker_lease_recovery_preserves_current_proof(h, monkeypatch, boundary):
+    from dataclasses import replace
+
+    from apps.api import models as m
+    from apps.api.db import retry_write, transaction
+    from apps.worker import main as worker
+    from packages.domain.solver_control import SolverControl
+    from packages.domain.solver_resume import compress_state
+    from .test_autoschedule_budget_worker import expire, unscoped_generation_job
+    from .test_solver_search_budget import store_checkpoints
+
+    data, assignments, expected_gaps, expected_deficit = _checkpoint_cover_fixture(True)
+    job_id, engine = unscoped_generation_job(h), h.app.state.engine
+    settings = replace(h.settings, generation_engine='cp_sat')
+    claim = retry_write(engine, worker.claim_job)
+    worker.prepare_deferred_generation(engine, claim, settings)
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job_id)
+        data.update(baseline=row.input_snapshot['baseline'], input_manifest=row.input_snapshot['input_manifest'],
+                    fingerprint=row.input_fingerprint,
+                    generation_engine='cp_sat', compiler_version=row.input_snapshot['compiler_version'])
+        data['workspace']['id'] = row.workspace_id
+        data['generation_options']['on_conflict'] = 'continue_flagged'
+        row.input_snapshot = data
+    claim['input'] = data
+    saved = []
+    fresh = generate(data, 5, deterministic=True, checkpoint=store_checkpoints(saved))
+    assert fresh['solver_status'] == 'OPTIMAL', fresh
+    assert fresh['generation_outcome']['strict_status'] == 'INFEASIBLE'
+    path = '/api/jobs/' + job_id
+    captured = None
+    if boundary == 'pre-fix':
+        old = _pre_fix_checkpoint(data, saved[0], False, monkeypatch)
+        obsolete = copy.deepcopy(fresh)
+        obsolete.pop('solver_status')
+        old_coverage = next(row for row in obsolete['objectives'] if row['name'] == 'coverage')
+        old_coverage.update(proven_optimal=False, solver_inconsistency=True)
+        with transaction(engine, write=True) as db:
+            row = db.get(m.Job, job_id)
+            row.resume_state = compress_state({key: value for key, value in old.items()
+                                               if key not in worker.RESUME_CHECKPOINT_FIELDS})
+            row.resume_checkpoint = {key: value for key, value in old.items() if key != 'result'
+                                     and (key in worker.RESUME_CHECKPOINT_FIELDS or key == 'key')}
+            row.result = obsolete
+        for suffix in ('', '?full=true', '/status'):
+            historical = h.get('coordinator', path + suffix)['job']
+            assert historical['result_stale'] is True and historical['currency'] != 'current'
+
+        search, solve = cp_sat._search, SolverControl.solve
+        diagnostic_entry, diagnostic_native = [], []
+
+        def observe_entry(*args, **kwargs):
+            if kwargs['result']['diagnostic_proposal']:
+                diagnostic_entry.append(kwargs['has_solution'])
+            return search(*args, **kwargs)
+
+        def observe_native(control, solver, model, tier):
+            if control.context['diagnostic_proposal'] and not diagnostic_native:
+                hint = model.proto.solution_hint
+                diagnostic_native.append({model.proto.variables[index].name: value
+                                          for index, value in zip(hint.vars, hint.values)})
+            return solve(control, solver, model, tier)
+
+        monkeypatch.setattr(cp_sat, '_search', observe_entry)
+        monkeypatch.setattr(SolverControl, 'solve', observe_native)
+        monkeypatch.setattr(cp_sat, 'generate', lambda snapshot, **kwargs: generate(
+            snapshot, time_budget_seconds=5, deterministic=True, **kwargs))
+        retry_write(engine, lambda db: expire(db, job_id))
+        assert worker.process_one(engine, settings=settings)
+        assert diagnostic_entry == [False]
+        [first_hint] = diagnostic_native
+        assert all(first_hint.get(f'{sid}:{pid}') == 1 for sid, pid in assignments.items())
+    else:
+        def commit_checkpoint(state):
+            nonlocal captured
+            assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+            result = state.get('result')
+            if result and bool(result.get('checkpointed')) == (boundary == 'compact'):
+                captured = copy.deepcopy(result)
+                assert 'checkpoint_assignments' not in captured
+            if captured is not None and boundary == 'final':
+                raise SystemExit('Stop after the checkpoint commits')
+
+        if boundary == 'compact':
+            native_solve = SolverControl.solve
+
+            def interrupt_after_native_solve(*args):
+                status = native_solve(*args)
+                if captured is not None:
+                    raise SystemExit('Stop after the checkpoint commits')
+                return status
+
+            monkeypatch.setattr(SolverControl, 'solve', interrupt_after_native_solve)
+        with pytest.raises(SystemExit, match='Stop after the checkpoint commits'):
+            generate(data, 5, deterministic=True, checkpoint=commit_checkpoint)
+        with transaction(engine) as db:
+            row = db.get(m.Job, job_id)
+            assert row.result == captured
+            assert row.resume_state['encoding'] == 'gzip'
+            assert row.resume_checkpoint['strict_conflict']['strict_status'] == 'INFEASIBLE'
+        retry_write(engine, lambda db: expire(db, job_id))
+        assert retry_write(engine, worker.claim_job) is None
+
+    default, full, status = (h.get('coordinator', path + suffix)['job'] for suffix in ('', '?full=true', '/status'))
+    for read in (default, full, status):
+        assert read['status'] == 'succeeded' and read['outcome'] == 'partial'
+        assert read['result_stale'] is False
+        assert read['result']['generation_outcome'] == fresh['generation_outcome']
+        assert not {'checkpoint_assignments', '_candidate_preparation'} & read['result'].keys()
+        if boundary == 'compact':
+            assert 'solver_status' not in read and 'search_stop' not in read
+        else:
+            assert read['solver_status'] == fresh['solver_status']
+            assert read['search_stop']['reason'] == fresh['search_stop']['reason']
+            if captured is not None:
+                assert read['search_stop'] == captured['search_stop'] and read.get('score') == captured['score']
+    for read in (default, full):
+        result = read['result']
+        if boundary == 'compact':
+            assert result['additions'] == captured['additions'] and result['removals'] == captured['removals']
+            assert result['validation']['valid'] is False
+            assert 'objectives' not in result and not result['optimality_proven']
+            continue
+        assert {row['shift_id']: row['participant']['person_id'] for row in result['additions']} == assignments
+        gaps = [row for row in finding_observations(result['validation']) if row['code'] == 'SCOPED_COVERAGE_GAP']
+        assert sorted((row['severity'], row['detail']['required'], row['detail']['available'])
+                      for row in gaps) == expected_gaps
+        coverage = next(row for row in result['objectives'] if row['name'] == 'coverage')
+        assert coverage['value'] == expected_deficit and coverage['proven_optimal']
+        assert not coverage.get('solver_inconsistency')
+    assert full['attempts'] == (2 if boundary == 'pre-fix' else 1)
 
 
 def test_greedy_pooled_cover_fills_the_scope_that_reports_the_gap():

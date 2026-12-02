@@ -117,7 +117,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         raise ValueError('Model capture requires feasibility-only compilation')
     if _on_objectives is not None and feasibility_only:
         raise ValueError('Objective capture requires full compilation')
-    stop_message = None
+    stop_message = final_checkpoint = None
     try:
         if snapshot.get('planning_group_id') and snapshot.get('lookahead') == 'coupled' and not feasibility_only:
             from .group_generation import generate as group_generate, witness_progress
@@ -134,7 +134,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                     control.validated_result = None
             result = group_generate(snapshot, solve_joint, control=control)
         else:
-            result = _generate(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic, _on_model, _on_objectives, resume_state, checkpoint, _diagnostic_continuation, _candidate_evidence)
+            result, final_checkpoint = _generate(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic, _on_model, _on_objectives, resume_state, checkpoint, _diagnostic_continuation, _candidate_evidence)
         if result['status'] == 'requirements_conflict' and not feasibility_only and 'summary' not in result:
             control.phase('summary')
             control.stage('summarizing')
@@ -202,7 +202,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     search_seconds = result.get('search_elapsed_seconds', control.search_spent)
     if not isinstance(search_seconds, (int, float)) or search_seconds < 0:
         search_seconds = 0
-    return {**result, 'on_conflict': options.on_conflict, 'stop_reason': final_stop_reason, 'search_stop': {
+    result = {**result, 'on_conflict': options.on_conflict, 'stop_reason': final_stop_reason, 'search_stop': {
                 'reason': search_stop_reason, 'search_seconds': search_seconds, 'detail': search_stop_detail},
             'generation_outcome': outcome, **scope_receipt(snapshot), 'phase_timings': control.phase_timings,
             'score_completion_seconds': control.completion_spent,
@@ -211,6 +211,10 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             'search_elapsed_seconds': control.search_spent,
             'time_limit_seconds': control.search_budget if control.search_budget is not None else time_budget_seconds,
             'elapsed_seconds': time.monotonic() - control.started}
+    if checkpoint is not None and final_checkpoint is not None and result['status'] in {
+            'candidate_feasible', 'candidate_with_gaps'}:
+        checkpoint({**final_checkpoint, 'search_elapsed_seconds': control.search_spent, 'result': result})
+    return result
 
 
 def validation_reserve(data, measured_seconds):
@@ -1786,7 +1790,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         prepared = _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
                             diagnostic_proposal, deterministic, _on_model, _on_objectives, _diagnostic_continuation, _candidate_evidence)
         if 'status' in prepared:
-            return prepared
+            return prepared, None
         state = prepared_state(key, prepared) if checkpoint is not None else {'key': key, 'hint': []}
         # A changed rule/input fingerprint invalidates the serialized model, but
         # the compact assignment-id checkpoint is still useful.  It is repaired
@@ -1827,7 +1831,9 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
 
     hint = state.get('hint', [])
     has_solution = state.get('has_solution', bool(hint))
-    if not has_solution and state.get('checkpoint_assignments'):
+    def hint_saved_assignments():
+        if not state.get('checkpoint_assignments'):
+            return
         selected_pairs = {tuple(pair) for pair in state['checkpoint_assignments']
                           if isinstance(pair, (list, tuple)) and len(pair) == 2}
         # Assignment IDs can guide search after a rebuild. Only the solver can confirm an incumbent.
@@ -1841,12 +1847,13 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         solution_hint.vars.extend(hints.keys())
         solution_hint.values.extend(hints.values())
 
+    if not has_solution:
+        hint_saved_assignments()
+
     last_checkpoint = [None]
 
-    def checkpoint_candidate(values):
+    def checkpoint_candidate(selected_pairs):
         """Build a small, applyable incumbent envelope without running the validator."""
-        selected_pairs = sorted((sid, pid) for (sid, pid), variable in prepared['choices'].items()
-                                if sid in prepared['selected'] and values[variable.index])
         selected_set = set(selected_pairs)
         original = {(shift['id'], participant['person_id']): participant
                     for shift in snapshot['shifts'] for participant in shift['participants']
@@ -1857,16 +1864,16 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
                     for (sid, pid), participant in sorted(original.items()) if (sid, pid) not in selected_set]
         return {'status': 'candidate_with_gaps', 'checkpointed': True,
                 'input_fingerprint': snapshot['fingerprint'], 'algorithm_version': COMPILER_VERSION,
-                'additions': additions, 'removals': removals,
-                'checkpoint_assignments': [[sid, pid] for sid, pid in selected_pairs]}
+                'additions': additions, 'removals': removals}
 
     def keep_hint(values, force=False):
         # Score arithmetic is completed outside the search budget before a proposal is validated.
         state['hint'] = values[:prepared['score_variable_start']]
         state['has_solution'] = True
-        state['checkpoint_assignments'] = [[sid, pid] for (sid, pid), variable in sorted(prepared['choices'].items())
+        selected_pairs = [(sid, pid) for (sid, pid), variable in sorted(prepared['choices'].items())
             if sid in prepared['selected'] and values[variable.index]]
-        state['result'] = checkpoint_candidate(values)
+        state['checkpoint_assignments'] = [list(pair) for pair in selected_pairs]
+        state['result'] = checkpoint_candidate(selected_pairs)
         state['search_elapsed_seconds'] = control.timings()['search_seconds']
         now = time.monotonic()
         if checkpoint is not None and ((force and last_checkpoint[0] is None)
@@ -1899,18 +1906,15 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
             state['strict_conflict'] = result['conflict']
         prepared['model'].clear_hints()
         state.update(diagnostic_proposal=True, hint=[], has_solution=False)
+        state.pop('result', None)
+        hint_saved_assignments()
         if checkpoint is not None:
             checkpoint(state)
         result = _search(snapshot, diagnostic_budget, workers, control, options, feasibility_only,
                          True, deterministic, hint=[], has_solution=False,
                          strict_probe_seconds=None, **prepared)
     result.pop('_deterministic_search_seconds', None)
-    if result['status'] in {'candidate_feasible', 'candidate_with_gaps'} and checkpoint is not None:
-        checkpoint({**state, 'search_elapsed_seconds': control.search_spent,
-                    'result': {**result, 'phase_timings': control.timings(),
-                                      'search_elapsed_seconds': control.search_spent,
-                                      'time_limit_seconds': control.search_budget or time_budget_seconds}})
-    return result
+    return result, state
 
 
 def _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,

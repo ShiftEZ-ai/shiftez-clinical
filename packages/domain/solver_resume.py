@@ -31,6 +31,11 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
 _PREPARATION_SEMANTICS = {'scoped_cover_format': 1}
 
 
+def preparation_semantics():
+    return {'format': PREPARATION_FORMAT, 'compiler': COMPILER_VERSION,
+            'solver': solver_version, **_PREPARATION_SEMANTICS}
+
+
 def compress_state(state):
     """Encode the immutable preparation as JSON inside the existing gzip envelope."""
     buffer = io.BytesIO()
@@ -74,11 +79,8 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
                   'continuation', 'generation_manifest'}}
     defaults = {name: value for name, value in snapshot.get('generation_defaults', {}).items() if name not in runtime}
     return hashlib.sha256(json.dumps({
-        'format': PREPARATION_FORMAT, 'inputs': inputs, 'defaults': defaults,
-        'fingerprint': snapshot['fingerprint'], 'compiler': COMPILER_VERSION,
-        'solver': solver_version, 'options': semantic,
-        'feasibility_only': feasibility_only,
-        **_PREPARATION_SEMANTICS,
+        **preparation_semantics(), 'inputs': inputs, 'defaults': defaults,
+        'fingerprint': snapshot['fingerprint'], 'options': semantic, 'feasibility_only': feasibility_only,
     }, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 

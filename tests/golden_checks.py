@@ -73,11 +73,14 @@ def check_pooled_cover_line(data, ids, spec):
     place(short, ids['duty'], [ids['p0']])
     assert gaps(evaluate(short), 'error') == [tuple(expected['validator'])]
 
-    saved = []
+    saved, finished = [], []
 
     def checkpoint(state):
         if 'model' in state:
             saved.append(compress_state(state))
+        result = state.get('result')
+        if result and not result.get('checkpointed'):
+            finished.append(result)
 
     seeds = expected['seed_robustness']['seeds']
     for seed in seeds:
@@ -91,6 +94,9 @@ def check_pooled_cover_line(data, ids, spec):
         assert abs(result['compiled_component_values']['rules'] - score) <= 0.000051
         if seed == seeds[0]:
             [state] = saved
+            [receipt] = finished
+            assert receipt['solver_status'] == result['solver_status']
+            assert receipt['generation_outcome'] == result['generation_outcome']
             resumed = solve(data, seed, resume_state=state)
             assert resumed['preparation_reused'], resumed
             assert resumed['status'] == result['status'] == 'candidate_feasible'

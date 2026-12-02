@@ -85,9 +85,13 @@ def test_deferred_generation_reads_use_the_frozen_fingerprint_only_after_prepara
     prepare_deferred_generation(h.app.state.engine, claim, h.settings)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, queued['id'])
-        row.status, row.result = 'succeeded', {
+        from apps.worker.main import generation_preparation_key, store_generation_result
+
+        row.status = 'succeeded'
+        store_generation_result(row, {
             'status': 'candidate_feasible', 'algorithm_version': row.input_snapshot['compiler_version'],
-            'additions': [], 'removals': []}
+            'input_fingerprint': row.input_fingerprint, 'additions': [], 'removals': [],
+        }, generation_preparation_key(row.input_snapshot))
         frozen = row.input_fingerprint
     current = h.detail(workspace)['current_fingerprint']
     assert frozen == current and frozen != request_token

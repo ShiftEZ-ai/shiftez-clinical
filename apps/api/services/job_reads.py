@@ -4,8 +4,8 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by
 
 from apps.api import models as m
 from apps.api.errors import require
-from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, candidate_evidence_count, effective_input_fingerprint,
-                                    job_read_metadata, job_result_projection)
+from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_CANDIDATE_PREPARATION, candidate_evidence_count,
+                                    effective_input_fingerprint, job_read_metadata, job_result_projection)
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation
 
 
@@ -30,7 +30,7 @@ def status_metadata(db, job_id):
     from apps.api.serialization import JOB_INPUT_FIELDS, JOB_SUMMARY_FIELDS, job_result_metadata
     inputs = [key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest'}]
     paths = [('generation_outcome',), ('status',), ('algorithm_version',), ('diagnostic_proposal',), ('change_count',),
-             ('solver_status',), ('score',), ('search_stop',), ('stop_reason',), ('continuation',), ('on_conflict',),
+             ('solver_status',), ('score',), ('search_stop',), ('score_completed',), ('stop_reason',), ('continuation',), ('on_conflict',),
              ('planning_group_version_id',), ('planning_context',), ('lookahead',), ('proof_scope',), ('completion',),
              ('error_detail',),
              *[('validation', key) for key in ('valid', 'error_count', 'warning_count')],
@@ -41,7 +41,7 @@ def status_metadata(db, job_id):
     values = db.execute(select(*[m.Job.read_metadata['input_snapshot', key] for key in inputs],
         *[m.Job.read_metadata[('result', *path)] for path in paths], engine_type,
         m.Job.read_metadata['input_fingerprint'].as_string(), m.Job.input_fingerprint,
-        m.Job.read_metadata.is_(None)).where(m.Job.id == job_id)).one()
+        m.Job.read_metadata.is_(None), m.Job.read_metadata[JOB_CANDIDATE_PREPARATION]).where(m.Job.id == job_id)).one()
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
     engine_index = len(inputs) + len(paths)
     if values[engine_index] == 'null':
@@ -50,13 +50,13 @@ def status_metadata(db, job_id):
     metadata_offset = len(inputs) + len(paths) + 1
     for path, value in zip(paths, values[len(inputs):metadata_offset]):
         if value is not None:
-            if path == ('validation', 'valid'):
+            if path in {('validation', 'valid'), ('score_completed',)}:
                 value = bool(value)
             if len(path) == 1:
                 result[path[0]] = value
             else:
                 result.setdefault(path[0], {})[path[1]] = value
-    metadata_fingerprint, column_fingerprint, metadata_missing = values[metadata_offset:]
+    metadata_fingerprint, column_fingerprint, metadata_missing, preparation = values[metadata_offset:]
     if metadata_missing or snapshot.get('_deferred_generation'):
         fingerprint = None
     elif metadata_fingerprint is not None:
@@ -67,7 +67,7 @@ def status_metadata(db, job_id):
     return {'input_snapshot': snapshot, 'result': job_result_metadata(result, include_error_detail=True) if result else None,
             # A null projection has no safe fingerprint.  In particular, never expose
             # the deferred request token stored in jobs.input_fingerprint.
-            'input_fingerprint': fingerprint}
+            'input_fingerprint': fingerprint, JOB_CANDIDATE_PREPARATION: preparation}
 
 
 def complete_validation_delta(db, job, workspace):
@@ -118,6 +118,10 @@ def result_stale(job, projection, current_fingerprint, source_digest, *, input_f
     version = COMPILER_VERSION if engine == 'cp_sat' else ALGORITHM_VERSION
     version_stale = engine == 'cp_sat' and snapshot.get('compiler_version') != version or (
         result.get('algorithm_version') and result['algorithm_version'] != version)
+    if engine == 'cp_sat' and result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}:
+        from packages.domain.solver_resume import preparation_semantics
+        preparation = projection.get(JOB_CANDIDATE_PREPARATION) or {}
+        version_stale = version_stale or not preparation.get('key') or preparation.get('semantics') != preparation_semantics()
     current = input_current(input_fingerprint, current_fingerprint)
     if current is None:
         return True if version_stale else None
