@@ -241,7 +241,7 @@ const phoneBannerOff=new Set<string>();
 // any save, refresh or live update (the pulse moved) reads afresh. Bounded: windows past 24 are dropped oldest first.
 // `source`: the one publication a ?source= view shows, reused by a redraw (G-01: a coordinator's publication read is
 // megabytes and was read again by every redraw, e.g. once its change list arrived); any refresh reads it again.
-const scheduleCache={drafts:new Map<string,WorkspaceData>(),windows:new Map<string,Promise<unknown>>(),source:null as {id:string;read:Promise<PublicData>}|null};
+const scheduleCache={inputRevision:0,availabilityRevision:0,drafts:new Map<string,WorkspaceData>(),windows:new Map<string,Promise<unknown>>(),source:null as {id:string;read:Promise<PublicData>}|null};
 let draftReadIn='';
 let replaceMisses=0,routePerson='';
 const forgetSchedule=()=>{plannerMemo=null;scheduleCache.drafts.clear();scheduleCache.windows.clear();scheduleCache.source=null;scheduleEpoch++;};
@@ -601,6 +601,7 @@ function forgetSession(){setTableAccount();watchPanelJob('');leaveCheck=null;
   document.querySelector('#toast-tray')?.replaceChildren();
   directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;
   retiredRules=null;effectiveSources={};retiredVisit++;
+  scheduleCache.inputRevision=0;scheduleCache.availabilityRevision=0;
   forgetSchedule();wholeSeen.clear();lastJobs=null;proposal=null;importTab='staff';schedulingSettings=freshScheduling();schedulingByRota.clear();
   rulesView={query:'',search_options:undefined,status:'',date:'',offset:0,topics:[],severity:[],who:null,collapsed:[],more:[],group:'topic',sort:null};rulesSavedId='';resetFairness();
   retiredRules=null;retiredVisit++;ruleDetailView.clear();rulePanelIds.clear();
@@ -2451,12 +2452,28 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   if(windowed&&!(memo&&scheduleCache.windows.has(range))){
     if(scheduleCache.windows.size>=24)scheduleCache.windows.delete(scheduleCache.windows.keys().next().value!);
     // A failed read: with a draft, the draft still shows (and a toast says what is missing); without one, the view says so.
-    const read=(pre?.range===range&&pre.window||get<ScheduleWindow>('/api/schedule/sessions?'+range)).catch(e=>{scheduleCache.windows.delete(range);if(sessionChanged(e))throw e;
+    const url='/api/schedule/sessions?'+range;
+    const epoch=scheduleEpoch;
+    const older=(win:ScheduleWindow)=>(win.input_revision??0)<scheduleCache.inputRevision||
+      (win.availability_revision??0)<scheduleCache.availabilityRevision;
+    const read:Promise<ScheduleWindow|{failed:string;cause:unknown}>=(async()=>{
+      let win=await (pre?.range===range&&pre.window||get<ScheduleWindow>(url));
+      if(epoch===scheduleEpoch&&older(win))win=await background<ScheduleWindow>(url);
+      if(epoch===scheduleEpoch&&older(win))throw new Error('The schedule changed. Reload to see the current duties.');
+      return win;
+    })().catch(e=>{if(scheduleCache.windows.get(range)===read)scheduleCache.windows.delete(range);if(sessionChanged(e))throw e;
       if(draftData)notify(couldntLoad('the published sessions',e),'error',undefined,e);return {failed:(e as Error).message,cause:e as unknown};});
     scheduleCache.windows.set(range,read);}
   const got=windowed?await scheduleCache.windows.get(range) as ScheduleWindow|{failed:string;cause?:unknown}|null:null;
   const failed=got&&'failed' in got?got.failed:'',cause=got&&'failed' in got?got.cause:undefined,win=failed?null:got as ScheduleWindow|null;
   if(mySerial!==renderSerial)return;
+  if(win&&((win.input_revision??0)>scheduleCache.inputRevision||(win.availability_revision??0)>scheduleCache.availabilityRevision)){
+    scheduleCache.inputRevision=Math.max(scheduleCache.inputRevision,win.input_revision??0);
+    scheduleCache.availabilityRevision=Math.max(scheduleCache.availabilityRevision,win.availability_revision??0);
+    // A fresh Week also outdates attendance in an already opened Month and publication detail.
+    for(const key of scheduleCache.windows.keys())if(key!==range)scheduleCache.windows.delete(key);
+    scheduleCache.source=null;
+  }
   // The issued check as stored (team readers; staff get only whether it was valid): never a fresh check of the source.
   const issued=source?.original_validation as {coverage?:Row[];findings?:Row[]}|undefined;
   const sourceWindow:ScheduleWindow|null=source?{starts_on:source.publication.starts_on,ends_on:source.publication.ends_on,summary:source.summary,sources:[{...source.publication,operational:source.operational}],shifts:source.snapshot.shifts as PlannerSession[],coverage:issued?.coverage||[],findings:issued?.findings||[],people:source.snapshot.people,locations:source.snapshot.locations,services:source.snapshot.services}:null;

@@ -11,9 +11,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 
 from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, wait_held, wait_until  # noqa: F401
-from .test_browser import restart_app
+from .test_browser import choose_radio, close_popover, restart_app, view_settings
 from .governance_support import identity
-from .test_published_operational import issue
+from .test_published_operational import issue, replace_reported_duty, report_duty
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import absence, request_leave, selected
 
@@ -417,7 +417,14 @@ def test_fresh_published_duties_decide_attendance_with_a_warm_check(browser, liv
             layout.get_by_role('radio', name='Grid', exact=True).click()
             for shift, notice in expected:
                 expect_published_duty(page, viewport, shift, viewer, notice, grid=True)
-        else:
+        # Return to the Month opened before Undo through the actual range control, with the pulse still held.
+        panel = view_settings(page.locator('.planner-toolbar'))
+        choose_radio(panel, 'Range', 'Month')
+        close_popover(page)
+        expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Month view')
+        for shift, notice in expected:
+            expect_published_duty(page, viewport, shift, viewer, notice, grid=viewport == PHONE)
+        if viewport != PHONE:
             navigate(page, 'schedule/list/2026-10-05?edit=none&range=week')
             for shift in (cleared, changed, surviving, reported):
                 row = page.locator(f'#schedule-view tr[data-session="{shift}"]')
@@ -432,6 +439,24 @@ def test_fresh_published_duties_decide_attendance_with_a_warm_check(browser, liv
             expect(bar.get_by_text(UNAVAILABLE, exact=True)).to_be_visible()
             expect(bar).not_to_contain_text('Leave approved')
         assert not availability_reads
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
+def test_replacement_duty_stays_available_after_a_report_on_the_original(browser, live_server, h, viewport):
+    _, pub, (first,) = issue(h, (6,))
+    shift, = h.get('staff', '/api/publications/'+pub)['snapshot']['shifts']
+    viewer = h.seed['people'][0]
+    report_duty(h, pub, shift['participants'][0]['id'])
+    context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
+    try:
+        navigate(page, 'schedule/week/2026-10-06?edit=none')
+        expect_published_duty(page, viewport, first, viewer, UNAVAILABLE)
+        _, second = replace_reported_duty(h, pub, shift)
+        restart_app(page)
+        navigate(page, 'schedule/week/2026-10-06?edit=none')
+        expect_published_duty(page, viewport, second, viewer, None)
     finally:
         context.close()
 
