@@ -258,6 +258,11 @@ def test_bulk_withdrawal_reason_stays_private_in_audit_and_request_history(h, le
             action_reasons = dict(db.execute(select(m.AuditEvent.action, m.AuditEvent.reason).where(
                 m.AuditEvent.detail['receipt_id'].as_string() == restored['receipt_id'])).all())
             assert action_reasons == {'bulk.apply': 'Undo: Requests withdrawn', 'request.undo': 'Undo: Requests withdrawn'}
+        shown = [event for event in events(h, 'people=false') if event['detail'].get('receipt_id') == restored['receipt_id']]
+        assert {event['action']: event['reason'] for event in shown} == action_reasons
+        assert events(h, 'people=false&q=' + quote_plus(note)) == []
+        assert history(q=note)['count'] == 0
+        assert note not in export(h).text
 
 
 def test_filters_by_action_group_person_text_and_dates(h):
@@ -378,27 +383,71 @@ def test_on_behalf_legacy_withdrawal_wording_belongs_to_author(h, withdrawer):
         assert response.json()['rows'][0]['decision_reason'] == expected
 
 
-def test_bulk_withdrawal_only_does_not_replace_selected_rejection_reason(h):
+@pytest.mark.parametrize('pick', [0, 1])
+def test_bulk_withdrawal_separates_current_and_deferred_decision_reasons(h, pick):
     from .governance_support import identity
     from .test_bulk import preview
     from .test_leave_types import request_leave
 
-    identity(h, 'staff_approver', ['staff', 'approver'], person=h.seed['people'][0])
-    own = request_leave(h, role='staff_approver')['record']
-    other = request_leave(h, role='staff_two', person_id=h.seed['people'][1])['record']
+    role = 'staff_approver'
+    identity(h, role, ['staff', 'approver'], person=h.seed['people'][0])
+    identity(h, 'other_staff', ['staff'], person=h.seed['people'][1])
+    own = request_leave(h, role=role)['record']
+    other = request_leave(h, role='other_staff', person_id=h.seed['people'][1])['record']
     reason = 'Synthetic independent rejection reason'
+    outcomes = [
+        (own, 'withdraw', 'withdrawn', 'Request withdrawn', 'Requests withdrawn'),
+        (other, 'reject', 'rejected', reason, reason),
+    ]
     change = {'item_kind': 'request.decide', 'reason': reason, 'items': [
         {'target_id': row['id'], 'expected_revision': row['revision'], 'payload': {'decision': decision}}
-        for row, decision in [(own, 'withdraw'), (other, 'reject')]]}
-    refused = h.command('staff_approver', 'bulk.apply', change, status=409)
-    assert refused['error']['code'] == 'BULK_WITHDRAWAL_MIXED'
-    selected = {**change, 'only': [1]}
-    assert preview(h, 'staff_approver', selected)['items'][0]['after']['decision_reason'] == reason
-    applied = h.command('staff_approver', 'bulk.apply', selected)
-    assert applied['staged']['payload']['reason'] == 'Requests withdrawn'
+        for row, decision, *_ in outcomes]}
+    for ambiguous in (change, {**change, 'only': []}):
+        refused = h.command(role, 'bulk.apply', ambiguous, status=409)
+        assert refused['error']['code'] == 'BULK_WITHDRAWAL_MIXED'
+    current, deferred = outcomes[pick], outcomes[1 - pick]
+    selected = {**change, 'only': [pick]}
+    assert preview(h, role, selected)['items'][0]['after']['decision_reason'] == current[3]
+    applied = h.command(role, 'bulk.apply', selected)
+    stage = applied['staged']
+    assert stage['payload']['reason'] == deferred[4]
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.RequestRecord, own['id']).status == 'submitted'
-        rejected = db.get(m.RequestRecord, other['id'])
-        assert (rejected.status, rejected.decision_reason) == ('rejected', reason)
-        assert set(db.scalars(select(m.AuditEvent.reason).where(
-            m.AuditEvent.detail['receipt_id'].as_string() == applied['receipt_id']))) == {reason}
+        pending = db.get(m.RequestRecord, deferred[0]['id'])
+        assert pending.status == 'submitted' and pending.decision_reason is None
+        stage_evidence = db.get(m.BulkStaged, stage['id']).payload
+        assert stage_evidence['reason'] == deferred[4]
+    later = h.command(role, 'bulk.apply', {**stage['payload'], 'staged_id': stage['id']})
+    with transaction(h.app.state.engine) as db:
+        for reply, (request, _, status, record_reason, batch_reason) in zip((applied, later), (current, deferred), strict=True):
+            stored = db.get(m.RequestRecord, request['id'])
+            assert (stored.status, stored.decision_reason) == (status, record_reason)
+            event_reasons = dict(db.execute(select(m.AuditEvent.action, m.AuditEvent.reason).where(
+                m.AuditEvent.detail['receipt_id'].as_string() == reply['receipt_id'])).all())
+            assert event_reasons == {'bulk.apply': batch_reason, 'request.decide': record_reason}
+
+
+@pytest.mark.parametrize('partition', [{'only': []}, {'resolutions': {'0': 'skip'}}], ids=['unselected', 'skipped'])
+def test_bulk_withdrawal_only_staging_hides_its_shared_reason(h, partition):
+    from .test_leave_types import request_leave
+
+    request = request_leave(h)['record']
+    private = 'Synthetic deferred withdrawal wording'
+    key = m.uid()
+    value = {'item_kind': 'request.decide', 'reason': private, 'items': [
+        {'target_id': request['id'], 'expected_revision': request['revision'], 'payload': {'decision': 'withdraw'}}],
+        **partition}
+    result = h.command('staff', 'bulk.apply', value, key=key)
+    assert result['staged']['payload']['reason'] == 'Requests withdrawn'
+    assert private not in json.dumps(result)
+    assert private not in json.dumps(h.committed('staff', key))
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.RequestRecord, request['id'])
+        assert stored.status == 'submitted' and stored.decision_reason is None
+        audit, = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.detail['receipt_id'].as_string() == result['receipt_id'])).all()
+        assert (audit.action, audit.reason) == ('bulk.apply', 'No bulk changes applied')
+        stage = db.get(m.BulkStaged, result['staged']['id'])
+        assert private not in json.dumps(stage.payload)
+    assert events(h, 'people=false&q=' + quote_plus(private)) == []
+    assert events(h, 'people=false&q=No+bulk+changes+applied')
+    assert private not in export(h).text

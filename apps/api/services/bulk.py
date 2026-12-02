@@ -2427,8 +2427,9 @@ def apply(db, actor, command, settings):
         finally:
             check.rollback()
     plan = _planned_items(value, items, suggestions, only)
+    deferred = value
     if reason := _withdrawal_plan_reason(value, plan):
-        value["reason"] = db.info["bulk_audit_reason"] = reason
+        value = {**value, "reason": reason}
     if impactful and not check_after_write:
         ready = {index for index, entry in plan.items() if entry["status"] == "execute"}
         if ready != (only if only is not None else set(range(len(items)))) and ready:
@@ -2507,13 +2508,13 @@ def apply(db, actor, command, settings):
     if waiting:
         from .bulk_staged import propose
         for role, awaiting in waiting.items():
-            preserved = {**value, "items": awaiting, "resolutions": {}}
+            preserved = {**deferred, "items": awaiting, "resolutions": {}}
             for field in ("only", "apply_ready_only", "staged_id"):
                 preserved.pop(field, None)
             reviews.append(propose(db, actor, preserved, settings, role, owner_id=stage_owner))
     if kept:
         from .bulk_staged import keep
-        preserved = {**value, "items": [i for _, i in kept]}
+        preserved = {**deferred, "items": [i for _, i in kept]}
         for field in ("only", "apply_ready_only", "staged_id"):
             preserved.pop(field, None)
         resolutions = value.get("resolutions", {})
@@ -2570,7 +2571,9 @@ def apply(db, actor, command, settings):
     undo_resolutions = {str(index): "shorten_anyway" for index, item in enumerate(undo)
                         if (item.get("item_kind") or item.get("kind")) in {
                             "eligibility.update_dates", "grant.update_dates", "membership.update_dates"}}
-    item_kinds = {part["kind"] for part in batch["authorization_commands"]}
+    executed = batch["authorization_commands"]
+    db.info["bulk_audit_reason"] = value["reason"] if executed else "No bulk changes applied"
+    item_kinds = {part["kind"] for part in executed}
     item_kinds.update(kind for pending in waiting.values() for item in pending
                       if (kind := item.get("item_kind") or item.get("kind") or value.get("item_kind")))
     undo_payload = {'items': undo, 'resolutions': undo_resolutions, 'undo_of': batch_id,
@@ -2587,7 +2590,7 @@ def apply(db, actor, command, settings):
             "warnings": warnings, "impacts": impacts,
             "undo": {"kind": "bulk.apply", "payload": undo_payload} if undo else None,
             "staged": staged, "reviews": reviews, "staged_count": len(kept),
-            "authorization_commands": batch["authorization_commands"],
+            "authorization_commands": executed,
             **({"delta": delta, "workspace": workspace_reply['workspace'],
                 "validation": workspace_reply.get('validation'), "health": workspace_reply.get('health'),
                 "fix_list": workspace_reply.get('fix_list'), "fix_list_delta": workspace_reply.get('fix_list_delta')}
