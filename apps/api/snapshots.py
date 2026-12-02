@@ -982,9 +982,12 @@ def snapshot_department_ids(db, organisation_id):
     return cache[organisation_id]
 
 
+SNAPSHOT_WINDOW_PADDING = timedelta(days=32)
+
+
 def snapshot_window(workspace, timezone):
-    return (local_midnight(workspace.starts_on, timezone) - timedelta(days=32),
-            local_midnight(workspace.ends_on, timezone) + timedelta(days=32))
+    return (local_midnight(workspace.starts_on, timezone) - SNAPSHOT_WINDOW_PADDING,
+            local_midnight(workspace.ends_on, timezone) + SNAPSHOT_WINDOW_PADDING)
 
 
 def event_local_date_for_hint(db, workspace, organisation, *, now=None):
@@ -1314,7 +1317,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline)
+                                              validity_baseline=validity_baseline, operational=operational)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -1630,7 +1633,7 @@ def line_trial_snapshot(before, workspace, policy, zone):
     if quota:
         if len(after['shifts']) > MAX_SHIFTS or (not old_context and len(after['shifts']) != len(after['focus_ids'])):
             return None  # The normal builder limits the acquisition and records publication sources.
-        after['quota_context'] = {'start': lo.isoformat(), 'end': hi.isoformat(), 'complete': True,
+        after['quota_context'] = {**(old_context or {}), 'start': lo.isoformat(), 'end': hi.isoformat(), 'complete': True,
                                   'limit_exceeded': len({p['id'] for p in quota}) > after['quota_policy_limit']
                                   or len(quota) > MAX_ROWS, 'publications': (old_context or {}).get('publications', [])}
     else:
@@ -1843,9 +1846,16 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     if quota_policies:
         used = {row["workspace_id"] for row in external}
         result["quota_context"]["limit_exceeded"] |= len(result["shifts"]) > MAX_SHIFTS
+        own_department = [p for p in publications if p.department_id == workspace.department_id]
         result["quota_context"]["publications"] = [
             {"publication_id": p.id, "sequence": p.sequence, "workspace_id": p.workspace_id}
-            for p in publications if p.department_id == workspace.department_id and p.workspace_id in used]
+            for p in own_department if p.workspace_id in used]
+        from .services.schedule import planned_publication_interval
+        result["quota_context"]["planned_publication_intervals"] = [
+            planned_publication_interval(p, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
+            for p in own_department]
+        if context := result.get('context_draft'):
+            result["quota_context"]["planned_publication_intervals"].append((context['starts_on'], context['ends_on']))
     from .services.planning_population import applied_population
     population = applied_population(db, workspace, result)
     if population is not ...:
@@ -1972,6 +1982,7 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
 
 def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_shifts: list[dict] | None = None,
                          data: dict | None = None) -> dict:
+    from .auth import department_person
     result = {"workspace": record(workspace, exclude=("validation", "submitted_fingerprint")),
               "shifts": workspace_shifts(db, workspace.id) if own_shifts is None else own_shifts}
     org = db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)
@@ -2027,7 +2038,8 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result["input_revision"] = org.input_revision
     person_ids = {a["person_id"] for s in result["shifts"] for a in s["participants"]}
     result["people"] = {pid: {"id": pid, "display_name": name} for pid, name in db.execute(
-        select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids)))}
+        select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids),
+            department_person(org.id, workspace.department_id)))}
     # Keep issued evidence on the checked catalogue basis and scoped to this rota.
     from packages.domain.validation import ancestor_ids, place_capacity_inputs
     location_ids = {ident for shift in result['shifts'] for ident in ancestor_ids(data, shift['location_id'])}

@@ -3,9 +3,11 @@ scope, so every draft change rebuilds it) joins them through api.ts keptRead: on
 request per distinct URL. maintenance: Rules, Configuration and Insights load and resize without a console error (the one
 ResizeObserver, loading.ts observeSize, runs its callbacks in the next frame), at 1440 and 390."""
 import json
+import re
 import time
 
 import pytest
+from playwright.sync_api import expect
 
 from .test_browser import browser, expect_loaded, live_server, navigate, route_fetch, sign_in, wait_held  # noqa: F401
 
@@ -35,18 +37,25 @@ def live_pulse(page, scope, moved):
     page.route('**/api/pulse', pulse)
 
 
-def test_a_rules_page_rebuilt_during_its_load_asks_once_per_explainer_url(browser, live_server):
+def test_a_rules_page_rebuilt_during_its_load_asks_once_per_explainer_url(browser, live_server, h):
+    from .test_browser_rule_catalogue import flag
+
+    flag(h, legacy=False)
     context, page = sign_in(browser, live_server, 'coordinator')
+    explainer = re.compile(r'/api/rules-explained(?:\?|$)')
     explained, conversions, catalogue, held, holding, moved = [], [], [], [], [True], [0]
-    page.on('request', lambda r: (explained if '/rules-explained' in r.url else conversions if '/conversions' in r.url
+    page.on('request', lambda r: (explained if explainer.search(r.url) else conversions if '/conversions' in r.url
                                   else catalogue if r.url.split('?', 1)[0].endswith('/api/rules/catalogue')
                                   else []).append(r.url))
-    page.route('**/api/rules-explained?**', lambda route: held.append(route) if holding[0] else route.continue_())
+    page.route(explainer, lambda route: held.append(route) if holding[0] else route.continue_())
     live_pulse(page, 'workspace', moved)  # someone else changed a draft: the Rules page follows that scope
     try:
+        expect_loaded(page, 'home')
         # Rules cannot finish loading until the held explainer response is released.
-        page.evaluate("location.hash = 'rules'")
+        page.get_by_role('navigation', name='Department pages').get_by_role('button', name='Rules', exact=True).click()
         wait_held(page, held)
+        assert held[0].request.method == 'GET'
+        expect(page.locator('#main')).not_to_have_attribute('data-loaded-view', 'rules')
         # A rebuild while rules-explained is on its way (refreshes run one at a time: one is all that can start now).
         rebuild(page, catalogue, moved, 1)
         holding[0] = False
@@ -59,6 +68,7 @@ def test_a_rules_page_rebuilt_during_its_load_asks_once_per_explainer_url(browse
         page.wait_for_function('e => !e.isConnected', arg=drawn)
         expect_loaded(page, 'rules')
         rules.wait_for()
+        expect(page.locator('#main [role=alert]')).to_have_count(0)
         assert explained and len(explained) == len(set(explained)), explained
         assert len(conversions) == len(set(conversions)), conversions
     finally:

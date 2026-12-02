@@ -193,7 +193,7 @@ def test_run_weight_preset_steers_search_but_saved_and_review_scores_use_departm
         assert result['summary'][key]['settings']['weights'] == weights
         assert 'tolerance' not in result['summary'][key]['settings']
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
-        'reason': 'Review the preset proposal using department weights'}, revision=w['revision'])
+        'reason': 'Review the preset proposal using department weights'}, revision=w['revision'], hydrate_validation=False)
     # Commands carry the compact check summary; the authoritative score stays
     # on the reloaded workspace detail.
     assert 'score' not in applied['validation']
@@ -207,6 +207,32 @@ def test_run_weight_preset_steers_search_but_saved_and_review_scores_use_departm
                     'generation_options_overridden', 'diagnostic_proposal'):
             assert stored[key] == snapshot[key]
         assert stored['baseline']['hash'] == snapshot['baseline']['hash']
+
+
+@pytest.mark.parametrize('scope', [pytest.param(None, id='complete'), 'command_changes'])
+def test_apply_reply_keeps_the_compact_check_for_either_plan_scope(h, monkeypatch, scope):
+    from apps.api.services import planning
+    from .test_generation_apply_scale import completed_proposal
+
+    w = h.shift(h.workspace(), people=[])['workspace']
+    shift, = h.snapshot(w)['shifts']
+    job = completed_proposal(h, w, [{'shift_id': shift['id'], 'participant': {
+        'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}}])
+    monkeypatch.setattr(planning, 'background_checks_available', lambda db: scope == 'command_changes')
+
+    reply = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
+        'reason': 'Apply reviewed placements'}, revision=w['revision'], hydrate_validation=False)
+    assert reply['reconciliation']['status'] == 'applied'
+    assert reply['validation'].get('scope') == scope
+    assert 'score' not in reply['validation']
+    assert 'validation' not in reply['workspace']
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.Workspace, w['id']).validation
+    assert stored.get('scope') == scope
+    assert ('score' in stored) == (scope is None)
+    snapshot = h.snapshot(w)
+    assert h.detail(w)['workspace']['validation']['score'] == schedule_score(
+        snapshot, evaluate(snapshot), snapshot['department'].get('generation_defaults'))
 
 
 def test_department_defaults_and_run_override_are_snapshotted(h):
@@ -390,7 +416,7 @@ def test_scheduler_upgrade_rejects_old_proposals_before_mutation(h):
         row = db.get(m.Job, job['id'])
         row.input_snapshot, row.result = original_input, original_result
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'],
-        'job_id': job['id'], 'reason': 'Review current scheduler proposal'}, revision=w['revision'])
+        'job_id': job['id'], 'reason': 'Review current scheduler proposal'}, revision=w['revision'], hydrate_validation=False)
     assert applied['validation']['valid']
     pair = {key: original_result['summary'][key] for key in ('score_before', 'score')}
     assert pair['score']['score'] > pair['score_before']['score']
@@ -429,11 +455,11 @@ def test_worker_does_not_reinterpret_a_queued_old_scheduler_job(h):
         row = db.get(m.Job, job['id'])
         row.input_snapshot = {**row.input_snapshot, 'compiler_version': 'older-version'}
     def must_not_solve(*args, **kwargs):
-        raise AssertionError('Old queued job must be rejected before solving')
+        pytest.fail('Old queued job must be rejected before solving')
     process_cp_sat(h, scheduler=must_not_solve)
     completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     assert completed['status'] == 'failed'
-    assert completed['error_code'] == 'ValueError'
+    assert completed['error_code'] == 'STALE_SCHEDULER'
     assert not completed['result']
     assert h.snapshot(w) == before
 
@@ -565,7 +591,7 @@ def test_approved_lead_rule_loads_history_and_legacy_run_flags_cannot_override_i
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Job, job['id']).input_snapshot == snapshot
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
-        'reason': 'Review the proposed lead assignments'}, revision=w['revision'])
+        'reason': 'Review the proposed lead assignments'}, revision=w['revision'], hydrate_validation=False)
     assert 'score' not in applied['validation']
     assert h.detail(applied['workspace'])['workspace']['validation']['score']['score'] == result['summary']['score']['score']
     assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']['summary'] == result['summary']
@@ -603,7 +629,7 @@ def test_run_wish_catchup_keeps_the_saved_draft_score_before_and_after_apply(h):
     # Mandatory gaps cap both shown values; the preference component still retains the department wish weights.
     assert run_score['components']['preferences'] != result['summary']['score_before']['components']['preferences']
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
-        'reason': 'Review the catch-up proposal'}, revision=w['revision'])
+        'reason': 'Review the catch-up proposal'}, revision=w['revision'], hydrate_validation=False)
     assert 'score' not in applied['validation']
     assert h.detail(applied['workspace'])['workspace']['validation']['score']['score'] == result['summary']['score']['score']
     assert h.detail(applied['workspace'])['workspace']['validation']['score']['score'] == result['summary']['score']['score']

@@ -133,12 +133,13 @@ class V33Tests(unittest.TestCase):
                                 "${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', "
                                 "'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}"})
         doc = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(doc['on']['push']['branches'], ['dev', 'main', 'release/*'])
+        self.assertEqual(doc['on']['push']['branches'], ['main', 'release/*'])
         ordinary = "always() && !cancelled() && needs.checks.result == 'success'"
         no_scope = " && needs.checks.outputs.quota_scope == ''"
         self.assertEqual(doc['jobs']['static']['if'], ordinary + no_scope)
-        for job in ('unit', 'browser'):
-            self.assertEqual(doc['jobs'][job]['if'], ordinary + " && needs.checks.outputs.queue_run == ''" + no_scope)
+        shard_job = ordinary + " && needs.checks.outputs.queue_run == ''" + no_scope
+        self.assertEqual(doc['jobs']['unit']['if'], shard_job)
+        self.assertEqual(doc['jobs']['browser']['if'], shard_job + " && needs.checks.outputs.browser_count != '0'")
         self.assertEqual(doc['jobs']['ci-gate']['if'], "always()")
 
     def test_duplicate_yaml_keys_refused(self):

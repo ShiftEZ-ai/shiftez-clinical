@@ -8,7 +8,7 @@ from datetime import date, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in, toolbar  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, toolbar, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 ROUTE = 'system/bulk'
@@ -1517,9 +1517,29 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
                                            '10431\t05/04/2027\t05/04/2027\n10999\t01/04/2027\t01/04/2027\n')
         # Adding has no keys: the "Used for" column is not offered.
         expect(dialog.get_by_role('columnheader', name='Used for')).to_have_count(0)
-        picker_choose(page, dialog, 'Type for every row', 'Recorded leave')
-        dialog.get_by_label('Private note for every row', exact=True).fill('Added from the planner')
         summary = dialog.locator('.matrix-summary')
+        # The paste is read: every line still lacks the values given for every row.
+        expect(summary).to_contain_text('3 not read')
+        # A note typed while the type's reading is on its way outdates that reading at once, before the note's own
+        # (debounced) reading starts: the late reply inside that pause neither enables Review nor draws its lines (else a
+        # click there is lost when the note's reading begins and disables Review again).
+        held = []
+        page.route('**/api/bulk/resolve', lambda route: held.append(route))
+        picker_choose(page, dialog, 'Type for every row', 'Recorded leave')
+        wait_held(page, held)  # the type's reading is on its way
+        # Python's pause_at numeric argument uses seconds; an ISO instant preserves the pinned test calendar.
+        page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))  # the note's debounce cannot end
+        dialog.get_by_label('Private note for every row', exact=True).fill('Added from the planner')
+        with page.expect_response('**/api/bulk/resolve') as reply:
+            held[0].continue_()
+        reply.value.finished()
+        page.evaluate('() => Promise.resolve().then(() => Promise.resolve())')  # the late reply has been handled
+        expect(dialog.locator('button[type=submit]')).to_be_disabled()
+        expect(summary).to_have_text('Matching names…')
+        page.clock.resume()  # the note's own reading starts
+        wait_held(page, held, count=2)
+        held[1].continue_()
+        page.unroute('**/api/bulk/resolve')
         expect(summary).to_contain_text('2 new')
         expect(summary).to_contain_text('1 not found')
         lines = dialog.locator('.sheet-paste-lines')
