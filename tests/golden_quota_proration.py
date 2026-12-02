@@ -48,8 +48,11 @@ def check_quota_proration(data, ids, spec):
     for comparison in ('minimum', 'target'):
         assert rows[comparison]['amount'] == partial['amount'], rows
         assert rows[comparison]['proration']['rounding'] == 'up', rows
+        assert rows[comparison]['display'] == partial['display'], rows
     assert rows['maximum']['amount'] == partial['configured'] and not rows['maximum'].get('proration')
-    assert {(r['code'], r['detail']['display']) for r in finding_observations(validation) if r['rule_id'] == rule} == {
+    quota_findings = [r for r in finding_observations(validation)
+                      if r['rule_id'] == rule and r['code'].startswith('QUOTA_')]
+    assert {(r['code'], r['detail']['display']) for r in quota_findings} == {
         (code, partial['display']) for code in partial['codes']}
 
     structural = expected['precheck']

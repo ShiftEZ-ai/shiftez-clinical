@@ -283,6 +283,26 @@ def test_manual_pairing_partial_checks_reject_the_same_new_errors_as_whole_check
     assert len(trials) > 2
 
 
+def test_manual_pairing_does_not_use_a_trial_with_an_empty_measure(h, monkeypatch):
+    from apps.api.services import planning
+
+    trainee, other, mentor, typ = setup(h, 'preferred')
+    evaluate = planning.command_evaluate
+
+    def checked(db, trial, **kwargs):
+        result = evaluate(db, trial, **kwargs)
+        finding = {'code': 'SUPERVISOR_SCOPED_CAPACITY', 'severity': 'error', 'person_id': mentor,
+                   'shift_id': next(iter(trial['_partial']['shifts'])), 'start': START, 'end': END,
+                   'detail': {'maximum': 1, 'scheduled': None}}
+        return {**result, 'session_findings': [*result['session_findings'], finding]}
+
+    monkeypatch.setattr(planning, 'command_evaluate', checked)
+    reply = h.shift(h.workspace(), typ=typ, people=people(trainee, other, mentor))
+
+    saved = h.detail(reply['workspace'])['shifts'][0]
+    assert next(p['supervisor_person_id'] for p in saved['participants'] if p['person_id'] == trainee) is None
+
+
 def test_manual_pairing_keeps_supervisor_grouped_limits_across_other_sessions(h):
     from .test_attachments import people, setup
 

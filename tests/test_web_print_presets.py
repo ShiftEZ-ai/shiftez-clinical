@@ -61,6 +61,26 @@ def test_defaults_resolve_personal_then_department_then_standard(run):
                                                    'department_view_id': 'a'}}) == ['builtin:standard', 'a4']
     # A default no longer visible follows the next level.
     assert run(pick, {'views': views, 'defaults': {'personal_set': True, 'personal_view_id': 'gone'}}) == ['builtin:standard', 'a4']
+    # A person keeps one default per screen size: a phone starts with the phone's, a desktop with the desktop's.
+    sized = {'personal_set': True, 'personal_view_id': 'b', 'phone_set': True, 'phone_view_id': 'a'}
+    assert run(pick, {'views': views, 'defaults': sized}) == ['b', 'legal']
+    on_phone = 'globalThis.matchMedia=()=>({matches:true,addEventListener(){},removeEventListener(){}});' + pick
+    assert run(on_phone, {'views': views, 'defaults': sized}) == ['a', 'a3']
+    assert run(on_phone, {'views': views, 'defaults': {**sized, 'phone_set': False, 'department_set': True,
+                                                        'department_view_id': 'b'}}) == ['b', 'legal']
+
+
+def test_groups_are_kept_for_images_only_and_compared(run):
+    out = run('return [p.normalise({format:"png",groups:{view_ids:["a","a","b",""],everyone_else:true}}).groups,'
+              'p.normalise({format:"print",groups:{view_ids:["a"]}}).groups,'
+              'p.normalise({format:"png",groups:{view_ids:[],everyone_else:false}}).groups,'
+              'p.normalise({format:"png",groups:{view_ids:Array.from({length:24},(_,i)=>"v"+i),everyone_else:true}}).groups,'
+              'p.normalise({format:"png"}).groups,p.STANDARD.groups];')
+    assert out == [{'view_ids': ['a', 'b'], 'everyone_else': True}, None, {'view_ids': [], 'everyone_else': False}, None, None, None]
+    assert run('return p.samePrint({format:"png",groups:{view_ids:["a"]}},{format:"png",groups:{view_ids:["a"],everyone_else:false}});')
+    assert not run('return p.samePrint({format:"png",groups:{view_ids:["a","b"]}},{format:"png",groups:{view_ids:["b","a"]}});')
+    assert not run('return p.samePrint({format:"png"},{format:"png",groups:{view_ids:[]}});')
+    assert run('return x.MAX_SETS;') == contract.PRINT_SETS_LIMIT
 
 
 PLAN = 'return x.plan(input.m,input.budget,input.repeat,i=>input.breaks.includes(i));'

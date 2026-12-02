@@ -560,6 +560,21 @@
         },
         "solver_trainees": 2
       },
+      "equivalent_scoped_cap": {
+        "who": {
+          "conditions": [
+            {
+              "field": "person_ids",
+              "values": ["$p0"]
+            }
+          ]
+        },
+        "settings": {
+          "supervision_limit": {
+            "trainee_category_ids": ["$counted"]
+          }
+        }
+      },
       "unpaired": {
         "assignments": {
           "duty": [
