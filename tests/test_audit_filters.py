@@ -8,10 +8,12 @@ from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
-from sqlalchemy import select
+from sqlalchemy import select, true
 from apps.api import main
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import home
+from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_bulk_collection_permissions import bulk_ids
 
@@ -297,6 +299,30 @@ def test_home_recent_changes_follow_the_audit_sign_in_scope(h, role, visible):
             reason='Synthetic first sign-in', detail={}, correlation_id=ident))
     recent = h.get(role, '/api/home')['recent_changes']
     assert any(row['id'] == ident for row in recent) is visible
+
+
+def test_home_rebuilds_the_operator_projection_on_the_first_read_after_upgrade(h, monkeypatch):
+    now = freeze_clock(monkeypatch)
+    h.workspace()  # Department projections need a workspace for storage.
+    h.client('operator')
+    own, other = str(uuid4()), str(uuid4())
+    with transaction(h.app.state.engine, write=True) as db:
+        for ident, role in ((own, 'operator'), (other, 'staff')):
+            db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=now,
+                actor_id=h.seed['identities'][role], action='account.first_sign_in', target_id=str(uuid4()),
+                reason='Synthetic first sign-in', detail={}, correlation_id=ident))
+
+    with monkeypatch.context() as before_upgrade:
+        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 5)
+        before_upgrade.setattr(home.audit_log, 'authentication_read_scope', lambda actor: true())
+        h.get('operator', '/api/home')
+    with transaction(h.app.state.engine) as db:
+        stored = db.scalars(select(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.kind == 'home')).one()
+        assert {own, other} <= {row['id'] for row in stored.value['recent_changes']}
+
+    recent = {row['id'] for row in h.get('operator', '/api/home')['recent_changes']}
+    assert own in recent
+    assert other not in recent
 
 
 @pytest.mark.parametrize('role', ['operator', 'auditor'])
