@@ -68,7 +68,7 @@ def test_busy_requests_list_shows_read_words_and_retries(browser, live_server, h
     url = re.compile(r'/api/requests/all(?:\?|$)')
     try:
         page.route(url, lambda route: route.fulfill(status=503, json={'error': {'code': code, 'message': words}}))
-        navigate(page, 'requests', alert=True)
+        page.evaluate("location.hash='requests'")
         alert = page.locator('#main .read-failed')
         expect(alert).to_contain_text(f'Couldn’t load Requests. {words}')
         expect(alert.get_by_role('button', name='Report this problem')).to_have_count(0)
