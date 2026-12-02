@@ -8,7 +8,8 @@
   "covers": {
     "kind.block_quota": [
       "validator",
-      "counterfactual"
+      "counterfactual",
+      "quota_comparison"
     ],
     "kind.block_quota.proration_basis": [
       "validator",
@@ -393,6 +394,14 @@
       "ends_on": "2027-03-08",
       "original_actual": 0,
       "improved_actual": 1
+    },
+    "quota_comparison": {
+      "maximum": 0,
+      "weekday": 0,
+      "before_actuals": [1, 1],
+      "after_actuals": [1, 2],
+      "worsened_actual": 2,
+      "disjoint_dates": ["2027-03-10", "2027-03-11"]
     },
     "seed_robustness": {
       "seeds": [

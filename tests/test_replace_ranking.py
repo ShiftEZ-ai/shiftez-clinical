@@ -87,8 +87,48 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
             rows_of[name].setdefault(row['person_id'], []).append(row)
 
     new_findings = staffing._new_candidate_findings
+    is_quota = staffing._quota_finding
+    outgoing = {replaced['person_id']} if replaced else set()
+    full = ref_index['fast']
+    saved = evaluate(full, explain_findings=False)
+    baseline = {'_plain_findings': True, 'findings': [f for f in finding_observations(saved) if not is_quota(f)]}
 
-    baseline = evaluate(ref_index['fast'], explain_findings=False)
+    def quota_key(finding):
+        from packages.domain.quotas import quota_deviation_direction
+        detail = finding.get('detail') or {}
+        stable = {k: v for k, v in detail.items() if k not in {'actual', 'difference', 'display', 'planned'}}
+        return (tuple(finding.get(k) for k in ('code', 'rule_id', 'person_id', 'start', 'end', 'severity')),
+                json.dumps(stable, sort_keys=True), quota_deviation_direction(finding))
+
+    def deficit(row):
+        detail = row.get('detail') or {}
+        return abs(detail['difference'] if 'difference' in detail else detail.get('expected', 0) - detail.get('actual', 0))
+
+    def delta_quota(before, after):
+        existing = {}
+        for row in finding_observations(before):
+            if is_quota(row):
+                existing.setdefault(quota_key(row), []).append(deficit(row))
+        for amounts in existing.values():
+            amounts.sort()
+        for row in finding_observations(after):
+            if not is_quota(row):
+                yield row
+                continue
+            measured = deficit(row)
+            matches = existing.get(quota_key(row), [])
+            for i, old in enumerate(matches):
+                if measured <= old:
+                    matches.pop(i)
+                    break
+            else:
+                yield row
+
+    def reason(finding):
+        row = {key: finding.get(key) for key in ('code', 'severity', 'rule_id', 'message', 'detail', 'start', 'end')}
+        if finding.get('person_id') is None or is_quota(finding):
+            row.update(person_id=finding.get('person_id'), shift_id=finding.get('shift_id'))
+        return {**row, 'kind': REASON_KIND.get(finding['code'], 'RULE')}
 
     def check(pid, mine, week, hours):
         person = source['people'][pid]
@@ -117,45 +157,53 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
                                             require_proposal=best)
         if planned is not None:
             return planned
-        reduced = {**ref_index['fast'], 'focus_ids': [shift['id'], *before, *after], 'quota_subjects': {pid}, 'person_rule_subjects': {pid}, 'skip_coverage': True,
+        subjects = {pid} | outgoing
+        reduced = {**full, 'focus_ids': [shift['id'], *before, *after], 'quota_subjects': subjects,
+                   'person_rule_subjects': {pid}, 'skip_coverage': True,
                    'quota_dates': (quota_lo, quota_hi),
                    '_person_dates_cache': {}, '_fair_share_eligibility_policies': ref_index['fast']['policies'],
                    **{name: [row for person in sorted(people) for row in rows_of[name].get(person, ())]
                       for name in PERSON_ROWS if name in source}}
         if ref_index['personal'] is not None:
-            reduced['policies'] = [rule for rule, named in ref_index['personal'] if named is None or pid in named]
+            reduced['policies'] = [rule for rule, named in ref_index['personal'] if named is None or pid in named
+                                   or rule['definition']['rule']['kind'] == 'block_quota' and outgoing & named]
         reduced.update(_active_policies=reduced['policies'], _counted_policies=counting_views(reduced, reduced['policies']),
                        _person_rows=index_person_rows(reduced),
                        _policy_group_tiers=policy_group_tiers(reduced['policies']),
                        _workload_normalization_cache={}, _distribution_cache={}, _allocation_match_cache={}, _policy_applies_cache={},
                        _staffing_selection_cache={})
-        trial = evaluate({**reduced, 'shifts': [dict(row, participants=kept + [candidate]) if row['id'] == shift['id'] else row for row in keep]},
-                         explain_findings=False)
-        new = new_findings(baseline, trial)
-        reasons = [{'code': f['code'], 'kind': REASON_KIND.get(f['code'], 'RULE'), 'severity': f['severity'],
-                    'rule_id': f['rule_id'], 'message': f['message'], 'detail': f.get('detail'),
-                    'start': f['start'], 'end': f['end'], **({'person_id': None, 'shift_id': f.get('shift_id')}
-                    if f.get('person_id') is None else {})} for f in new]
+        # Use the complete before/after duty lists and dated facts, with no assignment or contribution index.
+        base_quota = evaluate({**full, 'quota_subjects': subjects, 'quota_dates': (quota_lo, quota_hi)},
+                              quota_only=True, quota_goals=True, explain_findings=False)
+        proposal = dict(shift, participants=kept + [candidate])
+        quota_source = {**{name: full[name] for name in PERSON_ROWS if name in full}, '_person_rows': full['_person_rows'],
+                        'shifts': [proposal if row['id'] == shift['id'] else row for row in full['shifts']]}
+        trial = evaluate({**reduced, 'shifts': [proposal if row['id'] == shift['id'] else row for row in keep]},
+                         quota_source=quota_source, explain_findings=False)
+        unresolved = {quota_key(f): f for check in (trial, base_quota)
+                      if not (check.get('quota_report') or {}).get('complete', True)
+                      for f in finding_observations(check)
+                      if f['severity'] == 'error' and is_quota(f) and f['code'] not in {
+                          'QUOTA_BELOW_MINIMUM', 'QUOTA_ABOVE_MAXIMUM'}}
+        new = new_findings(baseline, {'findings': list(delta_quota(base_quota, trial)), '_plain_findings': True})
+        new = [*unresolved.values(), *(f for f in new if not is_quota(f) or quota_key(f) not in unresolved)]
+        reasons = [reason(f) for f in new]
         status = 'blocked' if any(f['severity'] == 'error' for f in new) else 'warn' if new else 'ok'
         fills = False
         supervision = definition.get('supervision') or {}
         trainee = bool(supervision) and bool(set(supervision.get('trainee_category_ids', [])) & categories_for(source, pid, start, end))
         if status != 'blocked' or trainee:
             # Session cover and supervision need peers' eligibility rules as well as the candidate's own.
-            full = {'policies': ref_index['fast']['policies'], '_active_policies': ref_index['fast']['policies'],
-                    '_counted_policies': ref_index['fast']['_counted_policies'],
-                    '_policy_group_tiers': ref_index['fast']['_policy_group_tiers']}
-            covered = evaluate({**reduced, **full, 'skip_coverage': False, 'focus_ids': [shift['id']],
-                                'shifts': [dict(row, participants=kept + [candidate]) if row['id'] == shift['id'] else row for row in keep]},
+            all_rules = {key: full[key] for key in ('policies', '_active_policies', '_counted_policies', '_policy_group_tiers')}
+            covered = evaluate({**reduced, **all_rules, 'skip_coverage': False, 'focus_ids': [shift['id']],
+                                '_skip_staffing_quota': True,
+                                'shifts': [proposal if row['id'] == shift['id'] else row for row in keep]},
                                explain_findings=False)
-            fills = not any(r['status'] == 'gap' for r in covered['coverage'] if r['shift_id'] == shift['id'])
-            extra = [f for f in new_findings(baseline, covered) if f.get('severity') == 'error']
+            extra = [reason(f) for f in new_findings(baseline, covered) if f['severity'] == 'error']
+            reasons.extend(f for f in extra if f not in reasons)
             if extra:
-                reasons += [{'code': f['code'], 'kind': REASON_KIND.get(f['code'], 'RULE'), 'severity': f['severity'],
-                             'rule_id': f['rule_id'], 'message': f['message'], 'detail': f.get('detail'),
-                             'start': f['start'], 'end': f['end'], **({'person_id': None, 'shift_id': f.get('shift_id')}
-                             if f.get('person_id') is None else {})} for f in extra]
-                status = 'blocked' if any(f['severity'] == 'error' for f in extra) else 'warn'
+                status = 'blocked'
+            fills = status != 'blocked' and not any(r.get('places_open', 0) > 0 for r in covered['coverage'])
         return {**info, 'status': status, 'fills': fills, 'findings': reasons[:12]}
 
     def load(pid):

@@ -632,14 +632,18 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
 def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, line_id=None, explain=None,
                     contribution_cache=None, person_shifts=None, include_evaluation_policy=False):
     """Report quotas, optionally carrying the exact policy for internal solver compilation."""
-    policies = [policy for policy in (data['_quota_policies'] if '_quota_policies' in data else applicable_policies(data))
-                if (policy_ids is None or policy['id'] in policy_ids)
-                and (line_id is None or (policy.get('template_line') or {}).get('id') == line_id)]
+    catalogue = data['_quota_policies'] if '_quota_policies' in data else applicable_policies(data)
+    context = data.get("quota_context", {})
+    # Expansion can stop before a requested rule or window is reached.
+    catalogue_exceeded = context.get("limit_exceeded") or len(catalogue) > MAX_ROWS
+    policies = [] if catalogue_exceeded else [
+        policy for policy in catalogue if (policy_ids is None or policy['id'] in policy_ids)
+        and (line_id is None or (policy.get('template_line') or {}).get('id') == line_id)]
     if data.get("quota_dates"):
         # Candidate checks: only quota windows that contain the session can change; full evaluations never set this.
         lo, hi = data["quota_dates"]
         policies = [p for p in policies if p["definition"]["rule"]["starts_on"] <= hi and lo < p["definition"]["rule"]["ends_on"]]
-    if not policies:
+    if not policies and not catalogue_exceeded:
         return None
     basis = BASIS
     if any(p['definition']['rule'].get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS) != DEFAULT_QUOTA_PRORATION_BASIS
@@ -649,17 +653,11 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     report = {"metric_version": METRIC_VERSION, "timezone": data["organisation"]["timezone"],
               "basis": basis, "fingerprint": data.get("fingerprint"),
               "source_state": data["workspace"]["status"], "rows": [], "complete": True,
-              "source_publications": copy.deepcopy(data.get("quota_context", {}).get("publications", [])),
+              "source_publications": copy.deepcopy(context.get("publications", [])),
               "candidate_workspace_id": data["workspace"]["id"],
               "empty_policy_ids": []}
-    if context := data.get('context_draft'):
-        report['source_draft'] = {'workspace_id': context['id'], 'content_revision': context['content_revision']}
-    from .generation_scope import planning_population_people
-    planning_people = planning_population_people(data)
-    overrides = {(row['policy_id'], row['person_id']): row
-                 for row in reversed(data['workspace'].get('target_overrides') or ())}
-
-    legacy_as_issued = report['source_state'] in {'submitted', 'approved', 'published', 'superseded'}
+    if draft := data.get('context_draft'):
+        report['source_draft'] = {'workspace_id': draft['id'], 'content_revision': draft['content_revision']}
 
     def unresolved(code, message, policy=None, person=None):
         report["complete"] = False
@@ -679,8 +677,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         report['complete'] = False
         add('TARGET_OVERRIDE_STALE', message, person=person, rule=override['policy_id'], extra=detail)
 
-    context = data.get("quota_context", {})
-    if len({p['id'] for p in policies}) > data.get("quota_policy_limit", MAX_POLICIES) or len(policies) > MAX_ROWS or context.get("limit_exceeded"):
+    if catalogue_exceeded or len({p['id'] for p in policies}) > data.get("quota_policy_limit", MAX_POLICIES):
         unresolved("QUOTA_SCOPE_LIMIT", "Quota evaluation exceeds its explicit bounded scope; no truncated result certifies compliance")
         return report
     if context.get("complete") is not True:
@@ -699,6 +696,13 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     if len(data["shifts"]) > MAX_SHIFTS or participant_count > MAX_PARTICIPANTS:
         unresolved("QUOTA_SCOPE_LIMIT", "Quota source exceeds 10,000 sessions or 40,000 participants; narrow or separately reconcile the scope")
         return report
+    from .generation_scope import planning_population_people
+    planning_people = planning_population_people(data)
+    overrides = {(row['policy_id'], row['person_id']): row
+                 for row in reversed(data['workspace'].get('target_overrides') or ())}
+    legacy_as_issued = report['source_state'] in {'submitted', 'approved', 'published', 'superseded'}
+    requested = data.get('quota_subjects')
+    requested = None if requested is None else set(requested)
     dept = data["workspace"]["department_id"]
     subject_context_budget = [MAX_SUBJECT_CONTEXTS]
     data = {**data, '_quota_subject_context_budget': subject_context_budget, '_quota_witness_cache': {}}
@@ -713,11 +717,13 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             for participant in shift["participants"]:
                 by_person[participant["person_id"]].append((shift, participant))
     else:
-        for pid in data['quota_subjects']:
+        for pid in requested:
             by_person[pid] = [(shift, p) for shift in person_shifts(pid)
                               if data['types'][shift['assignment_type_id']]['department_id'] == dept
                               for p in shift['participants'] if p['person_id'] == pid]
-    from .validation import category_scope_ids, named_people
+    from .validation import category_scope_ids, named_people, scope_intervals
+    overlay_sources = {p['_source_policy_id'] for p in policies
+                       if p.get('_source_policy_id') and (p.get('_live_zero') or p.get('_live_mandatory_recheck'))}
     for policy in sorted(policies, key=lambda p: p["id"]):
         data.get('_check_budget', lambda: None)()
         policy_id = policy["id"]
@@ -733,43 +739,54 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         if context_start > needed_start or context_end < needed_end:
             unresolved("QUOTA_CONTEXT_MISSING", "The complete configured quota interval was not loaded", policy)
             continue
-        from .validation import scope_intervals
-        # Who a quota window counts depends on the rule and the people's records, never on who works: a scheduling run
-        # (generation.py) keeps it for the whole run instead of working it out at every trial.
-        cache = data.get("_quota_cache")
-        known = cache.get((id(scope), rule["starts_on"], rule["ends_on"])) if cache is not None else None
+        # Cache individual witnesses across assignment-only trials. A bounded check can stop mid-audience;
+        # only the people whose checks finished can be reused by a later report.
+        cache_key = (id(scope), rule["starts_on"], rule["ends_on"])
+        known = proration_cache.get(cache_key)
         if known is not None and known[0] is scope:
-            members, subjects = known[1], set(known[2])
+            members, eligible, witnesses = known[1:]
         else:
+            categories = category_scope_ids(scope)
             members = [m for m in data["memberships"] if m["department_id"] == dept
                        and membership_overlaps(m, rule["starts_on"], rule["ends_on"])
-                       and (not category_scope_ids(scope) or m["category_id"] in category_scope_ids(scope))]
+                       and (not categories or m["category_id"] in categories)]
             named = named_people(scope)
-            subjects = {m["person_id"] for m in members if named is None or m["person_id"] in named}
-            if data.get("quota_subjects") is not None and cache is None:
-                # Candidate checks need only the candidate's own rows; full evaluations never set this.
-                subjects &= set(data["quota_subjects"])
-            try:
-                subjects = {pid for pid in sorted(subjects) if scope_intervals(data, scope, pid, a, b)
-                            and duty_witness(data, scope, pid, a, b, dept, budget=subject_context_budget)}
-            except ScopeContextLimit:
-                unresolved('QUOTA_SCOPE_LIMIT', 'Clinic-scoped quota conditions exceed the bounded scope check; '
-                           'narrow the rule scope or separately reconcile this quota before claiming compliance', policy)
-                if subject_context_budget[0] <= 0:
-                    return report
-                continue
-            if cache is not None:
-                cache[(id(scope), rule["starts_on"], rule["ends_on"])] = (scope, members, frozenset(subjects))
-        if data.get("quota_subjects") is not None:
-            subjects &= set(data["quota_subjects"])
+            eligible = {m["person_id"] for m in members if named is None or m["person_id"] in named}
+            witnesses = {}
+            proration_cache[cache_key] = (scope, members, eligible, witnesses)
+        audience = eligible if requested is None else eligible & requested
         if planning_people is not None and rule["comparison"] in {"minimum", "target"}:
-            subjects &= planning_people
+            audience = audience & planning_people
+        try:
+            for pid in sorted(audience):
+                if pid not in witnesses:
+                    witnesses[pid] = bool(scope_intervals(data, scope, pid, a, b)) and duty_witness(
+                        data, scope, pid, a, b, dept, budget=subject_context_budget)
+        except ScopeContextLimit:
+            unresolved('QUOTA_SCOPE_LIMIT', 'Clinic-scoped quota conditions exceed the bounded scope check; '
+                       'narrow the rule scope or separately reconcile this quota before claiming compliance', policy)
+            if subject_context_budget[0] <= 0:
+                return report
+            continue
+        subjects = {pid for pid in audience if witnesses[pid]}
         if len(subjects) > MAX_SUBJECTS or len(report["rows"]) + len(subjects) > MAX_ROWS:
             unresolved("QUOTA_SCOPE_LIMIT", "Quota subject/report bound exceeded (2,000 people per rule; 10,000 rows); no truncated certification", policy)
             continue
         if not subjects:
             report["empty_policy_ids"].append(policy_id)
+            continue
         rule_fingerprint = policy.get('_target_rule_fingerprint')
+        source_id = policy.get('_source_policy_id', policy['id'])
+        # Captured and current bounds can share one public rule citation. Key their actual obligations so
+        # identical copies remain one observation and differently scoped copies survive grouping.
+        bound = None
+        if source_id in overlay_sources:
+            clips = rule['comparison'] != 'maximum' or policy.get('_live_zero')
+            span = (max(rule['starts_on'], policy.get('starts_on') or rule['starts_on']),
+                    min(rule['ends_on'], policy.get('ends_on') or rule['ends_on'])) if clips else (
+                        rule['starts_on'], rule['ends_on'])
+            bound = digest([rule, scope, span, policy.get('_quota_full_window'),
+                            (policy.get('template_line') or {}).get('id')])
         for pid in sorted(subjects):
             data.get('_check_budget', lambda: None)()
             # Assignment-only trial cache: targets, exceptions, bounds and report completeness stay fresh below.
@@ -880,6 +897,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         "comparison": comparison, "difference": row["difference"], "exception_id": row["exception_id"],
                         'display': row['display'], **({'proration': proration} if proration else {}),
                         'rule_severity': row['severity'], 'rule_strength': row['strength'],
+                        **({'quota_bound': bound} if bound is not None else {}),
                         **({'slot': row['slot']} if row['slot'] is not None else {}),
                         **({'count_bucket': row['count_bucket']} if 'count_bucket' in row else {}),
                         # Keep each line's observation when the validator groups the visible issue.

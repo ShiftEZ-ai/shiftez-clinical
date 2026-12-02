@@ -1,7 +1,9 @@
 """Golden witness for workload minimum proration bases."""
 import copy
 
+from apps.api.services.staffing import _new_candidate_findings
 from packages.domain.cp_sat import generate
+from packages.domain.quotas import applicable_policies
 from packages.domain.rule_effects import observed_effect
 from packages.domain.validation import evaluate, finding_observations
 from tests.golden_checks import feasible, place, register_check, shift, solve
@@ -84,6 +86,36 @@ def check_quota_proration(data, ids, spec):
     assert observed_effect(short, improved)['advisory']['adds'] == 0
     assert observed_effect(improved, short)['advisory']['adds'] == 1
 
+    comparison = expected['quota_comparison']
+    [expanded] = [p for p in applicable_policies(data) if p['id'] == rule]
+    maximum = {**expanded['definition']['rule'], 'comparison': 'maximum', 'amount': comparison['maximum']}
+    captured = {**expanded, 'definition': {**expanded['definition'], 'rule': maximum}}
+    revised = {**captured, 'id': 'revised-bound', '_source_policy_id': rule, '_live_mandatory_recheck': True,
+               'definition': {**captured['definition'], 'scope': {**captured['definition']['scope'],
+                                                                  'weekdays': [comparison['weekday']]}}}
+    duplicate = {**captured, 'id': 'equivalent-bound', '_source_policy_id': rule, '_live_mandatory_recheck': True}
+    work = {**copy.deepcopy(data), 'policies': [captured, revised, duplicate]}
+    place(work, sessions[0], [person])
+
+    def maximums(checked):
+        return sorted((f['severity'], f['detail']['amount'], f['detail']['actual'])
+                      for f in finding_observations(checked)
+                      if f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['rule_id'] == rule and f['person_id'] == person)
+
+    before = evaluate(work)
+    assert maximums(before) == [('error', comparison['maximum'], n) for n in comparison['before_actuals']]
+    place(work, sessions[1], [person])
+    after = evaluate(work)
+    assert maximums(after) == [('error', comparison['maximum'], n) for n in comparison['after_actuals']]
+    assert maximums({'findings': _new_candidate_findings(before, after)}) == [
+        ('error', comparison['maximum'], comparison['worsened_actual'])]
+
+    disjoint = {**data, 'quota_dates': tuple(comparison['disjoint_dates'])}
+    assert evaluate(disjoint, quota_only=True)['quota_report'] is None
+    truncated = evaluate({**disjoint, 'quota_context': {**data['quota_context'], 'limit_exceeded': True}}, quota_only=True)
+    assert not truncated['quota_report']['complete']
+    assert [(f['code'], f['severity']) for f in truncated['findings']] == [('QUOTA_SCOPE_LIMIT', 'error')]
+
     counted = set()
     for seed in expected['seed_robustness']['seeds']:
         result = solve(data, seed, feasibility_only=True)
@@ -95,5 +127,5 @@ def check_quota_proration(data, ids, spec):
         reduced = observed(without_one)
         assert reduced['status'] == 'below_minimum' and reduced['actual'] == amounts['amount'] - 1
         counted.update(sessions)
-    return {'assertions': {'validator', 'counterfactual', 'precheck', 'seed_robustness', 'exception_comparison'},
+    return {'assertions': {'validator', 'counterfactual', 'precheck', 'seed_robustness', 'exception_comparison', 'quota_comparison'},
             'bindings': {'workload': len(counted)}}

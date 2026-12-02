@@ -229,6 +229,125 @@ def test_fill_options_compare_approved_quota_exception_warnings(h, scenario, amo
         assert row['status'] == 'ok' and row['findings'] == []
 
 
+@pytest.mark.parametrize('supervised', [False, True], ids=['ordinary', 'supervised'])
+def test_replacement_rejects_truncated_quota_catalogue_outside_retained_windows(h, monkeypatch, supervised):
+    from apps.worker.main import process_one
+    from packages.domain import quotas
+    from .test_fill_options_async import enqueue
+
+    candidate, supervisor, outgoing = h.seed['people']
+    typ = None
+    kept = []
+    if supervised:
+        h.command('coordinator', 'membership.create', {'person_id': candidate,
+            'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+        typ = h.configure('assignment_types', {'name': 'Quota check supervised duty', 'starts_on': '2020-01-01',
+            'definition': {'requirements': [{'minimum': 2}], 'supervision': {
+                'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+                'trainees_per_supervisor': 2, 'require_pairing': True}}})['record']['id']
+        kept = [supervisor]
+    rule = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 0}
+    h.policy({**rule, 'amount': 5, 'starts_on': '2026-10-04', 'ends_on': '2026-10-08', 'window_days': 1})
+    cap = h.policy({**rule, 'starts_on': '2026-10-09', 'ends_on': '2026-10-11'}, {'person_id': candidate})
+    duty = h.shift(h.workspace(), '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00',
+                   people=[*kept, outgoing], typ=typ)
+    w, shift_id = duty['workspace'], duty['shift_id']
+    source = h.snapshot(w)
+    seat = next(p for p in source['shifts'][0]['participants'] if p['person_id'] == outgoing)
+    trial = copy.deepcopy(source)
+    proposed_seat = next(p for p in trial['shifts'][0]['participants'] if p['id'] == seat['id'])
+    proposed_seat.update(person_id=candidate)
+    if supervised:
+        proposed_seat.update(participation='trainee', supervisor_person_id=supervisor)
+    assert any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['rule_id'] == cap['id'] and f['person_id'] == candidate
+               for f in finding_observations(evaluate(trial)))
+
+    monkeypatch.setattr(quotas, 'MAX_ROWS', 2)
+    truncated = h.snapshot(w)
+    assert truncated['quota_context']['limit_exceeded']
+    prefix = quotas.applicable_policies(truncated)
+    assert prefix and all(p['definition']['rule']['ends_on'] <= '2026-10-09' for p in prefix)
+    result = options(h, w, shift_id, replace_assignment_id=seat['id'])
+    [row] = [r for r in result['candidates'] if r['person_id'] == candidate]
+    assert row['status'] == 'blocked' and not row['fills']
+    assert [(f['code'], f['severity']) for f in row['findings'] if f['code'].startswith('QUOTA_')] == [
+        ('QUOTA_SCOPE_LIMIT', 'error')]
+    if supervised:
+        assert row['supervision']['proposal']['supervisor_person_id'] == supervisor
+
+    job_id = enqueue(h, w, shift_id, replace_assignment_id=seat['id'])['job']['id']
+    assert process_one(h.app.state.engine, kinds={'fill_options'})
+    job = h.get('coordinator', f'/api/jobs/{job_id}')['job']
+    assert job['status'] == 'succeeded'
+    assert job['result']['candidates'] == result['candidates']
+
+
+@pytest.mark.parametrize('budget', [1, 0], ids=['affected-person-fits', 'unresolved'])
+def test_fill_options_spend_witness_budget_on_affected_people(h, monkeypatch, budget):
+    from packages.domain import quotas
+
+    candidate = h.seed['people'][0]
+    cap = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+                    'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
+                   {'conditions': {'match': 'all', 'conditions': [
+                       {'field': 'date', 'op': 'on_or_after', 'value': '2026-10-04'}]}})
+    duty = h.shift(h.workspace(), people=[])
+    w, shift_id = duty['workspace'], duty['shift_id']
+    source = h.snapshot(w)
+    assert len([r for r in evaluate(source)['quota_report']['rows'] if r['policy_id'] == cap['id']]) == len(h.seed['people'])
+    monkeypatch.setattr(quotas, 'MAX_SUBJECT_CONTEXTS', budget)
+    broad = evaluate(source)
+    assert not broad['quota_report']['complete']
+    assert any(f['code'] == 'QUOTA_SCOPE_LIMIT' for f in broad['findings'])
+
+    result = options(h, w, shift_id)
+    [row] = [r for r in result['candidates'] if r['person_id'] == candidate]
+    source['shifts'][0]['participants'] = [
+        {**result['slot'], 'person_id': candidate, 'id': 'trial', 'shift_id': shift_id}]
+    cache = {}
+    individual = evaluate({**source, 'quota_subjects': {candidate}, '_quota_cache': cache})
+    assert individual['quota_report']['complete'] == bool(budget)
+    if budget:
+        assert not evaluate({**source, '_quota_cache': cache})['quota_report']['complete']
+        [observation] = [r for r in individual['quota_report']['rows'] if r['policy_id'] == cap['id']]
+        assert (observation['status'], observation['actual']) == ('met', 1)
+        assert row['status'] == 'ok' and row['fills']
+    else:
+        assert row['status'] == 'blocked' and not row['fills']
+        assert any(f['code'] == 'QUOTA_SCOPE_LIMIT' and f['severity'] == 'error' for f in row['findings'])
+
+
+@pytest.mark.parametrize('service', [0, 1], ids=['worsens-both', 'unchanged'])
+def test_replacement_compares_captured_and_revised_quota_bounds(h, service):
+    from .test_publish_revised_mandatory import revise
+
+    candidate, outgoing = h.seed['people'][:2]
+    w = h.shift(h.workspace(), people=[candidate])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[candidate])['workspace']
+    duty = h.shift(w, '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00', people=[outgoing], service=service)
+    cap = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 0,
+                    'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
+                   {'person_id': candidate, 'service_id': h.seed['services'][0]})
+    w = h.refresh_draft_baseline(duty['workspace'])
+    revise(h, cap)
+    source = h.snapshot(w)
+    shift = next(r for r in source['shifts'] if r['id'] == duty['shift_id'])
+
+    def bounds(findings):
+        return sorted((f['person_id'], f['severity'], f['detail']['amount'], f['detail']['actual'])
+                      for f in findings if f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['rule_id'] == cap['id'])
+
+    assert bounds(finding_observations(evaluate(source))) == [(candidate, 'error', limit, 2) for limit in (0, 1)]
+    result = options(h, w, shift['id'], replace_assignment_id=shift['participants'][0]['id'])
+    [row] = [r for r in result['candidates'] if r['person_id'] == candidate]
+    shift['participants'][0]['person_id'] = candidate
+    after = [(candidate, 'error', limit, 2 + (service == 0)) for limit in (0, 1)]
+    assert bounds(finding_observations(evaluate(source))) == after
+    assert bounds(row['findings']) == (after if service == 0 else [])
+    assert (row['status'], row['fills']) == (('blocked', False) if service == 0 else ('ok', True))
+
+
+
 def test_shared_safety_exclusions_keep_finding_detail(h):
     person = h.seed['people'][0]
     rest = h.policy({'kind': 'min_rest', 'hours': 12})

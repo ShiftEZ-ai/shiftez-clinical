@@ -10,8 +10,8 @@ def finding_substance(value):
     constraint facts (including rule_severity/strength). Unknown facts stay keyed.
 
     At the finding and its detail only, exclude citing rule_id, line/line_id and
-    precedence rule_tier, display message/key, cause/fix_hints/proration/display
-    decorations, and grouped derived_findings. Deeper values stay intact.
+    precedence rule_tier, staffing's quota_bound, display message/key,
+    cause/fix_hints/proration/display decorations, and grouped derived_findings. Deeper values stay intact.
     finding_index expands those children into independent substance observations.
     """
     if isinstance(value, dict):
@@ -24,7 +24,7 @@ def finding_substance(value):
             substance['detail'] = {k: v for k, v in substance['detail'].items()
                                    if k not in {'classification', 'leave_shift_ids'}} or None
         if isinstance(substance.get('detail'), dict):
-            substance['detail'] = {k: v for k, v in substance['detail'].items() if k not in ignored}
+            substance['detail'] = {k: v for k, v in substance['detail'].items() if k not in ignored | {'quota_bound'}}
         return substance
     if isinstance(value, list):
         return [finding_substance(v) for v in value]
