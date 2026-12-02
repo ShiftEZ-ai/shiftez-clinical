@@ -13,6 +13,7 @@ from apps.api import models as m
 from apps.api.db import DatabaseWriteTimeout, make_engine, retry_write, transaction
 from apps.worker import main as worker
 from packages.domain import cp_sat
+from packages.domain.input_manifest import digest
 from packages.domain.solver_rules import COMPILER_VERSION
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.domain.solver_resume import decompress_state
@@ -707,6 +708,8 @@ def test_checkpointed_finish_retains_only_non_error_stops(h, error, stop_reason,
         row = db.get(m.Job, job_id)
         assert (row.resume_state is not None and row.resume_checkpoint is not None) is kept
         assert ('resume_available' in (row.result or {})) is kept
+        if kept:
+            assert row.input_snapshot['generation_manifest']['result']['hash'] == digest(row.result)
 
 
 @pytest.mark.parametrize('invalidate', ['inputs', 'permission'])

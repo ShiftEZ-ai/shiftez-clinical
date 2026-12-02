@@ -1869,10 +1869,10 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
         def update_read_projections(_mapper, _connection, job):
             if job.kind == 'generation' and job.supersedes is None:
                 clear_supersession_done_marker(_connection)
-            if not inspect(job).info.pop('finish_projections_prepared', False):
+            if not inspect(job).info.pop('read_projections_prepared', False):
                 job.prepare_read_projections()
 
-    def prepare_read_projections(job):
+    def prepare_read_projections(job, *, result_projections=None):
         from .serialization import (job_read_metadata, job_result_metadata, refresh_job_result_projection,
                                     job_result_with_reconciliation)
         state = inspect(job)
@@ -1880,8 +1880,9 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
         frozen = None
         if metadata is None:
             frozen = job.input_snapshot or {}
-            metadata = job_read_metadata(frozen, job.result)
-            job.result_summary = refresh_job_result_projection(job)
+            metadata = job_read_metadata(frozen, job.result if result_projections is None else None)
+            if result_projections is None:
+                job.result_summary = refresh_job_result_projection(job)
         if state.attrs.input_snapshot.history.has_changes():
             frozen = job.input_snapshot
             refreshed = job_read_metadata(frozen, job_result_with_reconciliation(job, job.result))
@@ -1894,7 +1895,11 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
         if state.attrs.input_fingerprint.history.has_changes():
             metadata = {**metadata, 'input_fingerprint': job.input_fingerprint}
         if state.attrs.result.history.has_changes() or state.attrs.kind.history.has_changes():
-            result_metadata = job_result_metadata(job.result, include_error_detail=True)
+            if result_projections is None:
+                result_metadata = job_result_metadata(job.result, include_error_detail=True)
+                job.result_summary = refresh_job_result_projection(job)
+            else:
+                result_metadata, job.result_summary = result_projections
             stored_result = metadata.get('result') or {}
             if 'generation_manifest' in stored_result:
                 manifest = stored_result['generation_manifest']
@@ -1910,7 +1915,6 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
                 result_metadata = {**(result_metadata or {}),
                                    'generation_manifest': manifest}
             metadata = {**metadata, 'result': result_metadata}
-            job.result_summary = refresh_job_result_projection(job)
         if metadata != job.read_metadata:
             job.read_metadata = metadata
 
