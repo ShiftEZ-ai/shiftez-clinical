@@ -277,7 +277,9 @@ def public_generation_result(result, *, can_resume=None):
     status = result.get('status')
     terminal_error = status in GENERATION_RUN_ERROR_RESULTS
     strict = (status == 'requirements_conflict' and conflict.get('strict_status') == 'INFEASIBLE'
-              and conflict.get('implementation_error') is not True)
+              and conflict.get('implementation_error') is not True
+              and (not result.get('input_fingerprint') or not conflict.get('input_fingerprint')
+                   or conflict['input_fingerprint'] == result['input_fingerprint']))
     stopped = reason in GENERATION_STOP_REASONS and reason not in {'optimal', 'model_proven', 'conflict', 'cancelled'}
     if not (strict or terminal_error or stopped):
         return None
