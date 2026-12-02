@@ -24,7 +24,7 @@ import {ruleConditionFields,safetyRule,catalogueEntryOf,type Context} from './fo
 import {rulesDatabase,ruleTreeViews} from './rules_tree.js';
 import {departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
-import {rangeParts,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,type NumberPart} from './rule_view.js';
+import {rangeParts,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry} from './generated.js';
 import type {Row} from './types.js';
@@ -172,8 +172,8 @@ export function numberParts(line:LineNumbers|undefined,inh?:Inherited,applies='a
   return out;
 }
 /** A number's blank strength as the live read applies it (`applied`, the server's applied_strengths for it): one level,
- *  VARIES for several, UNRESOLVED for null; undefined when the server does not list it (then read as before). */
-export const appliedLevel=(cell:AppliedLine[string]|undefined):string|undefined=>cell===undefined?undefined:cell?.length===1?cell[0]:cell?.length?VARIES:UNRESOLVED;
+ *  VARIES with the levels for several (variesLevel), UNRESOLVED for null; undefined when the server does not list it (then read as before). */
+export const appliedLevel=(cell:AppliedLine[string]|undefined):string|undefined=>cell===undefined?undefined:cell?.length===1?cell[0]:cell?.length?variesLevel(cell):UNRESOLVED;
 export const numbersText=(line:LineNumbers|undefined,inh?:Inherited,applies?:string,unit='',applied?:AppliedLine)=>{const p=numberParts(line,inh,applies,applied);return p.length?partsText(p,unit):'';};
 /** The same, drawn in the one style (`numbersEl`): an inherited number muted, its tooltip naming the line it comes from. */
 export const numbersNode=(line:LineNumbers,inh:Inherited|undefined,from:(id:string)=>string,applies?:string,key?:RuleViewKey,applied?:AppliedLine):HTMLElement=>{
@@ -316,7 +316,7 @@ export function ruleCounts(lines:readonly RuleLine[],names:Namer,day:string,on:b
   return [plural(lines.length,'line'),...(on&&inForce!==lines.length?[`${inForce} in force`]:[]),`who: ${sideCounts(lines,'who',names,'everyone')}`,`where: ${sideCounts(lines,'where',names,'all clinics')}`].join(' · ');
 }
 /** A rule's strength, said once on its row: its one level when every number shares it, else Mandatory and Advisory. A
- *  blank strength reads as the live read applies it (`applied`: each level it applies at, Strength unresolved for null);
+ *  blank strength reads as the live read applies it (`applied`: each level it applies at, Strength couldn’t be read for null);
  *  one the server does not list (a captured source, a changed draft) as the rule's fallback level. `defining`: a number
  *  that varies also adds Strength varies (the pack's Definitions, for the words its lines use). */
 export function ruleLevels(e:RuleCatalogueEntry,lines:readonly RuleLine[],applied?:Applied,defining=false):string[]{
@@ -1289,9 +1289,9 @@ function when(l:RuleLine):string{
   const days=(l.weekdays?.length||7)<7||l.start_time&&l.start_time!=='00:00'||l.end_time&&l.end_time!=='24:00'?daysText(l):'',valid=validText(l);
   return [days,valid==='Always'?'':valid.replace(/^./,c=>c.toLowerCase())].filter(Boolean).map(x=>', '+x).join('');
 }
-/** " (mandatory)", " (advisory · high)", " (strength from the broader line)", " (strength varies)"; no number: nothing. */
+/** " (mandatory)", " (advisory · high)", " (strength from the broader line)", " (strength varies · mandatory, advisory · high)", " (strength couldn’t be read)"; no number: nothing. */
 function strength(level:string|null|undefined):string{
-  return level===undefined?'':level==='mandatory'?' (mandatory)':level===VARIES||level===UNRESOLVED?` (${levelWords(level).toLowerCase()})`:level?` (advisory · ${level})`:' (strength from the broader line)';
+  return level===undefined?'':level==='mandatory'?' (mandatory)':isVaries(level)||level===UNRESOLVED?` (${levelWords(level).toLowerCase()})`:level?` (advisory · ${level})`:' (strength from the broader line)';
 }
 /** Each number keeps its own strength. A target whose slots are advisory can never become mandatory. */
 const mandatoryNumber=(e:RuleCatalogueEntry,k:string)=>e.levels.includes('mandatory')&&!(e.numbers[k]||[]).every(s=>s.advisory);

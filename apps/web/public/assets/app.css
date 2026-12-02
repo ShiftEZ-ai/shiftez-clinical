@@ -5411,6 +5411,7 @@ button.tl-ag-item{cursor:pointer}
 .rp-def{display:grid;grid-template-columns:120px 1fr;gap:8px;font-size:12px}
 .rp-def>strong{font-weight:650}
 .rp-conflict{font-size:12px}
+.rp-unread{margin:0;font-weight:600}
 .rp-sign{display:flex;flex-direction:column;gap:9px;padding:10px 12px;border:1px solid var(--ink)}
 .rp-sign h3{margin:0}
 .rp-two{display:grid;grid-template-columns:1fr 1fr;gap:9px 24px}

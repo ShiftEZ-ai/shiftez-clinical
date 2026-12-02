@@ -7,7 +7,7 @@ import {pageBox,TEXT,stamp,type ExportHost,type Paged} from './schedule_export.j
 import {STANDARD,type Print,type Include} from './print_presets.js';
 import {CONDITION_FIELD_DEFINITIONS,DEPARTMENT_EXPLAINED_RULE_ID_LIMIT,type Conditions,type RuleLine} from './generated.js';
 import {departmentRules,type DepartmentRules,type RuleSummary} from './rules_explained.js';
-import {levelWords,levelTip} from './rule_view.js';
+import {levelWords,levelTip,UNRESOLVED} from './rule_view.js';
 import {TERMS} from './terms.js';
 import {get} from './api.js';
 import {linesOf,lineWords,settingsOf,specificFirst,ruleLevels,whoWins,type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
@@ -33,6 +33,8 @@ const termField=(f:string)=>f==='eligible_service_ids'?'service_ids':f;
 const FIELD=new Map<string,{label:string;kind:string}>(CONDITION_FIELD_DEFINITIONS.map(d=>[d.key,{label:d.label,kind:d.kind}]));
 const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
 const REVIEW='This record does not approve, change or activate any rule.';
+// Above the rules when any printed strength couldn't be read (UNRESOLVED): the pack is not ready to sign.
+const UNREAD='Some strengths couldn’t be read. Reload the pack before signing it.';
 const DECISIONS=['Agree','Agree with comments','Do not agree'];
 
 /** What a view's scope holds: its name, the catalogue rules it lists and its active filters in words; `all`: it lists
@@ -67,7 +69,7 @@ function packOf(d:DepartmentRules,scope:RuleScope,ctx:Context,names:Namer,captur
     const row=f==='tags'?names.tag(value):(ctx.catalogues[def.kind]||[]).find(r=>String(r.id)===value);
     terms.set(key,[`${def.label} · ${names.label(field,value).replace(/^#/,'')}`,String(row?.description||'')]);}
   const termList=[...terms.values()].sort((a,b)=>a[0].localeCompare(b[0]));
-  return {printed,left,reading,kinds,terms:termList,bare:termList.filter(([,t])=>!t).length};
+  return {printed,left,reading,kinds,terms:termList,bare:termList.filter(([,t])=>!t).length,unread:strengths.includes(UNRESOLVED)};
 }
 
 /** The Rules host: `scope` reads a view (null: the one on screen) without changing the page behind the dialog. */
@@ -92,7 +94,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{i
       const name=`Rules ${d.at} ${scope.name}${captured?' (draft, not in force)':''}.txt`;
       const defs=(label:string,rows:[string,string][])=>rows.length?[label,...rows.map(([a,b])=>`- ${a}${b?`: ${b}`:''}`),'']:[];
       const head=[...(inc('title')?[scope.name]:[]),[inc('title')?ctx.me.department.name:'',`Rules on ${day}`,inc('status')?status:''].filter(Boolean).join(' · '),
-        ...(inc('filters')&&scope.filters.length?['Filtered: '+scope.filters.join(' · ')]:[]),set,''];
+        ...(inc('filters')&&scope.filters.length?['Filtered: '+scope.filters.join(' · ')]:[]),set,'',...(pack.unread?[UNREAD,'']:[])];
       const tail=[...(inc('key')?['Definitions','',...defs('Reading these rules',pack.reading),...defs('Rule kinds',pack.kinds),...defs('Terms',pack.terms)]:[]),
         ...(inc('signature')?['Review',REVIEW,'Reviewer: ________________  Role: ________________','Date: ________________  Signature: ________________',
           `Decision: ${DECISIONS.map(x=>`[ ] ${x}`).join('  ')}`,'Comments: ________________________________','________________________________',signed,'']:[]),
@@ -106,7 +108,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{i
         p.r.safety?el('span',{class:'rp-safety'},icon('lock'),'Safety'):'',el('span',{class:'grow'}),p.r.revision!=null?el('span',{class:'rp-rev'},`rev ${p.r.revision}`):''),
       el('p',{},p.r.unexplained?TERMS.ruleUnexplained:p.r.summary_sentence),p.words.length?el('ul',{},...p.words.map(w=>el('li',{},w))):'');
     const groups=[...d.groups??[]].sort((a,b)=>a.order-b.order),known=new Set(groups.map(g=>g.key));
-    const blocks:HTMLElement[]=[...groups.flatMap(g=>keep(el('h3',{},`${g.letter}. ${g.label}`),pack.printed.filter(p=>p.r.question_group===g.key).map(rule))),
+    const blocks:HTMLElement[]=[...(pack.unread?[el('p',{class:'rp-unread',role:'note'},UNREAD)]:[]),...groups.flatMap(g=>keep(el('h3',{},`${g.letter}. ${g.label}`),pack.printed.filter(p=>p.r.question_group===g.key).map(rule))),
       ...pack.printed.filter(p=>!known.has(p.r.question_group)).map(rule),
       ...keep(el('h3',{},'Conflicts'),(d.conflicts??[]).map(c=>el('p',{class:'rp-conflict'},`${c.sentence}${c.line_refs.length===2?` Lines #${c.line_refs[0]} and #${c.line_refs[1]}.`:''}`)))];
     if(inc('key')){const part=(label:string,rows:[string,string][])=>keep(el('div',{class:'rp-k'},label),rows.map(([a,b])=>el('div',{class:'rp-def'},el('strong',{},a),el('span',{},b))));

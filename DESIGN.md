@@ -83,7 +83,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   through `statusBadge`, never a state name or a synonym as a class. `badge()` builds every badge (an icon, a tip, a
   button that opens something); nothing else writes `class:'badge …'` (`tests/test_web_ssot_guards.py`).
 - Words: the Fix list's two levels have one map (`SEVERITY_WORDS` in `issue_marker.ts`: Must fix, Could improve) and a
-  rule's strength one wording (`levelWords`: Mandatory, Advisory · high); "open places", "Fix list" and "session" are the
+  rule's strength one wording (`levelWords`: Mandatory, Advisory · high, Strength varies · <the levels>, Strength
+  couldn’t be read); "open places", "Fix list" and "session" are the
   only names for those things. `tests/test_web_copy.py` refuses the old synonyms (Blocking, Rule issue, Rule broken,
   Needs review, need staff, fix list, shift) in user-visible text. Counts, plurals and times read `plural` and `duration`.
 - One status per record: a rota shows exactly one state badge (`rotaStatusPill`); a review the server

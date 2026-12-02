@@ -192,9 +192,9 @@ console.log(JSON.stringify({out,asked,names:Object.fromEntries(Object.entries(en
   live:{applied:m.ruleLevels(w,[broad,child],w.applied_strengths),stored:m.ruleLevels(w,[broad,child]),
     varies:m.ruleLevels(w,[one],{[one.id]:{max:['mandatory','low']}}),defining:m.ruleLevels(w,[one],{[one.id]:{max:['mandatory','low']}},true),
     unresolved:m.ruleLevels(w,[one],{[one.id]:{max:null}})},
-  editor:{applied:m.amountWords(w,one,undefined,{},{max:['high']}).level,unresolved:m.amountWords(w,one,undefined,{},{max:null}).level,
-    varies:m.amountWords(w,one,undefined,{},{max:['mandatory','low']}).level,missing:m.amountWords(w,one,undefined,{}).level},
-  tips:[v.levelWords(v.VARIES),v.levelTip(v.VARIES),v.levelWords(v.UNRESOLVED),v.levelTip(v.UNRESOLVED)]}));process.exit(0);"""
+  editor:{applied:v.levelWords(m.amountWords(w,one,undefined,{},{max:['high']}).level),unresolved:v.levelWords(m.amountWords(w,one,undefined,{},{max:null}).level),
+    varies:v.levelWords(m.amountWords(w,one,undefined,{},{max:['mandatory','low']}).level),missing:v.levelWords(m.amountWords(w,one,undefined,{}).level)},
+  tips:[v.levelWords(v.VARIES),v.levelTip(v.VARIES),v.levelWords(v.UNRESOLVED),v.levelTip(v.UNRESOLVED),v.levelTip(m.appliedLevel(['mandatory','low']))]}));process.exit(0);"""
 
 
 def _strength_fixture():
@@ -231,10 +231,13 @@ def _strength_fixture():
     return rules, summaries
 
 
-def _strength_pack(client_modules, runs):
+def _strength_pack(client_modules, runs, applied=None):
     """Saves the sign-off pack as TXT for each run ({entries in view order, draft: a captured source}) through a fresh
-    host, and returns the shared words, live badges and editor strengths for the same entries."""
+    host, and returns the shared words, live badges and editor strengths for the same entries. `applied`: rule key →
+    the server's applied strengths in place of the fixture's."""
     rules, summaries = _strength_fixture()
+    for rule in rules:
+        rule['applied'] = (applied or {}).get(rule['key'], rule['applied'])
     script = _STRENGTH_SCRIPT
     for marker, module in (('__RC__', 'rule_catalogue.js'), ('__GEN__', 'generated.js'), ('__VIEW__', 'rule_view.js'),
                            ('__PACK__', 'rules_pack.js')):
@@ -304,8 +307,9 @@ def test_applied_strength_words_for_one_several_unresolved_missing_and_none(clie
     got = _strength_pack(client_modules, [])
     words, live, editor = got['words'], got['live'], got['editor']
     assert words['one'] == '≤ 3 · Advisory · high'
-    assert words['varies'] == '≤ 3 · Strength varies'
-    assert words['unresolved'] == '≤ 3 · Strength unresolved'
+    # Several levels say the levels that apply after the words; null says it couldn't be read.
+    assert words['varies'] == '≤ 3 · Strength varies · Mandatory, Advisory · low'
+    assert words['unresolved'] == '≤ 3 · Strength couldn’t be read'
     # A number the server does not list reads as before; a level of its own and an explicit None are kept.
     assert words['missing'] == '≤ 3'
     assert words['own'] == '≤ 3 · Advisory · low'
@@ -318,6 +322,34 @@ def test_applied_strength_words_for_one_several_unresolved_missing_and_none(clie
     assert sorted(live['defining']) == ['advisory', 'mandatory', 'varies']
     assert live['unresolved'] == ['unresolved']
     # The editor's sentence strength for a number of its own with Inherit chosen.
-    assert editor == {'applied': 'high', 'unresolved': 'unresolved', 'varies': 'varies', 'missing': 'mandatory'}
-    assert got['tips'][0] == 'Strength varies' and got['tips'][2] == 'Strength unresolved'
+    assert editor == {'applied': 'Advisory · high', 'unresolved': 'Strength couldn’t be read',
+                      'varies': 'Strength varies · Mandatory, Advisory · low', 'missing': 'Mandatory'}
+    # The bare words (the Rules list's badge and Definitions) and their tooltips; a varying badge's tooltip names the levels.
+    assert got['tips'][0] == 'Strength varies' and got['tips'][2] == 'Strength couldn’t be read'
     assert got['tips'][1] and got['tips'][3]
+    assert got['tips'][4] == f"{got['tips'][1]}: Mandatory, Advisory · low"
+
+
+UNREAD = 'Some strengths couldn’t be read. Reload the pack before signing it.'
+
+
+def test_a_pack_line_that_varies_says_its_levels_and_one_that_couldnt_be_read_asks_for_a_reload(client_modules):
+    applied = {'order': {'a1': {'session_priority': ['mandatory']}, 'a2': {'session_priority': None}},
+               'workload': {'w1': {'max': ['high']}, 'w2': {'max': ['mandatory', 'high']}}}
+    got = _strength_pack(client_modules, [{'entries': ['order', 'workload', 'rest']}], applied)
+    lines = got['out'][0]['text'].split('\n')
+    name = got['names']
+    # One line above the rules, after the rule set.
+    at = lines.index(UNREAD)
+    assert lines[at - 2:at + 2] == ['3 rules · Rule set A1B2 C3D4 E5F6', '', UNREAD, '']
+    assert at < lines.index('A. How many people')
+
+    def line(rule, amount):
+        start = next(i for i, text in enumerate(lines) if text.startswith(rule + ' · '))
+        return next(x for x in lines[start:lines.index('', start)] if x.startswith('- ') and amount in x)
+    assert 'Strength varies · Mandatory, Advisory · high' in line(name['workload'], '≤ 3')
+    assert 'Strength couldn’t be read' in line(name['order'], 'session priority 10')
+    reading = lines[lines.index('Reading these rules') + 1:lines.index('', lines.index('Reading these rules'))]
+    assert {'- Strength varies', '- Strength couldn’t be read'} <= {x.split(':')[0] for x in reading}
+    # A pack whose strengths were all read has no such line.
+    assert UNREAD not in _strength_pack(client_modules, [{'entries': ['order', 'workload', 'rest']}])['out'][0]['text']

@@ -215,6 +215,85 @@ def test_a_blank_strength_reads_as_applied_in_the_list_editor_and_both_pack_form
     assert [(r['rule_id'], r.get('revision')) for r in again['rules']] == [(r['rule_id'], r.get('revision')) for r in explained['rules']]
 
 
+UNREAD = 'Some strengths couldn’t be read. Reload the pack before signing it.'
+UNRESOLVED_WORDS = 'Strength couldn’t be read'
+
+
+def test_a_varying_strength_and_one_that_couldnt_be_read_in_the_list_editor_and_pack(browser, live_server, h):
+    """The server's applied strengths for the two children are replaced in every catalogue, detail and check answer:
+    the workload child varies (Mandatory and High), the allocation child could not be read."""
+    children = blank_strength_children(h)
+    named = {e['id']: e['name'] for e in RULE_CATALOGUE_V2}
+    cells = {children['workload_limit']: {'max': ['mandatory', 'high']}, children['allocation_order']: {'session_priority': None}}
+
+    def override(value):
+        if isinstance(value, dict):
+            applied = value.get('applied_strengths')
+            if isinstance(applied, dict):
+                applied.update({line_id: cell for line_id, cell in cells.items() if line_id in applied})
+            for item in value.values():
+                override(item)
+        elif isinstance(value, list):
+            for item in value:
+                override(item)
+
+    def answer(route):
+        response = route_fetch(route)
+        if response.status != 200 or 'json' not in (response.headers.get('content-type') or ''):
+            route.fulfill(response=response)
+            return
+        payload = response.json()
+        override(payload)
+        route.fulfill(response=response, json=payload)
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        # Installed before the app reads the catalogue (it can read it ahead at start).
+        page.route(re.compile(r'/api/rules/catalogue(\?|/[^/?]+/(detail|check))'), answer)
+        page.reload()
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
+        navigate(page, 'rules')
+        main = page.locator('#main')
+        # The Rules list: the words alone on the child's row; its tooltip names the levels.
+        for key, words in (('workload_limit', 'Strength varies'), ('allocation_order', UNRESOLVED_WORDS)):
+            main.get_by_role('button', name=f'{named[key]} lines', exact=True).click()
+            badge = main.locator(f'li.rt-ln[data-line="{children[key]}"] .rc-level')
+            expect(badge).to_have_text([words])
+        expect(main.locator(f'li.rt-ln[data-line="{children["workload_limit"]}"] .rc-level')).to_have_attribute(
+            'data-tip', re.compile(': Mandatory, Advisory · high$'))
+
+        # The line editor adds the levels that apply; the stored choice stays Inherit.
+        for key, words in (('workload_limit', 'Strength varies · Mandatory, Advisory · high'), ('allocation_order', UNRESOLVED_WORDS)):
+            navigate(page, f'rules/{key}/{children[key]}')
+            panel = page.locator('.rc-line-panel')
+            expect(panel.locator('.rc-strength[data-level=inherit]')).to_have_text('↰ ' + words)
+            if key == 'workload_limit':
+                expect(panel.locator('.rc-says')).to_contain_text(f'({words.lower()})')
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+
+        navigate(page, 'rules')
+        rules_action(page, 'Print or export…')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        preview = dialog.locator('.export-preview')
+        dialog.locator('.export-preset').click()
+        page.get_by_role('menu', name='Presets').get_by_role('menuitemradio', name='Sign-off pack · A4 portrait', exact=True).click()
+        expect(preview.locator('.rp-unread')).to_have_text(UNREAD)
+        rule = lambda key: preview.locator('.rp-rule').filter(has=page.locator('.rp-name strong', has_text=re.compile(f'^{re.escape(named[key])}$')))
+        expect(rule('workload_limit').locator('ul li').filter(has_text='≤ 3')).to_contain_text('Strength varies · Mandatory, Advisory · high')
+        expect(rule('allocation_order').locator('ul li').filter(has_text='session priority 10')).to_contain_text(UNRESOLVED_WORDS)
+
+        dialog.get_by_role('radiogroup', name='Format', exact=True).get_by_role('radio', name='Plain words (TXT)', exact=True).click()
+        with page.expect_download() as pending:
+            dialog.get_by_role('button', name='Save TXT', exact=True).click()
+        text = Path(pending.value.path()).read_text(encoding='utf-8').splitlines()
+        at = text.index(UNREAD)
+        assert at < next(i for i, x in enumerate(text) if x.startswith(named['workload_limit'] + ' · '))
+        assert any(x.startswith('- ') and '≤ 3' in x and 'Strength varies · Mandatory, Advisory · high' in x for x in text)
+        assert any(x.startswith('- ') and 'session priority 10' in x and UNRESOLVED_WORDS in x for x in text)
+    finally:
+        context.close()
+
+
 def reason(page, text, label):
     dialog = page.get_by_role('dialog').filter(has=page.get_by_label('Reason', exact=True))
     dialog.get_by_label('Reason', exact=True).fill(text)
