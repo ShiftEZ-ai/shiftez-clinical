@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard v1.29.27. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard v1.29.40. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -319,16 +319,17 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 | Rule | Reason | Review date |
 | --- | --- | --- |
 | One attested artifact across environments | Version tags build and attest a scanned image separately from main. The release-candidate install and production use the same candidate digest. Promoting the candidate digest at the final tag is tracked in issue 1917. | 2026-12-23 |
-| Automatic dev and candidate deploys | The receivers are being switched on: dev in issue 1279, then the release-candidate install. The deploy audit holds each deploy. | 2026-12-01 |
+| Automatic dev and candidate deploys | The receivers are being switched on: dev in issue 1279, then the release-candidate install. The deploy audit holds each deploy. | 2026-12-03 |
 | GitHub deployment rows and candidate rollback rehearsal | The deploy audit holds dev and candidate deploy evidence. Matching GitHub deployment rows and a recorded candidate rollback rehearsal follow and do not gate deploys. | 2026-12-23 |
 | Non-production data | The two dedicated installs may each hold a pseudonymised department copy (owner decision, 30 Nov 2026; § Environments). It is personal data: before a destructive migration on an install holding it, take a verified backup (§ Deploys) or replace the copy. | 2027-03-01 |
-| Scheduled production backups and quarterly restore evidence | Backup and drill tools exist. Production scheduling and a completed quarterly production drill await evidence. | 2026-12-01 |
-| Nightly full suite | The hosted schedule starts suites only when capacity allows. Separate nightly quarantine reporting is tracked in issue 1003. | 2026-12-01 |
+| Scheduled production backups and quarterly restore evidence | The current production procedure requires a snapshot before each release. Scheduled backups and a completed quarterly restore drill still need evidence. | 2026-12-03 |
+| Nightly full suite | The hosted schedule starts suites only when capacity allows. Separate nightly quarantine reporting is tracked in issue 1003. | 2026-12-09 |
 | Review verdict after the required checks | Independent reviews read the change before it is pushed, and the publisher arms auto-merge with that verdict, while GitHub still blocks the merge until every required check passes. The review does not yet confirm the check and code-scanning results at the reviewed head; issue 2354 moves it after them once v0.1.1 ships. | 2026-12-09 |
+| Corrective review when the original reviewer cannot be selected | For the corrective reviews individually approved on 2 December, Delivery may credit one designated independent successor per verdict after this rule lands. Use the original reviewer whenever selectable. Record both reviewer identities, the original signed full review, exact old and new inputs, dependencies, and the evidence for every objection. The successor checks the changes and affected callers, controls and tests, records residual risks, and signs a fresh verdict on the exact candidate. Missing evidence, material scope changes or unresolved objections keep the change on hold. Provider throttling grants no exception. Existing checks, custody and operational approvals still apply. | Review 2026-12-04 UTC. Ends at 2026-12-05 00:00 UTC or earlier for a case when its original reviewer can be selected. |
 | Zero failed or skipped tests before a v0.1.1 tag | v0.1.1 candidate and final tags may be cut while the release tree passes its checks only with the visible quarantine and the reviewed known skips, on three conditions. No test of a hard limit (mandatory safety rules, CP-SAT generation, golden scenarios, organisation isolation, data safety) is quarantined, skipped or a known failure on the release tree. The count of quarantined tests failing now stays at or below 258, the v0.1.1-rc.12 gate count. Every quarantined test and every reviewed known skip has an open issue with an owner and a due date. Before the first production deploy, no test in the safety, tenancy, privacy and data-safety areas stays quarantined or skipped and the rest are halved; the QA Lead owns the burn-down to at most 129 by v0.1.2. | Ends at the first production deploy; review 2026-12-09 |
-| First-attempt CI | The exception in Test policy remains until issue 1473 removes it. | 2026-12-01 |
-| CI job limits | Browser and ci-gate keep their limits while artifact download stalls in issue 856 and the install budget in issue 1458 remain open. The image job keeps its limit pending more runs of the new scanner, including a tag push. Include release-branch pushes once they run. | 2026-12-01 |
-| PR feedback and merge-queue duration | The hosted timing sample exceeds the feedback and full-suite targets. | 2026-12-01 |
+| First-attempt CI | The first attempt decides single-replica, non-smoke plans on pull requests, merge groups and default-branch pushes. Issue 1473 tracks removal of the remaining retry exception for other plans. | 2026-12-09 |
+| CI job limits | Browser and ci-gate keep their limits while artifact download stalls in issue 856 and the install budget in issue 1458 remain open. The image job keeps its limit pending more runs of the new scanner, including a tag push. Include release-branch pushes once they run. | 2026-12-09 |
+| PR feedback and merge-queue duration | The hosted timing sample exceeds the feedback and full-suite targets. | 2026-12-09 |
 | Formatter coverage | Hosted checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks are pending. | 2026-12-23 |
 | Required checks and independent verdict | The ruleset also requires the working-policy workflow. The publisher enforces the critical review before auto-merge. | 2026-12-23 |
 
