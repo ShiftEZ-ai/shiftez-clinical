@@ -236,6 +236,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 
 ## Deploys
 
+[The Compose definition](infra/compose.yml) owns the service graph and container health probes.
+Each receiver supplies the digest inputs, private service configuration, mounted credentials, SSD volumes,
+resource limits and private ingress. The receiver pins the current Compose source and resolves and checks
+those inputs before startup. It runs migration checks through the operations profile before any approved
+schema change. Normal service startup does not migrate the database.
+
 - `image.yml` publishes each scanned `main` or `v*` tag build to the primary and public packages and attests the
   public digest. A tag's public image carries the tag name. Each commit has its own
   image concurrency group. Use exact digests for deploys because out-of-order builds can move the floating `dev`
