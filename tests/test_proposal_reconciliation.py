@@ -1,6 +1,7 @@
 """Proposal retention uses the shared, deadline-bounded infeasibility confirmation."""
 import copy
 import json
+import math
 import time
 from types import SimpleNamespace
 from uuid import uuid4
@@ -185,9 +186,12 @@ def test_department_month_reconciles_conflicting_proposal_with_reserved_search(h
 
     baseline, subset = allowances
     assert subset['deadline_offset_seconds'] - baseline['deadline_offset_seconds'] == pytest.approx(60 * 0.20)
-    assert all(elapsed > 0 for elapsed in timings.values())
+    assert timings.keys() == {'preparation_seconds', 'baseline_seconds', 'subset_search_seconds'}
+    # A phase can start and finish on the same clock tick.
+    assert all(math.isfinite(elapsed) and elapsed >= 0 for elapsed in timings.values())
     assert plan['status'] == 'partial'
     assert plan['solver_status'] in {'FEASIBLE', 'OPTIMAL'}
+    assert not plan['reconciliation_allowance_exhausted']
     kept = plan['addition_indexes']
     assert len(kept) == len(morning_by_day)
     assert len({additions[i]['participant']['start'][:10] for i in kept}) == len(kept)
