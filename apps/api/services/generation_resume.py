@@ -93,9 +93,7 @@ def generation_admitted(job):
     return job.read_metadata['_generation_authority_pending'].as_boolean().is_not(True)
 
 
-def resume_current(db, job, *, days=None):
-    if days is not None and resume_expired(job, days):
-        return False
+def resume_current(db, job):
     latest = db.scalar(select(m.Job.id).where(m.Job.workspace_id == job.workspace_id, m.Job.kind == 'generation',
         or_(m.Job.id == job.id, generation_admitted(m.Job)))
         .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).limit(1))
@@ -123,7 +121,9 @@ def prune_generation_resume(db, *, days, limit=None):
              m.Job.resume_checkpoint['strict_conflict']['strict_status'].as_string() == 'INFEASIBLE'))
     terminal = and_(m.Job.status.not_in(['queued', 'running']), not_(checkpoint_candidate),
         func.coalesce(m.Job.result['status'].as_string(), '').not_in(RESUMABLE_GENERATION_RESULTS))
-    expired = func.coalesce(m.Job.completed_at, m.Job.created_at) < m.now() - timedelta(days=days)
+    # The running attempt still needs its checkpoint to finish or recover an abandoned lease.
+    expired = and_(m.Job.status != 'running',
+                   func.coalesce(m.Job.completed_at, m.Job.created_at) < m.now() - timedelta(days=days))
     eligible = m.Job.kind == 'generation'
     eligible = and_(eligible, or_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None)),
                     or_(expired, terminal, superseded, invalid_workspace))

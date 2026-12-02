@@ -78,6 +78,17 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
     }, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def checkpoint_strict_conflict(checkpoint, key, fingerprint):
+    if checkpoint.get('key') != key:
+        return None
+    conflict = checkpoint.get('strict_conflict')
+    # `proven` describes the named explanation. The strict solve can prove infeasibility without finding a core.
+    if (isinstance(conflict, dict) and conflict.get('strict_status') == 'INFEASIBLE'
+            and conflict.get('implementation_error') is False and conflict.get('input_fingerprint') == fingerprint):
+        return conflict
+    return None
+
+
 def pack(value):
     """Encode only data and linear expressions; never persist executable Python objects."""
     if type(value) in (str, int, float, bool, type(None)):
