@@ -2502,8 +2502,8 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // Staff have no catalogues: names come with the window (only what it shows).
   const sctx=():Context=>({...ctx(),catalogues:{...catalogues,people:merged(rows('people'),layer?.people) as PersonRow[],locations:merged(rows('locations'),layer?.locations),services:merged(rows('services'),layer?.services)}});
   // SX-04 (D38): the published grid counts the change list as staged (an absence's open place shows at once).
-  const live=!draftData&&!source&&publishedLive?.key===liveKey(layer)?publishedLive.evaluation:null;
-  const shown=layered(draftData||null,layer,layerMode,period,zoneNow,live?stagedCoverage(live as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
+  const liveEvaluation=!draftData&&!source&&publishedLive?.key===liveKey(layer)?publishedLive.evaluation:null;
+  const shown=layered(draftData||null,layer,layerMode,period,zoneNow,liveEvaluation?stagedCoverage(liveEvaluation as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
   if(!draftData&&!(source?may('publications.read_team'):team))shown.participantsFiltered=true;
   // Live coverage of the published days (open places from leave recorded since): planners, and staff for their own duties.
   // SW-15: only roles the server lets read it (publications.read_team, else a staff member's own duties), never a 403.

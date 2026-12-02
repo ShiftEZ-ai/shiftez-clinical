@@ -639,7 +639,7 @@ function dutyMenu(ctx:Context,e:Row,clinic:string){
   const a=dutyActs(ctx,e,clinic);if(!a.offer&&!a.cant)return null;
   if(e.report_status)return badge('Reported','warn');
   const when=`${formatDay(e.start,ctx.me.organisation.timezone)} ${formatTime(e.start,ctx.me.organisation.timezone)}`;
-  const b=opens(iconButton(`Actions for ${when}`,'dots',()=>menu(b,`Actions for ${when}`,[
+  const b:HTMLButtonElement=opens(iconButton(`Actions for ${when}`,'dots',()=>menu(b,`Actions for ${when}`,[
     ...(a.offer?[{label:'Offer swap',icon:'swap' as const,run:()=>a.offer!()}]:[]),
     ...(a.cant?[{label:ABSENCE_REPORT_LABEL,icon:'leave' as const,run:()=>a.cant!()}]:[])],{placement:'below-end'}),{class:'bare home-duty-more'}),'menu');
   return b;
