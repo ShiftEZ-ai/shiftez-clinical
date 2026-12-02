@@ -21,7 +21,7 @@ import {teamGroups,teamText} from './planner_teams.js';
 import {teamView,teamProblem,rankOn,BOX_CODES} from './team_view.js';
 import type {Context} from './forms.js';
 import type {PlannerSession,Row,WorkspaceData,Evaluation} from './types.js';
-import {dateInput} from './date_picker.js';
+import {dateInput,lastIncludedDate} from './date_picker.js';
 import {sidePanel} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
 
@@ -392,7 +392,6 @@ function gapOf(data:WorkspaceData,s:Row){
 // ---- Overlap: where a draft fits beside the published rotas (GET /api/schedule/overlaps) ----
 export type Overlaps={starts_on:string;ends_on:string;publications:Row[];drafts:Row[];conflict:boolean;options:Row[]};
 export type OverlapValue={choice:'start_after'|'replace_from'|'amend';starts_on:string;publication_id?:string};
-const lastDay=(exclusive:string)=>addDays(exclusive,-1);
 /** The three ways to place a rota beside a published one, as a radio group. One component for New draft, the footer's
  *  overlap pill and Publish…. Unavailable options stay visible with the server's reason. `keep` (an earlier group's
  *  kept()): the choice already made, kept when the group is drawn again for new dates (if it is still available), with
@@ -404,7 +403,7 @@ export function overlapChoice(o:Overlaps,zone:string,onChange:()=>void,legendTex
   const pos=(d:string)=>Math.max(0,Math.min(100,(Date.parse(d)-Date.parse(all))/(Date.parse(stop)-Date.parse(all))*100));
   const seg=(cls:string,a:string,b:string,text:string)=>{const n=el('span',{class:cls},text);n.style.setProperty('left',pos(a)+'%');n.style.setProperty('width',Math.max(0,pos(b)-pos(a))+'%');return n;};
   const mini=(label:string,...tracks:HTMLElement[][])=>el('span',{class:'sd-mini',role:'img','aria-label':label},...tracks.map(t=>el('span',{class:'sd-mini-track'},...t)),
-    el('span',{class:'sd-mini-axis','aria-hidden':'true'},...[all,stop].map((d,i)=>{const n=el('span',{},fmt(i?lastDay(d):d));n.style.setProperty(i?'right':'left','0');return n;})));
+    el('span',{class:'sd-mini-axis','aria-hidden':'true'},...[all,stop].map((d,i)=>{const n=el('span',{},fmt(i?lastIncludedDate(d):d));n.style.setProperty(i?'right':'left','0');return n;})));
   const group='ov-'+Math.random().toString(36).slice(2,8);
   const opts=o.options;const preferred=opts.find(x=>x.choice===keep?.choice&&x.available)||opts.find(x=>x.default&&x.available)||opts.find(x=>x.available);
   // `chosen`: the takeover date is the person's, not the server's suggestion (which follows the dates).
@@ -412,8 +411,8 @@ export function overlapChoice(o:Overlaps,zone:string,onChange:()=>void,legendTex
   const describe=(x:Row)=>{
     // Not available (the published rota covers every day): no range to state; the server's reason says why.
     if(x.choice==='start_after'&&!x.available)return {title:'Start after it',text:'',mini:null};
-    if(x.choice==='start_after')return {title:'Start after it',text:`The draft runs ${fmt(x.starts_on)} – ${fmt(lastDay(x.ends_on))}. ${name} stays as published.`,
-      mini:mini(`${name} until ${fmt(lastDay(x.starts_on))}, draft from ${fmt(x.starts_on)}`,[seg('sd-mini-pub',pub.starts_on,x.starts_on,name),seg('sd-mini-draft',x.starts_on,x.ends_on,'Draft')])};
+    if(x.choice==='start_after')return {title:'Start after it',text:`The draft runs ${fmt(x.starts_on)} – ${fmt(lastIncludedDate(x.ends_on))}. ${name} stays as published.`,
+      mini:mini(`${name} until ${fmt(lastIncludedDate(x.starts_on))}, draft from ${fmt(x.starts_on)}`,[seg('sd-mini-pub',pub.starts_on,x.starts_on,name),seg('sd-mini-draft',x.starts_on,x.ends_on,'Draft')])};
     if(x.choice==='replace_from')return {title:'Replace from a date',text:'',mini:null};
     return {title:'Change the published rota',text:`Edit ${name} as an amendment instead of a new draft. Staff keep the published version until the change is approved and published.`,mini:null};
   };
@@ -425,8 +424,8 @@ export function overlapChoice(o:Overlaps,zone:string,onChange:()=>void,legendTex
       chosen=!!mine;
       date=el('input',{type:'date',value:mine||x.starts_on,min:x.earliest,max:x.latest,'aria-label':'Takes over from'}) as HTMLInputElement;
       const words=el('span',{}),track=el('span',{});
-      const draw=()=>{const v=date!.value||x.starts_on;words.textContent=`${name} stays in force until ${fmt(lastDay(v))}; this draft takes over from ${fmt(v)}.`;
-        track.replaceChildren(mini(`${name} in force until ${fmt(lastDay(v))}, replaced from ${fmt(v)}; draft from ${fmt(v)}`,
+      const draw=()=>{const v=date!.value||x.starts_on;words.textContent=`${name} stays in force until ${fmt(lastIncludedDate(v))}; this draft takes over from ${fmt(v)}.`;
+        track.replaceChildren(mini(`${name} in force until ${fmt(lastIncludedDate(v))}, replaced from ${fmt(v)}; draft from ${fmt(v)}`,
           [seg('sd-mini-pub',pub.starts_on,v,name),seg('sd-mini-gone',v,pub.effective_until||pub.ends_on,'Replaced')],[seg('sd-mini-draft',v,x.ends_on,'Draft')]));};
       date.addEventListener('input',()=>{chosen=true;input.checked=true;sync();draw();onChange();});draw();
       body.append(el('label',{class:'field sd-date'},el('span',{},'Takes over from'),dateInput(date)),words,track);
@@ -438,8 +437,8 @@ export function overlapChoice(o:Overlaps,zone:string,onChange:()=>void,legendTex
   });
   const sync=()=>items.forEach(i=>i.label.classList.toggle('on',i.input.checked));sync();
   const pubs=o.publications.map(p=>el('div',{class:'rc-issue'},el('span',{class:'sd-dot','aria-hidden':'true'}),el('span',{class:'issue-text'},el('strong',{},`${p.name} · Published`),
-    el('small',{},`${fmt(p.starts_on)} – ${fmt(lastDay(p.effective_until||p.ends_on))} · overlaps ${fmt(p.overlap.starts_on)} – ${fmt(lastDay(p.overlap.ends_on))} (${plural(Math.round((Date.parse(p.overlap.ends_on)-Date.parse(p.overlap.starts_on))/864e5),'day')})`))));
-  const competing=o.drafts.length?note(`Also being planned for these days: ${o.drafts.map(d=>`${d.name} (${d.status==='draft'?'draft':d.status==='submitted'?statusLabel('submitted').toLowerCase():'approved'}, ${fmt(d.overlap.starts_on)} – ${fmt(lastDay(d.overlap.ends_on))})`).join(', ')}. You can compare them side by side.`,'info'):null;
+    el('small',{},`${fmt(p.starts_on)} – ${fmt(lastIncludedDate(p.effective_until||p.ends_on))} · overlaps ${fmt(p.overlap.starts_on)} – ${fmt(lastIncludedDate(p.overlap.ends_on))} (${plural(Math.round((Date.parse(p.overlap.ends_on)-Date.parse(p.overlap.starts_on))/864e5),'day')})`))));
+  const competing=o.drafts.length?note(`Also being planned for these days: ${o.drafts.map(d=>`${d.name} (${d.status==='draft'?'draft':d.status==='submitted'?statusLabel('submitted').toLowerCase():'approved'}, ${fmt(d.overlap.starts_on)} – ${fmt(lastIncludedDate(d.overlap.ends_on))})`).join(', ')}. You can compare them side by side.`,'info'):null;
   const root=el('fieldset',{class:'form-section span-2 sd-fit'},el('legend',{},legendText),...pubs,el('div',{class:'sd-options',role:'radiogroup','aria-label':legendText},...items.map(i=>i.label)),competing||'');
   const value=():OverlapValue|null=>{const i=items.find(i=>i.input.checked);if(!i)return null;
     return {choice:i.x.choice,starts_on:i.x.choice==='replace_from'&&date?.value?date.value:i.x.starts_on,publication_id:i.x.publication_id};};
