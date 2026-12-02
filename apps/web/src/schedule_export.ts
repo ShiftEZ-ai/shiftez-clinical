@@ -504,8 +504,9 @@ export function groupsSaved(images:number,skipped:string[]):{text:string;tone:'s
   return {text:`${n} saved. No one in ${names} for these days.`,tone:'warning'};
 }
 /** What a group image draws (an allow-list: any layer added to the view later stays out until it is added here): key
- *  entries for duty type, Colour by, the duty code and weekends; a duty's label, time, code, place, type, service and hours. */
-const GROUP_KEYS=/^(?:t:|c:)|^(?:weekend|code)$/,GROUP_PARTS=new Set(['label','time','code','location','duty','service','hours']),GROUP_ATTRS=new Set(['class','aria-hidden','data-part']);
+ *  entries for duty type, Colour by, the duty code, weekends and the supervisor line; a duty's label, time, code, place,
+ *  type, service and hours, and a trainee's supervisor line (`.pr`) when the People image drew it. */
+const GROUP_KEYS=/^(?:t:|c:)|^(?:weekend|code|pair)$/,GROUP_PARTS=new Set(['label','time','code','location','duty','service','hours']),GROUP_ATTRS=new Set(['class','aria-hidden','data-part']);
 const keyOf=(token:string)=>token.slice(token.indexOf(':')+1),hues=(n:Element|null|undefined)=>[...n?.classList||[]].filter(k=>k.startsWith('duty-'));
 const allowed=(v:string|null)=>(v||'').split(' ').filter(x=>x&&GROUP_KEYS.test(keyOf(x)));
 /** A copy holding only plain attributes and the allowed key stamps. */
@@ -517,8 +518,9 @@ const scrub=(n:Element):Element=>{const c=n.cloneNode(true) as Element;
 /** One group's copy of a drawn People × Days chunk, rebuilt from the allow-list (never cleaned of a deny-list): the
  *  members' rows under the view's rank or tag headers, each with their name, colour dot and code; every published duty
  *  in the parts the view's properties show, one the group's filter does not keep dashed and said "outside this group";
- *  blocking leave as Away alone (never its type); totals as plain counts. Never contacts, tags,
- *  wishes, findings, open places, pairs, targets or drafts. */
+ *  blocking leave as Away alone (never its type); totals as plain counts. A trainee's duty keeps the People image's
+ *  supervisor line (↳ and the print name) only when that image drew it: the group never works a pairing out. Never
+ *  contacts, tags, wishes, findings, open places, targets or drafts. */
 export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps:(session:string,person:string)=>boolean):ExportSource{
   const panel=src.view.cloneNode(true) as HTMLElement,grid=panel.querySelector<HTMLElement>('.people-grid');
   if(!grid)throw new Error('Each group draws the People view. Choose a People view in What.');
@@ -559,9 +561,11 @@ export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps
           const d=c.dataset.day||'',label=labels[day++]||d,away=src.away?.get(pid)?.has(d),cell=el('div',{class:'pg-cell',role:'gridcell','data-day':d});
           for(const chip of c.querySelectorAll<HTMLElement>(':scope>.pg-chip')){
             if(chip.classList.contains('cancelled'))continue;
-            const inside=keeps(chip.dataset.session||'',pid),kids=[...chip.children].filter(x=>x.matches('.tod-code')||GROUP_PARTS.has((x as HTMLElement).dataset.part||''));
+            const inside=keeps(chip.dataset.session||'',pid),kids=[...chip.children].filter(x=>x.matches('.tod-code,.pr')||GROUP_PARTS.has((x as HTMLElement).dataset.part||''));
+            // The supervisor line reads "with" and the name drawn, never the arrow.
+            const lead=(kids.find(x=>x.matches('.pr'))?.textContent||'').replace(/^↳\s*/,'').trim();
             cell.append(stamp(chip,el('span',{class:['pg-chip',...hues(chip),...(inside?[]:['outside'])].join(' '),
-              'aria-label':[who,...kids.filter(x=>!x.matches('.tod-code')).map(x=>(x.textContent||'').trim()),label,inside?'':'outside this group'].filter(Boolean).join(' · ')},...kids.map(scrub)),...(inside?[]:[`${keyId}:outside`])));}
+              'aria-label':[who,...kids.filter(x=>!x.matches('.tod-code,.pr')).map(x=>(x.textContent||'').trim()),lead&&'with '+lead,label,inside?'':'outside this group'].filter(Boolean).join(' · ')},...kids.map(scrub)),...(inside?[]:[`${keyId}:outside`])));}
           if(away){cell.classList.add('leave');cell.setAttribute('data-lg',`${keyId}:away`);cell.setAttribute('aria-label','Away');}
           row.append(cell);}
         // Totals are counts alone: no target, bar or over-target mark.
