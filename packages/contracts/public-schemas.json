@@ -37114,6 +37114,139 @@
     "title": "PersonAvailability",
     "type": "object"
   },
+  "AvailabilityList": {
+    "$defs": {
+      "AvailabilityListItem": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "leave_type": {
+            "title": "Leave Type",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leave Type Id"
+          },
+          "manual_type_override": {
+            "title": "Manual Type Override",
+            "type": "boolean"
+          },
+          "counts_as_unavailable": {
+            "title": "Counts As Unavailable",
+            "type": "boolean"
+          },
+          "recorded_by": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Recorded By",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "retracted": {
+            "title": "Retracted",
+            "type": "boolean"
+          },
+          "leave_type_name": {
+            "title": "Leave Type Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "created_at",
+          "department_id",
+          "person_id",
+          "start",
+          "end",
+          "kind",
+          "leave_type",
+          "leave_type_id",
+          "manual_type_override",
+          "counts_as_unavailable",
+          "recorded_by",
+          "request_id",
+          "retracted",
+          "leave_type_name"
+        ],
+        "title": "AvailabilityListItem",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "availability": {
+        "items": {
+          "$ref": "#/$defs/AvailabilityListItem"
+        },
+        "title": "Availability",
+        "type": "array"
+      },
+      "availability_partial": {
+        "title": "Availability Partial",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "availability",
+      "availability_partial"
+    ],
+    "title": "AvailabilityList",
+    "type": "object"
+  },
   "PersonAccounts": {
     "$defs": {
       "PersonAccount": {
