@@ -21,7 +21,7 @@ from .rule_serialization import stored_definition
 # 44: retain both bounds of contradictory team lead ranges in frozen inputs.
 # 45: also bind current department safety scopes during generation.
 # 46: compile duty rank and supervision constraints using current rank validity.
-COMPILER_VERSION = 'cp-sat-46'
+COMPILER_VERSION = 'cp-sat-47'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

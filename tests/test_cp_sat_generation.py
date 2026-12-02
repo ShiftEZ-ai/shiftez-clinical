@@ -3,6 +3,8 @@ from fractions import Fraction
 import pytest
 from ortools.sat.python import cp_model
 
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.domain.cp_sat import canonical_order, generate, objective_bound
 from packages.domain.cp_sat_score import ScoreModel, ScorePrecisionError, fractional_scale
 from packages.domain.score import schedule_score
@@ -408,6 +410,18 @@ def test_historical_non_mapping_rule_returns_structured_solver_incompatibility(h
     assert any(issue['code'] == 'INVALID_RULE_DEFINITION' and issue['field'].startswith('definition.rule')
                and issue['rule_id'] == rule['id'] and issue['rule_revision'] == rule['revision']
                for issue in result['issues'])
+    with transaction(h.app.state.engine, write=True) as db:
+        policy = db.get(m.Policy, rule['id'])
+        policy.definition = {**policy.definition, 'rule': stored_rule}
+        policy.revision += 1
+        revision = policy.revision
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    error = h.lifecycle(draft, 'validate', status=422)['error']
+    assert error['code'] == 'SOLVER_RULE_INCOMPATIBLE'
+    assert any(issue['code'] == 'INVALID_RULE_DEFINITION' and issue['field'].startswith('definition.rule')
+               and issue['rule_id'] == rule['id'] and issue['rule_revision'] == revision for issue in error['details'])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Policy, rule['id']).definition['rule'] == stored_rule
 
 
 @pytest.mark.parametrize('setting', [

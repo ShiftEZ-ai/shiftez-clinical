@@ -1333,6 +1333,22 @@ def _draft_catalogue_refs(db, workspace):
     return {row[0] for row in refs}, {row[1] for row in refs}, services
 
 
+def checked_policy_shapes(policies):
+    """Refuse uncheckable active rules before an assembler dereferences their bodies."""
+    malformed = [row for row in policies if not isinstance(row.get('definition'), dict)
+                 or not isinstance(row['definition'].get('rule'), dict)]
+    if not malformed:
+        return policies
+    from .errors import require
+    from packages.domain.solver_rules import definition_issues
+
+    issues = [{**issue, 'rule_id': row['id'], 'rule_revision': row['revision']}
+              for row in malformed if row['status'] == 'active' and row.get('active', True)
+              for issue in definition_issues(row.get('definition'), historical=True)]
+    require(not issues, 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking this rota', 422, issues)
+    return [row for row in policies if row not in malformed]
+
+
 def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_overrides,
                       current_scheduling, mandatory_rules, current_mandatory, current_openings, shared_inputs,
                       scope_interval_cache, rule_map_bindings, current_goals=False, current_generation_defaults=False,
@@ -1424,6 +1440,8 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
+                shared_inputs['_captured_locations'] = captured_locations
+                shared_inputs['_current_locations'] = live_inputs['locations']
                 if current_openings:
                     shared_inputs['_current_openings'] = {key: live_inputs[key]
                         for key in (*_OPENING_KEYS, "locations", "services", "resource_pools")}
@@ -1475,6 +1493,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
         pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id))
         if pub is not None:
             own_publication = pub
+    result['policies'] = checked_policy_shapes(result['policies'])
     stored_policies = {p['id']: p for p in result['policies']}
     if baseline is not None and workspace.status in ('draft', 'submitted', 'approved'):
         # Explicit rota adjustments admit only their captured approved revision, leaving other frozen rules alone.
@@ -1629,7 +1648,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
     adjustments = [r for r in (workspace.rule_adjustments or []) if r['policy_id'] not in overridden_ids]
 
     def resolve(policies, quality):
-        policies = bound_policies(policies, result, read_quality=quality)
+        policies = bound_policies(checked_policy_shapes(policies), result, read_quality=quality)
         if adjustments:
             from .services.planning import adjusted_rules
             policies = [q for p in policies if (q := adjusted_rules(p, adjustments)) is not None]

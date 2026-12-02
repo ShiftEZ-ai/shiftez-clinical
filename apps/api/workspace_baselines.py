@@ -11,11 +11,11 @@ from . import models as m
 from .errors import require
 from .serialization import generation_defaults_record, json_value, record
 from .settings import Settings
-from .snapshots import SNAPSHOT_INPUT_BASELINE, snapshot_hash, snapshot_inputs, snapshot_input_specs
+from .snapshots import SNAPSHOT_INPUT_BASELINE, checked_policy_shapes, snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
-from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, safety_scope_uses_changes
+from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, safety_scope_uses_changes
 from packages.domain.generation_scope import selected_session_ids
-from packages.domain.validation import TYPE_LABEL_FIELDS
+from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
 
 BASELINE_SCHEMA_VERSION = 1
@@ -647,7 +647,8 @@ def _tag_members(tag, *, live):
 
 
 def _safety_policy_ids(policies):
-    return {row.get("id") for row in policies if s.safety_rule(row.get("definition") or {})}
+    return {row.get("id") for row in policies if isinstance(row.get("definition"), dict)
+            and isinstance(row["definition"].get("rule"), dict) and s.safety_rule(row["definition"])}
 
 
 def _current_safety_scopes(frozen, current, policies):
@@ -657,6 +658,8 @@ def _current_safety_scopes(frozen, current, policies):
     def scope_values(key, row):
         if key == "tags":
             return row["name"], row.get("members", {})
+        if key == "locations":
+            return row.get("parent_id")
         fields = ("active", "entries") if key == "date_sets" else (*LIVE_VALIDITY_FIELDS, "programme_id")
         return tuple(row.get(field) for field in fields)
 
@@ -674,6 +677,9 @@ def _current_safety_scopes(frozen, current, policies):
                    or scope_values(key, before[ident]) != scope_values(key, after[ident])}
         if key == "capabilities":
             changed &= granted_skills
+        if key == "locations":
+            changed = {parent for ident in changed for places in (before, after)
+                       for parent in ancestor_ids({"locations": places}, ident)}
         if changed:
             inputs[key] = after
             changes[key] = changed
@@ -688,7 +694,8 @@ def _current_safety_scopes(frozen, current, policies):
             continue
         projected = (_captured_safety_numbers(policy)
                      if policy["definition"]["rule"]["kind"] == "catalogue" else policy)
-        if projected is not None and safety_scope_uses_changes(projected["definition"], changes):
+        if projected is not None and safety_scope_uses_changes(
+                projected["definition"], changes, tag_views=(captured_tags, live_tags)):
             affected[policy["id"]] = projected
     if affected and "tags" in inputs:
         # Preserve the normal tag names held by each person when the safety view has a different definition.
@@ -824,7 +831,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     # still resolves its selectors on the basis on which it independently binds.
     result["_duty_categories"] = current["categories"]
     result["_duty_capabilities"] = current["capabilities"]
-    frozen_policies = frozen.get("policies", [])
+    frozen_policies = checked_policy_shapes(frozen.get("policies", []))
     if current_mandatory:
         captured_active_rules = {row["id"]: row["definition"]["rule"] for row in frozen_policies
                                  if row.get("status") == "active" and row.get("active", True)
@@ -835,7 +842,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                 m.Policy.department_id == workspace.department_id,
                 m.Policy.id.in_(missing), m.Policy.status == "retired"))]
             current = {**current, "policies": current["policies"] + retired}
-    current_policies = current.get("policies", [])
+    current_policies = checked_policy_shapes(current.get("policies", []))
     active_current_policies = [policy for policy in current_policies
                                if policy.get("status") == "active" and policy.get("active", True)]
     current_safety_ids = {policy["id"] for policy in active_current_policies
@@ -1072,6 +1079,8 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
             source: _drift_group_hash(current, source, workspace.department_id) for source in omitted
         }
         provenance["omitted_default_hash_version"] = _OMITTED_DEFAULT_HASH_VERSION
+        if "rules" in omitted:
+            provenance["omitted_mandatory_rules_hash"] = _mandatory_rules_hash(current, workspace)
     row = m.WorkspaceBaseline(
         department_id=workspace.department_id,
         workspace_id=workspace.id,
@@ -1431,68 +1440,102 @@ def _diff(row, workspace, current):
             status = "department"
         else:
             status = "draft"
-        if status != "unchanged":
-            changes.append({"source": source, "status": status, "snapshot_hash": before,
-                            "department_hash": department, "draft_hash": local,
-                            "safety": source == "rules" and bool(base.get("policies") or current.get("policies")),
-                            "mandatory": source == "rules" and _changes_mandatory_rule(
-                                base if source in included else current, current,
-                                draft if source in included else live_rules, department_id=department_id)})
+        if status == "unchanged":
+            continue
+        change = {"source": source, "status": status, "snapshot_hash": before,
+                  "department_hash": department, "draft_hash": local, "safety": False, "mandatory": False}
+        if source == "rules":
+            current_mandatory = _mandatory_rules_hash(current, workspace)
+            captured_rules = source in included and "policies" in base
+            old_mandatory = (_mandatory_rules_hash(base, workspace) if captured_rules
+                             else provenance.get("omitted_mandatory_rules_hash"))
+            local_mandatory = _mandatory_rules_hash(draft if captured_rules else live_rules, workspace)
+            # A legacy omitted digest cannot identify the previous binding obligations.
+            department_mandatory = dept_changed and old_mandatory != current_mandatory
+            change["safety"] = department_mandatory
+            change["mandatory"] = department_mandatory or draft_changed and local_mandatory != (
+                old_mandatory if captured_rules else current_mandatory)
+            change["rule_changes"] = _rule_changes(base if captured_rules else None, current,
+                                                  draft if captured_rules else live_rules, workspace,
+                                                  department_changed=dept_changed)
+        changes.append(change)
     return base, draft, changes, unknown, department_hashes
 
 
-def _changes_mandatory_rule(*payloads, department_id=None):
-    """Whether the rules group's change touches a mandatory or safety rule, or anything but rules; it labels the
-    conflict only (the refresh decision is unchanged). Unsure counts as mandatory, so it is never understated."""
-    groups = [_drift_group(payload, "rules", department_id) for payload in payloads]
-    if any({k: v for k, v in group.items() if k != "policies"} != {k: v for k, v in groups[0].items() if k != "policies"}
-           for group in groups):
-        return True
-    rows = [{policy.get("id"): policy for policy in group.get("policies") or []} for group in groups]
-    changed = {ident for by_id in rows for ident in by_id if any(other.get(ident) != by_id[ident] for other in rows)}
+def _reviewable_policies(group, workspace):
+    return {row["id"]: row for row in group.get("policies") or []
+            if row["status"] == "active" and row.get("active", True)
+            and (not isinstance(row.get("definition"), dict)
+                 or row["definition"].get("workspace_id") in (None, workspace.id))}
 
-    def binds(policy):
-        definition = policy.get("definition") or {}
-        rule = definition.get("rule") or {}
-        if s.safety_rule(definition):
-            return True
-        if rule.get("kind") == "catalogue":  # a catalogue rule's strength is per number; unset inherits, so counts
-            return any(number.get("level", "mandatory") in ("mandatory", None)
-                       for line in rule.get("lines") or [] for number in (line.get("numbers") or {}).values())
-        return definition.get("severity") != "advisory"
-    return any(binds(by_id[ident]) for ident in changed for by_id in rows if ident in by_id)
+
+def _mandatory_rules_hash(payload, workspace):
+    group = _drift_group(payload, "rules", workspace.department_id)
+    values = []
+    for source in _reviewable_policies(group, workspace).values():
+        definition = source.get("definition")
+        if not isinstance(definition, dict) or not isinstance(definition.get("rule"), dict):
+            values.append(snapshot_hash(source))
+            continue
+        values.extend(snapshot_hash({k: policy.get(k) for k in ("id", "starts_on", "ends_on", "definition")})
+                      for policy in active_rules([source], overrides=False)
+                      if policy["definition"]["severity"] == "mandatory")
+    return snapshot_hash({**group, "policies": sorted(values)})
+
+
+def _rule_changes(base, current, draft, workspace, *, department_changed):
+    from packages.domain.rule_explainer import rule_value_summary
+
+    previous, department, adjusted = [
+        _reviewable_policies(_drift_group(payload, "rules", workspace.department_id), workspace)
+        for payload in (base or {}, current, draft)]
+    if base is None and not department_changed:
+        previous = department
+    changes = []
+    for ident in dict.fromkeys([*previous, *department, *adjusted]):
+        before, after, local = (rows.get(ident) for rows in (previous, department, adjusted))
+        if before == after == local:
+            continue
+        changes.append({"id": ident, "name": (after or before or local)["name"],
+                        "baseline": rule_value_summary(before), "department": rule_value_summary(after),
+                        "draft": rule_value_summary(local), "baseline_known": base is not None})
+    return changes
 
 
 def _refresh_comparison(db, actor, command, *, applying=False):
-    workspace = db.get(m.Workspace, command.target_id)
-    require(workspace is not None and workspace.department_id == actor.department_id, "NOT_FOUND", "Record not found", 404)
+    from .services.common import expected, scoped
+    from .services.workspace_access import require_edit
+
+    workspace = scoped(db, m.Workspace, command.target_id, actor)
+    if applying:
+        require_edit(db, actor, workspace)
     require(workspace.status == "draft" and workspace.archived_at is None, "WORKFLOW_STATE",
             "Only an active draft can refresh its baseline", 409)
     if applying:
-        from .services.common import expected
         expected(workspace, command.expected_revision)
     row = latest(db, workspace.id)
-    captured_initial = row is None
-    if captured_initial:
-        require(not applying, "STALE_BASELINE", "Open a new baseline preview before applying refresh", 409)
-        row = capture_draft_baseline(db, workspace, actor.identity_id,
-                                     reason="Captured missing draft baseline during refresh")
     current = snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
-    _, draft, changes, unknown, department_hashes = _diff(row, workspace, current)
+    if row is None:
+        base, changes, unknown = {}, [], list(SOURCE_NAMES)
+        department_hashes = {source: _drift_group_hash(current, source, workspace.department_id)
+                             for source in SOURCE_NAMES}
+    else:
+        base, _, changes, unknown, department_hashes = _diff(row, workspace, current)
+    included = row.included_sources if row is not None else SOURCE_NAMES
+    omitted = (row.omitted_sources or ()) if row is not None else ()
     comparison_hash = snapshot_hash({
-        "baseline_id": row.id, "revision": workspace.revision, "department": department_hashes,
+        "baseline_id": row.id if row is not None else None, "revision": workspace.revision, "department": department_hashes,
         "changes": changes, "unknown": unknown,
     })
     preview = {"workspace_id": workspace.id, "revision": workspace.revision,
-               "baseline": projection(row), "current_hash": snapshot_hash(scoped_payload(current, row.included_sources)),
+               "baseline": projection(row), "current_hash": snapshot_hash(scoped_payload(current, included)),
                "comparison_hash": comparison_hash, "changes": changes, "unknown_sources": unknown,
-               "unknown_omitted_sources": [source for source in unknown if source in (row.omitted_sources or ())],
+               "unknown_omitted_sources": [source for source in unknown if source in omitted],
                "conflicts": [item["source"] for item in changes if item["status"] == "conflict"],
                "ready": not any(item["status"] == "conflict" for item in changes),
-               "captured_initial": captured_initial,
                "local_adjustments": deepcopy(workspace.rule_adjustments or []),
                "target_overrides": deepcopy(workspace.target_overrides or [])}
-    return preview, workspace, row, current, draft
+    return preview, workspace, row, current, base
 
 
 def refresh_preview(db, actor, command):
@@ -1500,8 +1543,6 @@ def refresh_preview(db, actor, command):
 
 
 def refresh(db, actor, command):
-    if command.kind.endswith(".preview"):
-        return refresh_preview(db, actor, command)
     payload = dict(command.payload)
     if "snapshot_hash" in payload and "expected_baseline_hash" not in payload:
         payload["expected_baseline_hash"] = payload.pop("snapshot_hash")
@@ -1512,55 +1553,62 @@ def refresh(db, actor, command):
                 [{"field": ".", "message": str(error)}])
     require(value.reason is not None, "REASON_REQUIRED", "A reason is required to apply a baseline refresh", 422)
     # Recheck under the command writer and use those same inputs for capture.
-    preview, workspace, row, current, draft = _refresh_comparison(db, actor, command, applying=True)
+    preview, workspace, row, current, base = _refresh_comparison(db, actor, command, applying=True)
+    baseline_hash = row.payload_hash if row is not None else None
     require(value.expected_comparison_hash == preview["comparison_hash"]
-            and value.expected_baseline_hash in (None, row.payload_hash),
+            and value.expected_baseline_hash in (None, baseline_hash),
             "STALE_BASELINE", "Open a new baseline preview before applying refresh", 409,
-            {"current_baseline_hash": row.payload_hash})
-    decisions = value.decisions
+            {"current_baseline_hash": baseline_hash})
     conflicts = set(preview["conflicts"])
-    selected = {str(key): str(choice) for key, choice in decisions.items()}
     aliases = {"accept": "use_department", "use_department": "use_department", "keep": "keep_draft", "keep_draft": "keep_draft"}
-    selected = {key: aliases.get(value, value) for key, value in selected.items()}
+    selected = {key: aliases[choice] for key, choice in value.decisions.items()}
     require(conflicts <= set(selected), "REFRESH_DECISION_REQUIRED", "Choose Use department or Keep this draft for each conflict", 409,
             {"conflicts": sorted(conflicts)})
-    require(all(value in {"use_department", "keep_draft"} for value in selected.values()), "REFRESH_DECISION_INVALID",
-            "Refresh decisions must use use_department or keep_draft", 422)
-    require(not any(selected.get(source) == "keep_draft" and next(item for item in preview["changes"] if item["source"] == source)["safety"]
-                    for source in conflicts), "SAFETY_RULE", "A mandatory safety rule cannot be kept below the department baseline", 409)
+    require(not any(item["safety"] and selected.get(item["source"]) == "keep_draft" for item in preview["changes"]),
+            "SAFETY_RULE", "A changed mandatory rule must use the department baseline", 409)
+    included = set(row.included_sources or ()) if row is not None else set()
+    changed = {item["source"] for item in preview["changes"]}
+    shared_fields = {"score", "auto"}
+    if shared_fields & included and shared_fields <= (changed | selected.keys()):
+        require(len({selected.get(source, "use_department") for source in shared_fields}) == 1,
+                "REFRESH_DECISION_CONFLICT", "Use the same choice for score and auto-schedule defaults", 409)
+    require(row is not None or not selected, "REFRESH_DECISION_INVALID",
+            "There are no saved inputs to keep in this draft", 422)
     merged = deepcopy(current)
-    for source in row.included_sources or []:
+    for source in SOURCE_NAMES:
+        if source not in included:
+            continue
         if selected.get(source) == "keep_draft":
             if source in DEPARTMENT_SETTING_FIELDS:
                 ident = workspace.department_id
-                merged["departments"][ident].update(frozen_department_settings(draft, ident, [source]))
+                merged["departments"][ident].update(frozen_department_settings(base, ident, [source]))
             for key in SOURCE_KEYS[source] - {"departments"}:
-                if key in draft:
-                    merged[key] = deepcopy(draft[key])
+                if key in base:
+                    merged[key] = deepcopy(base[key])
     workspace.revision += 1
     # Refreshing immutable department inputs does not edit the rota content;
     # preserve the latest Undo/Redo change-set's content revision.
     workspace.last_edited_by = actor.identity_id
     workspace.validation = None
-    new_row = capture_draft_baseline(db, workspace, actor.identity_id,
-                                     {"mode": row.scope_mode, "sources": row.requested_sources},
-                                     payload=merged, workspace_revision=workspace.revision,
+    scope = {"mode": row.scope_mode, "sources": row.requested_sources} if row is not None else None
+    new_row = capture_draft_baseline(db, workspace, actor.identity_id, scope, payload=merged,
                                      reason="Refreshed draft baseline after reviewed source decisions")
-    db.flush()
-    preview.pop("comparison_hash")
-    return {**preview, "applied": True, "decisions": selected, "workspace": attach(db, workspace, record(workspace, exclude=("validation",))),
-            "baseline": projection(new_row), "snapshot_hash": new_row.payload_hash,
-            "current_hash": new_row.payload_hash, "changes": [], "unknown_sources": [], "unknown_omitted_sources": [],
-            "conflicts": [], "ready": True}
+    return {"workspace_id": workspace.id, "revision": workspace.revision, "applied": True, "decisions": selected,
+            "workspace": attach(db, workspace, record(workspace, exclude=("validation",)), baseline=new_row),
+            "baseline": projection(new_row), "snapshot_hash": new_row.payload_hash, "reason": value.reason,
+            "reviewed_conflicts": preview["conflicts"], "comparison_hash": preview["comparison_hash"],
+            "captured_initial": row is None}
 
 
 def capture_missing(db, actor, command):
     """Explicitly capture the first baseline for a legacy draft, idempotently."""
-    workspace = db.get(m.Workspace, command.target_id)
-    require(workspace is not None and workspace.department_id == actor.department_id, "NOT_FOUND", "Record not found", 404)
+    from .services.common import expected, scoped
+    from .services.workspace_access import require_edit
+
+    workspace = scoped(db, m.Workspace, command.target_id, actor)
+    require_edit(db, actor, workspace)
     require(workspace.status == "draft" and workspace.archived_at is None, "WORKFLOW_STATE",
             "Only an active draft can capture its baseline", 409)
-    from .services.common import expected
     expected(workspace, command.expected_revision)
     row = latest(db, workspace.id)
     if row is None:

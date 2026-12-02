@@ -38,7 +38,7 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 55: invalidate checks without the counted population of supervision capacity findings.
 # 56: bind current safety scopes with their current department definitions.
 # 57: qualify against current ranks and check current opening ancestry at publication.
-ENGINE_VERSION = "manual-core-57"
+ENGINE_VERSION = "manual-core-58"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -1190,15 +1190,24 @@ def location_type_allowed(definition, location):
     return not allowed or location["location_type_id"] in allowed
 
 
+def location_authorities(data, location_id):
+    """Walk each authority from the booked room on its own parent links."""
+    for key in ("locations", "_captured_locations", "_current_locations"):
+        places = data.get(key) or {}
+        if location_id in places:
+            yield [places.get(ident, {"id": ident, "active": False})
+                   for ident in ancestor_ids({"locations": places}, location_id)]
+
+
 def location_validity_findings(data, location_id, start, end):
     """Dated location type and ancestor checks shared with overtime eligibility."""
     zone = data["organisation"]["timezone"]
     loc = data["locations"][location_id]
     if not valid_dates(data["location_types"][loc["location_type_id"]], start, end, zone):
         yield "LOCATION_TYPE_INACTIVE", "Location type is not active for the session interval"
-    for resource_id in ancestor_ids(data, location_id):
-        if not valid_dates(data["locations"][resource_id], start, end, zone):
-            yield "LOCATION_INACTIVE", "A location or parent resource is inactive"
+    if any(not valid_dates(row, start, end, zone)
+           for chain in location_authorities(data, location_id) for row in chain):
+        yield "LOCATION_INACTIVE", "A location or parent resource is inactive"
 
 
 def validate_session_setup(data, shift, shifts, definition, add):
@@ -1248,11 +1257,11 @@ def validate_session_setup(data, shift, shifts, definition, add):
         add("LOCATION_TYPE", "Location type is not permitted for this assignment type", sid)
     for code, message in location_validity_findings(data, loc["id"], start, end):
         add(code, message, sid)
-    for resource_id in ancestor_ids(data, loc["id"]):
-        for closure in data["closures"]:
-            if closure["location_id"] == resource_id and overlaps(start, end, aware(closure["start"]), aware(closure["end"])):
-                add("LOCATION_CLOSED", "A location or parent resource is closed", sid,
-                    a=max(start, aware(closure["start"])), b=min(end, aware(closure["end"])))
+    locations = {row["id"] for chain in location_authorities(data, loc["id"]) for row in chain}
+    for closure in data["closures"]:
+        if closure["location_id"] in locations and overlaps(start, end, aware(closure["start"]), aware(closure["end"])):
+            add("LOCATION_CLOSED", "A location or parent resource is closed", sid,
+                a=max(start, aware(closure["start"])), b=min(end, aware(closure["end"])))
     for resource_id in capacity_ancestor_ids(data, shift):
         limit = capacity_limit(data, resource_id)
         consuming = resource_sessions(data, shifts, resource_id, start, end)

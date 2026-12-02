@@ -271,18 +271,22 @@ TAG_FIELDS = {'person_ids': 'people', 'usual_assignee_ids': 'people', 'service_i
 SAFETY_SCOPE_DEFINITIONS = {
     'category_ids': 'categories', 'capability_ids': 'capabilities', 'programme_ids': 'programmes',
     'rotation_type_ids': 'rotation_types', 'cohort_ids': 'cohorts', 'date_set_ids': 'date_sets',
+    'location_ids': 'locations',
 }
 _LEGACY_SAFETY_SCOPE_FIELDS = {'category_id': 'category_ids', 'programme_id': 'programme_ids',
     'rotation_type_id': 'rotation_type_ids', 'trainee_category_ids': 'category_ids',
     'overflow_category_ids': 'category_ids'}
 
 
-def safety_scope_uses_changes(definition, changes):
+def safety_scope_uses_changes(definition, changes, *, tag_views=()):
     """Whether a named scope or embedded selector can observe a changed definition."""
     def changed(field, values):
         family = SAFETY_SCOPE_DEFINITIONS.get(field)
-        if family in changes and (not values or changes[family].intersection(values)):
-            return True
+        if family in changes:
+            affected = changes[family]
+            if (not values or affected.intersection(values)
+                    or field in TAG_FIELDS and any(affected.intersection(_named(tags, field, values)) for tags in tag_views)):
+                return True
         if field in {'rotation_type_ids', 'cohort_ids'} and (
                 'programmes' in changes or field == 'rotation_type_ids' and 'cohorts' in changes):
             return True
@@ -297,7 +301,9 @@ def safety_scope_uses_changes(definition, changes):
         if not isinstance(node, dict):
             return False
         if 'field' in node:
-            return changed(node['field'], absolute_values(node))
+            return changed(node['field'], absolute_values(node)) or (
+                node['field'] == COUNT_BUCKET and any(visit(_bucket_descriptor(value)[0])
+                                                     for value in absolute_values(node) or ()))
         for key, value in node.items():
             field = _LEGACY_SAFETY_SCOPE_FIELDS.get(key, key)
             if (value and field in SAFETY_SCOPE_DEFINITIONS.keys() | TAG_FIELDS.keys() | {'tags'}

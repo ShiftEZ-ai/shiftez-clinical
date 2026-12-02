@@ -316,6 +316,58 @@ def test_publication_checks_the_new_parent_against_current_openings(request, bac
     assert not any(row["code"] == "CALENDAR_UNKNOWN" for row in refusal["details"]["findings"])
 
 
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("restriction", ["current-closure", "captured-closure", "current-inactive", "current-rule"])
+def test_publication_preserves_explicit_restrictions_across_location_parent_changes(h, restriction):
+    opening = calendar(h)
+    room = attach(h, opening)
+
+    def parent(name):
+        return h.configure("locations", {"name": name, "starts_on": "2026-01-01",
+            "location_type_id": room["location_type_id"], "capacity": 12, "calendar_id": opening["id"]})["record"]
+
+    old, new = parent("Synthetic captured parent"), parent("Synthetic current parent")
+    if restriction == "current-rule":
+        from .test_tags import members
+
+        tag = h.configure("tags", {"name": "Synthetic parent rule group", "labels": ["locations"]})["record"]
+        members(h, tag, add=[("locations", new["id"])])
+        h.policy({"kind": "restriction"}, {"conditions": {"conditions": [
+            {"field": "location_ids", "op": "any", "values": [tag["id"]]},
+        ]}})
+    room = update(h, "locations", room, parent_id=old["id"])
+    draft = h.shift(h.workspace("Restrictions on both location chains"))["workspace"]
+    approved = h.lifecycle(h.lifecycle(draft, "submit")["workspace"], "approve", "approver")["workspace"]
+    update(h, "locations", room, parent_id=new["id"])
+    start, end = "2026-10-04T09:00:00+03:00", "2026-10-04T10:00:00+03:00"
+    if restriction == "current-rule":
+        code = "RESTRICTION"
+    elif restriction == "current-inactive":
+        update(h, "locations", new, active=False)
+        code = "LOCATION_INACTIVE"
+    else:
+        closed = old if restriction == "captured-closure" else new
+        h.command("coordinator", "closure.create", {"location_id": closed["id"], "start": start, "end": end,
+            "reason": "Synthetic ancestor closure"})
+        code = "LOCATION_CLOSED"
+
+    checked = h.snapshot(approved)
+    assert checked["locations"][room["id"]]["parent_id"] == old["id"]
+    assert checked["_current_locations"][room["id"]]["parent_id"] == new["id"]
+    refused = h.lifecycle(approved, "publish", status=422)["error"]
+    assert refused["code"] == "VALIDATION_FAILED"
+    assert refused["details"]["stale_approval"]["code"] == "STALE_APPROVAL"
+    for result in (evaluate(checked), refused["details"]):
+        hits = [row for row in result["findings"] if row["code"] == code and row["severity"] == "error"]
+        assert hits
+        if code == "LOCATION_CLOSED":
+            assert [(aware(row["start"]), aware(row["end"])) for row in hits] == [(aware(start), aware(end))]
+        assert not any(row["code"] == "CALENDAR_CLOSED" for row in result["findings"])
+    assert not h.get("coordinator", "/api/publications")["publications"]
+    reopened = h.lifecycle(approved, "reopen")["workspace"]
+    assert h.lifecycle(reopened, "submit", status=422)["error"]["code"] == "VALIDATION_FAILED"
+
+
 def test_publication_checks_a_service_relinked_to_a_new_open_calendar(h):
     old = calendar(h)
     service = next(row for row in h.get("admin", "/api/catalogues")["services"]
@@ -361,6 +413,52 @@ def test_unused_skill_added_after_approval_keeps_publication_current(h, custom):
         publication = db.get(m.Publication, issued["publication_id"])
         assert publication.fingerprint == workspace.submitted_fingerprint
         assert publication.validation["fingerprint"] == publication.fingerprint
+
+
+def test_unused_held_skill_expiry_keeps_publication_current(h):
+    person = h.seed["people"][0]
+    skill = h.configure("capabilities", {"name": "Synthetic unused held skill", "starts_on": "2026-01-01"})["record"]
+    grant = h.command("credentialer", "grant.create", {"person_id": person, "capability_id": skill["id"],
+        "starts_on": "2026-01-01", "evidence": "Synthetic unused qualification"})["record"]
+    draft = h.shift(h.workspace("Approval with an unused held skill"), people=[person])["workspace"]
+    approved = h.lifecycle(h.lifecycle(draft, "submit")["workspace"], "approve", "approver")["workspace"]
+    before = h.snapshot(approved)
+
+    update(h, "capabilities", skill, ends_on="2026-10-04")
+    after = h.snapshot(approved)
+    assert after["_duty_capabilities"][skill["id"]]["ends_on"] == "2026-10-04"
+    assert any(row["id"] == grant["id"] for row in after["grants"])
+    assert all(f"{kind}:{skill['id']}" not in after["input_manifest"]["sources"]
+               for kind in ("capabilities", "_duty_capabilities"))
+    assert after["fingerprint"] == before["fingerprint"]
+    assert h.lifecycle(approved, "publish")["publication_id"]
+
+
+def test_changed_required_skill_with_valid_cover_needs_and_accepts_fresh_approval(h):
+    person = h.seed["people"][1]
+    skill = h.configure("capabilities", {"name": "Synthetic used skill", "starts_on": "2026-01-01"})["record"]
+    h.command("credentialer", "grant.create", {"person_id": person, "capability_id": skill["id"],
+        "starts_on": "2026-01-01", "evidence": "Synthetic required qualification"})
+    duty = h.configure("assignment_types", {"name": "Synthetic skill duty", "starts_on": "2026-01-01",
+        "definition": {"requirements": [{"minimum": 1, "capabilities": [
+            {"capability_id": skill["id"], "minimum": 1},
+        ]}]}})["record"]
+    draft = h.shift(h.workspace("Fresh review of qualified cover"), typ=duty["id"], people=[person])["workspace"]
+    approved = h.lifecycle(h.lifecycle(draft, "submit")["workspace"], "approve", "approver")["workspace"]
+    before = h.snapshot(approved)["fingerprint"]
+
+    update(h, "capabilities", skill, starts_on="2026-02-01")
+    after = h.snapshot(approved)
+    assert evaluate(after)["valid"]
+    assert after["fingerprint"] != before
+    assert h.lifecycle(approved, "publish", status=409)["error"]["code"] == "STALE_APPROVAL"
+    reopened = h.lifecycle(approved, "reopen")["workspace"]
+    fresh = h.lifecycle(h.lifecycle(reopened, "submit")["workspace"], "approve", "approver")["workspace"]
+    published = h.lifecycle(fresh, "publish")
+    with transaction(h.app.state.engine) as db:
+        saved = db.get(m.Publication, published["publication_id"])
+        assert saved.fingerprint == db.get(m.Workspace, fresh["id"]).submitted_fingerprint
+        assert saved.fingerprint != before
 
 
 def test_unrelated_calendar_before_resubmission_does_not_stale_publication(h):

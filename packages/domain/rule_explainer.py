@@ -559,6 +559,21 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None):
     return f'{direction} {value:g} {_singular(unit, value)}'
 
 
+def rule_value_summary(policy):
+    """Limits shown alongside a baseline refresh choice, using the same words as rule details."""
+    if policy is None:
+        return None
+    definition = policy.get('definition')
+    if not isinstance(definition, dict) or not isinstance(definition.get('rule'), dict):
+        return ['Rule definition is incompatible']
+
+    def summary(copy):
+        rule = copy['definition']['rule']
+        return _number_with_period(_number_text(rule), _period_words(rule, copy.get('template_line') or {}))
+
+    return list(dict.fromkeys(summary(copy) for copy in active_rules([policy], overrides=False)))
+
+
 def _short_number(numbers):
     """Compact comparison token for narrow cells; the full wording stays in ``cell``."""
     comparison = line_comparison(numbers)

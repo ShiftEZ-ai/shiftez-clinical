@@ -113,6 +113,16 @@ def check_rest(data, ids, spec):
     sid, pid, rid = ids['early'], ids['p0'], ids['rest']
     expected = spec['expect']
     assert ids['rest_tag'] not in data['tags']
+    programme, tag = ids['programme'], ids['programme_tag']
+    current_scope = data['_current_safety_scope_inputs']
+    assert data['tags'][tag] == current_scope['tags'][tag]
+    assert data['programmes'][programme]['starts_on'] == expected['programme_authority']['captured']
+    assert current_scope['programmes'][programme]['starts_on'] == expected['programme_authority']['current']
+    programme_data = disabled(data, rid)
+    programme_broken = copy.deepcopy(programme_data)
+    place(programme_broken, sid, [pid])
+    assert expected_findings(programme_broken, ids, expected['validator'], 'programme_rest')
+    data = disabled(data, ids['programme_rest'])
     broken = copy.deepcopy(data)
     place(broken, sid, [pid])
     retime(broken, sid, expected['boundary']['one_over_start'])
@@ -124,7 +134,7 @@ def check_rest(data, ids, spec):
     assert (datetime.fromisoformat(shift(at, sid)['start']) -
             datetime.fromisoformat(shift(at, ids['night'])['end'])) == timedelta(hours=expected['boundary']['hours'])
     assert datetime.fromisoformat(shift(at, sid)['start']) - datetime.fromisoformat(shift(broken, sid)['start']) == timedelta(minutes=1)
-    bound = set()
+    rest_bound, programme_bound = set(), set()
     for seed in expected['seed_robustness']['seeds']:
         on = feasible(data, solve(data, seed))
         assert pid not in {p['person_id'] for p in shift(on, sid)['participants']}
@@ -134,10 +144,18 @@ def check_rest(data, ids, spec):
         off['policies'] = copy.deepcopy(data['policies'])
         hits = expected_findings(off, ids, expected['counterfactual'], 'rest')
         assert hits, 'scenario not sensitive'
-        bound.update((f['person_id'], f['shift_id']) for f in hits)
+        rest_bound.update((f['person_id'], f['shift_id']) for f in hits)
+        programme_on = feasible(programme_data, solve(programme_data, seed))
+        assert pid not in {p['person_id'] for p in shift(programme_on, sid)['participants']}
+        programme_off_data = disabled(programme_data, ids['programme_rest'])
+        programme_off = feasible(programme_off_data, solve(programme_off_data, seed))
+        programme_off['policies'] = copy.deepcopy(programme_data['policies'])
+        hits = expected_findings(programme_off, ids, expected['counterfactual'], 'programme_rest')
+        assert hits, 'programme authority scenario not sensitive'
+        programme_bound.update((f['person_id'], f['shift_id']) for f in hits)
         assert shift(on, ids['night'])['participants'] == shift(data, ids['night'])['participants']
-    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness'},
-            'bindings': {'rest': len(bound)}}
+    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness', 'programme_authority'},
+            'bindings': {'rest': len(rest_bound), 'programme_rest': len(programme_bound)}}
 
 
 @register_check
@@ -282,6 +300,7 @@ def check_duty_rank_authority(data, ids, spec):
 @register_check
 def check_published_eligibility(data, ids, spec):
     from packages.domain.rota_summary import rota_summary
+    from .test_resources_calendars import update
 
     h, expected = spec['_harness'], spec['expect']['publication']
     draft, person = data['workspace'], ids['trainee']
@@ -307,6 +326,24 @@ def check_published_eligibility(data, ids, spec):
     h.command('credentialer', 'eligibility.create', {**qualification, 'service_id': ids['clinic']})
     submitted = h.lifecycle(h.detail(draft)['workspace'], 'submit')['workspace']
     approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+    closure = spec['expect']['ancestor_closure']
+    room = next(row for row in h.get('admin', '/api/catalogues')['locations'] if row['id'] == ids['room'])
+    parent = h.configure('locations', {'name': 'Synthetic later parent', 'starts_on': draft['starts_on'],
+        'location_type_id': ids['room_type'], 'capacity': 2})['record']
+    room = update(h, 'locations', room, parent_id=parent['id'])
+    h.command('coordinator', 'closure.create', {
+        'location_id': parent['id'], 'start': closure['start'], 'end': closure['end'],
+        'reason': 'Close the new parent during the synthetic duty',
+    })
+    refused = h.lifecycle(approved, 'publish', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED'
+    assert any(f['code'] == closure['code'] and f['shift_id'] == duty['id'] and f['severity'] == 'error'
+               for f in finding_observations(refused['details']))
+    assert not h.get('coordinator', '/api/publications')['publications']
+    update(h, 'locations', room, parent_id=None)
+    reopened = h.lifecycle(approved, 'reopen')['workspace']
+    submitted = h.lifecycle(reopened, 'submit')['workspace']
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
     approval_check = h.detail(approved)['workspace']['validation']
     issued = h.lifecycle(approved, 'publish')
     path = '/api/publications/' + issued['publication_id']
@@ -319,7 +356,7 @@ def check_published_eligibility(data, ids, spec):
         summary = rota_summary(check, compact=True)
         assert summary['issues']['blocking'] == 0
         assert summary['places_filled'] == summary['places_needed'] == expected['filled_places']
-    return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
+    return {'assertions': {'publication', 'ancestor_closure'}, 'bindings': {'cover': len(bound)}}
 
 
 @register_check

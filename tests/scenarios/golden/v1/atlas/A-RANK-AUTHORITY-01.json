@@ -1,7 +1,7 @@
 {
   "id": "A-RANK-AUTHORITY-01",
   "check": "check_duty_rank_authority",
-  "revision": 1,
+  "revision": 2,
   "title": "Duty placement and supervision use effective ranks",
   "intent": "Require a current rank for restricted cover and supervision of a newly effective trainee even when recorded as staff.",
   "pressure": "A continuing membership loses its required rank on the second day. On the same day another rank becomes effective and requires supervision.",
@@ -38,7 +38,7 @@
     {"key":"rank_duty","role":"admin","kind":"catalogue.create",
      "payload": {"catalogue":"assignment_types","value":{"name":"Synthetic rank-limited duty","starts_on":"2027-01-01","definition":{"allowed_category_ids":["$expiring"],"requirements":[{"minimum":1,"maximum":1}]}},"reason":"Synthetic scenario"}},
     {"key":"supervised_duty","role":"admin","kind":"catalogue.create",
-     "payload": {"catalogue":"assignment_types","value":{"name":"Synthetic supervised duty","starts_on":"2027-01-01","definition":{"allowed_category_ids":["$rank"],"requirements":[{"minimum":1,"maximum":2}],"supervision":{"trainee_category_ids":["$trainee"],"capability_id":"$skill","require_pairing":true}}},"reason":"Synthetic scenario"}},
+     "payload": {"catalogue":"assignment_types","value":{"name":"Synthetic supervised duty","starts_on":"2027-01-01","definition":{"allowed_category_ids":["$rank"],"requirements":[{"minimum":1,"maximum":2}],"supervision":{"trainee_category_ids":["$trainee"],"capability_id":"$skill","trainees_per_supervisor":null,"require_pairing":true}}},"reason":"Synthetic scenario"}},
     {"key":"workspace","role":"coordinator","kind":"workspace.create",
      "payload": {"name":"A-RANK-AUTHORITY-01","starts_on":"2027-01-04","ends_on":"2027-01-06"}},
     {"key":"before_expiry","role":"coordinator","kind":"shift.create","revision":"$workspace.revision",
