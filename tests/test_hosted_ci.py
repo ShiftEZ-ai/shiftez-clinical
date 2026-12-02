@@ -198,7 +198,10 @@ def test_shard_records_attributed_and_unattributed_python_coverage(tmp_path, mon
     (tmp_path / "apps/__init__.py").touch()
     (tmp_path / "apps/api/__init__.py").touch()
     (tmp_path / "apps/api/shared.py").write_text("SETTING = 1\n", encoding="utf-8")
-    (tmp_path / "apps/api/worker.py").write_text("def work():\n    return 2\n", encoding="utf-8")
+    (tmp_path / "apps/api/helper.py").write_text("def run():\n    return 2\n", encoding="utf-8")
+    (tmp_path / "apps/api/worker.py").write_text(
+        "from apps.api.helper import run\ndef work():\n    return run()\n", encoding="utf-8",
+    )
     (tmp_path / "packages/contracts").mkdir(parents=True)
     (tmp_path / "packages/__init__.py").touch()
     (tmp_path / "packages/contracts/__init__.py").touch()
@@ -238,6 +241,7 @@ def test_shard_records_attributed_and_unattributed_python_coverage(tmp_path, mon
     captured = json.loads(data.read_bytes())
     assert captured["observed"] == [path]
     assert captured["owners"]["apps/api/worker.py"] == [path]
+    assert captured["owners"]["apps/api/helper.py"] == [path]
     assert captured["owners"]["packages/contracts/sample.py"] == [path]
     assert captured["owners"]["migrations/sample.py"] == [path]
     assert "apps/api/shared.py" in captured["unattributed"]
@@ -248,6 +252,7 @@ def test_shard_records_attributed_and_unattributed_python_coverage(tmp_path, mon
             "smoke": False, "replicas": [1], "suites": {"unit": {"shards": [{"files": [path]}]}}}
     impact = trusted_ci.impact_coverage.merge_observations(plan, artifacts, "fixture")
     assert impact["owners"] == captured["owners"]
+    assert impact["unattributed"] == captured["unattributed"]
     assert impact["tests"] == [path]
     nightly = dict(plan, replicas=[1, 2])
     with pytest.raises(ValueError, match="Missing or unexpected shard artifacts"):
@@ -259,7 +264,7 @@ def test_shard_records_attributed_and_unattributed_python_coverage(tmp_path, mon
     assert trusted_ci.impact_coverage.merge_observations(nightly, artifacts, "fixture") == dict(impact, replicas=[1, 2])
     data.write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="Missing or changed test impact observations"):
-        trusted_ci.impact_coverage.merge_observations(plan, artifacts, "fixture")
+        trusted_ci.impact_coverage.merge_observations(nightly, artifacts, "fixture")
 
 
 def test_browser_impact_follows_the_requested_assets_and_their_imports(tmp_path, monkeypatch):
