@@ -1380,6 +1380,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     current_mandatory = draft_rules.get('draft_policy_basis') == REVIEW_POLICY_BASIS
     baseline = None
     policies_captured = False
+    projected_overrides = set()
     captured_locations = {}
     if shared_inputs is None and not current_scheduling:
         shared_inputs = _fingerprint_shared_inputs(db, workspace)
@@ -1387,7 +1388,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if not current_scheduling:
         from .workspace_baselines import (CAPTURED_GENERATION_STATES, LIVE_VALIDITY_SOURCES,
                                           _OPENING_KEYS, _current_safety_inputs, follow_uncaptured_inputs,
-                                          live_safety_inputs, projection as baseline_projection)
+                                          live_safety_inputs, prospective_safety_policies, projection as baseline_projection)
         baseline, verified_inputs = draft_inputs or _verified_baseline(db, workspace)
         if baseline is not None:
             # Keep the verified payload memo immutable; overlay work receives
@@ -1443,10 +1444,16 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                     saved_inputs['location_types'] = {
                         **location_types, **{ident: live_types[ident] for ident in missing_types & live_types.keys()},
                     }
+            prospective = None
+            if draft_capacity and policy_overrides:
+                prospective, projected_overrides = prospective_safety_policies(
+                    shared_inputs, live_inputs,
+                    [row for row in policy_overrides if row['definition'].get('workspace_id') in (None, workspace.id)])
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
                                               validity_baseline=validity_baseline,
-                                              policies_captured=policies_captured, operational=operational)
+                                              policies_captured=policies_captured, operational=operational,
+                                              prospective_policies=prospective)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -1568,12 +1575,12 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         for value in policy_overrides:
             policy = value
             rule = policy.get('definition', {}).get('rule') or {}
-            bound = rule.get('catalogue_version') == 2 and any(line.get('source_bindings') for line in rule.get('lines') or [])
-            strict_goal_ids.update(pin['policy_id'] for line in rule.get('lines') or ()
-                                   for pin in (line.get('source_bindings') or {}).values())
+            projected = policy['id'] in projected_overrides
+            references = {pin['policy_id'] for line in rule.get('lines') or ()
+                          for pin in (line.get('source_bindings') or {}).values()}
+            strict_goal_ids.update(references)
+            bound = rule.get('catalogue_version') == 2 and bool(references)
             if bound and policy.get('status') == 'active':
-                references = {pin['policy_id'] for line in rule.get('lines') or []
-                              for pin in (line.get('source_bindings') or {}).values()}
                 available = {binding.get('data', binding)['source_policy_id'] for binding in result['source_bindings']}
                 predecessors = set(policy['definition'].get('merged_ids') or []) | {policy['definition'].get('replaces_id')}
                 if baseline is not None and not own_publication:
@@ -1588,7 +1595,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                         for pin in (line.get('source_bindings') or {}).values()
                         if pin.get('primitive_kind') in NEVER_OVERRIDDEN}
                     for captured in result['policies']:
-                        if captured['id'] not in related_ids | safety_source_ids:
+                        if projected or captured['id'] not in related_ids | safety_source_ids:
                             continue
                         definition = captured.get('definition') or {}
                         rule = definition.get('rule') or {}
@@ -1616,8 +1623,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                         for line in p['definition']['rule'].get('lines') or []
                         for pin in (line.get('source_bindings') or {}).values()}
                     strict_goal_ids.update(sources)
-                    result['policies'] = [p for p in result['policies'] if p['id'] not in related_ids]
-                    result['policies'] += captured_safety + json_value(related)
+                    if not projected:
+                        result['policies'] = [p for p in result['policies'] if p['id'] not in related_ids]
+                        result['policies'] += captured_safety + json_value(related)
                     result['source_bindings'] = [binding for binding in result['source_bindings']
                         if binding.get('data', binding)['source_policy_id'] not in sources] + json_value([
                             binding for binding in (live_inputs or {}).get('source_bindings', [])
@@ -1629,13 +1637,15 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                         references <= available and (predecessors - {None}) <= {p['id'] for p in result['policies']},
                         'BOUND_PREVIEW_CONTEXT', 'This bound target has no matching publication context; check it on a current draft', 409)
                 saved = current_policies.get(policy['id']) or stored_policies.get(policy['id'])
-                if saved and saved['status'] == 'proposed':
+                if not projected and saved and saved['status'] == 'proposed':
                     policy = {**policy, 'revision': policy['revision'] + 1}
                     simulated.update(predecessors - {None})
             if policy.get('status') == 'active':
-                replaced.update(policy['definition'].get('merged_ids') or [])
-                if policy['definition'].get('replaces_id'):
-                    replaced.add(policy['definition']['replaces_id'])
+                predecessors = set(policy['definition'].get('merged_ids') or ()) | {policy['definition'].get('replaces_id')}
+                predecessors.discard(None)
+                strict_goal_ids.update(predecessors)
+                if not projected:
+                    replaced.update(predecessors)
             manifest = policy.get('definition', {}).get('legacy_lead_conversion')
             if manifest and policy.get('status') == 'active':
                 from .services.leadership import ownership_id
@@ -1647,8 +1657,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                      'initial_policy_id': policy['id'], 'initial_line_id': source['destination_line_id'],
                      'effective_on': manifest['effective_on']}
                     for source in manifest['sources'] if source['type_id'] not in existing]
-            replacements[policy['id']] = policy
-        overridden_ids = set(replacements)
+            if not projected:
+                replacements[policy['id']] = policy
+        overridden_ids = set(replacements) | projected_overrides
         strict_goal_ids.update(overridden_ids | replaced)
         result['policies'] = [({**p, 'status': 'retired', 'active': False,
                                'revision': p['revision'] + (p['id'] in simulated)} if p['id'] in replaced and p['status'] == 'active' else p)
@@ -1751,7 +1762,7 @@ def _quota_window(lo, hi, policies, zone):
     return lo, hi
 
 
-def line_trial_snapshot(before, workspace, policy, zone):
+def line_trial_snapshot(before, workspace, policy, zone, current):
     """Share acquired duties for a plain line trial with an unchanged source window."""
     from packages.domain.conditions import active_rules
     from packages.domain.quotas import MAX_ROWS, MAX_SHIFTS, applicable_policies
@@ -1764,6 +1775,10 @@ def line_trial_snapshot(before, workspace, policy, zone):
             or definition.get('workspace_id') not in (None, workspace.id)
             or any(p['id'] in predecessors and p['status'] == 'active' for p in before['policies'])):
         return None
+    if before.get('baseline'):
+        from .workspace_baselines import prospective_safety_policies
+        if prospective_safety_policies(before, current, [policy])[1]:
+            return None  # A changed safety scope must use the same catalogue overlay as activation.
     previous = [p for p in before['policies'] if p['id'] == ident]
     after = DomainSnapshot(before, read_quality=dict(getattr(before, 'read_quality', {})))
     # The override replaces its whole policy, including any local adjustment on it.

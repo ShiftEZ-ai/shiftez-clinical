@@ -1,12 +1,12 @@
 {
   "id": "A-LOCATION-RESTRICTION-01",
   "check": "check_reparented_location_restrictions",
-  "revision": 2,
+  "revision": 3,
   "title": "A move preserves restrictions on both room ancestries",
   "intent": "Apply an unchanged location restriction whether the room moves into or out of its scope.",
   "pressure": "Each solver counterfactual has one otherwise eligible candidate and one required place.",
   "covers": {
-    "kind.restriction": ["counterfactual"],
+    "kind.restriction": ["counterfactual", "proposal_review"],
     "dimension.location_id": ["counterfactual"],
     "condition.location_ids": ["counterfactual"]
   },
@@ -42,15 +42,25 @@
     {"key":"review_context","role":"coordinator","kind":"workspace.create",
      "payload":{"name":"Synthetic relocation feasibility context","starts_on":"2027-01-01","ends_on":"2027-01-04"}},
     {"key":"flat","role":"coordinator","kind":"policy.create",
-     "payload":{"name":"Synthetic flat location restriction","owner":"Rule reviewer","source":"Synthetic scenario","starts_on":"2027-01-01",
+     "payload":{"name":"Synthetic flat location restriction","owner":"Rule reviewer","source":"Synthetic scenario","starts_on":"2027-01-01","ends_on":"2027-01-06",
                 "definition":{"rule":{"kind":"restriction"},"scope":{"location_id":"$restricted","person_ids":["$flat_person"]},"severity":"mandatory"}}},
     {"key":"flat_active","role":"approver","kind":"policy.activate","target":"$flat","revision":"$flat.revision",
      "payload":{"reason":"Review the synthetic scope"}},
     {"key":"condition","role":"coordinator","kind":"policy.create",
-     "payload":{"name":"Synthetic condition location restriction","owner":"Rule reviewer","source":"Synthetic scenario","starts_on":"2027-01-01",
+     "payload":{"name":"Synthetic condition location restriction","owner":"Rule reviewer","source":"Synthetic scenario","starts_on":"2027-01-01","ends_on":"2027-01-06",
                 "definition":{"rule":{"kind":"restriction"},"scope":{"conditions":{"conditions":[{"field":"location_ids","op":"any","values":["$restricted"]}]},"person_ids":["$condition_person"]},"severity":"mandatory"}}},
     {"key":"condition_active","role":"approver","kind":"policy.activate","target":"$condition","revision":"$condition.revision",
      "payload":{"reason":"Review the synthetic scope"}},
+    {"key":"proposal_draft","role":"coordinator","kind":"workspace.create",
+     "payload":{"name":"Synthetic proposed location restriction","starts_on":"2027-01-06","ends_on":"2027-01-08"}},
+    {"key":"proposal_inward","role":"coordinator","kind":"shift.create","revision":"$proposal_draft.revision",
+     "payload":{"workspace_id":"$proposal_draft","assignment_type_id":"$duty","location_id":"$in_room","service_ids":["$service"],
+                "start":"2027-01-06T08:00:00+03:00","end":"2027-01-06T10:00:00+03:00",
+                "participants":[{"person_id":"$flat_person","start":"2027-01-06T08:00:00+03:00","end":"2027-01-06T10:00:00+03:00"}]}},
+    {"key":"proposal_outward","role":"coordinator","kind":"shift.create","revision":"$workspace.revision",
+     "payload":{"workspace_id":"$proposal_draft","assignment_type_id":"$duty","location_id":"$out_room","service_ids":["$service"],
+                "start":"2027-01-07T08:00:00+03:00","end":"2027-01-07T10:00:00+03:00",
+                "participants":[{"person_id":"$flat_person","start":"2027-01-07T08:00:00+03:00","end":"2027-01-07T10:00:00+03:00"}]}},
     {"key":"workspace","role":"coordinator","kind":"workspace.create",
      "payload":{"name":"Synthetic location restriction","starts_on":"2027-01-04","ends_on":"2027-01-06"}},
     {"key":"inward","role":"coordinator","kind":"shift.create","revision":"$workspace.revision",
@@ -62,7 +72,13 @@
     {"key":"move_in","role":"admin","kind":"catalogue.update","target":"$in_room","revision":"$in_room.revision",
      "payload":{"catalogue":"locations","value":{"name":"Synthetic inward room","starts_on":"2027-01-01","location_type_id":"$room_type","parent_id":"$restricted"},"reason":"Move into the restricted place"}},
     {"key":"move_out","role":"admin","kind":"catalogue.update","target":"$out_room","revision":"$out_room.revision",
-     "payload":{"catalogue":"locations","value":{"name":"Synthetic outward room","starts_on":"2027-01-01","location_type_id":"$room_type","parent_id":"$unrestricted"},"reason":"Move out of the restricted place"}}
+     "payload":{"catalogue":"locations","value":{"name":"Synthetic outward room","starts_on":"2027-01-01","location_type_id":"$room_type","parent_id":"$unrestricted"},"reason":"Move out of the restricted place"}},
+    {"key":"proposal","role":"coordinator","kind":"policy.create",
+     "payload":{"name":"Synthetic proposed places rule","owner":"Rule reviewer","source":"Synthetic scenario","starts_on":"2027-01-06",
+                "definition":{"rule":{"kind":"restriction"},"scope":{"location_id":"$restricted","person_ids":["$flat_person"]},
+                              "severity":"mandatory","workspace_id":"$proposal_draft"}}},
+    {"key":"proposal_active","role":"approver","kind":"policy.activate","target":"$proposal","revision":"$proposal.revision",
+     "payload":{"reason":"Reviewed each moved room and the eligible alternative","acknowledge_unresolved":true}}
   ],
   "inputs":{"refresh_baseline":false,"generation_options":{"shortlist_width":0}},
   "expect":{
@@ -71,6 +87,8 @@
       "inward":{"captured":"unrestricted","current":"restricted","code":"RESTRICTION"},
       "outward":{"captured":"restricted","current":"unrestricted","code":"RESTRICTION"}
     },
+    "proposal_review":{"policy":"proposal","activation":"proposal_active","workspace":"proposal_draft",
+                       "blocked":"proposal_inward","open":"proposal_outward","code":"RESTRICTION"},
     "seed_robustness":{"seeds":[11,29,47],"workers":1}
   }
 }

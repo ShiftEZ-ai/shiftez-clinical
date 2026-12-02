@@ -448,6 +448,101 @@ def test_reparenting_preserves_both_location_rule_bases_through_publication(h, f
     assert result["publication_id"]
 
 
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("form", ["flat", "condition"])
+def test_proposed_location_restriction_checked_and_activated_on_the_same_ancestry(h, form):
+    from apps.worker.main import process_one
+    from packages.domain.validation import finding_observations
+    from .test_contextual_feasibility import use_checked_activation
+
+    use_checked_activation(h)
+    catalogue = h.get("admin", "/api/catalogues")
+    locations = {row["id"]: row for row in catalogue["locations"]}
+    inward, outward = (locations[ident] for ident in h.seed["locations"][:2])
+    parent_type = inward["location_type_id"]
+    restricted, clear = [h.configure("locations", {"name": name, "starts_on": "2026-01-01",
+        "location_type_id": parent_type, "capacity": 12})["record"]
+        for name in ("Synthetic restricted ancestor", "Synthetic open ancestor")]
+    inward = update(h, "locations", inward, parent_id=clear["id"])
+    outward = update(h, "locations", outward, parent_id=restricted["id"])
+    first = h.shift(h.workspace("Check both location moves"))
+    second = h.shift(first["workspace"], start="2026-10-05T08:00:00+03:00",
+                     end="2026-10-05T12:00:00+03:00", location=1)
+    draft = second["workspace"]
+    person, alternate = h.seed["people"][:2]
+    where = ({"location_id": restricted["id"]} if form == "flat" else
+             {"conditions": {"conditions": [{"field": "location_ids", "op": "any", "values": [restricted["id"]]}]}})
+    proposal = h.command("coordinator", "policy.create", {
+        "name": "Synthetic location restriction proposal", "owner": "Rule reviewer", "source": "Synthetic feasibility fixture",
+        "starts_on": "2026-01-01", "definition": {"rule": {"kind": "restriction"},
+            "scope": {**where, "person_id": person}},
+    })["record"]
+    path = f"/api/policies/{proposal['id']}/review"
+
+    def check():
+        job = h.command("approver", "job.create", {"workspace_id": draft["id"], "kind": "feasibility",
+            "rule_changes": [{"policy_id": proposal["id"], "expected_revision": proposal["revision"]}]},
+            revision=draft["revision"])["job"]
+        assert process_one(h.app.state.engine)
+        completed = h.get("approver", f"/api/jobs/{job['id']}?full=true")["job"]
+        assert completed["status"] == "succeeded" and not completed["check_stale"], completed
+        return completed
+
+    def restricted_sessions(validation):
+        return {row["shift_id"] for row in finding_observations(validation)
+                if row["code"] == "RESTRICTION" and row["rule_id"] == proposal["id"]
+                and row["person_id"] == person and row["severity"] == "error"}
+
+    def excluded_sessions(check_result):
+        checks = check_result["result"]["checks"]
+        assert all(row["eligible_and_available"] for row in checks["baseline"]["candidate_evidence"]
+                   if row["person_id"] == person)
+        choices = {row["shift_id"]: row["eligible_and_available"] for row in checks["proposed"]["candidate_evidence"]
+                   if row["person_id"] == person}
+        assert choices.keys() == {first["shift_id"], second["shift_id"]}
+        return {ident for ident, eligible in choices.items() if not eligible}
+
+    def activate(job, status=200):
+        return h.command("approver", "policy.activate", {"reason": "Reviewed both location changes",
+            "check_job_ids": [job["id"]], "acknowledge_unresolved": True},
+            proposal["id"], proposal["revision"], status=status)
+
+    before = check()
+    assert before["result"]["comparison_complete"]
+    assert restricted_sessions(before["result"]["checks"]["proposed"]) == {second["shift_id"]}
+    assert excluded_sessions(before) == {second["shift_id"]}
+    update(h, "locations", inward, parent_id=restricted["id"])
+    update(h, "locations", outward, parent_id=clear["id"])
+    stale = h.get("approver", f"/api/jobs/{before['id']}?full=true")["job"]
+    assert stale["check_stale"]
+    assert restricted_sessions(stale["result"]["checks"]["proposed"]) == {second["shift_id"]}
+    assert activate(before, status=409)["error"]["code"] == "RULE_CHECK_REQUIRED"
+    assert any(row["workspace_id"] == draft["id"] for row in h.get("approver", path)["effect"])
+
+    fresh = check()
+    result = fresh["result"]
+    assert result["comparison_complete"] and result["full_feasibility_established"], result
+    assert not restricted_sessions(result["checks"]["baseline"])
+    assert restricted_sessions(result["checks"]["proposed"]) == {first["shift_id"]}
+    assert restricted_sessions({"findings": result["new_or_worse_findings"]}) == {first["shift_id"]}
+    assert excluded_sessions(fresh) == {first["shift_id"]}
+    decision = activate(fresh)
+    assert decision["record"]["status"] == "active"
+    [evidence] = decision["context_check_evidence"]
+    assert evidence["workspace_id"] == draft["id"] and evidence["check_job_id"] == fresh["id"]
+    assert evidence["comparison_complete"] and not evidence["no_new_problems"]
+    assert restricted_sessions(evaluate(h.snapshot(draft))) == {first["shift_id"]}
+    refusal = h.lifecycle(draft, "submit", status=422)["error"]
+    assert refusal["code"] == "VALIDATION_FAILED" and restricted_sessions(refusal["details"]) == {first["shift_id"]}
+
+    shift = next(row for row in h.detail(draft)["shifts"] if row["id"] == first["shift_id"])
+    payload = {field: shift[field] for field in s.ShiftInput.model_fields if field in shift}
+    payload.update(workspace_id=draft["id"], shift_id=shift["id"],
+                   participants=[{"person_id": alternate, "start": shift["start"], "end": shift["end"]}])
+    corrected = h.command("coordinator", "shift.update", payload, revision=draft["revision"])["workspace"]
+    assert h.publish(corrected)["publication_id"]
+
+
 @pytest.mark.parametrize("custom", [False, True], ids=["captured-duties", "omitted-duties"])
 def test_unused_skill_added_after_approval_keeps_publication_current(h, custom):
     draft = h.command("coordinator", "workspace.create", {

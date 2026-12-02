@@ -714,6 +714,43 @@ def _current_safety_scopes(frozen, current, policies):
     return inputs, affected
 
 
+def prospective_safety_policies(frozen, current, overrides):
+    """Simulate activation before resolving safety scope on the captured and current catalogues."""
+    active = [row for row in overrides if row["status"] == "active" and row.get("active", True)
+              and s.safety_rule(row["definition"])]
+    if not active:
+        return {}, set()
+    by_id = {row["id"]: row for row in current["policies"]}
+
+    def predecessors(row):
+        definition = row["definition"]
+        return (set(definition.get("merged_ids") or ()) | {definition.get("replaces_id")}) - {None, row["id"]}
+
+    related = {row["id"]: predecessors(row) for row in active}
+    replaced = set().union(*related.values())
+    prior = [row for row in (*frozen.get("policies", ()), *current["policies"])
+             if row["id"] in related.keys() | replaced and row["status"] == "active" and row.get("active", True)]
+    _, affected = _current_safety_scopes(frozen, current, [*checked_policy_shapes(prior), *active])
+    selected = {row["id"]: row for row in active
+                if row["id"] in affected or related[row["id"]] & affected.keys()}
+    if not selected:
+        return {}, set()
+
+    retired = set().union(*(related[ident] for ident in selected))
+    explicit = {row["id"]: row for row in overrides
+                if row["status"] == "retired" and s.safety_rule(row["definition"])}
+    prospective = dict(explicit)
+    for ident in retired - selected.keys():
+        if ident not in explicit and ident in by_id and by_id[ident]["status"] == "active":
+            previous = by_id[ident]
+            prospective[ident] = {**previous, "status": "retired", "active": False, "revision": previous["revision"] + 1}
+    for ident, row in selected.items():
+        previous = by_id.get(ident)
+        advances = previous and (previous["status"] == "proposed" or previous["definition"] != row["definition"])
+        prospective[ident] = {**row, "revision": row["revision"] + int(bool(advances))}
+    return prospective, set(selected) | explicit.keys()
+
+
 def _drift_group_hash(payload, source, department_id=None, *, workspace_id=None):
     """Hash only refreshable baseline inputs; live person data is never a refresh conflict."""
     return snapshot_hash(_drift_group(payload, source, department_id, workspace_id=workspace_id))
@@ -828,7 +865,7 @@ def _draft_catalogue_limits(key, row, before, live):
 
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
                        current_mandatory=False, validity_baseline=None, policies_captured=True,
-                       operational=False):
+                       operational=False, prospective_policies=None):
     """Overlay live facts; rows can share nested values, so callers must copy before writing."""
     def rows(value):
         return value.values() if isinstance(value, dict) else value or []
@@ -880,7 +917,10 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                 m.Policy.department_id == workspace.department_id,
                 m.Policy.id.in_(missing), m.Policy.status == "retired"))]
             current = {**current, "policies": current["policies"] + retired}
-    current_policies = checked_policy_shapes(current.get("policies", []))
+    current_policies = current.get("policies", [])
+    if prospective_policies:
+        current_policies = list(({row["id"]: row for row in current_policies} | prospective_policies).values())
+    current_policies = checked_policy_shapes(current_policies)
     active_current_policies = [policy for policy in current_policies
                                if policy.get("status") == "active" and policy.get("active", True)]
     current_safety_ids = {policy["id"] for policy in active_current_policies

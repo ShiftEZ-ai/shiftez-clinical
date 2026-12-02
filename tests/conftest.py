@@ -407,7 +407,7 @@ def golden_case(tmp_path_factory, database_template):
             if spec['inputs'].get('refresh_baseline', True):
                 draft = harness.refresh_draft_baseline(draft)
             data = harness.snapshot(draft)
-            if spec['expect'].keys() & {'staleness', 'context_draft', 'publication'}:
+            if spec['expect'].keys() & {'staleness', 'context_draft', 'publication', 'proposal_review'}:
                 # These assertions also read or edit a related rota through the API.
                 spec = {**spec, '_harness': harness}
             return check_scenario(data, compiled['ids'], spec)

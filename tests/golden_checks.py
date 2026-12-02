@@ -190,6 +190,8 @@ def check_cover(data, ids, spec):
 
 @register_check
 def check_reparented_location_restrictions(data, ids, spec):
+    from scripts.golden_scenarios import command_key
+
     expected = spec['expect']
     bindings = {rule: 0 for rule in expected['binding_rules']}
     for move, ancestry in expected['counterfactual'].items():
@@ -215,7 +217,30 @@ def check_reparented_location_restrictions(data, ids, spec):
                 assert blocked['solver_status'] == 'INFEASIBLE' and not blocked['additions'], blocked
                 control = feasible(disabled_rule, solve(disabled_rule, seed, feasibility_only=True))
                 assert [row['person_id'] for row in shift(control, sid)['participants']] == [person]
-    return {'assertions': {'counterfactual', 'seed_robustness'}, 'bindings': bindings}
+    proof = expected['proposal_review']
+    h = spec['_harness']
+    saved = h.committed('approver', command_key(spec, proof['activation']))
+    assert saved['record']['status'] == 'active'
+    [receipt] = saved['context_check_evidence']
+    assert receipt['workspace_id'] == ids[proof['workspace']] and receipt['comparison_complete']
+    job = h.get('approver', '/api/jobs/' + receipt['check_job_id'] + '?full=true')['job']
+    assert job['status'] == 'succeeded'
+    assert job['result']['full_feasibility_established']
+    assert not job['result']['newly_introduced_contradiction']
+
+    def reached(validation):
+        return {row['shift_id'] for row in finding_observations(validation)
+                if row['severity'] == 'error' and row['code'] == proof['code'] and row['rule_id'] == ids[proof['policy']]}
+
+    checks = job['result']['checks']
+    assert not reached(checks['baseline'])
+    assert reached(checks['proposed']) == {ids[proof['blocked']]}
+    assert ids[proof['open']] not in reached(checks['proposed'])
+    workspace = h.detail(ids[proof['workspace']])['workspace']
+    assert reached(evaluate(h.snapshot(workspace))) == reached(checks['proposed'])
+    refused = h.lifecycle(workspace, 'submit', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED' and reached(refused['details']) == {ids[proof['blocked']]}
+    return {'assertions': {'counterfactual', 'seed_robustness', 'proposal_review'}, 'bindings': bindings}
 
 
 @register_check

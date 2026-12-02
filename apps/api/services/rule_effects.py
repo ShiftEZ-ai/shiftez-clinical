@@ -194,7 +194,7 @@ def draft_line_effect(db, actor, catalogue_id, value):
         previous = workspace.validation
         if not complete_check(previous, before, before['department'].get('generation_defaults')):
             previous = evaluate(before, session_parts=True)
-        after = line_trial_snapshot(before, workspace, proposed_policy, organisation.timezone)
+        after = line_trial_snapshot(before, workspace, proposed_policy, organisation.timezone, shared)
         if after is None:
             after = domain_snapshot(db, workspace, policy_overrides=[proposed_policy], mandatory_rules=False,
                                     include_manifest=False, shared_inputs=shared)
