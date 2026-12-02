@@ -47,10 +47,11 @@ def test_an_open_ended_current_grant_covers_every_later_period(client_modules):
 
 
 def test_format_defaults_to_department_zone(client_modules):
-    """The instant is 4 Oct in UTC and 5 Oct in the configured zone."""
-    got = run(client_modules, 'dom.js', "(m.setWeekStart(1,'Europe/London'),[m.formatDate(input),m.formatDay(input)])",
-              '2026-10-04T23:30:00Z')
-    assert got == ['5 Oct 2026', 'Mon 5 Oct']
+    """The two instants distinguish the configured zone from both UTC and the fixture zone."""
+    got = run(client_modules, 'dom.js',
+              "(m.setWeekStart(1,'Europe/London'),input.map(instant=>[m.formatDate(instant),m.formatDay(instant)]))",
+              ['2026-10-04T22:30:00Z', '2026-10-04T23:30:00Z'])
+    assert got == [['4 Oct 2026', 'Sun 4 Oct'], ['5 Oct 2026', 'Mon 5 Oct']]
 
 
 @pytest.mark.parametrize('zone', ['Pacific/Kiritimati', 'Pacific/Tongatapu', 'Pacific/Pago_Pago', 'Etc/GMT-2'])
