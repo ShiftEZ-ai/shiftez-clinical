@@ -41,6 +41,18 @@ def test_link_action_does_not_replace_or_stop_a_different_subscription(h, kind):
     assert not h.get('staff', '/api/calendar-feed')['active']
 
 
+def test_subscribe_only_if_inactive_preserves_existing_link_and_legacy_rotation(h):
+    use = {'if_inactive': True}
+    first = h.command('staff', 'calendar_feed.create', use)
+    refused = h.command('staff', 'calendar_feed.create', use, status=409)
+    assert refused['error']['code'] == 'STALE_REVISION'
+    assert h.get('staff', '/api/calendar-feed')['id'] == first['id']
+    replacement = h.command('staff', 'calendar_feed.create', {})
+    assert replacement['id'] != first['id']
+    h.command('staff', 'calendar_feed.revoke', {}, replacement['id'])
+    assert h.command('staff', 'calendar_feed.create', use)['id'] != replacement['id']
+
+
 def test_private_calendar_secret_is_returned_once_without_persisting_in_receipts(h):
     key = str(uuid.uuid4())
     result = h.command('staff', 'calendar_feed.create', {}, key=key)

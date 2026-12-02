@@ -39,6 +39,10 @@ def feed_command(db, actor, command):
         old.revision += 1
         return {"active": True, "id": old.id, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids,
                 "detail": old.detail}
+    if "if_inactive" in command.payload:
+        require(command.kind == "calendar_feed.create" and command.target_id is None
+                and command.payload["if_inactive"] is True, "VALUE_INVALID", "Use Subscribe to start an inactive link.", 422)
+        require(old is None, "STALE_REVISION", "A calendar link is already active. Review its current settings.", 409)
     if command.target_id is not None:
         require(old is not None and old.id == command.target_id, "STALE_REVISION",
                 "Your calendar link has changed. Review its current settings.", 409)

@@ -504,6 +504,123 @@ def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_s
         context.close()
 
 
+def test_subscribe_from_two_inactive_visits_keeps_the_first_installed_link(browser, live_server, h):
+    first_context, first = sign_in(browser, live_server, 'staff')
+    next_context, other = sign_in(browser, live_server, 'staff')
+    try:
+        for page in (other, first):
+            navigate(page, 'insights/exports')
+            expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
+        first.get_by_role('button', name='Subscribe in my calendar').click()
+        link = first.get_by_label('Your private calendar link', exact=True)
+        expect(link).to_be_visible()
+        installed = h.get('staff', '/api/calendar-feed')
+        with other.expect_response(lambda r: r.url.endswith('/api/commands') and r.status == 409) as refused:
+            other.get_by_role('button', name='Subscribe in my calendar').click()
+        assert refused.value.request.post_data_json['payload'] == {'if_inactive': True}
+        expect(other.get_by_role('button', name='More link actions')).to_be_visible()
+        expect(other.get_by_label('Your private calendar link')).to_have_count(0)
+        assert h.get('staff', '/api/calendar-feed')['id'] == installed['id']
+        assert first.request.get(link.input_value()).ok
+    finally:
+        next_context.close()
+        first_context.close()
+
+
+@pytest.mark.parametrize(('action', 'newer'), [('subscribe', False), ('rotate', False), ('stop', False), ('not-applied', False),
+                                              ('settings', False), ('undo', False), ('settings', True)])
+def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server, h, action, newer):
+    if action != 'subscribe':
+        h.command('staff', 'calendar_feed.create', {})
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        if action == 'undo':
+            page.get_by_role('radio', name='Event and date', exact=True).click()
+            expect(page.get_by_text('Calendar shows: Event and date.', exact=True)).to_be_visible()
+        before = h.get('staff', '/api/calendar-feed')
+        kind = 'calendar_feed.' + {'subscribe': 'create', 'rotate': 'create', 'stop': 'revoke',
+                                   'settings': 'settings', 'undo': 'settings', 'not-applied': 'settings'}[action]
+        requests, snapshots = [], []
+        page.evaluate("""() => {
+            window.addEventListener('rota-save-checking', () => window.checkingCalendar = true, {once:true});
+            window.addEventListener('rota-save-failed', e => window.calendarFailure = e.detail.code, {once:true});
+        }""")
+
+        def write(route):
+            if route.request.post_data_json['kind'] != kind:
+                return route.continue_()
+            requests.append(route)
+            if len(requests) == 1:
+                page.evaluate('window.calendarWriteHeld = true')
+            else:
+                route.abort('failed')
+
+        def status(route):
+            if snapshots:
+                return route.fulfill(status=500, json={'error': {'code': 'READ_FAILED', 'message': 'Cannot confirm settings.'}})
+            response = route_fetch(route)
+            assert response.ok
+            snapshots.append((route, response))
+            page.evaluate('window.calendarReadHeld = true')
+
+        page.route('**/api/commands', write)
+        if action == 'subscribe':
+            page.get_by_role('button', name='Subscribe in my calendar').click()
+        elif action in ('rotate', 'stop'):
+            words = 'New link' if action == 'rotate' else 'Stop sharing'
+            page.get_by_role('button', name='More link actions').click()
+            page.get_by_role('menuitem', name=words, exact=True).click()
+            page.get_by_role('menuitem', name='Confirm? ' + words, exact=True).click()
+        elif action in ('settings', 'not-applied'):
+            page.get_by_role('radio', name='Event and date', exact=True).click()
+        else:
+            page.get_by_role('button', name='Undo', exact=True).click()
+        page.wait_for_function('window.calendarWriteHeld')
+        route = requests[0]
+        if newer:
+            assert route_fetch(route).ok
+        page.route('**/api/calendar-feed', status)
+        panel = page.locator('#main .subscription')
+        panel.evaluate("n => n.dataset.originalPanel = 'true'")
+        page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+        page.wait_for_function('window.calendarReadHeld')
+        delayed, reply = snapshots[0]
+        assert reply.json()['revision'] == (before['revision'] + 1 if newer else before['revision'])
+        if not newer and action != 'not-applied':
+            assert route_fetch(route).ok
+        current = h.get('staff', '/api/calendar-feed')
+        route.abort('failed')
+        page.wait_for_function('window.checkingCalendar')
+        with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.status == 500):
+            page.clock.set_system_time(page.evaluate('Date.now()') + 181_000)
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_function("window.calendarFailure === 'SAVE_UNCONFIRMED'")
+        assert len(requests) >= 2 and len({r.request.headers['idempotency-key'] for r in requests}) == 1
+        reload_settings = page.get_by_role('button', name='Reload calendar settings', exact=True)
+        expect(reload_settings).to_be_visible()
+        delayed.fulfill(response=reply)
+        expect(page.locator('#main .subscription:not([data-original-panel])')).to_be_visible()
+        if not newer:
+            expect(reload_settings).to_be_visible()
+            expect(page.get_by_role('radio', name='Generic', exact=True)).to_have_count(0)
+            expect(page.get_by_role('button', name='Subscribe in my calendar')).to_have_count(0)
+            expect(page.get_by_role('button', name='More link actions')).to_have_count(0)
+            page.unroute('**/api/calendar-feed')
+            reload_settings.click()
+        if current['active']:
+            expect(page.get_by_role('button', name='More link actions')).to_be_visible()
+            label = 'Event and date' if action == 'settings' else 'Generic'
+            expect(page.get_by_role('radio', name=label, exact=True)).to_have_attribute('aria-checked', 'true')
+        else:
+            expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
+        assert current['active'] == (action != 'stop')
+        assert (current['id'] != before['id']) == (action in ('subscribe', 'rotate', 'stop'))
+        assert h.get('staff', '/api/calendar-feed')['revision'] == current['revision']
+    finally:
+        context.close()
+
+
 def test_calendar_link_lost_response_retries_without_disclosing_secret(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'staff')
     lost = []
