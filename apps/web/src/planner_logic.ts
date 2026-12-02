@@ -1,7 +1,7 @@
 /** Pure planner projection functions. Server records remain the only authority. */
 import {labelOf,toLocal,WEEKEND_DAYS} from './dom.js';
 import type {Row,Catalogues,PlannerSession} from './types.js';
-import {PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers} from './generated.js';
+import {PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers,type WhyLeave} from './generated.js';
 
 /** The Schedule's Layers before anyone changes them (the contract's PLANNER_LAYER_DEFAULTS): a draft shown (which one
  *  the Schedule chooses), leave and wishes shown, rotations shown, everyone's duties, one draft to edit. */
@@ -98,17 +98,19 @@ export const absentFrom=(s:Row,findings:readonly object[],me?:string|null)=>{
   for(const c of (s.double_booking_conflicts||[]) as Row[])if(ABSENCE_CODES.includes(String(c.code)))out.add(String(c.person_id));
   for(const r of (s.absence_reports||[]) as Row[])out.add(String(r.person_id));
   return out;};
+export type AwayPerson={person_id:string;code?:string;codes?:string[];leave?:Pick<WhyLeave,'type'>|null};
 /** Why a usual person is away, as this reader may see it: "On rotation", the leave type the server disclosed
  *  (`leave`, as the department's leave display allows), or "Away". One wording for the rota and Close sessions.
  *  Capitalised only where it starts a line or label; `inLine` (after a name or a separator) keeps it lower case. */
-export const awayReason=(r:Row,inLine=false)=>{
-  const words=((r.codes as string[]|undefined)||[r.code]).includes('EXTERNAL_ROTATION')?'On rotation':r.leave?.type?String(r.leave.type):'Away';
+export const awayReason=(r:AwayPerson,inLine=false)=>{
+  const codes=r.codes||[r.code];
+  const words=codes.length>1?'Away':codes[0]==='EXTERNAL_ROTATION'?'On rotation':r.leave?.type||'Away';
   return inLine?words.charAt(0).toLowerCase()+words.slice(1):words;};
 /** Why a session is closed, in words ("Closed: every usual assignee is away · Dr A (on rotation)"); '' when open. */
 export function closureText(s:Row,name:(id:string)=>string):string{
   if(s.cancelled)return s.cancellation_reason||'Closed';
   if(!s.closed)return '';
-  const away=((s.usual_assignee_unavailability||[]) as Row[]).map(r=>`${name(r.person_id)} (${awayReason(r,true)})`);
+  const away=((s.usual_assignee_unavailability||[]) as AwayPerson[]).map(r=>`${name(r.person_id)} (${awayReason(r,true)})`);
   return 'Closed: every usual assignee is away'+(away.length?' · '+away.join(', '):'');
 }
 /** Whether a session of this duty type needs a clinic: the server's rule (planning.py SERVICE_REQUIRED, a staffed duty),

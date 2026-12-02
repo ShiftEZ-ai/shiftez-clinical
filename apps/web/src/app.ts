@@ -3709,7 +3709,7 @@ async function publicationChanges(p:Row){
 }
 /** The overlap panel (footer pill): where this draft fits beside the published rotas, and the drafts competing with it. */
 async function overlapDialog(data:WorkspaceData){
-  const w=data.workspace,o=await get<Overlaps>('/api/schedule/overlaps?workspace_id='+w.id);
+  const w=data.workspace,o=await rotaOverlaps(w.id);
   const editable=w.status==='draft'&&permits(CAPABILITY.COORDINATOR);
   const range=(from:string,to:string)=>[formatDate(from,zone()),'– '+formatDate(lastIncludedDate(to),zone())];
   const shown=formDialog(o.conflict?'These days already have a published rota':'Other drafts cover these days',`${w.name} · ${range(w.starts_on,w.ends_on).join(' ')}`,form=>{
@@ -3741,8 +3741,9 @@ async function applyOverlap(w:Row,v:OverlapValue|null){
 /** Publish…: checks the draft first (rules, open places, overlaps that changed since it was started, competing drafts),
  *  then takes the next governed step: submit a draft for review, or publish an approved rota. */
 /** What Submit, Publish and Approve read before they open: the rota's overlaps and its Fix list (the server's one object). */
+const rotaOverlaps=(id:string)=>get<Overlaps>('/api/schedule/overlaps?workspace_id='+encodeURIComponent(id));
 async function readRotaReview(data:WorkspaceData){
-  const [o,fix]=await Promise.all([get<Overlaps>('/api/schedule/overlaps?workspace_id='+data.workspace.id),readFixList(data.workspace.id),readJobs(data)]);
+  const [o,fix]=await Promise.all([rotaOverlaps(data.workspace.id),readFixList(data.workspace.id),readJobs(data)]);
   return {o,fix};
 }
 /** What a submitted rota carries for whoever decides it (one component: the review strip, Approve and Publish): the
@@ -3752,6 +3753,20 @@ function submittedFacts(data:WorkspaceData,note=true):HTMLElement[]{
   const sent=note?(data.review_progress as {submission?:{note?:string|null}|null}|undefined)?.submission?.note:null;
   const diff=changedSessions((data as {change_diff?:ChangeDiff|null}).change_diff,{zone:zone(),name:id=>name('people',id),place:x=>name('locations',x.location_id)});
   return [...(sent?[el('section',{class:'span-2','aria-label':'Submitted with this note'},el('h3',{},'Submitted with this note'),el('blockquote',{class:'fix-quote'},`“${sent}”`))]:[]),...(diff?[diff]:[])];
+}
+/** Recorded closes in the whole effective period, including an overnight session starting on its last day. */
+function closedSessionReview(data:WorkspaceData,start:string,end:string):HTMLElement[]{
+  const closed=data.shifts.filter(x=>{
+    if(!x.cancelled||x.context)return false;
+    const day=toLocal(x.start,zone()).slice(0,10);
+    return start<=day&&day<end;
+  }).sort((a,b)=>a.start.localeCompare(b.start));
+  if(!closed.length)return [];
+  return [el('section',{class:'span-2','aria-label':'Closed sessions'},el('h3',{},`Closed sessions (${closed.length})`),
+    el('p',{},'Review each closure and its reason, including when the rota check shows no cover gap.'),
+    table(['Date and time','Location','Recorded closure reason'],closed.map(x=>[
+      `${formatDay(x.start,zone())} · ${formatTime(x.start,zone())} – ${formatDay(x.end,zone())} · ${formatTime(x.end,zone())}`,
+      name('locations',x.location_id),x.cancellation_reason||'Reason not recorded'])))];
 }
 /** The rota as the person deciding sees it (A5/A6; one component for Submit, Publish and Approve): a few tiles, the Fix
  *  list's gate and its must-fix causes, read only (the work happens on the Fix list). Submit may carry gaps that are not
@@ -3767,13 +3782,7 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix}:Awaited<R
     item('Places filled',s.places_total?`${s.places_filled} of ${s.places_total}`:'None to fill',s.places_filled<s.places_total?'warn':''),
     // SW-21 (A5): the Fix list's could-improve count and, once nothing must be fixed (A7), the score, from the same summary.
     s.could?item('Could improve',String(s.could)):'',s.score!=null&&!s.must?item('Score',String(s.score)):''));  // SW3-A-25: the server's one-decimal score, as the footer
-  form.append(...submittedFacts(data,mode!=='submit'));
-  // Every closed session of the rota, with its reason: a close takes a session out of every check, so whoever decides
-  // reads each one here before approving (issue 2474).
-  const closedRows=data.shifts.filter(x=>x.cancelled&&!x.context).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
-  if(closedRows.length)form.append(el('section',{class:'span-2','aria-label':'Closed sessions'},el('h3',{},`Closed sessions (${closedRows.length})`),
-    table(['Date','Place','Reason'],closedRows.map(x=>[`${formatDay(x.start,zone())} · ${formatTime(x.start,zone())}–${formatTime(x.end,zone())}`,
-      name('locations',x.location_id),x.cancellation_reason||'Reason not recorded']))));
+  form.append(...submittedFacts(data,mode!=='submit'),...closedSessionReview(data,o.starts_on,o.ends_on));
   // Every rota adjustment (D16) is reviewed once with the rota, its justification quoted; the approver decides each.
   const items=reviewItemsOf(fix,data,data.workspace),reviewHooks={...hooks,personName:(id:string)=>name('people',id)};
   // maintenance/maintenance (P2-BE): with scheduling groups, the review reads in one section per group, each with its fill and state.
@@ -4488,7 +4497,8 @@ async function fixPage(target:HTMLElement,id:string){
   // Read on every draw (a conditional read: 304 while nothing changed), not the copy held: a complete check that lands
   // after an edit changes no revision, only the check's evaluated_at and scope, which the Fix list is keyed on
   // (fixListFor). Kept, a held copy left the page on the edit's "Checking…" counts. A newer patched copy still wins.
-  const [,data]=await Promise.all([ensureCatalogues(),wholeRota(id,true,false).catch(()=>scheduleCache.drafts.get(id)||null)]);
+  let closureReadError:unknown;
+  const [,data]=await Promise.all([ensureCatalogues(),wholeRota(id,true,false).catch(e=>{closureReadError=e;return scheduleCache.drafts.get(id)||null;})]);
   const day=String(data?.workspace.starts_on||departmentToday());
   // A saved view is a scheduling group (R2): people by rank, programme or tag, as the person is on the rota's first day.
   const facts=(kind:string,key:string)=>{const by=new Map<string,string[]>();for(const m of rows(kind))if(activeOn(m,day))by.set(m.person_id,[...(by.get(m.person_id)||[]),String(m[key])]);return by;};
@@ -4517,6 +4527,17 @@ async function fixPage(target:HTMLElement,id:string){
   if(mySerial!==renderSerial)return;
   if(data)swapPlannerBar(fixBar(data,openAuto),target);
   target.append(footerStatus(fixHealth(id,list.summary,data)));
+  // A mandatory shortfall can prevent submission. The approver can still inspect the closes on the Fix list.
+  if(permits(CAPABILITY.APPROVER)&&(closureReadError||data?.workspace.status==='draft')){
+    try{
+      if(closureReadError)throw closureReadError;
+      if(data&&data.shifts.some(s=>s.cancelled&&!s.context)){
+        const period=data.workspace.base_publication_id?await rotaOverlaps(id):data.workspace;
+        if(mySerial!==renderSerial)return;
+        column.append(...closedSessionReview(data,period.starts_on,period.ends_on));
+      }
+    }catch(e){if(mySerial===renderSerial)column.append(readFailed('closed sessions',e,()=>void redraw()));}
+  }
 }
 /** What Fix list rows read and do wherever they are drawn: a cause's action, its rule lines and the names in its evidence. */
 /** A cause's other fixes, from its own findings' fix hints (leave, a series to extend, the limit, rota rules…): under ▾,
