@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": 4,
+  "revision": 5,
   "timezone": "Asia/Riyadh",
   "seeds": [
     11,
@@ -10,9 +10,11 @@
   "scenarios": [
     "atlas/A-REST-01.json",
     "atlas/A-COVER-01.json",
+    "atlas/A-POOLED-COVER-LINE-01.json",
     "atlas/A-LEAD-01.json",
     "atlas/A-PREF-01.json",
     "interactions/I-LOCK-REST-COVER-01.json",
-    "interactions/I-PUBLISHED-ELIGIBILITY-01.json"
+    "interactions/I-PUBLISHED-ELIGIBILITY-01.json",
+    "interactions/I-SPLIT-MONTHLY-QUOTA-01.json"
   ]
 }

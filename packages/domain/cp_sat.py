@@ -13,6 +13,7 @@ from fractions import Fraction
 from collections import defaultdict
 from functools import cache
 from datetime import date, timedelta
+from itertools import chain
 from zoneinfo import ZoneInfo
 
 from ortools import __version__ as solver_version
@@ -20,11 +21,11 @@ from ortools.sat.python import cp_model
 
 from .candidate_evidence import candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
-from .validation import effective_type_definition, is_open_extra_cover
+from .validation import effective_type_definition, is_open_extra_cover, staffing_peers, staffing_policy_key
 from .participation import presence_intervals
 from .generation import allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment, replacement_summary, citation_finding_key, coverage_findings
 from .time import aware, duration_hours, local_midnight, overlaps
-from .conditions import active_rules, counting_key, counting_views, scope_matches_throughout
+from .conditions import active_rules, counting_views, scope_matches_throughout
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments
@@ -50,11 +51,11 @@ def _coverage_floor_key(row):
         start = aware(start)
     if isinstance(end, str):
         end = aware(end)
-    return row.get('shift_id'), row.get('code'), start, end, row.get('rule_id')
+    return (*_coverage_base_key(row), start, end)
 
 
 def _coverage_base_key(row):
-    return row.get('shift_id'), row.get('code'), row.get('rule_id')
+    return row.get('shift_id'), row.get('code'), row.get('rule_id'), row.get('_scoped_cover_key')
 
 
 def _required_coverage_deficit(validation):
@@ -64,7 +65,9 @@ def _required_coverage_deficit(validation):
     for row in floor_rows.values():
         rows_by_base[_coverage_base_key(row)].append(row)
     total = 0
-    for finding in finding_observations(validation):
+    for finding in chain(finding_observations(validation), validation.get('_scoped_cover_gaps', ())):
+        if finding['code'] == 'SCOPED_COVERAGE_GAP' and finding.get('severity') == 'warning':
+            continue
         if not finding.get('start') or not finding.get('end'):
             continue
         detail = finding.get('detail') or {}
@@ -943,7 +946,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 coverage_floor_rows.append({'shift_id': subject, 'code': 'SCOPED_COVERAGE_GAP',
                                             'minimum': capacity, 'minutes': minutes,
                                             'weight': coverage_weight, 'start': start.isoformat(), 'end': end.isoformat(),
-                                            'rule_id': policy['id']})
+                                            'rule_id': policy['id'], '_scoped_cover_key': staffing_keys[id(policy)]})
                 term = minutes * deficit
                 return append_objective(coverage, term) if record_objective else (coverage, term)
         else:
@@ -952,6 +955,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     staffing = counting_views(data, [p for p in data['policies']
         if p['definition']['rule']['kind'] in {'minimum_cover', 'maximum_participants'}])
+    staffing_keys = {id(policy): staffing_policy_key(policy) for policy in staffing
+                     if policy['definition']['rule']['kind'] == 'minimum_cover'}
     data['_staffing_selection_cache'] = {}
     supervision_limits = counting_views(data, [p for p in data['policies']
         if p['definition']['rule']['kind'] == 'supervision_limit'])
@@ -1258,13 +1263,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if (policy['department_id'] != data['types'][shift['assignment_type_id']]['department_id']
                     or not within_dates(policy, a, b, zone) or not scope_matches_throughout(data, selector, None, shift, a, b)):
                     continue
-                peers = [shift]
-                if rule.get('aggregation') in {'service', 'service_group'}:
-                    peers = [s for s in shifts if data['types'][s['assignment_type_id']]['department_id'] == policy['department_id']
-                        and aware(s['start']) < b and a < aware(s['end'])
-                        and scope_matches_throughout(data, selector, None, s, a, b)]
                 if rule['kind'] == 'minimum_cover' and rule.get('aggregation') == 'service_group':
-                    cell_key = (policy['id'], (policy.get('template_line') or {}).get('line'), counting_key(policy), a, b)
+                    cell_key = (staffing_keys[id(policy)], a, b)
                     if cell_key in pooled_cover_cells:
                         limit_receipt, fill_receipt = pooled_cover_cells[cell_key]
                         # Keep every anchor's objective weight without rebuilding the pooled cell.
@@ -1273,6 +1273,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         for costs, terms in fill_receipt:
                             costs.extend(terms)
                         continue
+                peers = (staffing_peers(data, policy, a, b, shifts=shifts)
+                         if rule.get('aggregation') in {'service', 'service_group'} else [shift])
                 if rule['kind'] == 'minimum_cover':
                     triggers = set(rule.get('when_person_ids', []))
                     cover_terms = [(s['id'], pid, chosen) for s in peers for pid, chosen in staffing_credit(
@@ -2522,7 +2524,12 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 '_participation_cache', '_series_candidate_cache', '_candidate_absence_cache'):
         data.pop(key, None)
     permitted_deficits = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM', 'LEAD_GAP'}
-    validation = evaluate(data)
+    scoped_cover_gaps = []
+
+    def record_cover_gap(finding, _, key):
+        scoped_cover_gaps.append({**finding, '_scoped_cover_key': key})
+
+    validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap})
     control.check()
     result['phase_timings']['validation_seconds'] = time.monotonic() - solved
     workspace_id = (data.get('workspace') or {}).get('id')
@@ -2537,7 +2544,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     result['validation'] = validation
     coverage_row = next((row for row in tiers if row['name'] == 'coverage'), None)
     if coverage_row is not None:
-        validator_deficit = _required_coverage_deficit({**validation, '_coverage_floor_rows': coverage_floor_rows})
+        validator_deficit = _required_coverage_deficit({**validation, '_coverage_floor_rows': coverage_floor_rows,
+                                                        '_scoped_cover_gaps': scoped_cover_gaps})
         if validator_deficit != coverage_row['value']:
             coverage_tier = next(index for index, row in enumerate(tiers) if row is coverage_row)
             coverage_row['solver_inconsistency'] = True
