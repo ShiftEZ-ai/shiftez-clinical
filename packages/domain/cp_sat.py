@@ -2002,11 +2002,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         score_program = None
     control.score_program, control.score_options = (score_program
         if control.has_progress or control.target_score is not None else None), scoring
-    from .fairness import goal_groups, goal_people
-    fair_share_active = any(goal_people(data, p)['who'] for group in goal_groups(data) for p in group)
     started = control.started
     prepared = time.monotonic()
     control.phase('search')
+    from .fairness import goal_groups, goal_people
+    fair_share_active = any(goal_people(data, p)['who'] for group in goal_groups(data) for p in group)
     # A stopped continuation may still finish checking the decisions already saved.
     control.stage('preparing', **({'best_score': None} if control.has_progress
         and not isinstance((score_program or {}).get('goal_cost_checks'), list) else {}))
@@ -2079,12 +2079,14 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 f"Skipped later stages after {stage_label(names[coverage_tier])}: "
                 f"{', '.join(skipped)} were not run because coverage was not proven.")
 
+    coupled = snapshot.get('_group_witness_population') is not None
+
     def complete_score(partial):
         """Evaluate derived score variables at fixed coverage decisions, keeping a valid full-model hint."""
         control.check()
-        if control.stopped and snapshot.get('_group_witness_population') is not None:
+        if control.stopped and coupled:
             # Leave the grace for group validation and scoring.
-            return None, cp_model.UNKNOWN
+            return None, cp_model.UNKNOWN, None
         completed = model.clone()
         completed.clear_objective()
         completed.clear_hints()
@@ -2110,9 +2112,18 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             control.phase('search')
         if deterministic:
             spent[0] += control.last_solve_deterministic_time
-        return evaluator, completion_status
+        witness = None
+        if completion_status == cp_model.UNKNOWN and control.stopped:
+            try:
+                response = evaluator.response_proto
+            except RuntimeError:  # The budget can stop the controller before the native call.
+                pass
+            else:
+                if response.status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                    witness = list(response.solution)
+        return evaluator, completion_status, witness
 
-    def keep_incumbent(solution=None, *, score_verified=True):
+    def keep_incumbent(solution=None):
         """Read the solution and hint all of it, so the next objective starts from a complete, valid schedule.
         A partial or stale hint (one that breaks the previous objective's bound) left each objective searching
         for any solution for minutes, so the plateau stop never started."""
@@ -2124,7 +2135,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         hint = model.proto.solution_hint
         hint.vars.extend(range(len(incumbent)))
         hint.values.extend(incumbent)
-        control.checkpoint_solution(incumbent, score_verified=score_verified)
+        control.checkpoint_solution(incumbent, score_verified=True)
         return found
 
     compiled_score_complete = True
@@ -2133,11 +2144,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             raise ValueError('Prepared solution hint does not match its model')
         if available_search() <= 0:
             control.stage('scoring')
-        solver, status = complete_score(hint)
+        solver, status, witness = complete_score(hint)
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             values, pairs, overtime_values, lead_values = keep_incumbent()
-        elif status == cp_model.UNKNOWN and control.stopped and score_verified:
-            values, pairs, overtime_values, lead_values = keep_incumbent(hint, score_verified=False)
+        elif status == cp_model.UNKNOWN and control.stopped and (witness is not None or score_verified):
+            values, pairs, overtime_values, lead_values = keep_incumbent(hint if witness is None else witness)
             compiled_score_complete = False
         elif status == cp_model.INFEASIBLE:
             return {**result, 'status': 'translation_error', 'message': 'The saved solution no longer satisfies its prepared model.'}
@@ -2152,13 +2163,13 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     # every candidate back in and improves each priority from that schedule, never making an earlier one worse.
     # Every rule is in the model in both passes; the shortlist only narrows who the first pass may choose.
     control.phase('preparation')
-    width = options.shortlist_width
+    width = options.shortlist_width if values is None else 0
     chances, shortlisted = defaultdict(int), set(snapshot.get('_greedy_placements', ()))
-    for shift in sorted(shifts, key=lambda s: (aware(s['start']), s['id'])):
+    for shift in sorted(shifts, key=lambda s: (aware(s['start']), s['id'])) if width else ():
         control.check()
         sid = shift['id']
         people = [pid for pid in by_shift[sid] if (sid, pid) in decisions]
-        if not people or not width:
+        if not people:
             continue
         definition, start, end = effective_type_definition(data, shift), aware(shift['start']), aware(shift['end'])
         lead = leadership.summary(data, shift) or {}
@@ -2337,7 +2348,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 control.fairness_stall_seconds = options.fairness_plateau_seconds
                 control.fairness_loss = components['fairness'][0] if control.fairness_plateau and 'fairness' in components else None
                 search_model = model
-                if components and names[tier] in {'coverage', 'desired_coverage'}:
+                # Coupled projection needs its stop grace. Establish its first witness in the full model.
+                if components and names[tier] in {'coverage', 'desired_coverage'} and (not coupled or values is not None):
                     # Only total, derived score arithmetic is omitted; every hard constraint remains in this clone.
                     control.check()
                     search_model = model.clone()
@@ -2364,11 +2376,15 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 if is_fill:
                     fill_spent += max(0, clock() - solve_started)
                 if search_model is not model and status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-                    evaluator, completion_status = complete_score(solver.response_proto.solution)
+                    evaluator, completion_status, witness = complete_score(solver.response_proto.solution)
                     if completion_status == cp_model.INFEASIBLE:
                         return {**result, 'status': 'translation_error', 'optimality_proven': False,
                                 'message': 'A coverage candidate could not be evaluated by the compiled score.'}
                     if completion_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                        if witness is not None and values is None:
+                            values, pairs, overtime_values, lead_values = keep_incumbent(witness)
+                            compiled_score_complete = False
+                            break
                         status = completion_status
                         if values is None:
                             # A saved decision hint can resume; more search cannot replenish completion time.
@@ -2380,6 +2396,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     del evaluator  # Do not retain a second solver reference across later trials.
                 if status != cp_model.UNKNOWN or values is not None:
                     break
+            if not compiled_score_complete:
+                outcome[tier] = {'tier': tier, 'name': names[tier], 'value': round(current()),
+                                 'proven_optimal': False, 'stopped_without_improvement': control.stalled,
+                                 'search_status': solver.status_name(status)}
+                break
             if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 if values is not None:  # out of time before anything better: the schedule in hand stands
                     outcome[tier] = {'tier': tier, 'name': names[tier], 'value': round(current()),

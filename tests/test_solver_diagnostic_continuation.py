@@ -678,12 +678,14 @@ def test_worker_reclaim_checks_native_score_evidence_when_finish_is_lost(budget_
         second_attempt.append(tier)
         if stopped:
             assert control.stopped
+            control.last_solve_deterministic_time = 0
             return cp_model.UNKNOWN
         return (solve if valid_incumbent else reject_score_completion)(control, solver, model, tier)
 
     monkeypatch.setattr(SolverControl, 'solve', check_restarted_incumbent)
     if stopped:
         h.command('coordinator', 'job.stop_keep_best', {'reason': 'Keep only a verified solution'}, job_id)
+        monkeypatch.setattr(cp_sat, '_prepare', lambda *args: pytest.fail('Stopped reclaim rebuilt its native preparation'))
     retry_write(engine, lambda db: expire(db, job_id))
     worker.process_one(engine)
     assert bool(second_attempt) is not staged

@@ -67,23 +67,32 @@ def test_worker_lease_recovery_promotes_checkpoint_candidate_for_review_and_resu
     workspace, job = start(h, {'search_minutes': 5})
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
-    candidate = {'status': 'candidate_with_gaps', 'checkpointed': True,
-                 'algorithm_version': claim['input']['compiler_version'],
-                 'input_fingerprint': claim['input_fingerprint'], 'additions': [], 'removals': [],
-                 'checkpoint_assignments': [['checkpoint-session', 'checkpoint-person']]}
-    state = {'key': worker.generation_preparation_key(claim['input']), 'hint': [1], 'has_solution': True, 'score_verified': True,
-             'checkpoint_assignments': candidate['checkpoint_assignments'], 'result': candidate}
-    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+    checkpoints = []
+
+    def save(state):
+        result = state.get('result') or {}
+        if 'model' in state:
+            assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+        elif state.get('score_verified') and result.get('checkpointed') and not checkpoints:
+            assert result['additions'] and state['checkpoint_assignments']
+            assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+            checkpoints.append(deepcopy(state))
+
+    native = cp_sat.generate(claim['input'], 3, deterministic=True, checkpoint=save)
+    assert native['status'] == 'candidate_feasible' and native['validation']['valid']
+    [checkpoint] = checkpoints
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, job['id'])
+        assert row.status == 'running' and row.result is None
         row.heartbeat_at = m.now() - timedelta(seconds=worker.JOB_LEASE_SECONDS + 1)
-    retry_write(engine, worker.claim_job)
+    assert retry_write(engine, worker.claim_job) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job['id'])
         assert row.status == 'succeeded' and row.result['checkpointed']
         assert row.result['validation']['fingerprint']
-        assert row.result['status'] in {'candidate_feasible', 'candidate_with_gaps'}
-        assert row.resume_checkpoint['checkpoint_assignments'] == candidate['checkpoint_assignments']
+        assert row.result['status'] == 'candidate_feasible' and row.result['validation']['valid']
+        assert row.result['additions'] == checkpoint['result']['additions']
+        assert row.resume_checkpoint['checkpoint_assignments'] == checkpoint['checkpoint_assignments']
     # Older workers copied a kept pair into both the raw result and its read projection.
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, job['id'])
@@ -103,7 +112,7 @@ def test_worker_lease_recovery_promotes_checkpoint_candidate_for_review_and_resu
     assert continued['status'] == 'queued'
     with transaction(engine) as db:
         row = db.get(m.Job, continued['id'])
-        assert row.resume_checkpoint['checkpoint_assignments'] == candidate['checkpoint_assignments']
+        assert row.resume_checkpoint['checkpoint_assignments'] == checkpoint['checkpoint_assignments']
 
 
 @pytest.mark.parametrize('status', ['failed', 'cancelled'])

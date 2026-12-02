@@ -133,6 +133,7 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
 
             def complete(model, callback):
                 status = native_solve(model, callback)
+                assert status in (cp_model.FEASIBLE, cp_model.OPTIMAL)
                 clock[0] += 1 if case == 'capped' else .25
                 return cp_model.UNKNOWN if case == 'capped' else status
 
@@ -214,18 +215,19 @@ def slow_default_completion(h, clock, monkeypatch):
     return data, control
 
 
-def test_slow_default_completion_preserves_stopped_incumbent(slow_default_completion):
+def test_slow_default_completion_without_a_native_witness_retains_no_edits(slow_default_completion):
     data, control = slow_default_completion
     result = cp_sat.generate(data, 3, _control=control)
-    assert (result['status'], result['solver_status'], result['score_completed']) == ('candidate_feasible', 'FEASIBLE', False)
-    assert result['validation']['valid'] and result['additions']
+    assert (result['status'], result['solver_status'], result['score_completed']) == ('needs_more_time', 'UNKNOWN', False)
+    assert result['additions'] == result['removals'] == []
+    assert 'validation' not in result and result['score'] is None and not result['optimality_proven']
+    assert result['search_stop']['reason'] == 'operator_stop'
     assert control.completion_spent == 8
 
 
 def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_default_completion, clock, monkeypatch):
     from packages.contracts.schemas import PlanningSettingsDefinition
     from packages.domain import group_generation
-    from packages.domain.generation_outcome import SCORE_OPTIMISATION_UNFINISHED
     from tests.test_generation_population import scope
 
     data, control = slow_default_completion
@@ -240,12 +242,13 @@ def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_defaul
     monkeypatch.setattr(group_generation, 'evaluate', timed_evaluate)
     result = cp_sat.generate(data, 3, _control=control)
     status = result['status'], result['solver_status'], result['score_completed']
-    assert status == ('candidate_feasible', 'FEASIBLE', False), f"{len(result['additions'])} additions"
+    assert status == ('candidate_feasible', 'FEASIBLE', True), f"{len(result['additions'])} additions"
     assert result['validation']['valid'] and result['additions']
-    assert result['proof_scope'] == 'coupled_completion'
+    assert result['proof_scope'] == 'coupled_completion' and result['completion']['status'] == 'FEASIBLE'
     assert control.stopped and control.stop_deadline == 110
     assert control.completion_spent == 0 and clock[0] == 103
-    assert result['message'].count(SCORE_OPTIMISATION_UNFINISHED) == 1
+    assert result['score'] == result['summary']['score_saved']['score']
+    assert not result['optimality_proven']
 
 
 def test_summary_trials_skip_decoration_without_changing_public_reasons(h, monkeypatch):
