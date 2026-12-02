@@ -497,7 +497,11 @@ def test_phone_saved_view_press_during_counts(browser, live_server, h, drag_away
     check_all_requests_press(browser, live_server, h, PHONE, drag_away)
 
 
-def check_all_requests_press(browser, live_server, h, viewport, drag_away=False):
+def test_phone_saved_view_right_edge_with_classic_scrollbar(browser, live_server, h):
+    check_all_requests_press(browser, live_server, h, PHONE, right_edge=True)
+
+
+def check_all_requests_press(browser, live_server, h, viewport, drag_away=False, right_edge=False):
     waiting = leave(h)
     approved = leave(h, on=day(1))
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
@@ -522,15 +526,26 @@ def check_all_requests_press(browser, live_server, h, viewport, drag_away=False)
             menu = page.get_by_role('menu', name='Saved views')
             choice = menu.get_by_role('menuitemradio', name=re.compile('^All requests'))
             expect(choice.locator('.hint')).to_have_text('0')
+            if right_edge:
+                context.new_cdp_session(page).send('Emulation.setScrollbarsHidden', {'hidden': False})
+                menu.evaluate('''m => {
+                    const sheet = new CSSStyleSheet();
+                    sheet.replaceSync('.popover .menu-list::-webkit-scrollbar {display:block;width:18px}');
+                    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+                }''')
+                assert menu.evaluate('m => m.scrollHeight <= m.clientHeight')
             choice.hover()
             box = choice.bounding_box()
-            point = [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2]
+            x = box['width'] - 3 if right_edge else box['width'] / 2
+            point = [box['x'] + x, box['y'] + box['height'] / 2]
             page.mouse.move(*point)
             page.mouse.down()
             held.release(counts)
             expect(choice.locator('.hint')).to_have_text('2')
             expect(choice).to_be_focused()
             expect(menu.get_by_role('menuitemradio', name=re.compile('^Approved')).locator('.hint')).to_have_text('1')
+            if right_edge:
+                assert menu.evaluate('m => m.scrollHeight > m.clientHeight && m.offsetWidth - m.clientWidth >= 12')
             assert choice.evaluate('(button, p) => button.contains(document.elementFromPoint(...p))', point)
             assert not reads
             if drag_away:
@@ -558,6 +573,80 @@ def check_all_requests_press(browser, live_server, h, viewport, drag_away=False)
             expect(views).to_contain_text('Approved')
             expect(records).to_have_count(1)
             expect(records).to_have_attribute('data-row', approved['id'])
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('drag_away', [False, True], ids=['stationary', 'drag-away'])
+def test_search_count_removing_a_view_above_a_pressed_choice(browser, live_server, h, drag_away):
+    waiting = leave(h)
+    declined = leave(h, on=day(1))
+    approved = leave(h, 'coordinator', h.seed['people'][1], day(2))
+    h.command('approver', 'request.decide', {'decision': 'decline', 'reason': 'Already covered'},
+              declined['id'], declined['revision'])
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
+              approved['id'], approved['revision'])
+    people = h.get('coordinator', '/api/catalogues')['people']
+    name = next(p['display_name'] for p in people if p['id'] == h.seed['people'][0])
+    context, page = sign_in(browser, live_server, 'approver', PHONE)
+    cards = page.locator('#main article.dt-card[data-row]')
+    views = page.locator('#main .dt-saved')
+    menu = page.get_by_role('menu', name='Saved views')
+    choice = menu.get_by_role('menuitemradio', name=re.compile('^Declined'))
+    preceding = menu.get_by_role('menuitemradio', name=re.compile('^Approved'))
+    counts = re.compile(r'/api/requests/all\?q=[^&]+&limit=1&offset=0$')
+
+    def declined_rows(response):
+        u = urlparse(response.url)
+        q = parse_qs(u.query)
+        return (u.path == '/api/requests/all' and q.get('q') == [name] and
+                q.get('status') == ['declined'] and q.get('limit') == ['100'])
+
+    reads = []
+    page.on('request', lambda r: reads.append(r.url) if declined_rows(r) else None)
+    try:
+        with page.expect_response('**/api/table-views?table=requests') as catalogue:
+            navigate(page, 'requests')
+        catalogue.value.finished()
+        views.click()
+        expect(preceding.locator('.hint')).to_have_text('1')
+        choice.press('Escape')
+        with holding(page) as held:
+            held.hold(counts)
+            with page.expect_response(re.compile(r'/api/requests/all\?q=[^&]+&for_me=1&limit=100&offset=0$')) as scoped:
+                page.get_by_role('searchbox', name='Search requests').fill(name)
+            assert {r['id'] for r in scoped.value.json()['items']} == {waiting['id']}
+            wait_held(page, held[counts])
+            expect(cards).to_have_attribute('data-row', waiting['id'])
+            views.click()
+            expect(preceding.locator('.hint')).to_have_text('1')
+            choice.hover()
+            assert menu.evaluate('m => m.scrollTop') == 0
+            box = choice.bounding_box()
+            point = [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2]
+            page.mouse.move(*point)
+            page.mouse.down()
+            held.release(counts)
+            expect(preceding).to_have_count(0)
+            expect(menu.get_by_role('menuitemradio', name=re.compile('^All requests')).locator('.hint')).to_have_text('2')
+            assert choice.evaluate('(b, p) => b.contains(document.elementFromPoint(...p))', point)
+            assert not reads
+            if drag_away:
+                menu.get_by_role('menuitemradio', name=re.compile('^All requests')).hover()
+                page.mouse.up()
+                expect(menu).to_be_visible()
+                expect(views).to_have_accessible_name(re.compile(r'^Saved views: Waiting for you\b'))
+                assert not reads
+            with page.expect_response(declined_rows) as loaded:
+                if drag_away:
+                    choice.click()
+                else:
+                    page.mouse.up()
+            assert [r['id'] for r in loaded.value.json()['items']] == [declined['id']]
+            expect(views).to_have_accessible_name(re.compile(r'^Saved views: Declined\b'))
+            expect(cards).to_have_count(1)
+            expect(cards).to_have_attribute('data-row', declined['id'])
+            assert len(reads) == 1
     finally:
         context.close()
 

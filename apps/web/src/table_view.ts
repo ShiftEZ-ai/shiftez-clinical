@@ -777,7 +777,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
       panel.append(el('div',{class:'dt-pop-label'},'Layout'),group);}
     o.build?.(panel,sync,close);});parts.push(viewBtn);}
   if(savedBtn){const o=spec.saved!;pop(savedBtn,'Saved views',(panel,close)=>{
-    const build=()=>el('div',{class:'menu-list',role:'menu','aria-label':'Saved views'},...o.items(close));
+    const build=()=>el('div',{class:'menu-list dt-saved-menu',role:'menu','aria-label':'Saved views'},...o.items(close));
     let menu=build(),queued=false,pendingFocus:string|null=null;
     refreshViewCounts=()=>{
       if(!menu.isConnected||!savedBtn.isConnected)return;
@@ -787,7 +787,13 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
       const pressed=menu.querySelector<HTMLElement>('[data-view-key]:active');
       const pressedTop=pressed?.getBoundingClientRect().top;
       // A bottom sheet grows upwards. Keep its open menu at the same height through this press.
-      if(pressed)menu.style.setProperty('height',menu.getBoundingClientRect().height+'px');
+      if(pressed&&!menu.style.height){
+        const held=menu,events=new AbortController();
+        held.style.height=held.getBoundingClientRect().height+'px';
+        // Let the browser dispatch the native click (or cancel a drag-away) before releasing the layout.
+        const release=()=>{events.abort();setTimeout(()=>{held.style.removeProperty('height');held.style.removeProperty('padding-block-start');},0);};
+        for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,release,{capture:type!=='blur',signal:events.signal});
+      }
       const choices=(g:HTMLElement)=>[...g.querySelectorAll<HTMLElement>('[data-view-key]')];
       const existing=new Map(choices(group).map(n=>[n.dataset.viewKey,n]));
       let previous=group.firstElementChild!;  // the group heading
@@ -805,7 +811,12 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
       // A status can disappear when its count drops to zero. Use the normal focus fallback if it was focused.
       if([...existing.values()].some(n=>n.contains(document.activeElement)))syncSaved?.();
       else for(const removed of existing.values())removed.remove();
-      if(pressed?.isConnected&&pressedTop!==undefined)menu.scrollTop+=pressed.getBoundingClientRect().top-pressedTop;
+      if(pressed?.isConnected&&pressedTop!==undefined){
+        menu.scrollTop+=pressed.getBoundingClientRect().top-pressedTop;
+        // At the start of the scroll range, leave space for any row removed above the pressed choice.
+        const gap=pressedTop-pressed.getBoundingClientRect().top;
+        if(gap>0)menu.style.paddingBlockStart=(parseFloat(getComputedStyle(menu).paddingBlockStart)+gap)+'px';
+      }
     };
     // The catalogue may arrive after opening. Refresh the menu without rebuilding the collection or moving focus.
     syncSaved=()=>{if(queued||!menu.isConnected||!savedBtn.isConnected)return;queued=true;queueMicrotask(()=>{
