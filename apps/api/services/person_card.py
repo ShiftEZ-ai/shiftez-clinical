@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 
 from apps.api import models as m
-from apps.api.auth import CATALOGUE_READ_ROLES
+from apps.api.auth import CATALOGUE_READ_ROLES, department_person
 from apps.api.serialization import record
 from apps.api.snapshots import shift_records
 from packages.contracts import schemas as s
@@ -32,7 +32,7 @@ def card_etag(db, actor, person, upcoming=3):
     ).where(m.Publication.department_id == actor.department_id, m.Publication.current.is_(True))).one()
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
     # The previous validator covered duties for unlinked staff, so those cards must revalidate once.
-    representation = "person-card" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
+    representation = "person-card-v2" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
     return revision_etag(
         representation, person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
         person.revision, tuple(contact_stamp), tuple(publication_stamp),
@@ -75,7 +75,8 @@ def read(db, actor, person_id, upcoming=3, *, person=None):
     chosen = today + coming
     ids = {p['person_id'] for duty in chosen for p in duty['participants']}
     names = {r.id: {'person_id': r.id, 'display_name': r.display_name, 'short_code': r.short_code}
-             for r in db.scalars(select(m.Person).where(m.Person.id.in_(ids)))} if ids else {}
+             for r in db.scalars(select(m.Person).where(m.Person.id.in_(ids),
+                 department_person(actor.organisation_id, actor.department_id)))} if ids else {}
     team_facts = current_people(db, actor, day, person_ids=ids)['people'] if ids else {}
     for pid, name in names.items():
         name['rank'] = team_facts.get(pid, {}).get('display_title', '')

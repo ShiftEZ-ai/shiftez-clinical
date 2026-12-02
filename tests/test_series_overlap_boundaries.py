@@ -6,6 +6,7 @@ from random import Random
 import pytest
 from sqlalchemy import event
 from apps.api import models as m
+from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from tests.test_schedule_window import _big_month
@@ -85,8 +86,7 @@ def series_month(h):
     with transaction(h.app.state.engine, write=True) as db:
         extra = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Synthetic series person {n}')
                  for n in range(147)]
-        db.add_all(extra)
-        db.flush()
+        add_department_people(h, db, extra)
         people = list(h.seed['people']) + [row.id for row in extra]
         typ = db.get(m.AssignmentType, h.seed['type'])
         _big_month(db, workspace['id'], people, typ, h.seed['locations'], h.seed['services'],
