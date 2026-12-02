@@ -1,11 +1,21 @@
 """Proposed closures: sessions whose usual people are all away are listed for review and close only on apply."""
 import json
+from copy import deepcopy
+from datetime import timedelta
 
+import pytest
 from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from packages.domain.recurrence import closure_proposal
+from packages.domain.time import aware
+from packages.domain.validation import prepare_assignment_trials
+from tests.governance_support import identity, second_department
+from tests.test_event_calendar import event_row
+from tests.test_planning_groups_drafts import integrated, private
+from tests.test_schedule_overlaps import published_rota, replacement
 from tests.test_series_overlap_api import reviewed
 from tests.test_series_reconciliation import materialise
 
@@ -14,17 +24,18 @@ REASON = 'Usual people away for the whole synthetic session'
 PRIVATE = 'Confidential synthetic leave note never shown in a proposal'
 
 
-def series(h, name, weekday, people, service, **flags):
+def series(h, name, weekday, people, service, *, start='08:00', end='12:00', **flags):
     return reviewed(h, s.SeriesInput(name=name, starts_on='2026-10-01', ends_on='2026-11-01',
         assignment_type_id=h.seed['type'], location_id=h.seed['locations'][0], definition={
-            'anchor': '2026-10-04', 'days': [{'weekday': weekday, 'start_time': '08:00', 'end_time': '12:00'}],
+            'anchor': '2026-10-04', 'days': [{'weekday': weekday, 'start_time': start, 'end_time': end}],
             'service_ids': [h.seed['services'][service]], 'default_person_ids': people,
             'usual_assignees_fixed': True, **flags}).model_dump(mode='json'))
 
 
 def away_all_week(h, person):
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-11T00:00:00+03:00', 'private_reason': PRIVATE})
+        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-11T00:00:00+03:00',
+        'leave_type': 'Annual leave', 'private_reason': PRIVATE})
 
 
 def leave_display(h, mode):
@@ -58,10 +69,12 @@ def test_proposal_lists_only_all_away_sessions_keeps_cover_lines_unticked_and_cl
     by_day = {row['start'].split('T')[0]: row for row in proposal['sessions']}
     assert set(by_day) == {'2026-10-05', '2026-10-06'}  # Wednesday keeps one usual person
     monday, tuesday = by_day['2026-10-05'], by_day['2026-10-06']
-    assert monday['selected'] and monday['required_by'] == []
-    assert [row['person_id'] for row in monday['away']] == [one] and monday['away'][0]['leave']['type']
+    assert not monday['selected']
+    assert [(row['kind'], row['minimum']) for row in monday['required_by']] == [('staffing', 1)]
+    assert [row['person_id'] for row in monday['away']] == [one]
+    assert monday['away'][0]['leave'] == {'type': 'Annual'}
     assert not tuesday['selected']
-    assert [(row['rule_id'], row['name'], row['minimum'], row['pooled']) for row in tuesday['required_by']] == [
+    assert [(row['rule_id'], row['name'], row['minimum'], row['pooled']) for row in tuesday['required_by'] if row['kind'] == 'cover'] == [
         (cover['id'], cover['name'], 1, False)]
     assert PRIVATE not in json.dumps(proposal)
     # Reading the proposal, the retired flag and the absences close nothing.
@@ -78,6 +91,8 @@ def test_proposal_lists_only_all_away_sessions_keeps_cover_lines_unticked_and_cl
         'shift_ids': [row['shift_id'] for row in proposal['sessions']]}, revision=h.detail(w)['workspace']['revision'])
     closed = {row['id'] for row in h.detail(w)['shifts'] if row['cancelled']}
     assert closed == {monday['shift_id'], tuesday['shift_id']} and changes(h, w) == counted + 1
+    reviewed_shifts = h.get('approver', f"/api/workspaces/{w['id']}")['shifts']
+    assert {row['id']: row['cancellation_reason'] for row in reviewed_shifts if row['cancelled']} == dict.fromkeys(closed, REASON)
     assert h.get('coordinator', url)['sessions'] == []
 
     h.command('coordinator', 'workspace.undo', {'reason': 'Reopen the proposed closures'},
@@ -86,24 +101,38 @@ def test_proposal_lists_only_all_away_sessions_keeps_cover_lines_unticked_and_cl
 
 
 def test_closing_a_still_required_pooled_session_leaves_the_mandatory_cover_shortfall_in_the_check(h):
+    assert_pooled_closure(h, peer=True, minimum=2, gap=True)
+
+
+@pytest.mark.parametrize('peer,minimum', [(False, 2), (True, 1)])
+def test_pooled_obligation_stays_unticked_when_closing_leaves_no_gap(h, peer, minimum):
+    assert_pooled_closure(h, peer=peer, minimum=minimum, gap=False)
+
+
+def assert_pooled_closure(h, *, peer, minimum, gap):
     one, _, three = h.seed['people']
-    cover = h.policy({'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'},
+    cover = h.policy({'kind': 'minimum_cover', 'minimum': minimum, 'aggregation': 'service_group'},
                      scope={'service_ids': [h.seed['services'][0]]})
+    individual = h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope={'service_ids': [h.seed['services'][0]]})
     template = series(h, 'Synthetic pooled Monday list', 0, [one], 0)
     away_all_week(h, one)
     w = materialise(h, template, h.workspace())
     # A concurrent session of the same clinic keeps the pooled line in force after the close.
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[three])['workspace']
+    if peer:
+        w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[three])['workspace']
     [proposed] = h.get('coordinator', f"/api/workspaces/{w['id']}/closure-proposal")['sessions']
     assert not proposed['selected']
-    assert [(row['rule_id'], row['pooled']) for row in proposed['required_by']] == [(cover['id'], True)]
+    assert {(row['rule_id'], row['pooled']) for row in proposed['required_by'] if row['kind'] == 'cover'} == {
+        (cover['id'], True), (individual['id'], False)}
 
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'action': 'cancel', 'reason': REASON,
         'shift_ids': [proposed['shift_id']]}, revision=w['revision'])['workspace']
     checked = h.command('coordinator', 'workspace.validate', {'reason': 'Check the rota after the close'},
                         w['id'], w['revision'])['workspace']['validation']
     gaps = [f for f in checked['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP' and f.get('rule_id') == cover['id']]
-    assert gaps and all(f['severity'] == 'error' and f.get('shift_id') != proposed['shift_id'] for f in gaps)
+    assert bool(gaps) is gap
+    assert all(f['severity'] == 'error' and f.get('shift_id') != proposed['shift_id'] for f in gaps)
+    assert not any(f.get('rule_id') == individual['id'] for f in checked['findings'])
 
 
 def test_proposal_period_is_clamped_to_the_draft_and_must_end_after_it_starts(h):
@@ -113,3 +142,210 @@ def test_proposal_period_is_clamped_to_the_draft_and_must_end_after_it_starts(h)
     assert (wide['starts_on'], wide['ends_on'], wide['sessions']) == (w['starts_on'], w['ends_on'], [])
     response = h.client('coordinator').get(url + '?starts_on=2026-10-08&ends_on=2026-10-08')
     assert response.status_code == 422 and response.json()['error']['code'] == 'INVALID_PERIOD'
+
+
+def test_amendment_excludes_replaced_days_and_keeps_full_overnight_duties(h):
+    one = h.seed['people'][0]
+    publication = published_rota(h)
+    h.publish(replacement(h, publication))
+    w = h.workspace('Amendment', base=publication)
+    for day, start, end in [(0, '08:00', '12:00'), (2, '22:00', '02:00'), (4, '08:00', '12:00')]:
+        w = materialise(h, series(h, f'Synthetic occurrence {day}', day, [one], 0, start=start, end=end), w)
+    away_all_week(h, one)
+    url = f"/api/workspaces/{w['id']}/closure-proposal"
+    result = h.get('coordinator', url)
+    assert (result['starts_on'], result['ends_on']) == ('2026-10-04', '2026-10-08')
+    assert [(aware(row['start']), aware(row['end'])) for row in result['sessions']] == [
+        (aware('2026-10-05T08:00:00+03:00'), aware('2026-10-05T12:00:00+03:00')),
+        (aware('2026-10-07T22:00:00+03:00'), aware('2026-10-08T02:00:00+03:00'))]
+    assert h.get('coordinator', url + '?starts_on=2026-10-08', status=422)['error']['code'] == 'INVALID_PERIOD'
+
+
+def test_proposal_uses_the_same_edit_permissions_and_excludes_locked_sessions(h):
+    one = h.seed['people'][0]
+    away_all_week(h, one)
+    w = materialise(h, series(h, 'Synthetic locked occurrence', 0, [one], 0))
+    url = f"/api/workspaces/{w['id']}/closure-proposal"
+    [shift] = h.get('coordinator', url)['sessions']
+    payload = {'workspace_id': w['id'], 'shift_ids': [shift['shift_id']], 'reason': REASON}
+    w = h.command('coordinator', 'shift.action', {**payload, 'action': 'lock'}, revision=w['revision'])['workspace']
+    assert h.get('coordinator', url)['sessions'] == []
+    assert h.command('coordinator', 'shift.action', {**payload, 'action': 'cancel'}, revision=w['revision'], status=409)[
+        'error']['code'] == 'ASSIGNMENT_LOCKED'
+    for status in ('submitted', 'published', 'archived'):
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.Workspace, w['id'])
+            row.status = status if status != 'archived' else 'draft'
+            row.archived_at = m.now() if status == 'archived' else None
+        assert h.get('coordinator', url, status=409)['error']['code'] == 'WORKFLOW_STATE'
+
+    sandbox = private(h, role='admin', visibility='shared')
+    url = f"/api/workspaces/{sandbox['id']}/closure-proposal"
+    assert h.get('coordinator', url, status=403)['error']['code'] == 'DRAFT_OWNER_ONLY'
+    assert h.get('admin', url)['sessions'] == []
+    workspace, _, _ = integrated(h)
+    url = f"/api/workspaces/{workspace['id']}/closure-proposal"
+    assert h.get('coordinator', url, status=403)['error']['code'] == 'SESSION_DEFINITION_AUTHORITY'
+    assert h.get('admin', url)['sessions'] == []
+
+
+@pytest.mark.parametrize('source,label', [('catalogue', 'Annual'), ('report', 'Sick'),
+    ('legacy_report', None), ('legacy_type', None), ('other_department', None)])
+def test_proposal_only_returns_permitted_category_labels_even_for_the_reporter(h, source, label):
+    person = h.seed['people'][0]
+    identity(h, 'proposal_reader', ['coordinator'], person)
+    w = materialise(h, series(h, 'Synthetic privacy occurrence', 0, [person], 0))
+    department = second_department(h) if source == 'other_department' else h.seed['department_id']
+    note, free_type = 'Synthetic explanation', 'Synthetic uncatalogued text'
+    start, end = aware('2026-10-05T08:00:00+03:00'), aware('2026-10-05T12:00:00+03:00')
+    if source == 'catalogue':
+        away_all_week(h, person)
+    else:
+        with transaction(h.app.state.engine, write=True) as db:
+            report_id = None
+            if source in {'report', 'legacy_report'}:
+                report = m.RequestRecord(department_id=department, person_id=person, kind='absence_report',
+                    start=start, end=end, private_reason=PRIVATE, status='approved',
+                    created_by=h.seed['identities']['proposal_reader'],
+                    details={'reporter_category': 'sick' if source == 'report' else free_type, 'note': note})
+                db.add(report)
+                db.flush()
+                report_id = report.id
+            category_id = None
+            if source == 'other_department':
+                kind = m.LeaveType(department_id=department, name=free_type, short_code='OTHER')
+                db.add(kind)
+                db.flush()
+                category_id = kind.id
+            db.add(m.Availability(department_id=department, person_id=person, kind='approved_leave', start=start, end=end,
+                private_reason=PRIVATE, leave_type=free_type, leave_type_id=category_id,
+                recorded_by=h.seed['identities']['coordinator'], request_id=report_id))
+    for mode in ('none', 'type', 'details'):
+        leave_display(h, mode)
+        url = f"/api/workspaces/{w['id']}/closure-proposal"
+        result = h.get('proposal_reader', url)
+        [away] = result['sessions'][0]['away']
+        assert away.get('leave') == ({'type': label} if mode != 'none' and label else None)
+        assert '_availability_ids' not in away
+        assert all(value not in json.dumps(result) for value in (PRIVATE, note, free_type))
+
+
+def test_blocking_training_and_leave_cover_exactly_the_duty(h):
+    person = h.seed['people'][0]
+    w = materialise(h, series(h, 'Synthetic training occurrence', 0, [person], 0))
+    url = f"/api/workspaces/{w['id']}/closure-proposal"
+    start, end = '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00'
+    event_row(h, settings={'blocks_duties': False}, start=start, end=end)
+    event_row(h, settings={'blocks_duties': True, 'attendance': 'optional', 'rsvp': True}, start=start, end=end)
+    assert h.get('coordinator', url)['sessions'] == []
+
+    event = event_row(h, settings={'blocks_duties': True, 'attendance': 'expected'}, start=start, end=end)
+    [proposed] = h.get('coordinator', url)['sessions']
+    assert proposed['away'][0]['code'] == 'UNAVAILABLE' and 'leave' not in proposed['away'][0]
+    noon = '2026-10-05T10:00:00+03:00'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.EventOccurrence, event['id']).cancelled = True
+        leave = m.Availability(department_id=h.seed['department_id'], person_id=person, kind='recorded_leave',
+            start=aware(start), end=aware(noon) - timedelta(microseconds=1), private_reason=PRIVATE,
+            recorded_by=h.seed['identities']['coordinator'])
+        db.add(leave)
+        db.flush()
+        leave_id = leave.id
+    assert h.get('coordinator', url)['sessions'] == []
+    event_row(h, settings={'blocks_duties': True, 'attendance': 'expected'}, start=noon, end=end)
+    assert h.get('coordinator', url)['sessions'] == []
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Availability, leave_id).end = aware(noon)
+    [proposed] = h.get('coordinator', url)['sessions']
+    assert 'leave' not in proposed['away'][0]
+
+
+def test_mandatory_obligations_follow_effective_scope_and_presence_without_mutating_prepared_data(h):
+    usual, trainee, absent = h.seed['people']
+    scope = {'service_ids': [h.seed['services'][0]], 'start_time': '00:00', 'end_time': '04:00'}
+    active = h.policy({'kind': 'minimum_cover', 'minimum': 2, 'when_person_ids': [trainee]}, scope=scope)
+    dormant = h.policy({'kind': 'minimum_cover', 'minimum': 1, 'when_person_ids': [absent]}, scope=scope)
+    expired = h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope=scope)
+    w = materialise(h, series(h, 'Synthetic night occurrence', 0, [usual], 0, start='22:00', end='02:00'))
+    away_all_week(h, usual)
+    data = h.snapshot(w)
+    [shift] = data['shifts']
+    definition = shift['type_snapshot']['definition']
+    capability = h.seed['supervisor_capability']
+    definition['requirements'] = [s.RequirementSegment(minimum=0).model_dump(mode='json')]
+    definition['supervision'] = s.Supervision(capability_id=capability, trainees_per_supervisor=2,
+        trainee_category_ids=[h.seed['trainee_category']]).model_dump(mode='json')
+    data.pop('_draft_type_safety', None)
+    [assigned] = shift['participants']
+    shift['participants'] = [{**assigned, 'person_id': trainee, 'participation': 'trainee'}]
+    next(policy for policy in data['policies'] if policy['id'] == expired['id'])['ends_on'] = '2026-10-06'
+    prepared = prepare_assignment_trials(data)
+    before = deepcopy(prepared)
+    lo, hi = aware(shift['start']), aware(shift['end'])
+    [proposal] = closure_proposal(prepared, lo, hi)
+    assert not proposal['selected']
+    assert {(row['kind'], row['rule_id'], row['minimum']) for row in proposal['required_by']} == {
+        ('supervision', None, 1), ('cover', active['id'], 2)}
+    assert {row['rule_id'] for row in proposal['required_by']}.isdisjoint({dormant['id'], expired['id']})
+    assert prepared == before
+
+    shift['participants'] = []
+    [ready] = closure_proposal(data, lo, hi)
+    assert ready['selected'] and ready['required_by'] == []
+
+
+def test_adjacent_or_overlapping_leave_has_a_label_only_if_the_category_is_shared(h):
+    person = h.seed['people'][0]
+    w = materialise(h, series(h, 'Synthetic combined leave occurrence', 0, [person], 0))
+    url = f"/api/workspaces/{w['id']}/closure-proposal"
+    leave_display(h, 'type')
+    payload = {'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave', 'private_reason': PRIVATE}
+    middle = '2026-10-05T10:00:00+03:00'
+    h.command('coordinator', 'availability.record', {**payload, 'start': '2026-10-05T08:00:00+03:00', 'end': middle})
+    second = h.command('coordinator', 'availability.record', {**payload, 'start': middle,
+        'end': '2026-10-05T12:00:00+03:00'})['record']
+
+    def shown():
+        [proposal] = h.get('coordinator', url)['sessions']
+        [away] = proposal['away']
+        return away.get('leave')
+
+    assert shown() == {'type': 'Annual'}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Availability, second['id']).start = aware(middle) - timedelta(minutes=10)
+    assert shown() == {'type': 'Annual'}
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Availability, second['id'])
+        row.kind, row.leave_type_id = 'external_commitment', None
+    assert shown() is None
+
+
+def test_narrow_read_keeps_concurrent_peers_without_loading_unrelated_duties_or_scoring(h, monkeypatch):
+    from apps.api import snapshots
+    from apps.api.services import fairness, wishes
+    from packages.domain import input_manifest
+
+    person = h.seed['people'][0]
+    away_all_week(h, person)
+    w = materialise(h, series(h, 'Synthetic morning occurrence', 0, [person], 0))
+    w = materialise(h, series(h, 'Synthetic later occurrence', 2, [person], 0), w)
+    peer = h.shift(w, '2026-10-05T10:00:00+03:00', '2026-10-05T14:00:00+03:00', people=[])['shifts'][0]
+    captured = []
+    acquire = snapshots.workspace_shifts
+
+    def observe(db, workspace_id, **kwargs):
+        rows = acquire(db, workspace_id, **kwargs)
+        captured.append((kwargs['window'], {row['id'] for row in rows}))
+        return rows
+
+    def unused(*args, **kwargs):
+        pytest.fail('A closure read used a scoring or manifest input')
+
+    monkeypatch.setattr(snapshots, 'workspace_shifts', observe)
+    monkeypatch.setattr(fairness, 'prepare_history_window', unused)
+    monkeypatch.setattr(wishes, 'snapshot_wishes', unused)
+    monkeypatch.setattr(input_manifest, 'manifest', unused)
+    url = f"/api/workspaces/{w['id']}/closure-proposal?starts_on=2026-10-05&ends_on=2026-10-06"
+    [proposed] = h.get('coordinator', url)['sessions']
+    assert captured == [((aware('2026-10-05T00:00:00+03:00'), aware('2026-10-05T12:00:00+03:00')),
+                         {proposed['shift_id'], peer['id']})]

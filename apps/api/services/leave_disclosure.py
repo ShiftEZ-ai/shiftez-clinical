@@ -72,13 +72,16 @@ def sanitize_leave_details(body, mode, can_disclose):
     return body
 
 
-def disclose_leave(db, actor, body):
+def disclose_leave(db, actor, body, *, category_only=False):
     """Adds `leave` to every UNAVAILABLE item in `body` (in place; returns it). An item's person and time come from
-    itself or the nearest enclosing object (a Why row's person, an open place's session)."""
+    itself or the nearest enclosing object (a Why row's person, an open place's session).
+    Category-only reads use the item's covering records and disclose a label only if they all agree."""
     department = current_request_parent(db, m.Department, actor.department_id)
     mode = department.leave_reason_display if department else 'none'
+    if category_only:
+        mode = 'none' if mode == 'none' else 'type'
     sanitize_leave_details(body, mode, bool(actor.permits(*PLANNING_ROLES) and mode != 'none'))
-    if not actor.permits(*PLANNING_ROLES):
+    if not category_only and not actor.permits(*PLANNING_ROLES):
         return body
     items = []
 
@@ -90,18 +93,19 @@ def disclose_leave(db, actor, body):
         if not isinstance(node, dict):
             return
         person, start, end = node.get('person_id') or person, node.get('start') or start, node.get('end') or end
-        if node.get('code') == 'UNAVAILABLE' and person and start and end:
-            items.append((node, person, aware(start), aware(end)))
+        evidence = node.pop('_availability_ids', ()) if category_only else None
+        if node.get('code') == 'UNAVAILABLE' and person and start and end and (not category_only or evidence):
+            items.append((node, person, aware(start), aware(end), evidence))
             if 'other_shift_id' in node:
                 return  # Clash metadata and cancel commands contain no nested findings.
         for child in node.values():
             if isinstance(child, (dict, list)):
                 walk(child, person, start, end)
     walk(body, None, None, None)
-    if not items:
+    if not items or category_only and (mode == 'none' or not actor.permits(*PLANNING_ROLES)):
         return body
-    people = {person for _, person, _, _ in items}
-    lo, hi = min(a for *_, a, _ in items), max(b for *_, b in items)
+    people = {person for _, person, _, _, _ in items}
+    lo, hi = min(a for _, _, a, _, _ in items), max(b for _, _, _, b, _ in items)
     availability = list(db.scalars(select(m.Availability).where(m.Availability.department_id == actor.department_id,
                                                            m.Availability.person_id.in_(people), m.Availability.start < hi,
                                                            m.Availability.end > lo, m.Availability.retracted.is_(False),
@@ -114,7 +118,7 @@ def disclose_leave(db, actor, body):
                     leave_type=r.leave_type, kind=r.kind, note=r.private_reason, request_id=r.request_id)
             for r in availability]
     rows = []
-    for r in leave_types.names(db, actor.department_id, records):
+    for r in leave_types.names(db, actor.department_id, records, catalogue_only=category_only):
         source = reports.get(r.get('request_id')) or SimpleNamespace(**r)
         rows.append((r['person_id'], r['start'], r['end'], r['leave_type_name'], r['note'], r['id'], source))
     zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
@@ -124,10 +128,22 @@ def disclose_leave(db, actor, body):
     first, last = (lo.astimezone(zone) - timedelta(days=1)).date(), hi.astimezone(zone).date()
     rows += [(p.person_id, a, b, KIND_LABELS['weekly_unavailable'], p.note, f'pattern:{p.id}:{day.isoformat()}', p)
              for p in patterns for a, b, day in occurrences(p, first, last, zone, bounds=(lo, hi)) if a < hi and b > lo]
+    if category_only:
+        labels = {}
+        for person, _, _, kind, _, ident, source in rows:
+            if getattr(source, 'kind', None) == 'absence_report':
+                category = canonical_absence_category((source.details or {}).get('reporter_category'))
+                kind = ABSENCE_CATEGORY_LABELS.get(category)
+            labels[person, ident] = kind
+        for node, person, _, _, evidence in items:
+            names = {labels.get((person, ident)) for ident in evidence}
+            if len(names) == 1 and None not in names:
+                with_leave(node, {'type': names.pop()})
+        return body
     by_person = {}
     for row in sorted(rows, key=lambda r: r[1]):
         by_person.setdefault(row[0], []).append(row)
-    for node, person, a, b in items:
+    for node, person, a, b, _ in items:
         match = next((r for r in by_person.get(person, ()) if r[1] < b and a < r[2]
                       and (not node.get('availability_id') or node['availability_id'] == r[5])), None)
         if match:

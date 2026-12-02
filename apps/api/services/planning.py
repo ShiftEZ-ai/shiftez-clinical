@@ -40,9 +40,13 @@ def draft(db, actor, workspace_id, revision):
     from .workspace_access import require_edit
     require_edit(db, actor, workspace)
     expected(workspace, revision)
+    require_open_draft(workspace)
+    return workspace
+
+
+def require_open_draft(workspace):
     require(workspace.status == "draft", "WORKFLOW_STATE", "Only a draft can be edited; reopen review or create an amendment", 409)
     require(workspace.archived_at is None, "WORKFLOW_STATE", "This draft was discarded; restore it before editing", 409)
-    return workspace
 
 
 def _archive_state(workspace, access):

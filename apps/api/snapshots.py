@@ -202,9 +202,13 @@ def publication_score_baseline(db, workspace, rows=None, own_publication=None):
         for (sid, pid), (lead, overtime) in sorted(baseline.items())]}
 
 
-def workspace_shifts(db, workspace_id: str) -> list[dict]:
+def workspace_shifts(db, workspace_id: str, *, window=None) -> list[dict]:
     """Every session with its clinics and people, acquired in bounded batches."""
-    return shift_records(db, db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace_id).order_by(m.Shift.start, m.Shift.id)))
+    query = select(m.Shift).where(m.Shift.workspace_id == workspace_id)
+    if window is not None:
+        lo, hi = window
+        query = query.where(m.Shift.start < hi, m.Shift.end > lo)
+    return shift_records(db, db.scalars(query.order_by(m.Shift.start, m.Shift.id)))
 
 
 def full_shifts(db, workspace_id):
@@ -1108,7 +1112,7 @@ def _snapshot_policy_where(db, department_ids, binding_where):
     return department & P.id.in_(_policy_lineage_ids(db, policies, bindings))
 
 
-def _snapshot_inputs(db, org):
+def _snapshot_inputs(db, org, *, rotation_period=None):
     """Shared current records for a read-only batch of snapshots in one transaction."""
     department_ids = snapshot_department_ids(db, org.id)
     result = {"organisation": record(org)}
@@ -1133,8 +1137,12 @@ def _snapshot_inputs(db, org):
     result.update({name: acquired[name] for name in listed})
     result['department_ids'] = [row['id'] for row in acquired['departments']]
     # Canonical mentors resolve through ORM attachment relationships, not the legacy mentor column.
-    result['rotations'] = [record(row) for row in db.scalars(select(m.Rotation).where(
-        m.Rotation.department_id.in_(department_ids)))]
+    rotations = select(m.Rotation).where(m.Rotation.department_id.in_(department_ids))
+    if rotation_period is not None:
+        first, last = rotation_period
+        rotations = rotations.where(m.Rotation.starts_on < last,
+                                    or_(m.Rotation.ends_on.is_(None), m.Rotation.ends_on > first))
+    result['rotations'] = [record(row) for row in db.scalars(rotations)]
     result.update(scheduling_inputs(db, result['department_ids'], acquired=acquired))
     from .services.date_sets import data as date_set_data
     result['date_sets'] = date_set_data(db, result['department_ids'], acquired=acquired['date_sets'])
@@ -1229,8 +1237,11 @@ def _complete_draft_location_ancestry(locations, captured, live, referenced):
             locations[ident] = {**row, 'parent_id': captured[ident].get('parent_id')}
 
 
-def _draft_catalogue_refs(db, workspace):
+def _draft_catalogue_refs(db, workspace, window=None):
     own = select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)
+    if window is not None:
+        lo, hi = window
+        own = own.where(m.Shift.start < hi, m.Shift.end > lo)
     refs = db.execute(own.with_only_columns(m.Shift.assignment_type_id, m.Shift.location_id).distinct()).all()
     services = set(db.scalars(select(m.ShiftService.service_id)
         .where(m.ShiftService.shift_id.in_(own)).distinct())) if refs else set()
@@ -1240,7 +1251,8 @@ def _draft_catalogue_refs(db, workspace):
 def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_overrides,
                       current_scheduling, mandatory_rules, current_mandatory, shared_inputs,
                       scope_interval_cache, rule_map_bindings, current_goals=False, current_generation_defaults=False,
-                      draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False):
+                      draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
+                      coverage_window=None):
     if current_goals:
         from .workspace_baselines import workspace_generation_context
         department, org, goal_defaults = workspace_generation_context(db, workspace, current_goals=True)
@@ -1257,7 +1269,12 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
     baseline = None
     captured_locations = {}
     if shared_inputs is None and not current_scheduling:
-        shared_inputs = _fingerprint_shared_inputs(db, workspace)
+        if coverage_window is None:
+            shared_inputs = _fingerprint_shared_inputs(db, workspace)
+        else:
+            # A concurrent duty can start before the read window; cover triggers read its start-day facts.
+            days = overlap_dates(*coverage_window, org.timezone)
+            shared_inputs = _snapshot_inputs(db, org, rotation_period=days)
     live_inputs = shared_inputs
     if not current_scheduling:
         from .workspace_baselines import LIVE_VALIDITY_SOURCES, projection as baseline_projection
@@ -1271,7 +1288,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             # A draft may add a local duty after capture. Keep only the referenced
             # catalogue rows needed to interpret that local content. The captured
             # policy/configuration is the basis for the overlay below.
-            type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace)
+            type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace, coverage_window)
             if type_ids or location_ids:
                 # Baselines freeze governed inputs, not only people already assigned in a draft.
                 # The prepared phase payload already contains every organisation person.
@@ -1566,11 +1583,11 @@ def _edit_snapshot_context(db, workspace, sources, options):
     return result, department_settings, *context
 
 
-def _snapshot_window_inputs(db, department_ids, people, lo, hi, availability_lo, sources):
+def _snapshot_window_inputs(db, department_ids, people, lo, hi, availability_lo, sources, *, availability_hi=None):
     from .services import availability_patterns, events
 
     availability = {'availability': (m.Availability, m.Availability.person_id.in_(people)
-        & (m.Availability.start < hi) & (m.Availability.end > availability_lo) & m.Availability.retracted.is_(False))}
+        & (m.Availability.start < (availability_hi or hi)) & (m.Availability.end > availability_lo) & m.Availability.retracted.is_(False))}
     key = (tuple(department_ids), tuple(people), lo, hi) if sources is not None else None
     held = sources.get('window') if sources is not None else None
     if held is not None and held[0] == key:
@@ -1699,14 +1716,14 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     rule_map_bindings: bool = False, include_manifest: bool = True,
                     include_manifest_sources: bool = True,
                     fairness_goals_out: list[dict] | None = None, _event_currency=None, _edit_sources=None,
-                    _event_now=None, live_memberships: bool = False) -> dict:
+                    _event_now=None, live_memberships: bool = False, coverage_window=None) -> dict:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
                    current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
                    current_mandatory=current_mandatory, shared_inputs=shared_inputs,
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
-                   live_memberships=live_memberships)
+                   live_memberships=live_memberships, coverage_window=coverage_window)
     if _edit_sources is None:
         context = _snapshot_context(db, workspace, **options)
     else:
@@ -1715,10 +1732,10 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     (result, department_settings, org, department_ids, own_publication, baseline,
      live_inputs, _department, captured_locations) = context
     read_quality = result.read_quality
-    lo, hi = snapshot_window(workspace, org.timezone)
+    lo, hi = coverage_window or snapshot_window(workspace, org.timezone)
     from packages.domain.quotas import applicable_policies, MAX_SHIFTS, MAX_ROWS
     policy_limit = result["quota_policy_limit"]
-    quota_policies = applicable_policies(result)
+    quota_policies = applicable_policies(result) if coverage_window is None else []
     if quota_policies:
         # A whole block, not just the neighbouring rest window, must be loaded.
         lo, hi = _quota_window(lo, hi, quota_policies, org.timezone)
@@ -1737,8 +1754,15 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                 for first, _ in history_windows(result, policy, preload=True).values():
                     availability_lo = min(availability_lo, local_midnight(first, org.timezone))
     from .services import availability_patterns, events
+    absence_hi = hi
+    if coverage_window is not None:
+        from packages.domain.conditions import active_rules
+        buffer = max((p['definition']['rule'].get('leave_buffer_days') or 0 for p in active_rules(result)), default=0)
+        availability_lo -= timedelta(days=buffer)
+        absence_hi += timedelta(days=buffer)
     window_inputs = _snapshot_window_inputs(db, department_ids, list(result['people']), lo, hi,
-                                            availability_lo, _edit_sources)
+                                            availability_lo, _edit_sources,
+                                            **({'availability_hi': absence_hi} if absence_hi != hi else {}))
     # Draft baselines freeze governed rules/configuration, but approved leave and
     # recorded absence remain current person facts and must be read at run time.
     result['rotation_leave_availability'] = [record(r, exclude=("private_reason",))
@@ -1766,7 +1790,10 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     own = own_shifts
     if own is None:
         edited = db.info.get('_prepared_shift_edit')
-        own = edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(db, workspace.id)
+        if coverage_window is not None:
+            own = workspace_shifts(db, workspace.id, window=coverage_window)
+        else:
+            own = edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(db, workspace.id)
     if own_publication is not None and own_publication.effective_until:
         # A published rota partly replaced by a later one: only the days it is still in force.
         own = in_force_shifts(own_publication, own, org.timezone)
@@ -1834,7 +1861,8 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     # Resolver/trial snapshots opt in separately because they can mutate source rows.
     from packages.domain.validation import index_person_rows
     result['_person_rows'] = index_person_rows(result)
-    result = with_series_state(result)
+    if coverage_window is None:
+        result = with_series_state(result)
     focus = set(result['focus_ids'])
     baseline = (publication_score_baseline(db, workspace,
         [row for row in result['shifts'] if row['id'] in focus], own_publication) if include_objectives else None)
@@ -1854,7 +1882,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         if context := result.get('context_draft'):
             result["quota_context"]["planned_publication_intervals"].append((context['starts_on'], context['ends_on']))
     from .services.planning_population import applied_population
-    population = applied_population(db, workspace, result)
+    population = applied_population(db, workspace, result) if coverage_window is None else ...
     if population is not ...:
         result['applied_planning_population'] = population
     # Balance goals read each person's history from the fairness ledger (earlier publications).
