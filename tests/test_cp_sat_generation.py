@@ -517,19 +517,24 @@ def test_named_supervision_respects_scoped_supervisor_limits(h):
 def selected_supervision_case(budget_h):
     from apps.worker.main import process_one
     from scripts.golden_scenarios import compile_scenario, load_pack
+    from tests.test_staff_wishes import department_settings
 
     h = budget_h
     spec = next(spec for spec in load_pack() if spec['id'] == 'A-SUPERVISION-SPREAD-01')
     compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed,
                                 work=lambda: process_one(h.app.state.engine, solver_workers=1))
+    me = h.get('admin', '/api/me')
+    h.command('admin', 'department.settings', {
+        **department_settings(h), 'generation_defaults': compiled['generation_options'],
+    }, me['department']['id'], me['organisation']['revision'])
     workspace = h.refresh_draft_baseline(h.detail(compiled['workspace'])['workspace'])
-    return h, workspace, compiled['ids'], compiled['generation_options']
+    return h, workspace, compiled['ids']
 
 
 def test_compiled_supervision_spread_checks_selected_pairs_and_capacity_variants(selected_supervision_case):
     from tests.golden_checks import place
 
-    h, workspace, ids, options = selected_supervision_case
+    h, workspace, ids = selected_supervision_case
     sid, rule_id = ids['duty'], ids['spread']
     supervisors = [ids[f's{i}'] for i in range(3)]
     trainees = [ids[f't{i}'] for i in range(9)]
@@ -544,7 +549,7 @@ def test_compiled_supervision_spread_checks_selected_pairs_and_capacity_variants
         'variable capacity': {'mode': 'capacity', 'trainee_category_ids': [], 'maximum': 0,
                               'overflow_maximum': 1, 'overflow_category_ids': [rank]},
     }
-    baseline = {**h.snapshot(workspace), 'generation_options': options}
+    baseline = h.snapshot(workspace)
     for case, limit in cases.items():
         data = copy.deepcopy(baseline)
         if limit:
@@ -609,9 +614,9 @@ def test_compiled_supervision_spread_checks_selected_pairs_and_capacity_variants
 
 
 def test_generation_api_balances_selected_supervision_despite_skewing_preferences(selected_supervision_case):
-    h, workspace, ids, options = selected_supervision_case
+    h, workspace, ids = selected_supervision_case
     job = h.command('coordinator', 'job.create', {
-        'workspace_id': workspace['id'], 'kind': 'generation', 'generation_options': options,
+        'workspace_id': workspace['id'], 'kind': 'generation',
     }, workspace['id'], workspace['revision'])['job']
     assert h.process_jobs(solver_workers=1)
     finished = h.get('coordinator', '/api/jobs/' + job['id'])['job']

@@ -506,31 +506,45 @@ def test_finish_keeps_new_result_when_prior_result_is_not_checkpointed(h):
 
 
 @pytest.mark.parametrize('checkpoint', ['empty', 'invalid', 'valid'])
-def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(h, checkpoint):
-    workspace = h.shift(h.workspace(), people=[])['workspace']
+def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(budget_h, checkpoint):
+    h = budget_h
+    duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
+    person = h.seed['people'][0]
+    booked = [person] if checkpoint == 'empty' else []
+    workspace = h.shift(h.workspace(), typ=duty_type, people=booked)['workspace']
     job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
                        revision=workspace['revision'])['job']['id']
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
+    assert claim and claim['id'] == job_id
+    worker.prepare_deferred_generation(engine, claim, h.settings)
     [duty] = claim['input']['shifts']
+    # A partial-duty addition leaves a mandatory coverage gap after reconstruction.
+    end = (datetime.fromisoformat(duty['start']) + timedelta(hours=1)).isoformat() if checkpoint == 'invalid' else duty['end']
     additions = [{'shift_id': duty['id'], 'participant': {
-        'person_id': h.seed['people'][0], 'start': duty['start'], 'end': duty['end'],
+        'person_id': person, 'start': duty['start'], 'end': end,
     }}] if checkpoint != 'empty' else []
     saved = {'status': 'candidate_with_gaps', 'checkpointed': True,
-             'input_fingerprint': claim['input']['fingerprint'], 'additions': additions, 'removals': []}
-    if checkpoint == 'invalid':
-        saved['validation'] = {'valid': False, 'error_count': 1}
-    with transaction(engine, write=True) as db:
-        db.get(m.Job, job_id).result = saved
-    error = {'status': 'translation_error', 'additions': [], 'removals': []}
+             'input_fingerprint': claim['input_fingerprint'], 'additions': additions, 'removals': []}
+    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {
+        'key': 'prepared', 'model': 'synthetic model', 'hint': [1], 'has_solution': True, 'result': saved,
+    }))
+    error = {'status': 'translation_error', 'solver_status': 'FEASIBLE', 'optimality_proven': False,
+             'additions': [], 'removals': []}
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, error, None))
     with transaction(engine) as db:
-        result = db.get(m.Job, job_id).result
+        row = db.get(m.Job, job_id)
+        result = row.result
         if checkpoint == 'valid':
             assert result['status'] == 'candidate_feasible' and result['validation']['valid']
             assert result['additions'] == additions
+            assert result['checkpointed'] and not result['optimality_proven']
+            assert result['resume_available'] and row.resume_state and row.resume_checkpoint
+            assert 'result' not in row.resume_checkpoint
         else:
             assert result == error
+            assert row.resume_state is None and row.resume_checkpoint is None
 
 
 def test_generation_result_metadata_retains_immutable_manifest(h):
