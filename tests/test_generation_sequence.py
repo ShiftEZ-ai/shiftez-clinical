@@ -115,7 +115,7 @@ def test_undo_while_next_step_waits_stops_the_sequence(cp_sat_engine, after_free
         assert job_rows(h)[later['id']].error_code == 'STALE_INPUTS'
     work(h)
     stopped = detail(h, sequence)
-    assert stopped['status'] == 'stale'
+    assert stopped['status'] == 'stale', stopped
     assert stopped['error_code'] == 'STALE_INPUTS'
     assert 'apply_receipt_id' not in stopped['steps'][1]
     assert h.detail(later)['workspace']['content_revision'] == later['content_revision']
@@ -166,7 +166,9 @@ def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, ou
     else:
         work(h)
         stopped = detail(h, sequence)
-        assert stopped['status'] == expected
+        assert stopped['status'] == expected, stopped
+        if outcome == 'stale':
+            assert stopped['error_code'] == 'STALE_REVISION'
         if outcome == 'unknown':
             assert stopped['solver_status'] == 'UNKNOWN'
         if outcome == 'held':

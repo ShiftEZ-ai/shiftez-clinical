@@ -1556,7 +1556,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         except Exception as exc:
             error = getattr(exc, 'code', type(exc).__name__)
             if deferred_generation:
-                from apps.api.errors import PROBLEM_DETAIL_LIMIT, Problem, problem_payload
+                from apps.api.errors import PROBLEM_DETAIL_LIMIT, problem_payload
                 if isinstance(exc, Problem) and exc.details is not None:
                     error_detail = problem_payload(exc, cap=PROBLEM_DETAIL_LIMIT)
             log.warning("generation_preparation_failed", extra={"job_id": claim["id"],

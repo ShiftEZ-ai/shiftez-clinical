@@ -13,6 +13,30 @@ def check_continuation(data, ids, spec):
     earlier = h.detail(ids['earlier'])['workspace']
     later = h.detail(ids['workspace'])['workspace']
     assert set(data['focus_ids']) == {ids['early'], ids['afternoon']}
+
+    def persisted():
+        states = []
+        for workspace in (earlier, later):
+            saved = h.detail(workspace)['workspace']
+            snapshot = h.snapshot(saved)
+            own = [row for row in snapshot['shifts'] if row['workspace_id'] == workspace['id']]
+            states.append((saved['revision'], saved['content_revision'], own))
+        return states
+
+    before = persisted()
+    # Finish the sequence first so its generation cannot supersede the preview proposal.
+    sequence = h.command('coordinator', 'generation.sequence.start', {
+        'steps': [{'workspace_id': workspace['id'], 'expected_revision': workspace['revision']}
+                  for workspace in (earlier, later)], 'reason': 'Check the full synthetic sequence',
+    })['sequence_id']
+    assert h.process_jobs()
+    assert h.process_jobs()
+    reviewed = h.get('coordinator', f'/api/planner/generation-sequences/{sequence}')
+    assert reviewed['error_code'] == expect['sequence_error']
+    assert reviewed['solver_status'] == 'INFEASIBLE'
+    assert 'apply_receipt_id' not in reviewed['steps'][0] and 'job_id' not in reviewed['steps'][1]
+    assert persisted() == before
+
     job = h.command('coordinator', 'job.create', {
         'workspace_id': earlier['id'], 'kind': 'generation',
     }, earlier['id'], earlier['revision'])['job']
@@ -37,16 +61,6 @@ def check_continuation(data, ids, spec):
         assert response.status_code == wanted, response.text
         return response.json()
 
-    def persisted():
-        states = []
-        for workspace in (earlier, later):
-            saved = h.detail(workspace)['workspace']
-            snapshot = h.snapshot(saved)
-            own = [row for row in snapshot['shifts'] if row['workspace_id'] == workspace['id']]
-            states.append((saved['revision'], saved['content_revision'], own))
-        return states, h.get('coordinator', job_path)['job']['revision']
-
-    before = persisted()
     denied = h.client('approver').post(path, json=request)
     assert denied.status_code == 403, denied.text
     probe = generation_reconciliation.solve_continuation
@@ -56,22 +70,11 @@ def check_continuation(data, ids, spec):
         assert preview(bad)['status'] == 'requirements_conflict'
         assert preview(good)['status'] == 'feasible'
     assert persisted() == before
+    assert h.get('coordinator', job_path)['job']['revision'] == job['revision']
     [(blocked,), (open_,)] = [call.args for call in captured.call_args_list]
     assert ids['night'] not in blocked['focus_ids']
     assert [p['person_id'] for p in shift(blocked, ids['night'])['participants']] == [ids['p0']]
     assert not shift(open_, ids['night'])['participants']
-
-    sequence = h.command('coordinator', 'generation.sequence.start', {
-        'steps': [{'workspace_id': workspace['id'], 'expected_revision': workspace['revision']}
-                  for workspace in (earlier, later)], 'reason': 'Check the full synthetic sequence',
-    })['sequence_id']
-    assert h.process_jobs()
-    assert h.process_jobs()
-    reviewed = h.get('coordinator', f'/api/planner/generation-sequences/{sequence}')
-    assert reviewed['error_code'] == expect['sequence_error']
-    assert reviewed['solver_status'] == 'INFEASIBLE'
-    assert 'apply_receipt_id' not in reviewed['steps'][0] and 'job_id' not in reviewed['steps'][1]
-    assert persisted() == before
 
     bindings = {}
     for rule in ('rest', 'transition'):
