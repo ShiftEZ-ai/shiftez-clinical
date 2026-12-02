@@ -391,6 +391,71 @@ def test_delayed_privacy_reply_preserves_more_recent_status(browser, live_server
         context.close()
 
 
+@pytest.mark.parametrize('stale_edit', [True, False], ids=['rejected-revision', 'delayed-newer-status'])
+def test_calendar_accepts_only_confirmed_privacy_evidence(browser, live_server, h, stale_edit):
+    feed = h.command('staff', 'calendar_feed.create', {})
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, feed['id'], feed['revision'])
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        release = hold_calendar_reply(page, 'calendar_feed.settings')
+        generic = page.get_by_role('radio', name='Generic', exact=True)
+        generic.click()
+        page.wait_for_function('window.calendarCommitted')
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['detail'] == 'generic'
+        reopen_calendar(page, False)
+        expect(generic).to_have_attribute('aria-checked', 'true')
+        current = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, saved['id'], saved['revision'])
+        path = '**/api/calendar-feed'
+        held = []
+
+        def status(route):
+            if not stale_edit and not held:
+                response = route_fetch(route)
+                assert response.ok and response.json()['revision'] == current['revision']
+                held.append((route, response))
+                page.evaluate('window.newerStatusHeld = true')
+            else:
+                route.fulfill(status=500, content_type='application/json',
+                              body='{"error":{"code":"READ_FAILED","message":"Cannot load calendar settings."}}')
+
+        page.route(path, status)
+        def failed_read(r):
+            return r.url.endswith('/api/calendar-feed') and r.status == 500
+
+        reload_settings = page.get_by_role('button', name='Reload calendar settings')
+        detailed = page.get_by_role('radio', name='Event and date', exact=True)
+        if stale_edit:
+            with page.expect_response(failed_read), page.expect_response(
+                    lambda r: r.url.endswith('/api/commands') and r.status == 409) as refused:
+                page.get_by_role('radio', name='Event', exact=True).click()
+            assert refused.value.json()['error']['details']['current_revision'] == current['revision']
+            expect(reload_settings).to_be_visible()
+        else:
+            page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+            page.wait_for_function('window.newerStatusHeld')
+        with page.expect_response(failed_read):
+            release()
+        if stale_edit:
+            expect(reload_settings).to_be_visible()
+            expect(generic).to_have_count(0)
+        else:
+            route, response = held[0]
+            route.fulfill(response=response)
+            expect(detailed).to_have_attribute('aria-checked', 'true')
+        expect(page.get_by_text('Calendar shows: Generic.', exact=True)).to_have_count(0)
+        expect(page.get_by_role('button', name='Undo', exact=True)).to_have_count(0)
+        if stale_edit:
+            page.unroute(path)
+            reload_settings.click()
+            expect(detailed).to_have_attribute('aria-checked', 'true')
+        stored = h.get('staff', '/api/calendar-feed')
+        assert (stored['id'], stored['revision'], stored['detail']) == (saved['id'], saved['revision'] + 1, 'event_date')
+    finally:
+        context.close()
+
+
 def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_server, h):
     first = h.command('staff', 'calendar_feed.create', {})
     context, page = sign_in(browser, live_server, 'staff')
