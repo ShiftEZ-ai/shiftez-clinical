@@ -860,14 +860,15 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
 export const plannerPutBack={end:()=>{},fit:(measure:()=>void)=>measure()};
 declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
 export const PLANNER_BOX_CHANGE='planner-box-change';
-export type AbsoluteScrollAxes={top?:boolean;left?:boolean};
-export const plannerScrollWrites=new WeakMap<HTMLElement,{moved:(absolute?:AbsoluteScrollAxes)=>void;release:()=>void}>();
-function plannerBoxScrolled(box:HTMLElement,behavior:string,absolute?:AbsoluteScrollAxes){
+export type PlannerScrollAxes={top?:number;left?:number};
+type PlannerScrollWrite={axes:PlannerScrollAxes;relative:boolean;smooth:boolean;finished?:Promise<unknown>};
+export const plannerScrollWrites=new WeakMap<HTMLElement,(write:PlannerScrollWrite)=>void>();
+function plannerBoxScrolled(box:HTMLElement,behavior:string,axes:PlannerScrollAxes,relative:boolean,result:unknown){
   const watch=plannerScrollWrites.get(box);if(!watch)return;
-  // A queued put-back would abort an accepted smooth move before its first frame.
-  if(behavior==='smooth'||(behavior==='auto'&&getComputedStyle(box).scrollBehavior==='smooth'))watch.release();
-  else watch.moved(absolute);
+  const smooth=behavior==='smooth'||(behavior==='auto'&&getComputedStyle(box).scrollBehavior==='smooth');
+  watch({axes,relative,smooth,finished:result instanceof Promise?result:undefined});
 }
+const scrollNumber=(value:number)=>Number.isFinite(value)?value:0;
 // A custom element reacts inside a style write. Read the actual range before a second write can grow it again.
 if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box')){
   class PlannerScrollBox extends HTMLElement{
@@ -883,8 +884,11 @@ if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box'
       configurable:true,enumerable:true,
       get(this:HTMLElement){return Reflect.get(Element.prototype,axis,this);},
       set(this:HTMLElement,value:number){
-        Reflect.set(Element.prototype,axis,value,this);
-        plannerBoxScrolled(this,'auto',axis==='scrollTop'?{top:true}:{left:true});
+        if(!plannerScrollWrites.has(this)){Reflect.set(Element.prototype,axis,value,this);return;}
+        const axes=axis==='scrollTop'?{top:scrollNumber(+value)}:{left:scrollNumber(+value)};
+        // The native method uses the same auto behavior as the setter and can signal completion even without motion.
+        const result=Reflect.apply(Element.prototype.scrollTo,this,[axes]);
+        plannerBoxScrolled(this,'auto',axes,false,result);
       }
     });
   }
@@ -892,29 +896,34 @@ if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box'
     PlannerScrollBox.prototype[name]=function(this:HTMLElement,...args:unknown[]){
       const native=Element.prototype[name];
       if(!plannerScrollWrites.has(this))return Reflect.apply(native,this,args);
-      const options=args[0],absolute:AbsoluteScrollAxes={};let behavior='auto';
-      // Set absolute.top only once the last Web IDL coordinate converts. Failures can return a rejected promise.
-      const convertTop=(value:unknown)=>{const y=+(value as number);absolute.top=true;return y;};
+      const options=args[0],axes:PlannerScrollAxes={};let behavior='auto',converted=false;
+      // Observe each Web IDL conversion once, and commit intent only after the last coordinate succeeds.
+      const convert=(axis:keyof PlannerScrollAxes,value:unknown)=>{
+        const offset=+(value as number);
+        axes[axis]=scrollNumber(offset);
+        if(axis==='top')converted=true;
+        return offset;
+      };
       if(args.length>=2){
-        absolute.left=true;
-        const y=args[1];
-        if(typeof options==='number'&&typeof y==='number')absolute.top=true;
-        else args[1]={valueOf:()=>convertTop(y)};
-      }else if(options==null)absolute.top=false;
+        const top=args[1];
+        if(typeof options==='number'&&typeof top==='number'){
+          convert('left',options);convert('top',top);
+        }else{
+          args[0]={valueOf:()=>convert('left',options)};
+          args[1]={valueOf:()=>convert('top',top)};
+        }
+      }else if(options==null)converted=true;
       else if(typeof options==='object'||typeof options==='function'){
         args[0]=new Proxy({},{get:(_,key)=>{
           const value=Reflect.get(options,key);
           if(key==='behavior'&&value!==undefined){behavior=`${value}`;return behavior;}
-          if(key==='left')absolute.left=value!==undefined;
-          if(key==='top'){
-            if(value!==undefined)return convertTop(value);
-            absolute.top=false;
-          }
+          if((key==='left'||key==='top')&&value!==undefined)return convert(key,value);
+          if(key==='top')converted=true;
           return value;
         }});
       }
       const result=Reflect.apply(native,this,args);
-      if(absolute.top!==undefined)plannerBoxScrolled(this,behavior,name==='scrollBy'?undefined:absolute);
+      if(converted)plannerBoxScrolled(this,behavior,axes,name==='scrollBy',result);
       return result;
     };
   }

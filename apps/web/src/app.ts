@@ -148,7 +148,7 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
 import {couldntLoad,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
-import {type AbsoluteScrollAxes,PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
+import {type PlannerScrollAxes,PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
 
 applyTheme();
 const root=document.querySelector('#app')!;
@@ -4810,6 +4810,19 @@ function rememberScroll(axis:ScrollOffset,current:number,max:number){
   axis.seen=current;
 }
 
+// Engines without a scroll promise do not emit scrollend for a command that cannot move the box.
+function legacyScrollTarget(node:HTMLElement,axes:PlannerScrollAxes,relative:boolean,from:{top:number;left:number}){
+  const scale=window.devicePixelRatio;
+  const target=(value:number|undefined,origin:number,lo:number,hi:number)=>{
+    if(value===undefined||(relative&&value===0))return undefined;
+    const at=Math.max(lo,Math.min(hi,value+(relative?origin:0)));
+    return Math.round(at*scale)===Math.round(origin*scale)?undefined:at;
+  };
+  const width=node.scrollWidth-node.clientWidth,rtl=getComputedStyle(node).direction==='rtl';
+  return {top:target(axes.top,from.top,0,node.scrollHeight-node.clientHeight),
+    left:target(axes.left,from.left,rtl?-width:0,rtl?0:width)};
+}
+
 function plannerScroll(){
   const at=()=>[...document.querySelectorAll<HTMLElement>('#main .planner-main,#main .planner-main .wk-scroller')];
   const key=()=>document.querySelector<HTMLElement>('#schedule-view')?.dataset.viewKey,view=key();
@@ -4839,13 +4852,15 @@ function plannerScroll(){
     };
     const stops=nodes.map((node,i)=>{
       const top={wanted:kept[i][0],seen:node.scrollTop},left={wanted:kept[i][1],seen:node.scrollLeft};
-      const read=(absolute?:AbsoluteScrollAxes)=>{
+      const hasScrollEnd='onscrollend' in node;
+      let motion:{absolute?:PlannerScrollAxes;completed?:()=>boolean}|undefined;
+      const read=(absolute?:PlannerScrollAxes)=>{
         if(!node.isConnected)return false;
         const y=node.scrollTop,x=node.scrollLeft;
         // An absolute write can deliberately choose the offset already visible after a clamp.
-        if(absolute?.top)top.wanted=top.seen=y;
+        if(absolute?.top!==undefined||motion?.absolute?.top!==undefined)top.wanted=top.seen=y;
         else if(y!==top.seen)rememberScroll(top,y,node.scrollHeight-node.clientHeight);
-        if(absolute?.left)left.wanted=left.seen=x;
+        if(absolute?.left!==undefined||motion?.absolute?.left!==undefined)left.wanted=left.seen=x;
         else if(x!==left.seen)rememberScroll(left,x,node.scrollWidth-node.clientWidth);
         return top.seen!==top.wanted||left.seen!==left.wanted;
       };
@@ -4853,6 +4868,8 @@ function plannerScroll(){
         if(!node.isConnected)return;
         // An owned fit already captured both coordinates before measuring. Its temporary writes have no scroll intent.
         if(!afterMeasure)read();
+        // A CSSOM write can abort native motion on both axes, even if it only restores the omitted one.
+        if(motion)return;
         if(node.scrollTop!==top.wanted||node.scrollLeft!==left.wanted){
           // Restoration owns this write. Only a caller's move can replace the wanted offset.
           Reflect.apply(Element.prototype.scrollTo,node,[{top:top.wanted,left:left.wanted,behavior:'instant'}]);
@@ -4861,10 +4878,32 @@ function plannerScroll(){
       }
       positions.set(node,{capture:()=>{read();return [top.wanted,left.wanted];},read,put});
       put();
-      const moved=(absolute?:AbsoluteScrollAxes)=>{if(!measuring)read(absolute);};
-      const local=new AbortController();
-      node.addEventListener('focusin',()=>moved(),{capture:true,signal:local.signal});
-      node.addEventListener('scroll',()=>put(),{passive:true,signal:local.signal});
+      const finish=()=>{read();motion=undefined;put(true);};
+      plannerScrollWrites.set(node,({axes,relative,smooth,finished})=>{
+        if(measuring)return;
+        const absolute=relative?undefined:axes,from={top:top.seen,left:left.seen};
+        const interrupted=motion!==undefined;
+        read(absolute);motion=undefined;
+        if(!smooth){if(interrupted)put(true);return;}
+        if(finished){
+          const active=motion={absolute};
+          const settled=()=>{if(!signal.aborted&&motion===active)finish();};
+          void finished.then(settled,settled);
+          return;
+        }
+        const target=legacyScrollTarget(node,axes,relative,from);
+        if(target.top===undefined&&target.left===undefined)return put(true);
+        motion={absolute,completed:()=>hasScrollEnd
+          ? (target.top!==undefined&&top.seen!==from.top)||(target.left!==undefined&&left.seen!==from.left)
+          : (target.top===undefined||Math.abs(top.seen-target.top)<1)&&(target.left===undefined||Math.abs(left.seen-target.left)<1)};
+      });
+      node.addEventListener('focusin',()=>{if(!measuring)read();},{capture:true,signal});
+      node.addEventListener('scroll',()=>{
+        put();if(!hasScrollEnd&&motion?.completed?.())finish();
+      },{passive:true,signal});
+      if(hasScrollEnd)node.addEventListener('scrollend',event=>{
+        if(event.isTrusted&&event.target===node&&motion?.completed){read();if(motion.completed())finish();}
+      },{passive:true,signal});
       for(const e of ['wheel','pointerdown','keydown','touchstart'])node.addEventListener(e,end,{passive:true,signal});
       const boxes=[node,...node.children];
       for(const box of [node.parentElement,...boxes])box?.addEventListener(PLANNER_BOX_CHANGE,geometry,{signal});
@@ -4872,13 +4911,7 @@ function plannerScroll(){
         if(key()!==view)return end();
         put();settle();
       },read));
-      const release=()=>{
-        if(!positions.delete(node))return;
-        local.abort();sizes.forEach(stop=>stop());plannerScrollWrites.delete(node);
-      };
-      // A direct smooth command owns just this box. Its live offset is captured on the next redraw.
-      plannerScrollWrites.set(node,{moved,release:()=>{release();if(!positions.size)end();}});
-      return release;
+      return ()=>{motion=undefined;sizes.forEach(stop=>stop());plannerScrollWrites.delete(node);};
     });
     document.body.addEventListener('keydown',e=>{if(e.target===document.body)end();},{passive:true,signal});
     host?.setAttribute('data-placing-scroll','');settle();scrollKept={view,positions};
@@ -4889,7 +4922,7 @@ function plannerScroll(){
       measuring=true;
       try{measure();}finally{measuring=false;if(!signal.aborted)positions.forEach(position=>position.put(true));}
     };
-    plannerPutBack.end=()=>{off.abort();stops.forEach(s=>s());host?.removeAttribute('data-placing-scroll');scrollKept=null;plannerPutBack.fit=plainFit;plannerPutBack.end=()=>{};};
+    plannerPutBack.end=()=>{off.abort();stops.forEach(s=>s());positions.clear();host?.removeAttribute('data-placing-scroll');scrollKept=null;plannerPutBack.fit=plainFit;plannerPutBack.end=()=>{};};
   };
 }
 // A published session (the published layer) opens read-only; set by the Schedule for the sessions it draws.

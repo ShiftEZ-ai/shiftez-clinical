@@ -584,21 +584,21 @@ def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, l
         context.close()
 
 
-@pytest.mark.parametrize('start,write,expected', [
-    ([0, 100], "g.scrollTo({left:40, top:0, behavior:'instant'})", [40, 0]),
-    ([0, 100], "g.scrollTo({left:40, behavior:'instant'})", [40, 100]),
+@pytest.mark.parametrize('start,write,expected,end_axis', [
+    ([0, 100], "g.scrollTo({left:40, top:0, behavior:'instant'})", [40, 0], None),
+    ([0, 100], "g.scrollTo({left:40, behavior:'instant'})", [40, 100], None),
     ([100, 0], """let reads = 0, conversions = 0;
       const options = {top:40, behavior:'instant', get left() {
         if (this !== options) throw Error('wrong getter receiver');
         reads++; return {valueOf() { conversions++; return 0; }};
       }};
       g.scroll(options);
-      if (reads !== 1 || conversions !== 1) throw Error('expected one getter and one conversion');""", [0, 40]),
-    ([100, 0], "g.scroll({left:undefined, top:40, behavior:'instant'})", [100, 40]),
-    ([100, 100], "g.scrollTop = 0", [100, 0]),
-    ([100, 100], "g.scrollLeft = 0", [0, 100]),
-    ([0, 100], "g.scrollBy({left:40, top:0, behavior:'instant'})", [40, 100]),
-    ([0, 100], "g.scrollTo('40', null)", [40, 0]),
+      if (reads !== 1 || conversions !== 1) throw Error('expected one getter and one conversion');""", [0, 40], None),
+    ([100, 0], "g.scroll({left:undefined, top:40, behavior:'instant'})", [100, 40], None),
+    ([100, 100], "g.scrollTop = 0", [100, 0], None),
+    ([100, 100], "g.scrollLeft = 0", [0, 100], None),
+    ([0, 100], "g.scrollBy({left:40, top:0, behavior:'instant'})", [40, 100], None),
+    ([0, 100], "g.scrollTo('40', null)", [40, 0], None),
     ([100, 100], """const error = Error('coordinate conversion'), bad = {valueOf() { throw error; }};
       const fails = async call => {
         try { await call(); } catch (e) { if (e === error) return; throw e; }
@@ -607,10 +607,17 @@ def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, l
       await Promise.all([fails(() => g.scrollTo(bad, 0)), fails(() => g.scrollTo(0, bad)),
         fails(() => g.scroll({left:0, get top() { throw error; }})),
         fails(() => g.scrollTo({left:0, top:bad, behavior:'smooth'}))]);""",
-     [100, 100]),
+     [100, 100], None),
+    ([0, 100], "g.scrollTo({left:40, behavior:'smooth'})", [40, 100], 0),
+    ([0, 100], "g.scrollTo({left:40, top:0, behavior:'smooth'})", [40, 0], 0),
+    ([100, 0], "g.scroll({left:undefined, top:40, behavior:'smooth'})", [100, 40], 1),
+    ([0, 100], "g.scrollBy({left:40, top:0, behavior:'smooth'})", [40, 100], 0),
+    ([0, 100], "g.style.scrollBehavior = 'smooth'; g.scrollLeft = 40", [40, 100], 0),
+    ([0, 100], "g.scrollTo({left:0, behavior:'smooth'})", [0, 100], None),
 ], ids=['explicit-top', 'omitted-top', 'explicit-left', 'undefined-left', 'scrollTop', 'scrollLeft',
-        'relative-zero', 'numeric-overload', 'failed-conversion'])
-def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_server, h, start, write, expected):
+        'relative-zero', 'numeric-overload', 'failed-conversion', 'smooth-omitted-top', 'smooth-explicit-top',
+        'smooth-undefined-left', 'smooth-relative-zero', 'smooth-scrollLeft', 'smooth-no-op'])
+def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_server, h, start, write, expected, end_axis):
     w = busy_draft(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
     try:
@@ -621,16 +628,19 @@ def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_serve
         give_week_grid_two_scroll_axes(grid)
         page.wait_for_function(PUT_BACK_DONE)
         grid.evaluate("(g, [left, top]) => g.scrollTo({left, top, behavior:'instant'})", start)
-        move_during_fit(grid, start, """async g => {
+        move_during_fit(grid, start, """async (g, endAxis) => {
           const offset = () => [g.scrollLeft, g.scrollTop], range = () => [g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight];
           const child = g.firstElementChild, before = offset(), full = range();
           child.style.setProperty('display', 'none');
           const short = offset(), shortRange = range();
           child.style.removeProperty('display');
           const from = offset(), regrown = range();
+          if (endAxis !== null) g.addEventListener('scrollend', e => {
+            if (e.isTrusted && e.target === g) window.fitScrollEnd = offset()[endAxis];
+          });
           """ + write + """;
           return {before, full, short, shortRange, from, regrown};
-        }""")
+        }""", end_axis)
         search = page.get_by_role('searchbox').first
         search.fill('Extended')
         page.wait_for_function('() => window.fitMove')
@@ -638,6 +648,10 @@ def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_serve
         assert move.get('before') == start and move['full'] == move['regrown'] and min(move['full']) > 100, move
         assert move['short'] == move['shortRange'] == move['from'] == [0, 0], move
         placement = 'g => [g.scrollLeft, g.scrollTop, Math.min(g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight) > 100]'
+        if end_axis is not None:
+            page.wait_for_function('at => window.fitScrollEnd === at', arg=expected[end_axis])
+            page.wait_for_function("([left, top]) => { const g = document.querySelector('.planner-main .wk-scroller');"
+                                   " return g?.scrollLeft === left && g.scrollTop === top; }", arg=expected)
         page.wait_for_function(PUT_BACK_DONE)
         assert grid.evaluate(placement) == [*expected, True]
         old = grid.element_handle()
