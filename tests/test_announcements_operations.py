@@ -40,14 +40,14 @@ def test_announcement_reaches_only_its_rank_and_named_people(h):
     assert not any(n["title"].endswith("Staff only") for n in inbox(h, "admin"))
 
 
-@pytest.mark.postgres
-def test_inbox_page_and_unread_count_agree_when_home_marks_a_notice_read(pg):
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+def test_inbox_page_and_unread_count_agree_when_home_marks_a_notice_read(h):
     from sqlalchemy import event
 
-    engine = pg.app.state.engine
-    announce(pg, {"everyone": True})
+    engine = h.app.state.engine
+    announce(h, {"everyone": True})
     process_one(engine)
-    [notice] = inbox(pg, "staff")
+    [notice] = inbox(h, "staff")
     assert notice["read_at"] is None
 
     def mark_read_after_count(_connection, _cursor, statement, _parameters, _context, _many):
@@ -59,13 +59,13 @@ def test_inbox_page_and_unread_count_agree_when_home_marks_a_notice_read(pg):
 
     event.listen(engine, "after_cursor_execute", mark_read_after_count)
     try:
-        page = pg.get("staff", "/api/notifications")
+        page = h.get("staff", "/api/notifications")
     finally:
         event.remove(engine, "after_cursor_execute", mark_read_after_count)
 
     [row] = page["notifications"]
     assert page["unread_total"] == 1 and row["read_at"] is None
-    latest = pg.get("staff", "/api/notifications")
+    latest = h.get("staff", "/api/notifications")
     [row] = latest["notifications"]
     assert latest["unread_total"] == 0 and row["read_at"] is not None
 
