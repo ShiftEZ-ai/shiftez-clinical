@@ -29,6 +29,18 @@ def events(response):
             for block in unfolded.split('BEGIN:VEVENT\r\n')[1:]]
 
 
+@pytest.mark.parametrize('kind', ['calendar_feed.create', 'calendar_feed.revoke'])
+def test_link_action_does_not_replace_or_stop_a_different_subscription(h, kind):
+    first = h.command('staff', 'calendar_feed.create', {})
+    replacement = h.command('staff', 'calendar_feed.create', {}, first['id'])
+    refused = h.command('staff', kind, {}, first['id'], status=409)
+    assert refused['error']['code'] == 'STALE_REVISION'
+    current = h.get('staff', '/api/calendar-feed')
+    assert current['active'] and current['id'] == replacement['id']
+    h.command('staff', 'calendar_feed.revoke', {}, replacement['id'])
+    assert not h.get('staff', '/api/calendar-feed')['active']
+
+
 def test_private_calendar_secret_is_returned_once_without_persisting_in_receipts(h):
     key = str(uuid.uuid4())
     result = h.command('staff', 'calendar_feed.create', {}, key=key)

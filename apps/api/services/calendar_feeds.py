@@ -39,6 +39,9 @@ def feed_command(db, actor, command):
         old.revision += 1
         return {"active": True, "id": old.id, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids,
                 "detail": old.detail}
+    if command.target_id is not None:
+        require(old is not None and old.id == command.target_id, "STALE_REVISION",
+                "Your calendar link has changed. Review its current settings.", 409)
     if old:
         old.revoked, old.revision = True, old.revision + 1
     if command.kind == "calendar_feed.revoke":

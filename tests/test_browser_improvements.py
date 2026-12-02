@@ -456,7 +456,8 @@ def test_calendar_accepts_only_confirmed_privacy_evidence(browser, live_server, 
         context.close()
 
 
-def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_server, h):
+@pytest.mark.parametrize('hold_status', [False, True], ids=['replacement-before-receipt', 'replacement-after-failed-refresh'])
+def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_server, h, hold_status):
     first = h.command('staff', 'calendar_feed.create', {})
     context, page = sign_in(browser, live_server, 'staff')
     try:
@@ -469,10 +470,33 @@ def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_s
         assert not h.get('staff', '/api/calendar-feed')['active']
         replacement = h.command('staff', 'calendar_feed.create', {})
         assert replacement['id'] != first['id']
-        reopen_calendar(page, False)
-        with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.ok):
-            release()
-        reopen_calendar(page, False)
+        if hold_status:
+            held = []
+
+            def status(route):
+                if held:
+                    route.fulfill(status=500, json={'error': {'code': 'READ_FAILED', 'message': 'Cannot load calendar settings.'}})
+                    return
+                response = route_fetch(route)
+                assert response.ok and response.json()['id'] == replacement['id']
+                held.append((route, response))
+                page.evaluate('window.replacementHeld = true')
+
+            page.route('**/api/calendar-feed', status)
+            page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+            page.wait_for_function('window.replacementHeld')
+            with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.status == 500):
+                release()
+            expect(page.get_by_role('button', name='Reload calendar settings')).to_be_visible()
+            expect(page.get_by_role('button', name='Subscribe in my calendar')).to_have_count(0)
+            expect(page.get_by_text('Calendar link stopped.', exact=True)).to_have_count(0)
+            route, response = held[0]
+            route.fulfill(response=response)
+        else:
+            reopen_calendar(page, False)
+            with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.ok):
+                release()
+            reopen_calendar(page, False)
         expect(page.get_by_text('Calendar link stopped.', exact=True)).to_have_count(0)
         expect(page.get_by_role('button', name='More link actions', exact=True)).to_be_visible()
         assert h.get('staff', '/api/calendar-feed')['id'] == replacement['id']
