@@ -20,7 +20,7 @@ import {segmented} from './dom.js';  // the one segmented choice (UX › control
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 
 /** What the Schedule gives: names, the published sessions it knows and a redraw (chip and grid marks). */
-export type PublishedHooks={zone:string;name:(personId:string)=>string;place:(s:Row)=>string;sessions:()=>Row[];sources:()=>Row[];redraw:()=>void;
+export type PublishedHooks={zone:string;name:(personId:string)=>string;place:(s:Row)=>string;sessions:()=>Row[];sources:()=>{id:string;starts_on?:string}[];redraw:()=>void;
   /** Opens a published session's panel (a change list row's fix). */open:(s:Row)=>void};
 
 // The change lists read this visit, per publication; a change, Undo or send replaces its entry.
