@@ -600,6 +600,9 @@ def recorded_export_day(h, day, previous=None):
                                                              (390, 'codes', 'none', 'week')])
 def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_server, h, width, cells, warm_break, new_break):
     person = h.seed['people'][0]
+    staff_number = 'SYN-GROUP-271'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, person).staff_number = staff_number
     w = h.workspace('Published groups', '2026-10-04', '2026-10-18')
     for day in ('2026-10-06', '2026-10-13'):
         w = h.shift(w, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=h.seed['people'][:2])['workspace']
@@ -607,7 +610,7 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
     saved = 'Assigned member'
     h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': saved, 'definition': {'planner': {
         'mode': 'person' if cells == 'counts' else 'timeline', 'rows': 'person', 'columns': 'day', 'cells': cells,
-        'range': 'week', 'week_start': 0, 'filters': {'person_ids': [person]}, 'label': {'parts': ['full']},
+        'range': 'week', 'week_start': 0, 'filters': {'person_ids': [person]}, 'label': {'parts': ['full', 'number']},
         'properties': [{'key': 'duty', 'on': True, 'form': 'text'}],
     }}})
     old, new = '2026-10-08', '2026-10-09'
@@ -618,7 +621,9 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
         navigate(page, 'schedule/week/2026-10-06?edit=none')
         pick_view(page, saved)
         grid = page.locator('#schedule-view .sg-grid')
-        expect(grid.locator(f'[data-row-person="{person}"]').first).to_be_visible()
+        row = grid.locator(f'[data-row-person="{person}"]').first
+        expect(row).to_be_visible()
+        expect(row).to_contain_text(staff_number)  # The coordinator's own view can show the number.
         dialog, preview = open_export(page)
         dialog.get_by_role('radio', name=re.compile('^Image')).click()
         dialog.get_by_role('radio', name='Each group', exact=True).click()
@@ -641,7 +646,7 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
         expect(away).to_have_attribute('aria-label', 'Away')
         expect(preview.locator('.export-body .person-group')).to_have_count(1)
         name = preview.locator('.export-body .person-group .pg-name strong').inner_text()
-        assert name.strip()
+        assert name.strip() and staff_number not in preview.inner_html()
         moved = recorded_export_day(h, new, record)
         assert moved['id'] == record['id']
         with page.expect_response(lambda r: r.url.endswith(path) and r.ok) as leave:
@@ -653,7 +658,7 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
         expect(preview.locator('.pg-chip').first).to_be_visible()
 
         # pagePng mounts the paginated document it passes to the image renderer for each ZIP entry.
-        page.evaluate('''() => {
+        page.evaluate('''staffNumber => {
           window.groupPages = [];
           new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
             if (!(n instanceof HTMLElement) || !n.matches('.export-offscreen.export-png') || !n.querySelector('.export-doc')) continue;
@@ -661,10 +666,11 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
               names: [...body.querySelectorAll('.person-group .pg-name strong')].map(w => w.textContent.trim()),
               duties: [...body.querySelectorAll('.person-group .pg-chip')].map(c => [c.closest('.pg-cell').dataset.day, c.textContent.trim()]),
               away: [...body.querySelectorAll('.pg-cell.leave')].map(c => [c.dataset.day, c.getAttribute('aria-label')]),
-              private: body.outerHTML.includes('Private absence note') || !!body.querySelector('[data-session],[data-person],[data-row-person]')
+              private: [staffNumber, 'Private absence note'].some(text => body.outerHTML.includes(text))
+                || !!body.querySelector('[data-session],[data-person],[data-row-person]')
             }));
           }}).observe(document.body, {childList:true});
-        }''')
+        }''', staff_number)
         with page.expect_download() as download:
             dialog.get_by_role('button', name='Save images', exact=True).click()
         pages = page.evaluate('window.groupPages')
@@ -673,7 +679,9 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
         assert [day for day, words in duties if words] == ['2026-10-06', '2026-10-13']
         assert [entry for row in pages for entry in row['away']] == [[new, 'Away']]
         with zipfile.ZipFile(download.value.path()) as bundle:
-            manifest = list(csv.DictReader(io.StringIO(bundle.read('00 Contents.csv').decode('utf-8-sig'))))
+            contents = bundle.read('00 Contents.csv').decode('utf-8-sig')
+            assert staff_number not in contents and all(staff_number not in name for name in bundle.namelist())
+            manifest = list(csv.DictReader(io.StringIO(contents)))
             assert len(manifest) == len(pages)
             for row in manifest:
                 assert row['Group'] == saved and bundle.read(row['File']).startswith(b'\x89PNG\r\n\x1a\n')

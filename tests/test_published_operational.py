@@ -102,10 +102,16 @@ def test_absence_report_follows_only_the_issued_assignment_and_its_amendments(h)
 
     assert calendar_duty('staff')['own_report_status'] == 'submitted'
     assert 'own_report_status' not in calendar_duty('coordinator')
-    decision = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm the reported duty'},
-                         report['id'], report['revision'])['record']
+    decided = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm the reported duty'},
+                        report['id'], report['revision'])
+    decision = decided['record']
     notice = notify(h, 'request-decision:'+report['id'], 'coordinator')
     assert notice['link']['publication_id'] == pub and notice['link']['request_id'] == report['id']
+    replacement = f'/api/requests/{report["id"]}/absence-replacement'
+    assert decided['replace_action'] == notice['replace_action']
+    assert h.get('coordinator', replacement) == {'replace_action': notice['replace_action']}
+    h.get('staff', replacement, status=403)
+    h.get('approver', replacement, status=403)
     action = dict(notice['replace_action'])
     assert aware(action.pop('start')) == aware(clone['participants'][0]['start'])
     assert action == {'key': 'amend_publication', 'publication_id': amended, 'shift_id': clone['id'],
@@ -141,14 +147,17 @@ def test_absence_report_follows_only_the_issued_assignment_and_its_amendments(h)
     assert report_duty(h, successor, assignment, 409)['error']['code'] == 'REQUEST_DUPLICATE'
     h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Able to attend'},
               own['id'], own['revision'])
-    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm the original absence'},
-                         report['id'], report['revision'])['record']
+    decided = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm the original absence'},
+                        report['id'], report['revision'])
+    assert 'replace_action' not in decided
+    approved = decided['record']
     for role in ('staff', 'coordinator'):
         check_replacement(role, [], True)
     assert 'absence_reported' not in {i['key'] for i in h.get('coordinator', '/api/home')['attention']}
     assert attention(h)
     stale = reread_notice()
     assert stale['link'] == notice['link'] and not stale['replace_action']
+    assert h.get('coordinator', replacement) == {'replace_action': None}
     assert 'own_report_status' not in calendar_duty('staff')
     with transaction(h.app.state.engine) as db:
         action = db.get(m.RequestRecord, report['id']).details['replace_action']
@@ -196,6 +205,52 @@ def test_report_needs_an_unchanged_unambiguous_amendment(h, change):
     assert all(not s['absence_reports'] for s in duties)
     assert 'absence_reported' not in {i['key'] for i in h.get('coordinator', '/api/home')['attention']}
     report_duty(h, amended, changed['participants'][0]['id'])
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_legacy_shorter_reservation_uses_own_bounds_on_published_reads(h):
+    person, peer = h.seed['people'][:2]
+    identity(h, 'staff_peer', ['staff'], peer)
+    workspace = h.workspace('Issued reservations')
+    duties = []
+    for day in (5, 6):
+        created = h.shift(workspace, f'2026-10-{day:02d}T09:00:00+03:00', f'2026-10-{day:02d}T12:00:00+03:00',
+                          people=[person, peer])
+        workspace = created['workspace']
+        duties.append(created['shift_id'])
+    pub = h.publish(workspace)['publication_id']
+    staff = '/api/schedule/sessions?start=2026-10-05&end=2026-10-07'
+    publication = '/api/publications/'+pub
+    # Begin with valid full reservations. Present older, shorter reservations only at the read boundary.
+    with transaction(h.app.state.engine, write=True) as db:
+        from copy import deepcopy
+        issued = db.get(m.Publication, pub)
+        snapshot = deepcopy(issued.snapshot)
+        for shift in snapshot['shifts']:
+            assert shift['id'] in duties
+            owner = next(p for p in shift['participants'] if p['person_id'] == person)
+            assert aware(owner['start']) == aware(shift['start']) and aware(owner['end']) == aware(shift['end'])
+            shorter = aware(shift['start']) + timedelta(hours=1)
+            assignment = db.get(m.Assignment, owner['id'])
+            assignment.start = shorter
+            owner['start'] = shorter.isoformat()
+            owner['segments'] = assignment.segments = []
+        issued.snapshot = snapshot
+
+    # Both overlap the enclosing session. Only the second overlaps this person's actual reservation.
+    absence(h, 'leave', '2026-10-05T09:00:00+03:00', '2026-10-05T10:00:00+03:00')
+    absence(h, 'leave', '2026-10-06T09:00:00+03:00', '2026-10-06T10:30:00+03:00')
+    for role, expected in (('staff', [duties[1]]), ('staff_peer', []), ('coordinator', [duties[1]])):
+        projections = h.get(role, staff)['shifts'], h.get(role, publication)['snapshot']['shifts']
+        for shifts in projections:
+            assert [s['id'] for s in shifts] == duties
+            assert all(any(p['person_id'] == (peer if role == 'staff_peer' else person) for p in s['participants'])
+                       for s in shifts)
+            assertions = [(s['id'], c['person_id']) for s in shifts for c in s.get('double_booking_conflicts', [])
+                          if c['code'] == 'UNAVAILABLE']
+            assert assertions == [(sid, person) for sid in expected]
+            assert [s['id'] for s in shifts if s.get('own_approved_leave_ids')] == (
+                expected if role == 'staff' else [])
 
 
 def approved_leave_and_reclassified_meeting(h):

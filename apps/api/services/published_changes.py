@@ -790,9 +790,21 @@ def current_reported_duties(db, actor, *filters):
     if not publications:
         return None
     duties = reported_duties(db, actor.department_id, R.end > at, *filters)
-    return (select(duties, R.person_id, R.start.label('start_at'), R.end.label('end_at'), R.status.label('request_status'))
+    return (select(duties, R.person_id, R.start.label('start_at'), R.end.label('end_at'),
+                   R.status.label('request_status'), S.start.label('shift_start'))
             .select_from(duties).join(R, R.id == duties.c.request_id).join(S, S.id == duties.c.shift_id)
             .where(S.cancelled.is_(False), or_(*(schedule.in_force_clause(p, zone) for p in publications))).subquery())
+
+
+def current_absence_replacements(db, actor, request_ids):
+    """Resolve approved reports to an unchanged assignment still in force."""
+    R = m.RequestRecord
+    duties = current_reported_duties(db, actor, R.id.in_(request_ids), R.status == 'approved')
+    if duties is None:
+        return {}
+    return {row.request_id: {'key': 'amend_publication', 'publication_id': row.publication_id,
+        'shift_id': row.shift_id, 'assignment_id': row.assignment_id, 'start': aware(row.shift_start).isoformat()}
+        for row in db.execute(select(duties))}
 
 
 def absence_attention(db, actor):

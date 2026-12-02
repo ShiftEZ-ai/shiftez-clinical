@@ -7,7 +7,7 @@ import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
-import {upcoming,type Upcoming} from './agenda.js';
+import {upcoming,type DutyCalendar} from './agenda.js';
 import {get,command,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
@@ -19,7 +19,7 @@ import {personLink,nameText,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
 import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
-import {reportAbsence,absenceWords,absenceCategoryWord} from './published_changes_api.js';
+import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
 import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
 import {UNLINKED_STAFF,unlinkedStaff} from './terms.js';
@@ -38,6 +38,7 @@ export interface HomeHooks {
   selfApproved:()=>void;
   /** The calendar subscription panel (Insights › Exports has the same one). */
   subscription:()=>Promise<HTMLElement>;
+  readDutyCalendar:(path:string)=>Promise<DutyCalendar>;
   /** False once another page render started (a late reply must not touch the new page's title). */
   allowed:(page:string)=>boolean;
   /** Drawn for a phone: the employee Home, whatever else the account does; Needs you keeps
@@ -93,10 +94,10 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(primary&&!phone&&can(CAPABILITY.COORDINATOR)){const gap=missingSetupWords(ctx);if(gap&&alive(primary))
     primary.replaceWith(el('span',{class:'muted home-missing'},gap+(can(CAPABILITY.ADMIN)?'':' · An admin sets these up')));}
   const status=footerStatus('');
-  // One line: on a narrow footer it ends in "…" with the whole status as its tooltip. A card's own status (the rota a
+  // One line: on a narrow footer it ends in "…" with the whole status in the shared tip. A card's own status (the rota a
   // planner drafts) says it even when the counts failed (H-14).
   let said=false;
-  const say=(text:string)=>{if(text){said=true;status.replaceChildren(el('span',{class:'truncate',title:text},text));}};
+  const say=(text:string)=>{if(text){said=true;status.replaceChildren(el('span',{class:'truncate'},text));}};
   const main=el('div',{class:'home-main'}),side=el('div',{class:'home-side'});
 
   // Get the app, then Turn on alerts: offered on a phone until Not now, on this device only (P1–P3, D31).
@@ -105,7 +106,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(duties?.hero)main.append(duties.hero);
   // Whoever watches the service keeps its health one click away, healthy or not.
   const needs=needsCard(ctx,hooks,phone,reading,!phone&&grants(me.roles,'system.operations')?link('Service health',()=>ctx.navigate('system/operations')):null,
-    text=>{if(!said)status.replaceChildren(el('span',{class:'truncate',title:text},text));},review=>{
+    text=>{if(!said)status.replaceChildren(el('span',{class:'truncate'},text));},review=>{
       hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[]);});
   main.append(needs.node);
   // A staff sign-in without a staff profile: say why no duties or requests show, and who links it (SCA-02); after Needs
@@ -317,7 +318,8 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         each(i,{tone:'warn',title:ABSENCE_REPORT_LABEL,phone:true},x=>{const a=x.replace_action as {shift_id?:string;assignment_id?:string}|undefined,
           replace=!!a?.shift_id&&!!a.assignment_id&&x.status==='approved';
           return {action:replace?'Replace':'Open',context:[x.person,when(x),x.status==='approved'?'needs cover':'waiting for approval'].filter(Boolean).join(' · '),
-            go:()=>ctx.navigate(`schedule/week/${dayOf(x)}?edit=none${a?.shift_id?'&shift='+enc(a.shift_id):''}${replace?'&replace='+enc(a!.assignment_id!):''}`)};},
+            go:replace?()=>openAbsenceReplacement(ctx,String(x.request_id))
+              :()=>ctx.navigate(`schedule/week/${dayOf(x)}?edit=none${a?.shift_id?'&shift='+enc(a.shift_id):''}`)};},
           {action:'Show',go:()=>ctx.navigate('requests?type=other')});
         continue;
       case 'patterns':row={tone:'warn',title:'Weekly availability',action:'Review',go:()=>ctx.navigate('requests?status=waiting'),to:'requests',context:'Waiting for approval'};break;
@@ -589,7 +591,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   // Add to calendar sits on the hero when there is one, else beside All.
   const subscribe=link('Add to calendar',()=>subscribeAfter(list,subscribe,hooks),{'aria-expanded':'false'});
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
-    const {duties,pairs}:Upcoming=await upcoming(ctx);
+    const {duties,pairs}=await upcoming(ctx,hooks.readDutyCalendar);
     const next=duties[0];
     if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),time(next),clinic(next));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet

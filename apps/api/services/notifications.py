@@ -62,14 +62,9 @@ def _rows(db, actor, *filters, limit=100, offset=0):
     # The historical link stays as issued. Only the Replace button follows a still-approved duty.
     actionable = [item for item in result if item['replace_action']]
     if actionable:
-        from packages.domain.time import aware
-        from .published_changes import current_reported_duties
-        R = m.RequestRecord
+        from .published_changes import current_absence_replacements
         ids = {item['link'].get('request_id') for item in actionable}
-        duties = current_reported_duties(db, actor, R.id.in_(ids), R.status == 'approved')
-        actions = {} if duties is None else {r.request_id: {'key': 'amend_publication', 'publication_id': r.publication_id,
-            'shift_id': r.shift_id, 'assignment_id': r.assignment_id, 'start': aware(r.start_at).isoformat()}
-            for r in db.execute(select(duties))}
+        actions = current_absence_replacements(db, actor, ids)
         for item in actionable:
             item['replace_action'] = actions.get(item['link'].get('request_id'))
     # Titles stored before SW3-C-07 named both swappers for every recipient; the swap row says who may keep them.

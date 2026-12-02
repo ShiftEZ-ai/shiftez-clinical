@@ -1050,7 +1050,7 @@ def create_app(settings: Settings | None = None, engine=None):
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
         from .services.calendar import calendar
         from .services.conditional_reads import conditional_json
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                              service_id, location_id, mode)
@@ -3269,6 +3269,14 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             return leave_balances.balances(db, actor, actor.person_id) if actor.person_id else []
+
+    @app.get('/api/requests/{request_id}/absence-replacement')
+    def absence_replacement(request: Request, request_id: s.ID):
+        from .services.published_changes import current_absence_replacements
+        with duty_reader() as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'coordinator')
+            return {'replace_action': current_absence_replacements(db, actor, [request_id]).get(request_id)}
 
     @app.get('/api/requests/{request_id}/leave-balances', response_model=list[s.LeaveBalance])
     def request_leave_balances(request_id: s.ID, request: Request):

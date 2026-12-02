@@ -746,11 +746,15 @@ def decide_request(db, actor, command, *, batch=False, overtime_cache=None, appr
     item = absence_report_record(row, actor, db)
     if self_approval is not None:
         item["self_approved"] = True
-    replace_action = (row.details or {}).get("replace_action") if row.kind == "absence_report" and row.status == "approved" else None
     balance_audit = {'leave_balance_overdrawn': True} if overdrawn else {}
     if batch:
         return {"record": item, "inputs_changed": inputs_changed, "affected_count": affected, **balance_audit,
                 'conflicts': conflicts, 'warnings': [finding['message'] for finding in conflicts]}
+    replace_action = None
+    if row.kind == "absence_report" and row.status == "approved":
+        from .published_changes import current_absence_replacements
+        db.flush()
+        replace_action = current_absence_replacements(db, actor, [row.id]).get(row.id)
     return {"record": leave_types.names(db, actor.department_id, [item])[0], "affected_count": affected,
             **balance_audit, **({"replace_action": replace_action} if replace_action else {}),
             'conflicts': conflicts, 'warnings': [finding['message'] for finding in conflicts],

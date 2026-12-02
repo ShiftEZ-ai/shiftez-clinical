@@ -139,7 +139,11 @@ def test_home_lists_each_cant_make_it_with_its_own_replace(browser, live_server,
         first = next(s for s in fake.shifts if s['start'].startswith(tomorrow.isoformat()))
         second = next(s for s in fake.shifts if s['start'].startswith(later.isoformat()))
         duties = [(first, first['participants'][0]), (first, first['participants'][1]), (second, second['participants'][0])] * 2
-        with_home_item(page, {'key': 'absence_reported', 'count': 7, 'sample': [report(n, s, p) for n, (s, p) in enumerate(duties[:5])]})
+        sample = [report(n, s, p) for n, (s, p) in enumerate(duties[:5])]
+        with_home_item(page, {'key': 'absence_reported', 'count': 7, 'sample': sample})
+        page.route('**/api/requests/r2/absence-replacement', lambda route: route.fulfill(json={
+            'replace_action': {**sample[2]['replace_action'], 'start': sample[2]['start']},
+        }))
         page.reload()
         navigate(page, 'home')
         row = page.locator('#main .home-needs-list > li[data-need=absence_reported]')

@@ -1,7 +1,9 @@
 /** The one client mapping of the published-rota change contract (maintenance, build/contracts/maintenance: replace / swap / mark
  *  absent / move / add / cancel on a published rota, its one hidden change list (D12), urgent routing (D5) and staff
  *  "Can't make it" (D13)). Every screen imports from here, so when the contract changes only this file moves. */
-import {command,get,request} from './api.js';
+import {command,get,pageReadSignal,request} from './api.js';
+import {notify,toLocal} from './dom.js';
+import type {Context} from './forms.js';
 import {fillOptions} from './candidates.js';
 import type {Row} from './types.js';
 import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,type AbsenceReportInput} from './generated.js';
@@ -70,6 +72,21 @@ export async function replaceOptions(publication:string,issued:Row,assignment:Ro
  *  deciders may read (department `leave_reason_display`); `reason` stays private. */
 export const reportAbsence=(value:Pick<AbsenceReportInput,'publication_id'|'assignment_id'|'reason'|'category'|'note'|'document_reference'>)=>
   command<{record:Row;warnings:Row[];message:string}>('request.create',{kind:'absence_report',...value});
+/** Home and notifications may have been open since a different publication was in force. */
+export async function openAbsenceReplacement(ctx:Context,requestId:string){
+  const signal=pageReadSignal();
+  const {replace_action:duty}=await request<{replace_action:{shift_id:string;assignment_id:string;start:string}|null}>(
+    '/api/requests/'+encodeURIComponent(requestId)+'/absence-replacement',{signal});
+  if(signal.aborted)return;
+  if(!duty){
+    notify('This report no longer has a current duty to replace.','info');
+    await ctx.refresh();
+    return;
+  }
+  const day=toLocal(duty.start,ctx.me.organisation.timezone).slice(0,10);
+  const query=new URLSearchParams({edit:'none',shift:duty.shift_id,replace:duty.assignment_id});
+  ctx.navigate(`schedule/week/${day}?${query}`);
+}
 export type AbsenceCategory=typeof ABSENCE_CATEGORIES[number];
 /** A category as the contract words it (ABSENCE_CATEGORY_LABELS). */
 export const absenceCategoryWord=(c:AbsenceCategory)=>ABSENCE_CATEGORY_LABELS[c];

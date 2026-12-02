@@ -71,6 +71,10 @@ export const useLabel=(next:()=>PersonLabel)=>{current=next;};
 /** The label without the parts the contract shows only with contact visibility (LABEL_PART_DEFINITIONS `requires`): a
  *  line that names a person, such as a duty's supervisor, is not a contact card. */
 export const withoutContact=(label:PersonLabel=current()):PersonLabel=>({...label,parts:label.parts.filter(p=>{const d=LABEL_PART_DEFINITIONS[p];return !('requires' in d&&d.requires==='contact_visibility');})});
+/** Group copies can reach people outside the coordinator's audience. Export only unrestricted label parts. */
+export const groupExportLabel=(label:PersonLabel):PersonLabel=>({
+  ...label,parts:label.parts.filter(part=>!('requires' in LABEL_PART_DEFINITIONS[part])),
+});
 /** No name part is shown (only codes, numbers, ranks or pagers): keys list who each code is. */
 export const namesHidden=()=>!current().parts.some(p=>p==='short'||p==='full');
 /** "Dr L. Haddad · R4": the parts that have a value, in order. Nothing to show falls back to the code, then the name. */
