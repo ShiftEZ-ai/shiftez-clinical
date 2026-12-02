@@ -8,12 +8,12 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, holding, live_server, sign_in, wait_until  # noqa: F401
+from .test_browser import browser, holding, live_server, new_context, sign_in, wait_until  # noqa: F401
 from .test_browser_kept_reads import live_pulse
 from .test_browser_team_box import fixture as team_fixture, open_view
 from .test_browser_legends import two_duties
 from .test_browser_qa_planner import clinic
-from .legend_guard import assert_legend_matches
+from .legend_guard import _CURRENT_ROW, assert_legend_matches
 
 pytestmark = pytest.mark.browser
 ROOT = '#schedule-view'
@@ -57,6 +57,26 @@ def test_week_and_month_key_every_mark_they_draw(browser, live_server, h):
         guarded(page, teams, 'Month', 'Grid', ['weekend', 'days', 'issue:error'])
         guarded(page, marked, 'Week', 'Grid', ['tag:lead', 'clash', 'locked', 'open', 'absent', 'wish', 'issue:error', 'weekend', 'days'])
         guarded(page, marked, 'Month', 'Grid', ['tag:lead', 'wish', 'issue:error', 'weekend', 'days'])
+    finally:
+        context.close()
+
+
+def test_the_guard_reads_the_key_a_redraw_put_in_place_of_the_one_it_found(browser):
+    """The guard finds a key in one browser call and reads it in the next. A Schedule redraw between the two (CI run
+    46806040402: a live update held under View settings, replayed by the 10-second check) hands the read the key it
+    replaced: it reads the key now in that key's place (same label and position, same data-redraw-key) instead, and
+    finds none once the view is another one."""
+    view = '<div id="schedule-view" data-redraw-key="{}"><ul class="view-legend" aria-label="Key"><li data-lg-entry="{}">{}</li></ul></div>'
+    context = new_context(browser)
+    page = context.new_page()
+    try:
+        page.set_content(view.format('rota|week|range', 'k1:old', 'Old'))
+        found = page.locator('.view-legend').element_handle()
+        page.evaluate('html => { document.querySelector("#schedule-view").outerHTML = html; }', view.format('rota|week|range', 'k2:new', 'New'))
+        assert page.evaluate(f'args => ({_CURRENT_ROW})(args)', [found])['entries'] == ['New']
+        found = page.locator('.view-legend').element_handle()
+        page.evaluate('html => { document.querySelector("#schedule-view").outerHTML = html; }', view.format('rota|month|range', 'k3:month', 'Month'))
+        assert page.evaluate(f'args => ({_CURRENT_ROW})(args)', [found]) is None
     finally:
         context.close()
 

@@ -83,34 +83,43 @@ _COLLECT = """([root, marks]) => {
 
 _FRAME = "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
 
+# A key's row, read in one page function (a redraw moves swatches from the old entries to the new ones).
+# Locator.evaluate_all finds the key in one browser call and runs this in a second: a redraw landing between them
+# (a live update held under a popover, replayed later) hands it the key it replaced. Read the key now in its place
+# then, as dom.ts legend() defines it (D-057): the same label, same position, under the same data-redraw-key.
+_CURRENT_ROW = """([was]) => {
+    const same = was && `.view-legend[aria-label="${CSS.escape(was.getAttribute('aria-label') || '')}"]`;
+    const host = was && !was.isConnected ? was.closest('[data-redraw-key]') : null;
+    const k = host ? document.querySelector(`[data-redraw-key="${CSS.escape(host.dataset.redrawKey)}"]`)
+        ?.querySelectorAll(same)[[...host.querySelectorAll(same)].indexOf(was)] : was;
+    if (!k?.isConnected) return null;
+    const bounds = k.getBoundingClientRect();
+    const items = [...k.querySelectorAll(':scope > li')];
+    const visible = items.map(n => [n, n.getBoundingClientRect()]).filter(([n, r]) =>
+        r.width > 0 && r.height > 0 && getComputedStyle(n).visibility === 'visible');
+    const isEntry = n => n.hasAttribute('data-lg-entry');
+    const more = k.querySelector(':scope > .lg-more > button');
+    return {
+        fits: getComputedStyle(k).flexWrap === 'nowrap'
+            && k.scrollWidth <= k.clientWidth + 1 && k.scrollHeight <= k.clientHeight + 1,
+        oneRow: new Set(visible.map(([, r]) => Math.round((r.top + r.bottom) / 2))).size === 1,
+        contained: visible.every(([, r]) => r.left >= bounds.left - 1 && r.right <= bounds.right + 1
+            && r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1 && r.right <= innerWidth + 1),
+        entries: items.filter(isEntry).map(n => n.innerHTML),
+        shown: visible.map(([n]) => n).filter(isEntry).map(n => n.innerHTML),
+        more: more && {text: more.textContent, name: more.getAttribute('aria-label')},
+        label: k.getAttribute('aria-label'),
+    };
+}"""
+
 
 @contextmanager
 def legend_entries(page: Page, key):
     """Entries a reader can use: the visible row plus every item in its +N popover, with the same words and symbols."""
     expect(key).to_be_visible()
     page.evaluate(_FRAME)
-    # A redraw moves swatches from the old entries to the new ones. Read the current row in one browser call.
-    row = key.evaluate_all("""([k]) => {
-        if (!k?.isConnected) return null;
-        const bounds = k.getBoundingClientRect();
-        const items = [...k.querySelectorAll(':scope > li')];
-        const visible = items.map(n => [n, n.getBoundingClientRect()]).filter(([n, r]) =>
-            r.width > 0 && r.height > 0 && getComputedStyle(n).visibility === 'visible');
-        const isEntry = n => n.hasAttribute('data-lg-entry');
-        const more = k.querySelector(':scope > .lg-more > button');
-        return {
-            fits: getComputedStyle(k).flexWrap === 'nowrap'
-                && k.scrollWidth <= k.clientWidth + 1 && k.scrollHeight <= k.clientHeight + 1,
-            oneRow: new Set(visible.map(([, r]) => Math.round((r.top + r.bottom) / 2))).size === 1,
-            contained: visible.every(([, r]) => r.left >= bounds.left - 1 && r.right <= bounds.right + 1
-                && r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1 && r.right <= innerWidth + 1),
-            entries: items.filter(isEntry).map(n => n.innerHTML),
-            shown: visible.map(([n]) => n).filter(isEntry).map(n => n.innerHTML),
-            more: more && {text: more.textContent, name: more.getAttribute('aria-label')},
-            label: k.getAttribute('aria-label'),
-        };
-    }""")
-    assert row is not None, 'The legend was detached before it could be read'
+    row = key.evaluate_all(_CURRENT_ROW)
+    assert row is not None, 'The legend left the page, with no key in its place, before it could be read'
     assert row['fits'], 'The legend must fit without wrapping or scrolling'
     assert row['oneRow'], 'Legend items must share a single row'
     assert row['contained'], 'Visible legend items must fit within the key and viewport'
