@@ -7,6 +7,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from .test_browser_cp_sat import _joins, _check_after_apply
+from .test_events import event_type
 from .test_browser import auto_setup, auto_result, route_fetch, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -172,7 +173,9 @@ def test_staff_subscribe_to_their_calendar_and_stop_sharing(browser, live_server
 def test_staff_choose_how_much_their_calendar_shows_and_undo_it(browser, live_server, h):
     me = h.get('staff', '/api/me')['person_id']
     h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
-    h.command('staff', 'calendar_feed.create', {})
+    feed = h.command('staff', 'calendar_feed.create', {})
+    hidden = [event_type(h)['id']]
+    h.command('staff', 'calendar_feed.settings', {'hidden_event_type_ids': hidden}, revision=feed['revision'])
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, 'insights/exports')
@@ -181,11 +184,56 @@ def test_staff_choose_how_much_their_calendar_shows_and_undo_it(browser, live_se
         shows.get_by_role('radio', name='Event and date', exact=True).click()
         expect(page.get_by_text('Calendar shows: Event and date.')).to_be_visible()
         expect(page.get_by_role('radio', name='Event and date', exact=True)).to_have_attribute('aria-checked', 'true')
-        assert h.get('staff', '/api/calendar-feed')['detail'] == 'event_date'
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['detail'] == 'event_date' and saved['hidden_event_type_ids'] == hidden
         page.get_by_role('button', name='Undo', exact=True).click()
         expect(page.get_by_text('Undone.')).to_be_visible()
         expect(page.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
-        assert h.get('staff', '/api/calendar-feed')['detail'] == 'generic'
+        restored = h.get('staff', '/api/calendar-feed')
+        assert restored['detail'] == 'generic' and restored['hidden_event_type_ids'] == hidden
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('replace_link', [False, True], ids=['later-privacy-edit', 'replacement-at-same-revision'])
+def test_calendar_detail_undo_refuses_a_superseded_change(browser, live_server, h, replace_link):
+    me = h.get('staff', '/api/me')['person_id']
+    h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
+    feed = h.command('staff', 'calendar_feed.create', {})
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=feed['revision'])
+    hidden = [event_type(h)['id']] if replace_link else []
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        shows = page.get_by_role('radiogroup', name='Shows', exact=True)
+        shows.get_by_role('radio', name='Event', exact=True).click()
+        expect(page.get_by_text('Calendar shows: Event.', exact=True)).to_be_visible()
+        undo_button = page.get_by_role('button', name='Undo', exact=True)
+        undo_button.focus()
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['detail'] == 'event'
+        if replace_link:
+            replacement = h.command('staff', 'calendar_feed.create', {})
+            # The replacement reaches the same revision as the edit whose Undo is still on screen.
+            replacement = h.command('staff', 'calendar_feed.settings', {'hidden_event_type_ids': hidden},
+                                    revision=replacement['revision'])
+            assert replacement['id'] != saved['id']
+            current = h.command('staff', 'calendar_feed.settings', {'detail': 'generic'}, revision=replacement['revision'])
+            assert current['revision'] == saved['revision']
+        else:
+            current = h.command('staff', 'calendar_feed.settings', {'detail': 'generic'}, revision=saved['revision'])
+
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                  and r.request.post_data_json['kind'] == 'calendar_feed.settings') as undo:
+            undo_button.click()
+        assert undo.value.status == 409 and undo.value.json()['error']['code'] == 'STALE_REVISION'
+        attempted = undo.value.request.post_data_json
+        assert (attempted['target_id'], attempted['expected_revision'], attempted['payload']) == (
+            saved['id'], saved['revision'], {'detail': 'event_date'})
+        expect(page.get_by_text('This record changed while you were working. Your change was not saved.', exact=True)).to_be_visible()
+        expect(shows.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
+        stored = h.get('staff', '/api/calendar-feed')
+        assert all(stored[k] == current[k] for k in ('id', 'revision', 'detail', 'hidden_event_type_ids'))
     finally:
         context.close()
 

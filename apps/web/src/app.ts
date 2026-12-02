@@ -7136,13 +7136,14 @@ async function subscriptionPanel(){
     // How much each duty shows in the calendar app: the notification detail levels; the server's default is the least.
     const shows:Record<string,string>={generic:'“Duty” and times',event:'Duty type and times',event_date:'Duty type, place, role and times'};
     const redraw=()=>(box.isConnected||!feedDraw?draw:feedDraw)();
-    // A refusal is said by the shared save status; the redraw puts the choice back as stored.
-    const setDetail=(now:Row,to:string)=>command('calendar_feed.settings',{hidden_event_type_ids:now.hidden_event_type_ids,detail:to},undefined,now.revision)
-      .then(redraw,(e:unknown)=>{void redraw();throw e;});
+    // The shared conflict notice reports stale saves; show other errors here.
+    const detailError=(e:unknown)=>{if(!(e instanceof ApiError&&e.code==='STALE_REVISION'))reportError(e);};
+    const setDetail=(link:Row,to:string)=>command<Row>('calendar_feed.settings',{detail:to},link.id,link.revision)
+      .finally(redraw);
     const detail=state.active?el('div',{class:'subscription-detail'},el('span',{class:'muted',id:'feed-detail'},'Shows'),
       segmented('Shows',DETAILS.map(d=>[d.value,d.label,{tip:shows[d.value]}]),state.detail,
-        v=>{const from=state.detail;void setDetail(state,v).then(()=>notify(`Calendar shows: ${DETAILS.find(d=>d.value===v)!.label}.`,'success',
-          {label:'Undo',run:()=>get<Row>('/api/calendar-feed').then(now=>setDetail(now,from)).then(()=>notify('Undone.'))}),()=>{});},
+        v=>{void setDetail(state,v).then(saved=>notify(`Calendar shows: ${DETAILS.find(d=>d.value===v)!.label}.`,'success',
+          {label:'Undo',run:()=>setDetail(saved,state.detail).then(()=>notify('Undone.'),detailError)}),detailError);},
         {labelledBy:'feed-detail',activation:'manual'})):null;
     const status=!state.active?''
       :recovered?'Your previous link cannot be shown again. Choose ⋯ › New link to replace it.'

@@ -26,15 +26,18 @@ def feed_command(db, actor, command):
     if command.kind == "calendar_feed.settings":
         value = s.CalendarFeedSettingsInput.model_validate(command.payload)
         require(old is not None, "NOT_FOUND", "Create a calendar link before changing its settings", 404)
+        require(command.target_id is None or command.target_id == old.id, "STALE_REVISION",
+                "Your calendar link has changed. Review its current settings.", 409)
         expected(old, command.expected_revision)
-        ids = set(value.hidden_event_type_ids)
-        available = set(db.scalars(select(m.EventType.id).where(m.EventType.department_id == actor.department_id,
-            m.EventType.id.in_(ids))))
-        require(ids <= available, "NOT_FOUND", "Event type not found", 404)
-        old.hidden_event_type_ids = sorted(ids)
+        if "hidden_event_type_ids" in value.model_fields_set:
+            ids = set(value.hidden_event_type_ids)
+            available = set(db.scalars(select(m.EventType.id).where(m.EventType.department_id == actor.department_id,
+                m.EventType.id.in_(ids))))
+            require(ids <= available, "NOT_FOUND", "Event type not found", 404)
+            old.hidden_event_type_ids = sorted(ids)
         old.detail = value.detail or old.detail
         old.revision += 1
-        return {"active": True, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids,
+        return {"active": True, "id": old.id, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids,
                 "detail": old.detail}
     if old:
         old.revoked, old.revision = True, old.revision + 1
