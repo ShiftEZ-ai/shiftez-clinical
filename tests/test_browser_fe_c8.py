@@ -137,9 +137,12 @@ def test_a_run_that_did_not_start_says_so_and_offers_try_again(browser, live_ser
     failed read after it is not reported as "Showing the last result" (there was none)."""
     workspace = h.shift(h.workspace('Start failure rota'), people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    jobs_url = f"{live_server}/api/jobs?workspace_id={workspace['id']}"
 
     def refuse_create(route):
         if (route.request.post_data_json or {}).get('kind') == 'job.create':
+            # The panel must load normally before the test can exercise the refused start.
+            page.route(jobs_url, lambda jobs: jobs.fulfill(status=502, body='Bad gateway'), times=1)
             route.fulfill(status=503, json={'error': {'code': 'CATALOGUE_BUSY', 'message': 'The service is busy. Try again in a moment.'}})
         else:
             route.continue_()
@@ -148,14 +151,13 @@ def test_a_run_that_did_not_start_says_so_and_offers_try_again(browser, live_ser
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         page.route('**/api/commands', refuse_create)
-        page.route('**/api/jobs?*', lambda route: route.fulfill(status=502, body='Bad gateway'))
-        panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        with page.expect_response(lambda r: r.url == jobs_url and r.status == 502):
+            panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
         failed = panel.locator('.auto-start-failed')
         expect(failed).to_contain_text("The run didn't start. The service is busy.")
         expect(panel).not_to_contain_text('Showing the last result')
         expect(panel.get_by_role('button', name='Run auto-schedule', exact=True)).to_be_enabled()
         page.unroute('**/api/commands')
-        page.unroute('**/api/jobs?*')
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
                                   and (r.request.post_data_json or {}).get('kind') == 'job.create') as created:
             failed.get_by_role('button', name='Try again').click()
