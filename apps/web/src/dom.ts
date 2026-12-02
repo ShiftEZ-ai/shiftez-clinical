@@ -416,7 +416,7 @@ export function legend(label='Legend'){
       if(!next)return null;
       if(!next.querySelector(':scope>.lg-more'))legendFits.get(next)?.();  // a key drawn but not painted or fitted yet
       return next.querySelector<HTMLElement>(':scope>.lg-more>button');};};
-  const fit=()=>{
+  const fit=()=>plannerPutBack.fit(()=>{
     width=root.hidden||!root.isConnected?0:root.clientWidth;
     if(!width)return;
     root.querySelector(':scope>.lg-more')?.remove();
@@ -426,7 +426,7 @@ export function legend(label='Legend'){
     for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>root.clientWidth+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
       const more=overflowMore(n,['legend item','legend items'],{all:items.size,title:label,list,keep:keep??=successor()});
       more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
-      root.append(el('li',{class:'lg-more'},more));}};
+      root.append(el('li',{class:'lg-more'},more));}});
   legendFits.set(root,()=>queued?paint():fit());
   observeSize(root,()=>{if(root.clientWidth!==width)fit();});
   const add=(key:string,mark:string|HTMLElement,text:string,order=1,use?:LegendUse)=>{
@@ -675,7 +675,7 @@ export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row
   const now=performance.now();
   for(const ref of fittedRows){const r=ref.deref(),f=r&&fitting.get(r);
     if(!r||!f)fittedRows.delete(ref);else if(!r.isConnected&&(r.dataset.fitted||f.seen||now-f.born>30000)){f.stop();fittedRows.delete(ref);fitting.delete(r);}}
-  const fit=()=>{row.classList.remove(...steps);for(const step of steps){if(!clipped())return;row.classList.add(step);}};
+  const fit=()=>plannerPutBack.fit(()=>{row.classList.remove(...steps);for(const step of steps){if(!clipped())return;row.classList.add(step);}});
   // Any report means the row's container was laid out (shown), including the last one when the page removed it.
   const kids=new MutationObserver(fit);
   // A ResizeObserver reports every observed element once after its first layout: the first fit happens then, without
@@ -855,8 +855,9 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
 }
 /** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force): ended by
  *  the person's input, another view, the next draw or the client's own scroll of the planner. After fitting, a newer
- *  scroll without input becomes the kept position for that scroller. */
-export const plannerPutBack={end:()=>{}};
+ *  scroll without input becomes the kept position for that scroller. A fit samples either side of a layout measurement
+ *  that temporarily changes what is visible or how much room the grid has. */
+export const plannerPutBack={end:()=>{},fit:(measure:()=>void)=>measure()};
 /** The client's own scroll of anything in the Schedule's planner (a session or cell brought into view): the put-back ends
  *  first, or the next size change would put the older place back. Every such scroll goes through here. */
 export function scrollPlannerTo(n:Element|null|undefined,how:ScrollIntoViewOptions){
@@ -1668,7 +1669,7 @@ const OVER='footer-over',watched=new WeakSet<HTMLElement>(),FOOTER_MORE:MoreWord
 // The first item (a list's count, a rota's health pills as one) always stays.
 const statusItems=(status:HTMLElement)=>[...status.children].flatMap(n=>n.classList.contains('footer-key')?[]:n.classList.contains('health-pills')?[...n.children]:[n])
   .filter(n=>n.children.length||n.textContent?.trim()) as HTMLElement[];
-function fitFooter(slot:HTMLElement){
+function fitFooter(slot:HTMLElement){plannerPutBack.fit(()=>{
   const status=slot.querySelector<HTMLElement>(':scope>.footer-status');
   if(!status||status.dataset.lending!==undefined)return;
   const items=statusItems(status);items.forEach(i=>i.classList.remove(OVER));
@@ -1691,7 +1692,7 @@ function fitFooter(slot:HTMLElement){
   for(const n of rest){if(status.offsetWidth<=slot.clientWidth)break;if(!n.classList.contains(OVER)){n.classList.add(OVER);paintKey(++hidden);}}
   status.classList.remove('measuring');
   if(focused&&key&&!key.hidden)key.focus({preventScroll:true});
-}
+});}
 /** The key button's popover lists the hidden items (moved in while it is open, back in place when it closes). */
 function lendOverflow(key:HTMLElement,panel:HTMLElement){
   const status=key.closest<HTMLElement>('.footer-status'),over=status?statusItems(status).filter(i=>i.classList.contains(OVER)):[];
@@ -1725,12 +1726,12 @@ export function trackStatusFooter(footer:HTMLElement|null){
   const key=[...document.querySelectorAll<HTMLElement>('.page-planner .view-legend')].find(k=>getComputedStyle(k).position==='sticky');
   // The Planner's toolbar, pinned under the top bar while the page scrolls: the schedule's own sticky heads stack under it.
   const tools=document.querySelector<HTMLElement>('.page-planner .planner-main>.planner-toolbar');
-  const place=()=>{fitLater();document.documentElement.style.setProperty('--status-footer-height',`${footer.getBoundingClientRect().height}px`);
+  const place=()=>plannerPutBack.fit(()=>{fitLater();document.documentElement.style.setProperty('--status-footer-height',`${footer.getBoundingClientRect().height}px`);
     if(topbar)document.documentElement.style.setProperty('--topbar-height',`${topbar.getBoundingClientRect().height}px`);
     document.documentElement.style.setProperty('--bottom-actions-height',`${Math.max(0,...bars.map(bar=>bar.getBoundingClientRect().height))}px`);
     document.documentElement.style.setProperty('--sticky-key-height',`${key?.isConnected?key.getBoundingClientRect().height:0}px`);
     document.documentElement.style.setProperty('--planner-toolbar-height',`${tools?.isConnected?tools.getBoundingClientRect().height:0}px`);
-    const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);};
+    const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);});
   // The observer's first report (after layout) places them; measuring now would force a layout of the whole new page.
   // Several boxes report in one frame: placed once, after them all.
   let owed=false;const placeOnce=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;place();});};

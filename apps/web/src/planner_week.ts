@@ -34,7 +34,7 @@ import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
-import {scrollPlannerTo} from './dom.js';  // the client's own scroll of the planner ends its put-back
+import {plannerPutBack,scrollPlannerTo} from './dom.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 const nameOf=(c:Row)=>String(c.display_name||'');
 const say=(f:Row)=>f.leave?leaveText(f.leave):FINDING_WORDS[f.code]||f.message;
@@ -983,7 +983,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // watch the corner cell and each group head (added below, once the groups are drawn).
   const corner=head.querySelector<HTMLElement>(':scope>.wk-corner');
   // observeSize runs in the next frame and lets a removed box go; several boxes reporting in one frame stick once.
-  let owed=false;const stick=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;stickTops();});};
+  let owed=false;const stick=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;plannerPutBack.fit(stickTops);});};
   const watched=new WeakSet<Element>();  // a head observed once, however often the groups are drawn
   const sizes=!bands&&!weekView.forPrint&&corner?{observe:(n:Element)=>{if(!watched.has(n)){watched.add(n);observeSize(n,stick);}}}:null;
   sizes?.observe(corner!);

@@ -8,11 +8,12 @@ from .browser_seed import seeded
 import os
 import re
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_rota, pick_view, new_context, planner_tool, SCHEDULE_VIEWS  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, new_context, planner_tool, SCHEDULE_VIEWS  # noqa: F401
 from .test_browser_overflow import adversarial, crawl, surfaces, settle
 
 pytestmark = pytest.mark.browser
@@ -123,8 +124,7 @@ def test_the_guard_finds_a_gap_a_cover_and_a_lost_header(browser):
         context.close()
 
 
-# The put-back of a redraw has landed (or none is in force): a scroll from here on is newer than it, with or without an
-# input event. Before it lands, any scroll of the grid is put back (app.ts plannerScroll).
+# The initial fitting of a redraw has finished (or no put-back is active).
 PUT_BACK_DONE = "() => !document.querySelector('#main[data-placing-scroll]')"
 # Arms the next redraw: at the first animation frame after the swap, hide and show the grid in one script turn.
 # Reading while hidden forces the clamp. The scroll event arrives after the grid's range has already returned.
@@ -139,6 +139,36 @@ CLAMP_AFTER_REDRAW = """() => { window.clampedAfterRedraw = new Promise(done => 
       const top = g.scrollTop;
       grid.style.removeProperty('display'); done(top); });
   }).observe(document.querySelector('#main'), {childList: true, subtree: true}); }); }"""
+# A frame registered before the redraw runs ahead of its landing callback. Exercise the clamp on each fitting frame
+# with a restored offset, so the last one crosses the actual handoff however many size deliveries the grid needed.
+LATE_CLAMP = """() => {
+  const main = document.querySelector('#main'), grid = () => main.querySelector('.wk-scroller'), old = grid();
+  let pending;
+  const heard = e => {
+    if (!pending || e.target !== grid() || !e.isTrusted) return;
+    if (!main.hasAttribute('data-placing-scroll')) {
+      window.lateClamp = {...pending, deliveredRange: e.target.scrollHeight - e.target.clientHeight};
+      main.removeEventListener('scroll', heard, true);
+    }
+    pending = null;
+  };
+  main.addEventListener('scroll', heard, true);
+  requestAnimationFrame(function frame() {
+    const g = grid();
+    if (g && g !== old) {
+      if (!main.hasAttribute('data-placing-scroll')) return;
+      const before = g.scrollTop, range = g.scrollHeight - g.clientHeight;
+      if (before > 1) {
+        const child = g.firstElementChild;
+        child.style.setProperty('display', 'none');
+        const short = g.scrollTop;
+        child.style.removeProperty('display');
+        pending = {before, range, short, regrown: g.scrollHeight - g.clientHeight};
+      }
+    }
+    requestAnimationFrame(frame);
+  });
+}"""
 # Every input that ends a put-back (app.ts plannerScroll), heard from here on, for a timeout's report.
 HEAR_INPUT = """() => { window.inputsHeard = [];
   for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart'])
@@ -160,6 +190,25 @@ def put_back(page, at):
     page.locator('.planner-main .wk-scroller').evaluate("g => g.setAttribute('data-put-back', '')")
 
 
+def move_during_fit(grid, start, move):
+    """Make a real move on the next grid as soon as both restored coordinates are visible."""
+    grid.evaluate("""(old, start) => {
+      const move = """ + move + """;
+      const main = document.querySelector('#main'), mounted = new MutationObserver(() => {
+        const g = main.querySelector('.wk-scroller');
+        if (!g || g === old) return;
+        mounted.disconnect();
+        function ready() {
+          if (!main.hasAttribute('data-placing-scroll')) { window.fitMove = {missed: true}; return; }
+          if (Math.abs(g.scrollLeft - start[0]) <= 1 && Math.abs(g.scrollTop - start[1]) <= 1) window.fitMove = move(g);
+          else requestAnimationFrame(ready);
+        }
+        ready();
+      });
+      mounted.observe(main, {childList: true, subtree: true});
+    }""", start)
+
+
 @pytest.mark.parametrize('view', ['Week', 'Month'])
 def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view):
     """The week and month grids scroll themselves (under the toolbar): a redraw (here a search) keeps where they were;
@@ -171,6 +220,21 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
             other = h.shift(other, f'2026-11-{day:02}T{hour:02}:00:00+03:00', f'2026-11-{day:02}T{hour + 2:02}:00:00+03:00', service=k % 2, location=k % 2)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        whole, windows = [], []
+        if view == 'Month':
+            workspace = '/api/workspaces/' + w['id']
+
+            def record_read(request):
+                url = urlsplit(request.url)
+                if url.path not in (workspace, workspace + '/parts'):
+                    return
+                query = parse_qs(url.query)
+                if url.path == workspace and query.get('view') == ['schedule']:
+                    whole.append(url.path)
+                if url.path.endswith('/parts') and query.get('part') == ['shifts'] and 'start' in query and 'end' in query:
+                    windows.append((query['start'][0], query['end'][0]))
+
+            page.on('request', record_read)
         open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, view)
@@ -196,6 +260,13 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
           frames(2, () => { const grown = g.scrollTop; above.remove(); frames(2, () => done([grown, g.scrollTop])); });
         })""")
         assert all(abs(top - at) <= 1 for top in moved), moved
+        # Move the enclosing column sideways without input. Its new position must survive the inner grid's collapse.
+        column = page.locator('.planner-main')
+        side = column.evaluate("""m => {
+          const wide = document.createElement('div'); wide.dataset.wide = '';
+          for (const [k, v] of [['flex', 'none'], ['width', `${m.clientWidth * 2}px`], ['height', '0']]) wide.style.setProperty(k, v);
+          m.append(wide); m.scrollLeft = 40; return m.scrollLeft; }""")
+        assert side > 1, 'the planner column scrolls'
         # A slower reflow (a loaded runner's fitting lands frames later) collapses the grid, clamping it to the top, and
         # then gives its height back: the scroll is put back again, however many frames later it comes (a size hook).
         clamped = page.locator('.planner-main .wk-scroller').evaluate("""g => new Promise(done => {
@@ -205,6 +276,8 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         })""")
         assert clamped == 0, 'the collapsed grid clamps its scroll'
         put_back(page, at)
+        assert abs(column.evaluate('m => m.scrollLeft') - side) <= 1
+        column.locator(':scope > [data-wide]').evaluate('wide => wide.remove()')
         # The grid's own room grows (the page around it laid out later) while what it holds, the boxes around it and every
         # scrollbar keep their size (its layout clips it), clamping its scroll short of the place, and is then given back:
         # the scroll is put back (the scroller's own size is watched, not only what it holds).
@@ -225,6 +298,33 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         page.get_by_role('searchbox').first.fill('')
         assert page.evaluate('window.clampedAfterRedraw') == 0, 'the grid hidden during the redraw clamps its scroll'
         put_back(page, at)
+        # The native scroll generated before landing arrives after landing, with the range already back. A second
+        # redraw must carry the resting position, even if the queued event could have overwritten the saved offset.
+        page.evaluate(LATE_CLAMP)
+        page.get_by_role('searchbox').first.fill('Extended')
+        page.wait_for_function('() => window.lateClamp')
+        late = page.evaluate('window.lateClamp')
+        assert abs(late['before'] - at) <= 1 and late['short'] == 0, late
+        assert late['regrown'] == late['range'] and late['deliveredRange'] >= at, late
+        put_back(page, at)
+        grid.evaluate("""g => {
+          const child = g.firstElementChild, before = g.scrollTop;
+          child.style.setProperty('display', 'none');
+          const short = g.scrollTop;
+          child.style.removeProperty('display');
+          g.addEventListener('scroll', e => { window.settledClamp = [before, short, e.isTrusted, g.scrollHeight - g.clientHeight]; }, {once: true});
+        }""")
+        page.wait_for_function('() => window.settledClamp')
+        settled = page.evaluate('window.settledClamp')
+        assert abs(settled[0] - at) <= 1 and settled[1] == 0 and settled[2] and settled[3] >= at, settled
+        put_back(page, at)
+        old = grid.element_handle()
+        page.get_by_role('searchbox').first.fill('')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, at)
+        if view == 'Month':
+            assert windows and not whole, 'Month must use its date window throughout the redraws'
         # Another rota is another view: it starts at the top.
         old = page.locator('.planner-main .wk-scroller').element_handle()
         open_rota(page, other['id'])
@@ -288,6 +388,75 @@ def test_the_grid_keeps_the_latest_scroll_around_a_redraw(browser, live_server, 
         page.wait_for_function(PUT_BACK_DONE)
         top = page.locator('.planner-main .wk-scroller').evaluate('g => g.scrollTop')
         assert abs(top - mine) <= 1, f'the place before leaving was put back over the new one: {top}'
+        grid = page.locator('.planner-main .wk-scroller')
+        move_during_fit(grid, [grid.evaluate('g => g.scrollLeft'), mine], 'g => { g.scrollTop = 10; return {top: g.scrollTop}; }')
+        page.get_by_role('searchbox').first.fill('')
+        page.wait_for_function('() => window.fitMove')
+        assert page.evaluate('window.fitMove') == {'top': 10}
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, 10)
+        # Sign out in another tab while this grid is idle. Read its actual listener before and after detachment.
+        other = open_app(context, live_server)
+        account = other.get_by_role('button', name=re.compile(r'^Account menu, '))
+        expect(account).to_be_visible()
+        cdp = context.new_cdp_session(page)
+        node = cdp.send('Runtime.evaluate', {'expression': "document.querySelector('.planner-main .wk-scroller')"})['result']['objectId']
+
+        def scroll_listeners():
+            listeners = cdp.send('DOMDebugger.getEventListeners', {'objectId': node})['listeners']
+            return [listener for listener in listeners if listener['type'] == 'scroll']
+
+        assert scroll_listeners(), 'the idle grid has an active scroll restore'
+        account.click()
+        other.get_by_role('menuitem', name='Sign out', exact=True).click()
+        expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        assert not scroll_listeners(), 'the signed-out tab still listens to the detached grid'
+    finally:
+        context.close()
+
+
+def test_grid_focus_during_fitting_keeps_its_axis_while_the_other_clamps(browser, live_server, h):
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_view(page, 'Week')
+        grid = page.locator('.planner-main .wk-scroller')
+        # Give both instances of the real Week grid horizontal travel, independent of the chosen column widths.
+        grid.evaluate("""g => { const sheet = new CSSStyleSheet();
+          sheet.replaceSync('.wk-scroller > .wk-grid {min-width: 2400px}');
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }""")
+        page.wait_for_function(PUT_BACK_DONE)
+        start = grid.evaluate("""g => {
+          g.scrollLeft = Math.floor((g.scrollWidth - g.clientWidth) / 2);
+          g.scrollTop = Math.floor((g.scrollHeight - g.clientHeight) / 4);
+          return [g.scrollLeft, g.scrollTop]; }""")
+        assert min(start) > 1, start
+        move_during_fit(grid, start, """g => {
+          g.style.minWidth = (g.scrollWidth + g.offsetWidth - g.clientWidth + 1) + 'px';
+          const short = g.scrollLeft, bottom = g.getBoundingClientRect().bottom;
+          const target = [...g.querySelectorAll('.wk-cell button.pchip:not(:disabled)')]
+            .filter(n => n.getBoundingClientRect().top >= bottom).at(-1);
+          target?.focus();
+          const top = g.scrollTop;
+          g.style.removeProperty('min-width');
+          return {short, top, focused: !!target && document.activeElement === target};
+        }""")
+        search = page.get_by_role('searchbox').first
+        search.fill('Extended')
+        page.wait_for_function('() => window.fitMove')
+        move = page.evaluate('window.fitMove')
+        assert move.get('focused') and move['short'] == 0 and move['top'] > start[1] + 1, move
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, move['top'])
+        assert abs(grid.evaluate('g => g.scrollLeft') - start[0]) <= 1
+        old = grid.element_handle()
+        search.fill('')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, move['top'])
+        assert abs(grid.evaluate('g => g.scrollLeft') - start[0]) <= 1
     finally:
         context.close()
 
