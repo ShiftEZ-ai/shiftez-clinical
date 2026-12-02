@@ -273,9 +273,10 @@ SAFETY_SCOPE_DEFINITIONS = {
     'rotation_type_ids': 'rotation_types', 'cohort_ids': 'cohorts', 'date_set_ids': 'date_sets',
     'location_ids': 'locations',
 }
-_LEGACY_SAFETY_SCOPE_FIELDS = {'category_id': 'category_ids', 'programme_id': 'programme_ids',
-    'rotation_type_id': 'rotation_type_ids', 'trainee_category_ids': 'category_ids',
-    'overflow_category_ids': 'category_ids'}
+FLAT_ONE = {'programme_ids': 'programme_id', 'rotation_type_ids': 'rotation_type_id',
+            'assignment_type_ids': 'assignment_type_id', 'location_ids': 'location_id'}
+_LEGACY_SAFETY_SCOPE_FIELDS = {single: many for many, single in FLAT_ONE.items()} | {
+    'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids'}
 
 
 def safety_scope_uses_changes(definition, changes, *, tag_views=()):
@@ -1739,9 +1740,9 @@ def _requirements(scope):
         return scope.get(many) or ([scope[single]] if scope.get(single) else [])
     lines = [{'field': f, 'op': 'any', 'values': v} for f, v in (
         ('person_ids', one('person_ids', 'person_id')), ('category_ids', one('category_ids', 'category_id')),
-        ('service_ids', one('service_ids', 'service_id')), ('programme_ids', one('', 'programme_id')),
-        ('rotation_type_ids', one('', 'rotation_type_id')), ('assignment_type_ids', one('', 'assignment_type_id')),
-        ('location_ids', one('', 'location_id')), ('tags', scope.get('tags') or []),
+        ('service_ids', one('service_ids', 'service_id')),
+        *((field, one('', single)) for field, single in FLAT_ONE.items()),
+        ('tags', scope.get('tags') or []),
         ('capability_ids', scope.get('capability_ids') or [])) if v]
     tree = scope.get('conditions')
     if tree:

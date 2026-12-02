@@ -1,9 +1,12 @@
 """Immutable department-input baselines and auditable three-way refreshes."""
 from collections import OrderedDict
 from copy import deepcopy
+from functools import lru_cache
 import json
+from typing import Annotated, Any, get_args, get_origin
 import uuid
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, select, true
 from sqlalchemy.orm import defer, object_session
 
@@ -19,7 +22,8 @@ from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
 
 BASELINE_SCHEMA_VERSION = 1
-_OMITTED_DEFAULT_HASH_VERSION = 2
+_OMITTED_DEFAULT_HASH_VERSION = 3
+_OMITTED_HASH_VERSION_BY_SOURCE = {"calendars": 2, "rules": 2, "duties": 3}
 SOURCE_NAMES = ("people", "duties", "calendars", "rules", "score", "auto", "receipts", "display")
 GENERATION_MANIFEST_VERSION = 1
 SOURCE_DEPENDENCIES = {
@@ -57,6 +61,12 @@ LIVE_OPERATIONAL_KEYS = tuple(key for key in _OPERATIONAL_KEYS if key in LIVE_DR
 _LIVE_TAG_MEMBER_KINDS = SNAPSHOT_INPUT_BASELINE["tag_members"].live_member_kinds
 LIVE_VALIDITY_FIELDS = tuple(m.Effective.__annotations__)
 LIVE_VALIDITY_SOURCES = {spec.key: spec.model for spec in snapshot_input_specs() if spec.baseline.live_validity}
+REVIEWED_CATALOGUES = {
+    spec.key: spec.model.__tablename__ for spec in snapshot_input_specs()
+    if spec.scope == "department" and spec.baseline.classification != "live"
+    and {"duties", "calendars"}.intersection(spec.baseline.groups)
+    and spec.model.__tablename__ in s.CATALOGUE_SCHEMAS
+}
 
 
 def _rule_shape(policy, kind):
@@ -741,6 +751,8 @@ def _drift_group(payload, source, department_id=None, *, tag_owners=None, worksp
     if "exceptions" in value:
         safety_ids = _safety_policy_ids(value.get("policies") or [])
         value["exceptions"] = [row for row in value["exceptions"] if row.get("policy_id") in safety_ids]
+    if "recurring_series" in value:
+        value["recurring_series"] = sorted(value["recurring_series"], key=lambda row: row["id"])
     for key in LIVE_VALIDITY_SOURCES:
         if key in value:
             ignored = (*LIVE_VALIDITY_FIELDS, "revision", *(TYPE_LABEL_FIELDS if key == "types" else ()))
@@ -799,6 +811,18 @@ def _current_safety_inputs(db, workspace, organisation, current):
             or not {"policies", "exceptions", "types", "locations", "tags", *SAFETY_SCOPE_DEFINITIONS.values()} <= current.keys()):
         return _live_safety_snapshot(db, workspace)
     return current
+
+
+def _draft_catalogue_limits(key, row, before, live):
+    if key in {"locations", "resource_pools"} and live is not None:
+        return {**row, "capacity": min((before or row)["capacity"], live["capacity"])}
+    if key == "types" and before is not None and live is not None:
+        fields = ("requirements", "supervision")
+        captured_safety = {field: before["definition"].get(field) for field in fields}
+        live_safety = {field: live["definition"].get(field) for field in fields}
+        if captured_safety != live_safety:
+            return {**row, "draft_safety": {"captured": captured_safety, "live": live_safety}}
+    return row
 
 
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
@@ -974,14 +998,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                 before = captured.get(ident)
                 # Referenced rows may already come from live. Read the previous
                 # limits from the verified capture before comparing them.
-                if key in {"locations", "resource_pools"} and ident in live:
-                    after["capacity"] = min((before or row)["capacity"], live[ident]["capacity"])
-                if key == "types" and before is not None and ident in live:
-                    fields = ("requirements", "supervision")
-                    captured_safety = {field: before["definition"].get(field) for field in fields}
-                    live_safety = {field: live[ident]["definition"].get(field) for field in fields}
-                    if captured_safety != live_safety:
-                        after["draft_safety"] = {"captured": captured_safety, "live": live_safety}
+                after = _draft_catalogue_limits(key, after, before, live.get(ident))
                 overlaid[ident] = after
                 if (before and before.get("department_id") == workspace.department_id
                         and any(before.get(field) != after.get(field) for field in LIVE_VALIDITY_FIELDS)):
@@ -1421,8 +1438,11 @@ def _diff(row, workspace, current, *, people_labels=None):
         else:
             # An omitted group follows department defaults, with independent rota rule adjustments.
             before = omitted_hashes.get(source)
-            old_projection = provenance.get("omitted_default_hash_version") != _OMITTED_DEFAULT_HASH_VERSION
-            if (before is None or (old_projection and source in {"calendars", "rules"})
+            old_projection = ((provenance.get("omitted_default_hash_version") or 0)
+                              < _OMITTED_HASH_VERSION_BY_SOURCE.get(source, 0))
+            if source == "duties" and before == department_hashes[source]:
+                old_projection = False  # Matching historical digests already prove the same ordered values.
+            if (before is None or old_projection
                     or (source == "rules" and not provenance.get("omitted_rules_workspace_scoped"))):
                 unknown.append(source)
                 continue
@@ -1435,11 +1455,13 @@ def _diff(row, workspace, current, *, people_labels=None):
             missing_fact_history = captured_rules and base.get("source_bindings") and "scheduling_facts" not in base
             if missing_fact_history and source not in unknown:
                 unknown.append(source)
-            before_rules = _reviewed_rules(base, workspace)[0] if captured_rules and not missing_fact_history else None
+            before_rules = (_reviewed_rules(base, workspace, captured=True)[0]
+                            if captured_rules and not missing_fact_history else None)
             department_rules = _reviewed_rules(current, workspace)[0]
             draft_basis = base if captured_rules else current
             if captured_rules or adjustments:
-                unadjusted, adjusted = _reviewed_rules(draft_basis, workspace, live_facts=current, adjustments=adjustments)
+                unadjusted, adjusted = _reviewed_rules(draft_basis, workspace, live_facts=current,
+                                                       adjustments=adjustments, captured=captured_rules)
             else:
                 unadjusted = adjusted = department_rules
             draft_changed = _rule_values(unadjusted) != _rule_values(adjusted)
@@ -1471,7 +1493,11 @@ def _diff(row, workspace, current, *, people_labels=None):
         if source == "rules":
             change["rule_changes"] = rule_changes
         changes.append(change)
-    _add_setting_changes(changes, base, current, included, department_id)
+    for change in changes:
+        if change["source"] in {"duties", "calendars"} & included:
+            change["keep_available"] = change["source"] not in unknown
+    _add_catalogue_changes(changes, base, current, workspace, included, unknown, tag_owners=owners)
+    _add_setting_changes(changes, base, current, included, department_id, unknown)
     return base, changes, unknown, department_hashes
 
 
@@ -1481,7 +1507,7 @@ def _mandatory_rules_hash(payload, workspace, *, reviewed=None):
     return snapshot_hash({"rules": _rule_values(rules, mandatory_only=True), "exceptions": group.get("exceptions", [])})
 
 
-def _reviewed_rules(payload, workspace, *, live_facts=None, adjustments=()):
+def _reviewed_rules(payload, workspace, *, live_facts=None, adjustments=(), captured=False):
     from packages.domain.rule_lines import bound_policies
     from .services.planning import adjusted_rules
 
@@ -1503,7 +1529,7 @@ def _reviewed_rules(payload, workspace, *, live_facts=None, adjustments=()):
         elif row["status"] == "active" and row.get("active", True):
             incompatible.append({**row, "definition": {"rule": None, "severity": "mandatory",
                                                         "incompatible_hash": snapshot_hash(definition)}})
-    bound = bound_policies(valid, context)
+    bound = bound_policies(valid, context, match_goal_sources=captured)
 
     def resolved(rows):
         result = {}
@@ -1555,44 +1581,217 @@ def _rule_changes(saved, department, unadjusted, draft, workspace, payloads, *, 
 _SETTING_MODELS = {
     "generation_defaults": s.GenerationOptions, "wish_settings": s.WishSettings, "display_settings": s.DisplaySettingsInput,
 }
+_SETTING_FIELDS = {key: model.model_fields for key, model in _SETTING_MODELS.items()}
+_SETTING_FIELDS["display_settings"] = {**_SETTING_FIELDS["display_settings"],
+    "autoschedule_animation": s.DepartmentSettingsInput.model_fields["autoschedule_animation"]}
+_MISSING = object()
 
 
-def _add_setting_changes(changes, base, current, included, department_id):
-    saved = frozen_department_settings(base, department_id, included)
-    latest = frozen_department_settings(current, department_id)
-    sources = {change["source"] for change in changes}
-    shared = set(_DEPARTMENT_FIELDS["generation_defaults"]) & sources
+@lru_cache
+def _review_adapter(annotation):
+    return TypeAdapter(annotation)
 
-    def details(path, before, after, *, known, model, title=None):
-        if before == after and known:
+
+def _review_value(value, annotation):
+    if value is _MISSING:
+        return None
+    adapter = _review_adapter(annotation)
+    return adapter.dump_python(adapter.validate_json(json.dumps(value), strict=True), mode="json", exclude_unset=True)
+
+
+def _review_fields(before, after, draft, fields, *, path=(), known=True, references=None):
+    """Compare approved fields and typed maps without returning unknown paths or raw containers."""
+    rows = []
+    incomplete = False
+
+    def visit(values, model_fields, field_path, map_types=()):
+        nonlocal incomplete
+        if values[0] == values[1] and known:
             return
-        if isinstance(after, dict) and after or isinstance(before, dict) and before:
-            previous = before if isinstance(before, dict) else {}
-            following = after if isinstance(after, dict) else {}
-            for key in sorted(previous.keys() | following.keys()):
-                field = model.model_fields.get(key) if model is not None else None
-                child = field.annotation if field and hasattr(field.annotation, "model_fields") else None
-                if path == ("display_settings",) and key == "autoschedule_animation":
-                    child = s.AutoscheduleAnimationSettings
-                yield from details((*path, key), previous.get(key), following.get(key),
-                                   known=known, model=child, title=field.title if field else None)
+        if any(value is not _MISSING and not isinstance(value, dict) for value in values):
+            incomplete = True
+            return
+        previous, following, local = (value if isinstance(value, dict) else {} for value in values)
+        for key in sorted(previous.keys() | following.keys()):
+            sides = tuple(value.get(key, _MISSING) for value in (previous, following, local))
+            if sides[0] == sides[1] and known:
+                continue
+            name = (*field_path, key)
+            if map_types:
+                key_type, annotation = map_types
+                try:
+                    _review_value(key, key_type)
+                except ValidationError:
+                    incomplete = True
+                    continue
+                title = None
+            else:
+                field = model_fields.get(key)
+                if field is None or field.exclude or key == "reason":
+                    incomplete = True
+                    continue
+                annotation, title = field.rebuild_annotation(), field.title
+            descend(sides, annotation, name, title)
+
+    def descend(sides, annotation, path, title):
+        nonlocal incomplete
+        # Optional nested records use the same field definitions as present ones.
+        inner = annotation
+        while (args := get_args(inner)) and (get_origin(inner) is Annotated or type(None) in args):
+            inner = args[0] if get_origin(inner) is Annotated else next(arg for arg in args if arg is not type(None))
+        children = getattr(inner, "model_fields", None)
+        if (children is not None or get_origin(inner) is dict) and any(isinstance(side, dict) for side in sides):
+            visit(tuple(_MISSING if side is None else side for side in sides), children, path,
+                  get_args(inner) if children is None else ())
+            return
+        if inner is Any:
+            incomplete = True
+            return
+        try:
+            values = [_review_value(side, annotation) for side in sides]
+        except ValidationError:
+            incomplete = True
             return
         label = title or path[-1].replace("_", " ").capitalize()
         if path == ("generation_defaults", "mode"):
             label = "Scheduling mode"
         elif path == ("display_settings", "autoschedule_animation", "mode"):
             label = "Auto-schedule animation mode"
-        yield {"field": ".".join(path), "label": label, "baseline": before, "department": after,
-               "draft": before if known else after, "baseline_known": known}
+        if references:
+            values = [_review_references(value, names) for value, names in zip(values, references)]
+        rows.append({"field": ".".join(path), "label": label, "baseline": values[0],
+                     "department": values[1], "draft": values[2], "baseline_known": known})
+
+    visit((before, after, draft), fields, path)
+    return rows, incomplete
+
+
+def _review_references(value, names):
+    if isinstance(value, list):
+        return [_review_references(item, names) for item in value]
+    if isinstance(value, dict):
+        return {key: _review_references(item, names) for key, item in value.items()}
+    if isinstance(value, str) and len(value) == 36:
+        try:
+            _review_value(value, s.ID)
+        except ValidationError:
+            return value
+        return names.get(value, "Unavailable")
+    return value
+
+
+def _catalogue_index(rows):
+    return {row["id"]: row for row in rows} if isinstance(rows, list) else rows
+
+
+def _catalogue_names(payload, department_id):
+    return {ident: row["name"] for key in REVIEWED_CATALOGUES for ident, row in
+            _catalogue_index(payload.get(key, {})).items() if row.get("department_id") == department_id}
+
+
+def _catalogue_review_row(key, row):
+    ignored = {"id", "department_id", "revision", "created_at", "seq", "draft_safety"}
+    if key in LIVE_VALIDITY_SOURCES:
+        ignored.update(LIVE_VALIDITY_FIELDS)
+    if key == "types":
+        ignored.update(TYPE_LABEL_FIELDS)
+    return {field: value for field, value in row.items() if field not in ignored}
+
+
+def _add_catalogue_changes(changes, base, current, workspace, included, unknown, *, tag_owners):
+    from .snapshots import _draft_catalogue_refs, booked_catalogue_row
+
+    department_id = workspace.department_id
+    references = booked = None
+    for change in changes:
+        source = change["source"]
+        if source not in included or source not in {"duties", "calendars"}:
+            continue
+        groups = [_drift_group(payload, source, department_id, tag_owners=tag_owners) for payload in (base, current)]
+        saved, latest = groups
+        items = []
+        incomplete = False
+        for key in sorted((saved.keys() & latest.keys()) - {"departments"}):
+            if saved[key] == latest[key]:
+                continue
+            catalogue = REVIEWED_CATALOGUES.get(key)
+            if catalogue is None:
+                incomplete = True
+                continue
+            before, after = (_catalogue_index(group[key]) for group in groups)
+            captures, live_rows = (_catalogue_index(payload.get(key, {})) for payload in (base, current))
+            if references is None:
+                old_names, new_names = (_catalogue_names(payload, department_id) for payload in (base, current))
+                references = old_names, new_names, {**new_names, **old_names}
+            if booked is None and key in {"types", "locations", "services"}:
+                db = object_session(workspace)
+                booked = dict(zip(("types", "locations", "services"), _draft_catalogue_refs(db, workspace))) if db else {}
+            for ident in sorted(before.keys() | after.keys()):
+                if before.get(ident) == after.get(ident):
+                    continue
+                old, new = (group.get(ident, {}) for group in (before, after))
+                captured, live = captures.get(ident), live_rows.get(ident)
+                effective = captured
+                if live is not None and ident in (booked or {}).get(key, ()):
+                    effective = booked_catalogue_row(key, live, captured or {}, draft_capacity=True)
+                if effective is not None:
+                    effective = _draft_catalogue_limits(key, effective, captured, live)
+                fields, missing = _review_fields(
+                    _catalogue_review_row(key, old), _catalogue_review_row(key, new),
+                    _catalogue_review_row(key, effective or {}), s.CATALOGUE_SCHEMAS[catalogue].model_fields,
+                    references=references)
+                for field in fields:
+                    if effective and "draft_safety" in effective and field["field"].split(".")[:2] in (
+                            ["definition", "requirements"], ["definition", "supervision"]):
+                        field["both_limits"] = True
+                incomplete |= missing
+                if fields:
+                    try:
+                        name = _review_value((live or captured)["name"], s.Name)
+                    except ValidationError:
+                        incomplete = True
+                        continue
+                    items.append({"catalogue": catalogue, "key": key, "id": ident,
+                                  "name": name, "fields": fields})
+        if incomplete and source not in unknown:
+            unknown.append(source)
+        change["catalogue_changes"] = items
+        change["keep_available"] = not incomplete and change["keep_available"]
+
+
+def _add_setting_changes(changes, base, current, included, department_id, unknown):
+    saved = frozen_department_settings(base, department_id, included)
+    latest = frozen_department_settings(current, department_id)
+    sources = {change["source"] for change in changes}
+    shared = set(_DEPARTMENT_FIELDS["generation_defaults"]) & sources
 
     for change in changes:
         source = change["source"]
-        if source not in {"score", "auto", "display"}:
+        if source not in DEPARTMENT_SETTING_FIELDS:
             continue
         settings = []
         for field in DEPARTMENT_SETTING_FIELDS[source]:
-            before, after = saved.get(field), latest.get(field)
-            rows = details((field,), before, after, known=field in saved, model=_SETTING_MODELS[field])
+            before, after = (side.get(field, _MISSING) for side in (saved, latest))
+            if before is _MISSING and after is _MISSING:
+                continue
+            known = field in saved
+            if source == "calendars":
+                if not known or before == after:
+                    continue
+                names = None
+                if field == "operating_calendar_id":
+                    old_names, new_names = (_catalogue_names(payload, department_id) for payload in (base, current))
+                    names = old_names, new_names, old_names
+                rows, incomplete = _review_fields({field: before}, {field: after} if after is not _MISSING else {},
+                    {field: before}, {field: s.DepartmentSettingsInput.model_fields[field]},
+                    references=names)
+            else:
+                rows, incomplete = _review_fields(before, after, before if known else after,
+                                                  _SETTING_FIELDS[field], path=(field,), known=known)
+            if incomplete:
+                if source not in unknown:
+                    unknown.append(source)
+                change["keep_available"] = False
             if field == "generation_defaults" and len(shared) > 1:
                 # One backing value, with its scoring and scheduling fields displayed once.
                 rows = (row for row in rows if row["field"].startswith("generation_defaults.scoring.") == (source == "score"))
@@ -1600,6 +1799,29 @@ def _add_setting_changes(changes, base, current, included, department_id):
                     change["decision_group"] = field
             settings.extend(rows)
         change["settings_changes"] = settings
+
+
+def _keep_catalogue_changes(merged, base, items):
+    for key in {item["key"] for item in items}:
+        original = _catalogue_index(base[key])
+        current = _catalogue_index(merged[key])
+        for item in items:
+            if item["key"] != key:
+                continue
+            ident = item["id"]
+            if ident not in original:
+                current.pop(ident, None)
+                continue
+            row = deepcopy(original[ident])
+            if ident in current and key in LIVE_VALIDITY_SOURCES:
+                live_fields = (*LIVE_VALIDITY_FIELDS, *(TYPE_LABEL_FIELDS if key == "types" else ()))
+                row.update({field: current[ident][field] for field in live_fields if field in current[ident]})
+            if key == "tags":
+                row["members"] = {**_tag_members(row, live=False),
+                                  **_tag_members(current.get(ident, {}), live=True)}
+            current[ident] = row
+        if isinstance(merged[key], list):
+            merged[key] = [current[ident] for ident in sorted(current)]
 
 
 def _refresh_comparison(db, actor, command, *, applying=False):
@@ -1627,6 +1849,9 @@ def _refresh_comparison(db, actor, command, *, applying=False):
                 select(m.Person.id, m.Person.display_name).where(department_person(actor.organisation_id, actor.department_id)))}
 
         base, changes, unknown, department_hashes = _diff(row, workspace, current, people_labels=people_labels)
+        if any(change.get("catalogue_changes") or change["source"] == "calendars" and change.get("settings_changes")
+               for change in changes):
+            require_catalogue_read(actor)
     included = row.included_sources if row is not None else SOURCE_NAMES
     omitted = (row.omitted_sources or ()) if row is not None else ()
     comparison_hash = snapshot_hash({
@@ -1680,13 +1905,15 @@ def refresh(db, actor, command):
     require(not any(item["safety"] and selected.get(item["source"]) == "keep_draft" for item in preview["changes"]),
             "SAFETY_RULE", "A changed mandatory rule must use the department baseline", 409)
     require(not any(selected.get(item["source"]) == "keep_draft"
-                    and any(not setting["baseline_known"] for setting in item.get("settings_changes", ()))
+                    and (item.get("keep_available") is False
+                         or any(not setting["baseline_known"] for setting in item.get("settings_changes", ())))
                     for item in preview["changes"]),
-            "REFRESH_DECISION_CONFLICT", "Use department when earlier settings are unavailable", 409)
+            "REFRESH_DECISION_CONFLICT", "Use department when values cannot be reviewed", 409)
     included = set(row.included_sources or ()) if row is not None else set()
     require(row is not None or not selected, "REFRESH_DECISION_INVALID",
             "There are no saved inputs to keep in this draft", 422)
     merged = deepcopy(current)
+    changes = {change["source"]: change for change in preview["changes"]}
     for source in SOURCE_NAMES:
         if source not in included:
             continue
@@ -1694,6 +1921,9 @@ def refresh(db, actor, command):
             if source in DEPARTMENT_SETTING_FIELDS:
                 ident = workspace.department_id
                 merged["departments"][ident].update(frozen_department_settings(base, ident, [source]))
+            if source in {"duties", "calendars"}:
+                _keep_catalogue_changes(merged, base, changes.get(source, {}).get("catalogue_changes", ()))
+                continue
             for key in SOURCE_KEYS[source] - {"departments"}:
                 if key in base:
                     merged[key] = deepcopy(base[key])

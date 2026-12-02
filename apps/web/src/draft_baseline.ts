@@ -23,9 +23,12 @@ export const changeLabel=(c:{source?:string;status:string;mandatory?:boolean;rul
 export const SAFETY_DECIDED='Use department (required)';
 export const UNDECIDED='Choose an outcome for each conflict';
 export type ComparedValues<T>={baseline:T;department:T;draft:T;baseline_known:boolean};
+export type BaselineField=ComparedValues<unknown>&{field:string;label:string;both_limits?:boolean};
 export type BaselineChange={source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety:boolean;mandatory:boolean;
   rule_changes?:(ComparedValues<string[]|null>&{id:string;name:string})[];
-  settings_changes?:(ComparedValues<unknown>&{field:string;label:string})[];
+  settings_changes?:BaselineField[];
+  catalogue_changes?:{name:string;fields:BaselineField[]}[];
+  keep_available?:boolean;
   decision_group?:'generation_defaults'};
 /** The server marks rows that Apply saves together. Any unavailable setting rules out Keep for that whole decision. */
 export function reviewGroups(changes:BaselineChange[]){
@@ -36,10 +39,10 @@ export function reviewGroups(changes:BaselineChange[]){
     if(items)items.push(change);else groups.set(key,[change]);
   }
   return [...groups.values()].map(items=>{
-    const first=items[0],required=items.some(c=>c.safety||c.settings_changes?.some(s=>!s.baseline_known));
+    const first=items[0],required=items.some(c=>c.safety||c.keep_available===false||c.settings_changes?.some(s=>!s.baseline_known));
     const conflict=items.some(c=>c.status==='conflict');
     return {items,source:first.source,name:first.decision_group?'score and auto-schedule defaults':baselineSourceLabel(first.source),
-      required,conflict,hasDecision:required||conflict||!!first.decision_group||items.some(c=>c.settings_changes?.length)};
+      required,conflict,hasDecision:required||conflict||!!first.decision_group||items.some(c=>c.keep_available||c.settings_changes?.length)};
   });
 }
 /** A group can have both a confirmed change and missing historical values. Count only the confirmed changes. */

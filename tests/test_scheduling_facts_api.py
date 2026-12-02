@@ -350,6 +350,68 @@ def test_staff_reads_only_their_own_shared_goal_amount_and_no_source_evidence(h)
 
 
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("choice,paused", [("keep_draft", False), ("use_department", False), ("use_department", True)])
+def test_old_draft_reviews_a_restored_goal_with_a_new_personal_amount(h, choice, paused):
+    from apps.api.workspace_baselines import latest, verify
+    from packages.domain.rule_lines import bound_policies
+    from .test_workspace_baselines import apply_preview, refresh_state
+
+    rule = h.policy({"kind": "balance_goal", "metric": "hours", "aim": "target", "amount": 10}, severity="advisory")
+    draft = h.workspace("Goal before retirement")
+    if paused:
+        draft = h.command("coordinator", "workspace.rule_adjust", {"policy_id": rule["id"], "mode": "off",
+            "reason": "Pause this advisory goal"}, draft["id"], draft["revision"])["workspace"]
+    retired = h.command("approver", "policy.retire", {"reason": "Retire the advisory goal"},
+                        rule["id"], rule["revision"])["record"]
+    restored = h.command("approver", "policy.restore", {"reason": "Restore the approved goal"},
+                         rule["id"], retired["revision"])["record"]
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    earlier = h.get("coordinator", path)
+    person = h.seed["people"][0]
+    target = decide(h, h.command("coordinator", "person.workload.propose", {
+        "kind": "target", "person_id": person, "catalogue_id": "fair_share",
+        "goal_ref": {"policy_id": rule["id"], "revision": restored["revision"]},
+        "line": {"id": str(uuid.uuid4()), "numbers": {"target": {"value": 7, "level": "medium"}},
+                 "settings": {"balance_goal": {"metric": "hours", "aim": "target"}}},
+        "reason": "Set the personal amount on the restored goal"})["fact"])["fact"]
+
+    preview = h.get("coordinator", path)
+    cmd = h.command("coordinator", "workspace.baseline.refresh.preview", {}, draft["id"], draft["revision"])
+    assert earlier["comparison_hash"] != preview["comparison_hash"] == cmd["comparison_hash"]
+    [change] = [item for group in preview["changes"] for item in group.get("rule_changes", ()) if item["id"] == rule["id"]]
+    [saved], [department] = change["baseline"], change["department"]
+    assert "aim for 10 hours" in saved and ": aim for 7 hours" not in saved
+    assert "aim for 10 hours" in department and ": aim for 7 hours" in department
+    assert change["draft"] == (None if paused else [saved])
+    state = refresh_state(h, draft)
+    assert apply_preview(h, draft, earlier, status=409, decisions={"rules": choice})["error"]["code"] == "STALE_BASELINE"
+    assert refresh_state(h, draft) == state
+
+    result = apply_preview(h, draft, preview, decisions={"rules": choice})
+    revision = restored["revision"] if choice == "use_department" else rule["revision"]
+    with transaction(h.app.state.engine) as db:
+        frozen = verify(latest(db, draft["id"]))
+        [stored] = [row for row in frozen["policies"] if row["id"] == rule["id"]]
+        [fact] = [row for row in frozen["scheduling_facts"] if row["id"] == target["id"]]
+        assert stored["revision"] == revision and fact["data"]["goal_ref"]["revision"] == restored["revision"]
+        assert fact["data"]["line"]["numbers"]["target"]["value"] == 7
+        with pytest.raises(ValueError, match="source revision is stale"):
+            bound_policies([rule], {"scheduling_facts": [fact]})
+    effective = [row for row in h.snapshot(result["workspace"])["policies"] if row["id"] == rule["id"]]
+    if paused:
+        assert not effective
+    else:
+        [goal] = effective
+        expected = {person: 7} if choice == "use_department" else {}
+        assert goal["revision"] == revision and (goal["definition"]["rule"].get("person_amounts") or {}) == expected
+    workspace, rows, events = refresh_state(h, draft)
+    assert workspace["rule_adjustments"] == state[0]["rule_adjustments"] and rows[:-1] == state[1]
+    assert rows[-1][1] == result["snapshot_hash"]
+    assert events[-1].detail["baseline_refresh"]["comparison_hash"] == preview["comparison_hash"]
+    assert h.get("coordinator", path)["baseline"]["id"] == result["baseline"]["id"]
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
 def test_native_personal_target_protects_converted_goal_destination_chain(h):
     from tests.test_rule_catalogue_v2_api import proposed
 
@@ -380,6 +442,7 @@ def test_native_personal_target_protects_converted_goal_destination_chain(h):
     assert h.command("approver", "policy.activate", {"reason": "A linked target still pins this source"},
         changed["id"], changed["revision"], status=409)["error"]["code"] == "GOAL_HAS_PERSONAL_TARGETS"
     decide(h, target, "retire")
+    older = h.workspace("Converted goal before replacement")
     changed = h.command("approver", "policy.activate", {"reason": "The personal amount ended before the source change"},
         changed["id"], changed["revision"])["record"]
     assert h.command("coordinator", "person.workload.propose", payload, status=409)["error"]["code"] == "STALE_GOAL"
@@ -387,6 +450,12 @@ def test_native_personal_target_protects_converted_goal_destination_chain(h):
     current_source = next(p for p in h.snapshot(w)["policies"] if p["id"] == goal["id"])
     payload["goal_ref"]["revision"] = current_source["revision"]
     target = decide(h, h.command("coordinator", "person.workload.propose", payload)["fact"])["fact"]
+    preview = h.get("coordinator", f"/api/workspaces/{older['id']}/baseline/refresh-preview")
+    [change] = [item for row in preview["changes"] for item in row.get("rule_changes", ()) if item["id"] == goal["id"]]
+    assert ": aim for 7 hours" in " ".join(change["department"])
+    assert all(": aim for 7 hours" not in " ".join(change[side]) for side in ("baseline", "draft"))
+    [captured] = [p for p in h.snapshot(older)["policies"] if p["id"] == goal["id"]]
+    assert captured["revision"] < current_source["revision"] and not captured["definition"]["rule"].get("person_amounts")
     for role in ("staff", "coordinator"):
         own = h.get(role, f"/api/people/{target['person_id']}/scheduling-facts")
         resolved = next(p for p in own["effective"] if p["policy_id"] == goal["id"])
@@ -400,6 +469,25 @@ def test_native_personal_target_protects_converted_goal_destination_chain(h):
         changed["id"], changed["revision"], status=409)["error"]["code"] == "GOAL_HAS_PERSONAL_TARGETS"
     assert next(p for p in h.snapshot(w)["policies"] if p["id"] == goal["id"])["definition"]["rule"]["person_amounts"] == {
         target["person_id"]: 7}
+
+
+def test_captured_goals_apply_personal_amounts_only_to_their_exact_source_line():
+    from packages.domain.rule_lines import _native_facts
+
+    policy_id, source_line, destination_line, person = (str(uuid.uuid4()) for _ in range(4))
+    line = {"id": destination_line, "_source_identity": source_line, "numbers": {"target": {"level": "medium"}}}
+    policy = {"id": policy_id, "revision": 2, "definition": {"rule": {"kind": "catalogue", "lines": [line]}}}
+    fact = {"kind": "target", "person_id": person, "data": {
+        "catalogue_id": "fair_share", "goal_ref": {"policy_id": policy_id, "revision": 2, "line_id": destination_line},
+        "line": {"numbers": {"target": {"value": 7, "level": "medium"}}}}}
+    assert _native_facts([policy], [fact], match_goal_sources=True) == [policy]
+    with pytest.raises(ValueError, match="one exact source line"):
+        _native_facts([policy], [fact], match_goal_sources=False)
+    fact["data"]["goal_ref"]["line_id"] = source_line
+    [bound] = _native_facts([policy], [fact], match_goal_sources=True)
+    [resolved] = bound["definition"]["rule"]["lines"]
+    assert resolved["settings"]["balance_goal"]["person_amounts"] == {person: 7}
+    assert "settings" not in line
 
 
 def test_one_personal_amount_per_exact_goal_can_be_replaced_or_ended(h):

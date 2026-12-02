@@ -521,9 +521,18 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
         return 'must follow a different duty pattern (conditions apply — see lines)'
     if kind == 'supervision_limit':
         maximum = rule.get('maximum')
-        if maximum is not None:
-            return f'at most {maximum:g} {_singular("trainees", maximum)}'
         ranks = rule.get('trainee_category_ids') or ()
+        if maximum is not None:
+            limit = f'at most {maximum:g} {_singular("trainees", maximum)}'
+            if complete:
+                def rank_names(ids):
+                    return _rank_group([label or 'Unavailable rank' for label in _value_labels(data, 'category_ids', ids)])
+
+                limit += f' per supervisor, counting {rank_names(ranks) if ranks else "all trainee ranks"}'
+                extra = rule.get('overflow_maximum', 0)
+                if extra:
+                    limit += f' with up to {extra:g} extra for {rank_names(rule["overflow_category_ids"])}'
+            return limit
         if ranks and data:
             labels = [_rank_text(data.get('categories', {}).get(value, {})) for value in ranks]
             labels = [label for label in labels if label]

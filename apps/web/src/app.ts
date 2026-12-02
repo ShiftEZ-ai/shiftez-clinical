@@ -2437,6 +2437,7 @@ function baselineSettingValue(field:string,value:unknown):Child{
     return entries.length?ruleFacts(entries.map(([k,v])=>[statusLabel(k),baselineSettingValue(field+'.'+k,v)])):'No fields';
   }
   if(typeof value==='boolean')return value?'Yes':'No';
+  if(typeof value==='number'&&(field==='weekend_days'||field.endsWith('.weekday')))return WEEKDAYS[value]??String(value);
   if(field.startsWith('generation_defaults.')){
     const key=field.slice('generation_defaults.'.length);
     const choices:Partial<Record<string,Choice[]>>=GENERATION_CHOICES;
@@ -2458,9 +2459,9 @@ function baselineSettingValue(field:string,value:unknown):Child{
   }
   return String(value);
 }
-function comparisonFacts<T>(name:string,values:ComparedValues<T>,show:(value:T)=>Child){
+function comparisonFacts<T>(name:string,values:ComparedValues<T>,show:(value:T,side:'baseline'|'department'|'draft')=>Child){
   const facts=ruleFacts(([['baseline','Saved baseline'],['department','Department'],['draft','This draft']] as const)
-    .map(([key,label])=>[label,key==='baseline'&&!values.baseline_known?'Unknown':show(values[key])]));
+    .map(([key,label])=>[label,key==='baseline'&&!values.baseline_known?'Unknown':show(values[key],key)]));
   return el('section',{'aria-label':name},el('strong',{},bidi(name)),facts);
 }
 function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:BaselineRefreshPreview,previousReason?:string){
@@ -2484,6 +2485,11 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
         if(!sameStatus)details.append(el('p',{},labels[i]+' · '+statuses[i]));
         for(const rule of item.rule_changes||[])details.append(comparisonFacts(rule.name,rule,values=>
           values===null?'Not present':values.length?el('div',{},...values.map(v=>el('div',{},bidi(v)))):'No active statements'));
+        for(const record of item.catalogue_changes||[]){
+          details.append(el('section',{'aria-label':record.name},el('strong',{},bidi(record.name)),
+            ...record.fields.map(field=>comparisonFacts(field.label,field,(value,side)=>
+              side==='draft'&&field.both_limits?'Saved and department limits apply':baselineSettingValue(field.field,value)))));
+        }
         for(const setting of item.settings_changes||[]){
           const wish=setting.field.match(/^wish_settings\.types\.([^.]+)\./);
           const name=wish?wishKindLabel(wish[1])+' · '+setting.label:setting.label;
@@ -2508,9 +2514,9 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
       if(required){fixed[source]='use_department';return SAFETY_DECIDED;}
       if(!hasDecision)return '';
       const s=select(`Decision for ${name}`,[{value:'use_department',label:'Use department'},{value:'keep_draft',label:'Keep this draft'}],conflict?'':'use_department');
-      s.input.setAttribute('aria-label',`Decision for ${name}`);s.input.addEventListener('change',sync);
+      s.input.addEventListener('change',sync);
       decisions.set(source,s.input);
-      return s.input;};
+      return s.wrap;};
     comparison(form,groups.some(g=>g.hasDecision)?decide:undefined);
     const reason=area('Reason',previousReason??'');reason.input.required=true;
     form.append(reason.wrap);

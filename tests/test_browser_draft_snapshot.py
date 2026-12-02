@@ -420,6 +420,60 @@ def set_review_settings(h, mode, cap, animation):
               "autoschedule_animation": {"mode": animation}}, me["department"]["id"], me["organisation"]["revision"])
 
 
+@pytest.mark.parametrize("width,height,choice,stored_time", [(1440, 900, "use_department", "10:00"),
+    (390, 844, "keep_draft", "08:00")], ids=["desktop-use", "phone-keep"])
+def test_second_duty_review_shows_fresh_timing_and_records_the_decision(browser, live_server, h, width, height, choice, stored_time):
+    from .test_resources_calendars import update
+
+    def definition(start):
+        return {"default_timing": {"start_time": start, "end_time": "12:00"}}
+
+    duty = h.configure("assignment_types", {"name": "Synthetic timing comparison", "starts_on": "2020-01-01",
+                      "definition": definition("08:00")})["record"]
+    draft = h.workspace("Review saved duty timing")
+    revised = update(h, "assignment_types", duty, definition=definition("09:00"))
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    context, page = sign_in(browser, live_server, "coordinator", viewport={"width": width, "height": height}, phone_notice=True)
+    try:
+        open_draft(page, live_server, draft, width)
+        expect(page.get_by_role("button", name=re.compile(r"^1 department change since this baseline"))).to_be_visible()
+        with page.expect_response(lambda response: response.url.endswith(path)) as opened:
+            planner_tool(page, "Refresh draft baseline")
+        dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
+        record = dialog.get_by_role("region", name=duty["name"], exact=True)
+        sides = record.get_by_role("region", name="Start time", exact=True).get_by_role("definition")
+        decision = dialog.get_by_label("Decision for Duties and places", exact=True)
+        reason = dialog.get_by_label("Reason", exact=True)
+        expect(sides).to_have_text(["08:00", "09:00", "08:00"])
+        expect(decision).to_have_value("use_department")
+        decision.select_option("keep_draft")
+        reason.fill("Review the updated duty start")
+
+        update(h, "assignment_types", revised, definition=definition("10:00"))
+        with (page.expect_response(lambda response: is_baseline_apply(response.request)) as refused,
+              page.expect_response(lambda response: response.url.endswith(path)) as reloaded):
+            dialog.get_by_role("button", name="Apply refresh").click()
+        assert refused.value.status == 409 and refused.value.json()["error"]["code"] == "STALE_BASELINE"
+        first, fresh = opened.value.json(), reloaded.value.json()
+        assert first["comparison_hash"] != fresh["comparison_hash"] and first["revision"] == fresh["revision"]
+        expect(dialog).to_contain_text("The comparison changed. Review it again.")
+        expect(sides).to_have_text(["08:00", "10:00", "08:00"])
+        expect(reason).to_have_value("Review the updated duty start")
+        expect(decision).to_have_value("use_department")
+        decision.select_option(choice)
+        with page.expect_response(lambda response: is_baseline_apply(response.request)) as saved:
+            save_dialog(dialog, "Apply refresh")
+        assert saved.value.ok and saved.value.json()["result"]["decisions"] == {"duties": choice}
+        assert saved.value.request.post_data_json["payload"]["expected_comparison_hash"] == fresh["comparison_hash"]
+        with transaction(h.app.state.engine) as db:
+            original = verify(db.get(m.WorkspaceBaseline, draft["baseline"]["id"]))
+            current = verify(latest(db, draft["id"]))
+            assert original["types"][duty["id"]]["definition"]["default_timing"]["start_time"] == "08:00"
+            assert current["types"][duty["id"]]["definition"]["default_timing"]["start_time"] == stored_time
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
 def test_fresh_review_shows_the_current_personal_target_for_a_paused_goal(browser, live_server, h, width, height):
     from .test_autoschedule_animation import save as save_animation

@@ -392,6 +392,58 @@ def test_publication_checks_a_service_relinked_to_a_new_open_calendar(h):
     assert issued["publication_id"]
 
 
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("form", ["flat", "condition"])
+@pytest.mark.parametrize("direction", ["into", "out_of"])
+def test_reparenting_preserves_both_location_rule_bases_through_publication(h, form, direction):
+    from .test_tags import members
+
+    opening = calendar(h)
+    room = attach(h, opening)
+    parents = [h.configure("locations", {"name": name, "starts_on": "2026-01-01",
+        "location_type_id": room["location_type_id"], "capacity": 12, "calendar_id": opening["id"]})["record"]
+        for name in ("Synthetic restricted parent", "Synthetic open parent")]
+    restricted, open_parent = parents
+    inward = direction == "into"
+    old, new = (open_parent, restricted) if inward else (restricted, open_parent)
+    room = update(h, "locations", room, parent_id=old["id"])
+    person = h.seed["people"][0]
+    tag = h.configure("tags", {"name": "Synthetic restriction group", "labels": ["people"]})["record"]
+    if inward:
+        tag = members(h, tag, add=[("people", person)])["record"]
+    where = ({"location_id": restricted["id"]} if form == "flat" else
+             {"conditions": {"conditions": [{"field": "location_ids", "op": "any", "values": [restricted["id"]]}]}})
+    rule = h.policy({"kind": "restriction"}, {**where, "tags": [tag["name"]]})
+    draft = h.shift(h.workspace("Location rule approval"))["workspace"]
+    assert evaluate(h.snapshot(draft))["valid"]
+    submitted = h.lifecycle(draft, "submit")["workspace"]
+    approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
+
+    update(h, "locations", room, parent_id=new["id"])
+    if not inward:
+        # Keep the captured location obligation, but make it reach this person only after approval.
+        tag = members(h, tag, add=[("people", person)])["record"]
+    checked = h.snapshot(approved)
+    assert checked["_captured_locations"][room["id"]]["parent_id"] == old["id"]
+    assert checked["_current_locations"][room["id"]]["parent_id"] == new["id"]
+
+    def restricted_person(findings):
+        return any(row["code"] == "RESTRICTION" and row["person_id"] == person
+                   and row["severity"] == "error" for row in findings)
+
+    assert restricted_person(evaluate(checked)["findings"]), rule["id"]
+    refused = h.lifecycle(approved, "publish", status=422)["error"]
+    assert refused["code"] == "VALIDATION_FAILED" and restricted_person(refused["details"]["findings"])
+    assert not h.get("coordinator", "/api/publications")["publications"]
+    reopened = h.lifecycle(approved, "reopen")["workspace"]
+    refused = h.lifecycle(reopened, "submit", status=422)["error"]
+    assert refused["code"] == "VALIDATION_FAILED" and restricted_person(refused["details"]["findings"])
+
+    members(h, tag, remove=[("people", person)])
+    result = h.publish(reopened)
+    assert result["publication_id"]
+
+
 @pytest.mark.parametrize("custom", [False, True], ids=["captured-duties", "omitted-duties"])
 def test_unused_skill_added_after_approval_keeps_publication_current(h, custom):
     draft = h.command("coordinator", "workspace.create", {

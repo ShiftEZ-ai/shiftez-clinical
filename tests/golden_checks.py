@@ -189,6 +189,36 @@ def check_cover(data, ids, spec):
 
 
 @register_check
+def check_reparented_location_restrictions(data, ids, spec):
+    expected = spec['expect']
+    bindings = {rule: 0 for rule in expected['binding_rules']}
+    for move, ancestry in expected['counterfactual'].items():
+        sid = ids[move]
+        room = shift(data, sid)['location_id']
+        assert data['_captured_locations'][room]['parent_id'] == ids[ancestry['captured']]
+        assert data['_current_locations'][room]['parent_id'] == ids[ancestry['current']]
+        for rule in bindings:
+            person, rid = ids[rule + '_person'], ids[rule]
+            enabled = {**data, 'shifts': [shift(data, sid)], 'focus_ids': [sid],
+                       'eligibilities': [row for row in data['eligibilities'] if row['person_id'] == person]}
+            copies = {row['id'] for row in data['policies'] if row.get('_source_policy_id', row['id']) == rid}
+            disabled_rule = {**enabled, 'policies': [row for row in data['policies'] if row['id'] not in copies]}
+            broken = copy.deepcopy(enabled)
+            place(broken, sid, [person])
+            hits = [row for row in evaluate(broken)['findings']
+                    if row['code'] == ancestry['code'] and row['severity'] == 'error'
+                    and row['person_id'] == person and row['rule_id'] in copies]
+            assert hits, (move, rule)
+            bindings[rule] += len(hits)
+            for seed in expected['seed_robustness']['seeds']:
+                blocked = solve(enabled, seed, feasibility_only=True)
+                assert blocked['solver_status'] == 'INFEASIBLE' and not blocked['additions'], blocked
+                control = feasible(disabled_rule, solve(disabled_rule, seed, feasibility_only=True))
+                assert [row['person_id'] for row in shift(control, sid)['participants']] == [person]
+    return {'assertions': {'counterfactual', 'seed_robustness'}, 'bindings': bindings}
+
+
+@register_check
 def check_skill_seat_order(data, ids, spec):
     from packages.domain.generation import generate as greedy
 

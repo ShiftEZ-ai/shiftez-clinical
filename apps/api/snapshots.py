@@ -1225,7 +1225,7 @@ def _snapshot_inputs(db, org):
     # A pager number is a contact detail, not a scheduling input: the rota snapshot leaves it out.
     acquired = records_many(db, sources, exclude={'people': ('pager',)},
         order_by={**SCHEDULING_ORDER, 'eligibilities': (m.Eligibility.created_at, m.Eligibility.seq, m.Eligibility.id),
-                  'policies': POLICY_ORDER})
+                  'policies': POLICY_ORDER, 'recurring_series': (m.RecurringSeries.id,)})
     result.update({name: {row['id']: row for row in acquired[name]} for name in [*keyed, 'people']})
     # Department rows carry the captured score/auto/display settings used by
     # draft baselines; keep them in the shared payload as keyed records.
@@ -1336,6 +1336,13 @@ def _draft_catalogue_refs(db, workspace):
     return {row[0] for row in refs}, {row[1] for row in refs}, services
 
 
+def booked_catalogue_row(key, live, saved, *, draft_capacity):
+    # These links resolve against the draft's captured calendars and ancestry.
+    frozen_fields = {"locations": ("parent_id", "calendar_id"), "services": ("calendar_id",)}
+    return {**live, **{field: saved[field] for field in frozen_fields.get(key, ())
+                       if field in saved and draft_capacity}}
+
+
 def checked_policy_shapes(policies):
     """Refuse uncheckable active rules before an assembler dereferences their bodies."""
     malformed = [row for row in policies if not isinstance(row.get('definition'), dict)
@@ -1370,6 +1377,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                    if (mandatory_rules or current_mandatory) and not current_scheduling else {})
     current_mandatory = draft_rules.get('draft_policy_basis') == REVIEW_POLICY_BASIS
     baseline = None
+    policies_captured = False
     captured_locations = {}
     if shared_inputs is None and not current_scheduling:
         shared_inputs = _fingerprint_shared_inputs(db, workspace)
@@ -1413,15 +1421,12 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     catalogue_inputs[key] = catalogue
                 if people_ids and workspace.status not in {"draft", "submitted", "approved"}:
                     catalogue_inputs['people'] = {ident: json_value(row) for ident, row in current_people.items()}
-                # These links must resolve together with the draft's calendars and date sets.
-                frozen_fields = {"locations": ("parent_id", "calendar_id"), "services": ("calendar_id",)}
                 for key, ids in (("types", type_ids), ("locations", location_ids), ("services", service_ids), ("people", people_ids)):
                     saved = dict(saved_inputs.get(key) or {})
                     current = catalogue_inputs.get(key) or {}
                     for ident in ids & current.keys():
-                        row = saved.get(ident, {})
-                        saved[ident] = {**current[ident], **{field: row[field]
-                            for field in frozen_fields.get(key, ()) if field in row and draft_capacity}}
+                        saved[ident] = booked_catalogue_row(key, current[ident], saved.get(ident, {}),
+                                                           draft_capacity=draft_capacity)
                     saved_inputs[key] = saved
                 shared_inputs = saved_inputs
             else:
@@ -1649,9 +1654,12 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
     from packages.domain.rule_lines import bound_policies
     # This rota's adjustments over the department rules (switch off, or another number).
     adjustments = [r for r in (workspace.rule_adjustments or []) if r['policy_id'] not in overridden_ids]
+    mixed_draft = (policies_captured and workspace.status in CAPTURED_GENERATION_STATES
+                   and not policy_overrides and not fact_overrides)
 
     def resolve(policies, quality):
-        policies = bound_policies(checked_policy_shapes(policies), result, read_quality=quality)
+        policies = bound_policies(checked_policy_shapes(policies), result, read_quality=quality,
+                                  match_goal_sources=mixed_draft)
         if adjustments:
             from .services.planning import adjusted_rules
             policies = [q for p in policies if (q := adjusted_rules(p, adjustments)) is not None]

@@ -76,12 +76,15 @@ const display={...score,source:'display',settings_changes:[{baseline_known:false
 const decision=rows=>reviewGroups(rows).map(g=>[g.source,g.items.map(c=>c.source),g.required,g.conflict,g.hasDecision]);
 console.log(JSON.stringify([decision([score,auto]),decision([link(auto),link(score),display]),
   decision([link(score),link({...auto,settings_changes:display.settings_changes})]),
-  decision([{source:'rules',status:'department',safety:true}])]));""")
+  decision([{source:'rules',status:'department',safety:true}]),
+  decision([{source:'duties',status:'department',keep_available:true},
+            {source:'calendars',status:'department',keep_available:false}])]));""")
     assert result == [
         [['score', ['score'], False, False, True], ['auto', ['auto'], False, True, True]],
         [['auto', ['auto', 'score'], False, True, True], ['display', ['display'], True, False, True]],
         [['score', ['score', 'auto'], True, True, True]],
         [['rules', ['rules'], True, False, True]],
+        [['duties', ['duties'], False, False, True], ['calendars', ['calendars'], True, False, True]],
     ]
 
 
