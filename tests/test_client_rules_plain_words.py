@@ -158,3 +158,166 @@ def test_an_unfiltered_view_sends_no_scope_and_a_view_over_the_servers_limit_say
     assert got['limit'] == s.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT
     assert over == {'error': f'This view lists more than {s.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT} rules. '
                              'Narrow it with Search or Filter to print it.'}
+
+
+_STRENGTH_SCRIPT = """globalThis.document={cookie:'',addEventListener(){}};globalThis.window=globalThis;const asked=[];
+globalThis.addEventListener=()=>{};globalThis.location={hash:''};globalThis.history={pushState(){},replaceState(){}};
+globalThis.matchMedia=()=>({matches:false,addEventListener(){}});
+const p=JSON.parse(process.argv[1]);
+globalThis.fetch=async u=>{const q=new URL(String(u),'http://x/');asked.push({ids:q.searchParams.has('rule_ids')?q.searchParams.getAll('rule_ids'):null,
+  workspace:q.searchParams.get('workspace_id')});
+  return new Response(JSON.stringify({at:'2026-11-28',groups:[{key:'a',letter:'A',label:'How many people',order:1}],rules:p.summaries,
+    conflicts:[],fingerprint:'a1b2c3d4e5f6a7b8'}),{status:200});};
+const m=await import(__RC__),g=await import(__GEN__),v=await import(__VIEW__),pk=await import(__PACK__);
+const ctx={me:{display_name:'Rota lead',department:{name:'Department'}},catalogues:{categories:[{id:'k1',name:'Senior',description:'Senior staff on the rota'}],tags:[]}};
+const names=m.namer(ctx),cat=id=>g.RULE_CATALOGUE_V2.find(e=>e.id===id);
+const entries=Object.fromEntries(p.rules.map(r=>[r.key,{...cat(r.catalogue_id),rule:{id:r.rule_id,definition:{rule:{lines:r.lines,settings:{}}}},
+  proposed:null,reach:{},people:0,overlaps:0,applied_strengths:r.applied}]));
+const out=[];
+for(const run of p.runs){
+  const source=run.draft?{kind:'snapshot',workspace_id:'w1',baseline_id:'b1',captured_at:'2026-11-20'}:null;
+  const host=pk.rulesPackHost({ctx,data:{day:'2026-11-28',source},names,views:[],sourceLabel:run.draft?'Winter draft':undefined,
+    scope:()=>({name:'Strengths',filters:['Search: strength'],all:false,entries:run.entries.map(k=>entries[k])})});
+  out.push(await host.paged.pages({...pk.RULE_PRESETS.find(x=>x.id==='builtin:rules-signoff').print,format:'text',view_id:null}));}
+const w=entries.workload,[broad,child]=w.rule.definition.rule.lines,one={...child,numbers:{max:{value:3,level:null}}};
+const sorted=ls=>[...ls].sort((a,b)=>m.specificFirst(a)-m.specificFirst(b));
+const said=cell=>m.numbersText(one,undefined,undefined,'',cell);
+console.log(JSON.stringify({out,asked,names:Object.fromEntries(Object.entries(entries).map(([k,e])=>[k,e.name])),
+  stored:m.ruleLevels(w,sorted([broad,child])).map(v.levelWords).join(' and '),
+  words:{one:said({max:['high']}),varies:said({max:['mandatory','low']}),unresolved:said({max:null}),missing:said({}),
+    own:m.numbersText({numbers:{max:{value:3,level:'low'}}},undefined,undefined,'',{max:['high']}),
+    none:m.numbersText({numbers:{max:{value:null,level:null}}},undefined,undefined,'',{max:['high']}),
+    inherited:m.numbersText({numbers:{}},{max:{value:5,level:'high',from:broad.id}},undefined,'',{}),
+    inheritedBefore:m.numbersText({numbers:{}},{max:{value:5,level:'high',from:broad.id}})},
+  live:{applied:m.ruleLevels(w,[broad,child],w.applied_strengths),stored:m.ruleLevels(w,[broad,child]),
+    varies:m.ruleLevels(w,[one],{[one.id]:{max:['mandatory','low']}}),defining:m.ruleLevels(w,[one],{[one.id]:{max:['mandatory','low']}},true),
+    unresolved:m.ruleLevels(w,[one],{[one.id]:{max:null}})},
+  editor:{applied:m.amountWords(w,one,undefined,{},{max:['high']}).level,unresolved:m.amountWords(w,one,undefined,{},{max:null}).level,
+    varies:m.amountWords(w,one,undefined,{},{max:['mandatory','low']}).level,missing:m.amountWords(w,one,undefined,{}).level},
+  tips:[v.levelWords(v.VARIES),v.levelTip(v.VARIES),v.levelWords(v.UNRESOLVED),v.levelTip(v.UNRESOLVED)]}));process.exit(0);"""
+
+
+def _strength_fixture():
+    """Each donor and its narrower child share settings; the child keeps its own amount with a blank strength. The
+    server's applied strengths resolve both to the donor's level; a historical advisory safety line carries its
+    mandatory reason. Summary sentences avoid strength words so a heading can never borrow them."""
+    rank = {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': ['k1']}]}
+    period = {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
+
+    def ln(line_id, numbers, who=None, **more):
+        return {'id': line_id, 'who': who, 'where': None, 'numbers': numbers, 'weekdays': list(range(7)), 'settings': {}, **more}
+    rules = [
+        {'key': 'order', 'catalogue_id': 'allocation_order', 'rule_id': 'r1',
+         'lines': [ln('a1', {'session_priority': {'value': 20, 'level': 'mandatory'}}),
+                   ln('a2', {'session_priority': {'value': 10, 'level': None}}, rank)],
+         'applied': {'a1': {'session_priority': ['mandatory']}, 'a2': {'session_priority': ['mandatory']}}},
+        {'key': 'workload', 'catalogue_id': 'workload_limit', 'rule_id': 'r2',
+         'lines': [ln('w1', {'max': {'value': 5, 'level': 'high'}}, **period),
+                   ln('w2', {'max': {'value': 3, 'level': None}}, rank, **period)],
+         'applied': {'w1': {'max': ['high']}, 'w2': {'max': ['high']}}},
+        {'key': 'rest', 'catalogue_id': 'duty_spacing', 'rule_id': 'r3',
+         'lines': [ln('d1', {'min': {'value': 11, 'level': 'medium'}}, mode='elapsed_rest',
+                      mandatory_reasons={'min': 'Safety rules are always mandatory'})],
+         'applied': {'d1': {'min': ['mandatory']}}},
+    ]
+    summaries = [
+        {'rule_id': 'r1', 'catalogue_id': 'allocation_order', 'question_group': 'a', 'safety': False, 'level': 'medium',
+         'revision': 3, 'summary_sentence': 'Order fixture sentence.', 'line_ids': ['a1', 'a2']},
+        {'rule_id': 'r2', 'catalogue_id': 'workload_limit', 'question_group': 'a', 'safety': False, 'level': 'mandatory',
+         'revision': 3, 'summary_sentence': 'Workload fixture sentence.', 'line_ids': ['w1', 'w2']},
+        {'rule_id': 'r3', 'catalogue_id': 'duty_spacing', 'question_group': 'a', 'safety': True, 'level': 'mandatory',
+         'revision': 3, 'summary_sentence': 'Rest fixture sentence.', 'line_ids': ['d1']},
+    ]
+    return rules, summaries
+
+
+def _strength_pack(client_modules, runs):
+    """Saves the sign-off pack as TXT for each run ({entries in view order, draft: a captured source}) through a fresh
+    host, and returns the shared words, live badges and editor strengths for the same entries."""
+    rules, summaries = _strength_fixture()
+    script = _STRENGTH_SCRIPT
+    for marker, module in (('__RC__', 'rule_catalogue.js'), ('__GEN__', 'generated.js'), ('__VIEW__', 'rule_view.js'),
+                           ('__PACK__', 'rules_pack.js')):
+        script = script.replace(marker, json.dumps((client_modules / module).as_uri()))
+    payload = json.dumps({'rules': rules, 'summaries': summaries, 'runs': runs})
+    out = subprocess.run(['node', '--input-type=module', '-e', script, payload], capture_output=True, text=True,
+                         encoding='utf-8', timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def _strength_block(lines, rule, amount_text, expected):
+    """A printed rule's block; its line with `amount_text` and its heading say `expected` and never the other strength."""
+    start = next(i for i, text in enumerate(lines) if text.startswith(rule + ' · '))
+    block = lines[start:lines.index('', start)]
+    [narrow] = [text for text in block if text.startswith('- ') and amount_text in text]
+    assert expected.casefold() in narrow.casefold(), narrow
+    assert 'Inherited strength' not in narrow
+    unexpected = 'Advisory' if expected == 'Mandatory' else 'Mandatory'
+    assert unexpected.casefold() not in narrow.casefold(), narrow
+    assert unexpected.casefold() not in block[0].casefold(), block[0]
+    assert expected.casefold().split(' · ')[0] in block[0].casefold(), block[0]
+    return block
+
+
+def test_the_pack_prints_the_live_applied_strength_of_a_blank_strength_in_headings_lines_and_definitions(client_modules):
+    got = _strength_pack(client_modules, [{'entries': ['order', 'workload', 'rest']},
+                                          {'entries': ['rest', 'workload', 'order']}])
+    first, reordered = got['out']
+    name = got['names']
+    for pack in (first, reordered):
+        lines = pack['text'].split('\n')
+        order = _strength_block(lines, name['order'], 'session priority 10', 'Mandatory')
+        workload = _strength_block(lines, name['workload'], '≤ 3', 'Advisory · high')
+        rest = _strength_block(lines, name['rest'], '≥ 11', 'Mandatory')
+        assert order[0] == f"{name['order']} · Mandatory · rev 3"
+        assert workload[0] == f"{name['workload']} · Advisory · high · rev 3"
+        assert rest[0] == f"{name['rest']} · Mandatory · Safety · rev 3"
+        # The server's sentence stays as it is.
+        assert [order[1], workload[1], rest[1]] == ['Order fixture sentence.', 'Workload fixture sentence.', 'Rest fixture sentence.']
+        # Definitions: only the strengths the printed lines use; the old fallback adds none.
+        at = lines.index('Reading these rules')
+        reading = lines[at + 1:lines.index('', at)]
+        assert [x.split(':')[0] for x in reading if not x.startswith('- Lines of')] == ['- Mandatory', '- Advisory · high', '- Safety']
+        # One fixed scope is one rule set, in the header and the review block, whatever the view's order.
+        assert '3 rules · Rule set A1B2 C3D4 E5F6' in lines
+        assert 'Reviewed rule set A1B2 C3D4 E5F6 · 3 rules · Rules on 28 Nov 2026' in lines
+    assert got['asked'] == [{'ids': ['r1', 'r2', 'r3'], 'workspace': None}] * 2
+    assert first['text'].split('\n')[:-1] == reordered['text'].split('\n')[:-1]
+
+
+def test_a_captured_pack_keeps_its_stored_strengths(client_modules):
+    got = _strength_pack(client_modules, [{'entries': ['order', 'workload', 'rest'], 'draft': True}])
+    (pack,) = got['out']
+    lines = pack['text'].split('\n')
+    start = next(i for i, text in enumerate(lines) if text.startswith(got['names']['workload'] + ' · '))
+    block = lines[start:lines.index('', start)]
+    # A snapshot has no live read: its heading is the stored levels', and the blank child says no applied strength.
+    assert block[0] == f"{got['names']['workload']} · {got['stored']} · rev 3"
+    assert 'Mandatory' in got['stored']
+    [narrow] = [text for text in block if text.startswith('- ') and '≤ 3' in text]
+    assert 'Advisory · high' not in narrow
+    assert got['asked'] == [{'ids': ['r1', 'r2', 'r3'], 'workspace': 'w1'}]
+
+
+def test_applied_strength_words_for_one_several_unresolved_missing_and_none(client_modules):
+    got = _strength_pack(client_modules, [])
+    words, live, editor = got['words'], got['live'], got['editor']
+    assert words['one'] == '≤ 3 · Advisory · high'
+    assert words['varies'] == '≤ 3 · Strength varies'
+    assert words['unresolved'] == '≤ 3 · Strength unresolved'
+    # A number the server does not list reads as before; a level of its own and an explicit None are kept.
+    assert words['missing'] == '≤ 3'
+    assert words['own'] == '≤ 3 · Advisory · low'
+    assert words['none'] == ''
+    assert words['inherited'] == words['inheritedBefore'] == '≤ 5↰ · Advisory · high'
+    # The live list's rule badges: the applied level, where the stored blank used to read as the fallback.
+    assert live['applied'] == ['high']
+    assert sorted(live['stored']) == ['advisory', 'mandatory']
+    assert sorted(live['varies']) == ['advisory', 'mandatory']
+    assert sorted(live['defining']) == ['advisory', 'mandatory', 'varies']
+    assert live['unresolved'] == ['unresolved']
+    # The editor's sentence strength for a number of its own with Inherit chosen.
+    assert editor == {'applied': 'high', 'unresolved': 'unresolved', 'varies': 'varies', 'missing': 'mandatory'}
+    assert got['tips'][0] == 'Strength varies' and got['tips'][2] == 'Strength unresolved'
+    assert got['tips'][1] and got['tips'][3]

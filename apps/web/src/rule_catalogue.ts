@@ -24,9 +24,9 @@ import {ruleConditionFields,safetyRule,catalogueEntryOf,type Context} from './fo
 import {rulesDatabase,ruleTreeViews} from './rules_tree.js';
 import {departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
-import {rangeParts,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,type NumberPart} from './rule_view.js';
+import {rangeParts,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
-import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts} from './generated.js';
+import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {goalMeasure,METRIC_WORDS} from './balance_goal.js';
@@ -42,7 +42,12 @@ export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|nu
   /** Line id → how specific its who is (the server's rule_lines.tier). */line_specificity?:Record<string,number>;
   /** Team leads with no version yet: duty types still setting their own lead, to convert first (the server's plan). */legacy_leads?:number;
   /** Winning line id → the broader line and the numbers it replaces (rule_lines.outranking_by_number). */line_replaces?:Record<string,RuleLineReplacement[]>;
-  /** Line id → whether it is in force on the catalogue's day, its rule's own dates included (rule_lines.line_validity). */line_validity?:Record<string,RuleLineValidity>};
+  /** Line id → whether it is in force on the catalogue's day, its rule's own dates included (rule_lines.line_validity). */line_validity?:Record<string,RuleLineValidity>;
+  /** Line id → number → the strengths it applies at on the catalogue's day (absent on a captured source). */applied_strengths?:Applied};
+/** The server's applied strengths: line id → number → its levels where the line matches (one: that level; several:
+ *  it varies; null: unresolved). A number it does not list reads as before (its own level, else the inherited one). */
+export type Applied=NonNullable<RuleCatalogueInForceEntry['applied_strengths']>;
+export type AppliedLine=Applied[string];
 /** One fix of an issue (rule_lines.attention): line ops for the draft; none = keep. */
 export type Fix={kind:string;recommended:boolean;numbers?:string[];ops:{line_id:string;remove?:boolean;numbers?:RuleLine['numbers'];ends_on?:string}[];line_id?:string;workspace_id?:string;workspace?:string};
 export type Issue={id:string;kind:string;rule_id:string;catalogue_id:string;lines:number[];line_ids:string[];people:number|null;facts:Row;fixes:Fix[];
@@ -157,19 +162,22 @@ const shown=numberText;
 /** A line's numbers in parts: "2 – 5 → 4" (min – max → target), "≥ 2", "≤ 3", "→ 4", "applies", "priority 3"
  *  (`rangeParts`, the one style), each with its strength (`level`). A blank number taken from a broader line is marked
  *  "↰" (`inherited`); an explicit None is no number. */
-export function numberParts(line:LineNumbers|undefined,inh?:Inherited,applies='applies'):NumberPart[]{
+export function numberParts(line:LineNumbers|undefined,inh?:Inherited,applies='applies',applied?:AppliedLine):NumberPart[]{
   const own=(line?.numbers||{}) as Record<string,Num>;
-  const get=(k:string):NumberPart|null=>{const o=own[k],i=inh?.[k];if(o)return o.value==null&&k!=='apply'?null:{text:shown(o),...displayedStrength(line,k,o.level??i?.level)};
+  const get=(k:string):NumberPart|null=>{const o=own[k],i=inh?.[k];if(o)return o.value==null&&k!=='apply'?null:{text:shown(o),...displayedStrength(line,k,o.level??appliedLevel(applied?.[k])??i?.level)};
     return i&&i.value!=null?{text:shown(i)+'↰',from:i.from,...displayedStrength(line,k,i.level)}:null;};
   const out=rangeParts(get('min'),get('max'),get('target'));
   for(const [k,x] of Object.entries(own)){if(['min','max','target'].includes(k)||x.value==null&&k!=='apply')continue;
-    out.push(...(out.length?[{text:' · '}]:[]),{text:k==='apply'?applies:`${k.replace('_',' ')} ${shown(x)}`,...displayedStrength(line,k,x.level)});}
+    out.push(...(out.length?[{text:' · '}]:[]),{text:k==='apply'?applies:`${k.replace('_',' ')} ${shown(x)}`,...displayedStrength(line,k,x.level??appliedLevel(applied?.[k]))});}
   return out;
 }
-export const numbersText=(line:LineNumbers|undefined,inh?:Inherited,applies?:string,unit='')=>{const p=numberParts(line,inh,applies);return p.length?partsText(p,unit):'';};
+/** A number's blank strength as the live read applies it (`applied`, the server's applied_strengths for it): one level,
+ *  VARIES for several, UNRESOLVED for null; undefined when the server does not list it (then read as before). */
+export const appliedLevel=(cell:AppliedLine[string]|undefined):string|undefined=>cell===undefined?undefined:cell?.length===1?cell[0]:cell?.length?VARIES:UNRESOLVED;
+export const numbersText=(line:LineNumbers|undefined,inh?:Inherited,applies?:string,unit='',applied?:AppliedLine)=>{const p=numberParts(line,inh,applies,applied);return p.length?partsText(p,unit):'';};
 /** The same, drawn in the one style (`numbersEl`): an inherited number muted, its tooltip naming the line it comes from. */
-export const numbersNode=(line:LineNumbers,inh:Inherited|undefined,from:(id:string)=>string,applies?:string,key?:RuleViewKey):HTMLElement=>{
-  const n=numbersEl(numberParts(line,inh,applies),from);return key?key.numbers(n):n;};
+export const numbersNode=(line:LineNumbers,inh:Inherited|undefined,from:(id:string)=>string,applies?:string,key?:RuleViewKey,applied?:AppliedLine):HTMLElement=>{
+  const n=numbersEl(numberParts(line,inh,applies,applied),from);return key?key.numbers(n):n;};
 /** A prohibition is distinct from a zero workload quota. */
 /** A line's reach in a table cell: a count, "—" when not known, or flagged when the line reaches no one today. Reach is
  *  today's: a line that starts later or has ended says that (its Valid facts), never "No one". */
@@ -307,12 +315,14 @@ export function ruleCounts(lines:readonly RuleLine[],names:Namer,day:string,on:b
   const inForce=lines.filter(l=>at(l)==='active').length;
   return [plural(lines.length,'line'),...(on&&inForce!==lines.length?[`${inForce} in force`]:[]),`who: ${sideCounts(lines,'who',names,'everyone')}`,`where: ${sideCounts(lines,'where',names,'all clinics')}`].join(' · ');
 }
-/** A rule's strength, said once on its row: its one level when every number shares it, else Mandatory and Advisory. */
-// shortcut: a blank (inherited) strength reads as the rule's fallback level, not the broader line it inherits from, so a badge
-// can show the fallback where the effective level differs; upgrade when the catalogue sends each line's effective level (a server field), then read that.
-export function ruleLevels(e:RuleCatalogueEntry,lines:readonly RuleLine[]):string[]{
-  const all=[...new Set(lines.flatMap((l:LineNumbers)=>Object.entries(l.numbers||{}).map(([k,n])=>l.mandatory_reasons?.[k]?'mandatory':n?.level??fallbackLevel(e,k))))].filter(v=>v!=='off');
-  return all.length<=1?all:[...new Set(all.map(v=>v==='mandatory'?'mandatory':'advisory'))];
+/** A rule's strength, said once on its row: its one level when every number shares it, else Mandatory and Advisory. A
+ *  blank strength reads as the live read applies it (`applied`: each level it applies at, Strength unresolved for null);
+ *  one the server does not list (a captured source, a changed draft) as the rule's fallback level. `defining`: a number
+ *  that varies also adds Strength varies (the pack's Definitions, for the words its lines use). */
+export function ruleLevels(e:RuleCatalogueEntry,lines:readonly RuleLine[],applied?:Applied,defining=false):string[]{
+  const all=[...new Set(lines.flatMap((l:RuleLine&LineNumbers)=>Object.entries(l.numbers||{}).flatMap(([k,n]):string[]=>{const cell=applied?.[l.id]?.[k],own=n?.level;
+    return l.mandatory_reasons?.[k]?['mandatory']:own!=null?[own]:cell===undefined?[fallbackLevel(e,k)]:!cell?.length?[UNRESOLVED]:[...cell,...(defining&&cell.length>1?[VARIES]:[])];})))].filter(v=>v!=='off');
+  return all.length<=1?all:[...new Set(all.map(v=>v==='mandatory'||v===VARIES||v===UNRESOLVED?v:'advisory'))];
 }
 /** Captures show the stored strength, including blank values that inherit from broader lines. */
 export function capturedRuleLevels(lines:readonly LineNumbers[]):(string|null)[]{
@@ -680,6 +690,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     if(rows?.length)return new Set(rows.flatMap(x=>(x.people||[]).map((p:Row)=>p.person_id))).size;
     const was=savedJSON.get(l.id);return was!==undefined&&was===JSON.stringify(l)?e.reach[l.id]??null:null;};
   const inhOf=(id:string)=>(found?.inherited??(!changes()?e.inherited:undefined)??{})[id],from=sourceWords(()=>draft.lines,names);
+  // Applied strengths the same way: the check of the draft as it stands, else (no change) the rule in force's.
+  const appliedOf=(id:string)=>(found?.applied_strengths??(!changes()?e.applied_strengths:undefined))?.[id];
   const marks=ruleViewKey();
   // each where's lines as an anchor and its exceptions (exceptionTree, as the Rules list): worked out once per draft.
   let shapeAt=-1,shapeFound:unknown,shapes=new Map<string,{under:boolean;always:boolean;instead:string;at:number}>();
@@ -706,11 +718,11 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // A Fair share line counts the rule's measure or its own (Supervision, Overtime hours…).
     ...(e.default_settings?.balance_goal?[{key:'measure',label:'Measure',text:goalCell,cell:goalCell}]:[]),
     {key:'days',label:'Days',class:'rc-col-narrow',text:r=>whenWords(e,r.line,draft.settings),cell:r=>whenWords(e,r.line,draft.settings),edit:edit(r=>daysEditor(r.line),(l,v)=>{l.weekdays=v;})},
-    ...Object.keys(e.numbers).map(k=>({key:'n_'+k,label:numberLabel(e,k),num:k!=='apply',text:(r:LineRow)=>shownNumber(r.line,k,inhOf(r.line.id)),cell:(r:LineRow)=>{if(k==='apply'&&'apply' in (r.line.numbers||{})&&appliesWord(e)==='no duties')
+    ...Object.keys(e.numbers).map(k=>({key:'n_'+k,label:numberLabel(e,k),num:k!=='apply',text:(r:LineRow)=>shownNumber(r.line,k,inhOf(r.line.id),appliedOf(r.line.id)),cell:(r:LineRow)=>{if(k==='apply'&&'apply' in (r.line.numbers||{})&&appliesWord(e)==='no duties')
           // one lock per line: beside its who with "Always applies" when it has that, else here.
           return el('span',{class:'rule-num'},...(!proposedIds.has(r.line.id)&&shapeOf(r.line)?.always?[]:[marks.stamp(safetyLock()),' ']),'No duties');
         // each cell keeps its strength, as its accessible name says it (only the Rules list says one strength once per rule).
-        return numberCell(r.line,k,inhOf(r.line.id),from,marks);},
+        return numberCell(r.line,k,inhOf(r.line.id),from,marks,appliedOf(r.line.id));},
       edit:edit((r,finish)=>numberEditor(e,k,r.line,finish),(l,v)=>setNumber(l,k,v))})),
     {key:'valid',label:'Valid',class:'rc-col-narrow',text:r=>validText(r.line),sort:r=>r.line.ends_on||'9999',cell:r=>validCell(r.line),
       edit:edit(r=>validEditor(r.line),(l,v)=>{l.starts_on=v.starts_on||null;l.ends_on=v.ends_on||null;})},
@@ -768,7 +780,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const fromSaved=e.rule?savedReach(ctx,e.rule.id,data.day,primed):()=>Promise.resolve(null);
   // The latest check of the draft as it stands (the detail read's until something changes).
   const countingOf=(id:string)=>{const c=found??primedCheck;return c?(c.counting_attention||[]).find(x=>x.line_id===id)||null:undefined;};
-  const panel=lineEditor(ctx,e,draft,names,o,{family,saved,day:data.day,fromSaved,editable,changed,counting:countingOf,current:()=>found??primedCheck,inherited:inhOf,from,checkState:()=>found?'checked':checkFailed?'unavailable':editable?'checking':'saved',issues:id=>[...issuesOf(id).map(x=>x.kind==='refused'?`${x.title}: ${x.message}`:x.title)],
+  const panel=lineEditor(ctx,e,draft,names,o,{family,saved,day:data.day,fromSaved,editable,changed,counting:countingOf,current:()=>found??primedCheck,inherited:inhOf,applied:appliedOf,from,checkState:()=>found?'checked':checkFailed?'unavailable':editable?'checking':'saved',issues:id=>[...issuesOf(id).map(x=>x.kind==='refused'?`${x.title}: ${x.message}`:x.title)],
     order:()=>table.ids(),position:id=>table.position(id),reachChanged:(id,n)=>{if(shownReach.get(id)!==n){shownReach.set(id,n);table.refresh();}},
     openLine:id=>show(id),point:id=>{if(pointed!==id){pointed=id;table.refresh();}}});  // the open line is outlined by the dock (its mark) after each draw
   panelReach=panel.reachOf;
@@ -910,7 +922,8 @@ export const levelOf=(l:RuleLine)=>{const v=Object.values(l.numbers||{}).map(n=>
  *  Keep change. ↑ ↓ move through the table's order (the unsaved-changes guard asks first). */
 function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{editable:boolean;
   /** The line's counting-end warning from the check the page holds (undefined: none yet). */counting:(id:string)=>CountingEnd|null|undefined;
-  /** The page's check of the draft as it stands (null: none yet). */current?:()=>Check|null;changed:()=>void;inherited:(id:string)=>Inherited|undefined;from:(id:string)=>string;checkState:()=>string;issues:(id:string)=>string[];position:(id:string)=>PanelPosition|undefined;order:()=>string[];
+  /** The page's check of the draft as it stands (null: none yet). */current?:()=>Check|null;changed:()=>void;inherited:(id:string)=>Inherited|undefined;
+  /** A line's applied strengths as the page's check (else the rule in force) says them. */applied?:(id:string)=>AppliedLine|undefined;from:(id:string)=>string;checkState:()=>string;issues:(id:string)=>string[];position:(id:string)=>PanelPosition|undefined;order:()=>string[];
   family:string;saved:RuleLine[];day:string;reachChanged?:(id:string,people:number|null)=>void;fromSaved:(lineId?:string,line?:RuleLine)=>Promise<{lines:Row[];counted:boolean;period:string}|null>;
   /** The relation's "line N": open that line (the rule page), and tint its row while the relation names it. */openLine?:(id:string)=>void;point?:(id:string|null)=>void;
   /** B4: relax for one person from a rota blocker. `rota` (D16, the default): the adjustment applies to this draft at once
@@ -925,7 +938,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
   const title=(l:RuleLine)=>{const said=lineMessages(l),current=checkedLine?.key===JSON.stringify(l)||
     JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&s.checkState()==='checked',ok=current&&!said.length;
     const side=(k:'who'|'where',none:string)=>(l[k]?.conditions.some(c=>'conditions' in c)&&reached?.now()?reached.noun(k):countWords(l[k],names,none))+(hasEach(l[k])?' (each)':'');
-    return el('span',{},`${side('who','Everyone')} at ${side('where','all clinics')} · ${numbersText(l,s.inherited(l.id),appliesWord(e),unitText(e,l,draft.settings))||'no number'}`,ok?el('span',{class:'rc-lp-ok',role:'img','aria-label':'No duplicate or overlap','data-tip':'No duplicate or overlap'},icon('check')):'');};
+    return el('span',{},`${side('who','Everyone')} at ${side('where','all clinics')} · ${numbersText(l,s.inherited(l.id),appliesWord(e),unitText(e,l,draft.settings),s.applied?.(l.id))||'no number'}`,ok?el('span',{class:'rc-lp-ok',role:'img','aria-label':'No duplicate or overlap','data-tip':'No duplicate or overlap'},icon('check')):'');};
   const status=(lineId:string)=>{const l=editing?.id===lineId?editing:draft.lines.find(x=>x.id===lineId),said=l?lineMessages(l):s.issues(lineId);return said.length?el('span',{class:'warn-text',role:'alert'},'⚠ '+said.join(' · ')):s.checkState()==='unavailable'?el('span',{class:'muted'},'Check unavailable'):'';};
   /** The table's order when the panel was not opened from a row (a link, "Show the other line"). */
   // Over all of the rule's lines (every page of the table), as a row click counts them.
@@ -959,7 +972,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const says=el('p',{class:'rc-says-text'});
         editing=w;
         const paint=()=>{for(const k of ['who','where'] as const){const x=reach.link(k);keepSame(heads[k],x?[' · ',x]:[]);}
-          keepSame(says,lineSays(e,w,names,{who:reach.link('who'),where:reach.link('where')},s.inherited(next),draft.settings));
+          keepSame(says,lineSays(e,w,names,{who:reach.link('who'),where:reach.link('where')},s.inherited(next),draft.settings,s.applied?.(next)));
           d.setHead(title(w),status(next));};
         reach.onChange(()=>{paint();sync();s.reachChanged?.(next,reach.now()?.people.size??null);});
         const side=(key:'who'|'where')=>{
@@ -980,7 +993,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             :['no_duties','next_day_combination','avoid_within_days'].includes(mode.input.value)?['apply']
             :e.measures?Object.keys(e.numbers).filter(k=>k!=='apply'):['min'];
           numbers.replaceChildren(numberFields({...e,numbers:Object.fromEntries(keys.map(k=>[k,e.numbers[k]]))},w,s.editable,numberRead,s.inherited(next),s.from,
-            fresh?k=>broaderStrength(w,draft.lines,k,tier):undefined));};
+            fresh?k=>broaderStrength(w,draft.lines,k,tier):undefined,s.applied?.(next)));};
         drawNumbers();read.push(()=>{for(const r of numberRead)r();});
         // B3: what this line does to the broader line with the same where (one row under "This line says") and its effect
         // on the drafts its dates overlap, from the server's check of the lines as edited (the same request reach makes).
@@ -1211,12 +1224,12 @@ function effectRows(rows:Effect[],none='No rota being planned overlaps its dates
 const ONE:Record<string,string>={people:'person',duties:'duty',hours:'hour',days:'day',weekends:'weekend',minutes:'minute',trainees:'trainee',units:'unit'};
 /** "at most 6 duties per week", "between 2 and 5 people per session, aiming for 4", "keep off applies": a line's numbers
  *  in words, with the number the breakdown repeats. */
-export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:Settings={}):{main:number|null;text:string;level:string|null|undefined}{
+export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:Settings={},applied?:AppliedLine):{main:number|null;text:string;level:string|null|undefined}{
   // A number the line leaves blank is the broader line's (blank inherits); None is no number.
   const own=(k:string)=>l.numbers?.[k],n=(k:string)=>own(k)?own(k)!.value??null:inh?.[k]?.value??null;
   const min=n('min'),max=n('max'),target=n('target'),main=max??min??target,key=max!=null?'max':min!=null?'min':'target';
-  const level=strengthOf(e,key,l,inh);
-  if(main==null)return {main:null,level:l.numbers?.apply?strengthOf(e,'apply',l,inh):undefined,text:l.numbers?.apply?(e.modes?.includes('no_duties')?'no duties':`${e.name.toLowerCase()} applies ${goalUnit(e,l,rule)}`.trim()):`${e.name.toLowerCase()} ${numbersText(l)||'— no number yet'}`.trim()};
+  const level=strengthOf(e,key,l,inh,applied);
+  if(main==null)return {main:null,level:l.numbers?.apply?strengthOf(e,'apply',l,inh,applied):undefined,text:l.numbers?.apply?(e.modes?.includes('no_duties')?'no duties':`${e.name.toLowerCase()} applies ${goalUnit(e,l,rule)}`.trim()):`${e.name.toLowerCase()} ${numbersText(l)||'— no number yet'}`.trim()};
   // A maximum counted over a run says the run ("60 hours in any 14 days"), not the rule's name ("per period").
   const lower=e.name.toLowerCase(),unit=e.unit||'',window=key==='max'?windowText(e,l,rule):'',rest=window||(unit&&lower.startsWith(unit)?lower.slice(unit.length).trim():lower);
   // A Workload line counts its measure over its period; elapsed rest is hours between duties.
@@ -1249,13 +1262,13 @@ const eachOf=(who:Node|string,named=''):(Node|string)[]=>{
   // SW3-D-16: a line naming one person reads with their name whatever the count found ("No one" read as a line for nobody).
   // F-R5: the count is over the line's dates, so an empty one is "No one", never "No one today".
   const text=named||(n===1?'That person':'No one');if(typeof who==='string')return [text];who.textContent=text;return [who];};
-function lineSays(e:RuleCatalogueEntry,l:RuleLine,names:Namer,links:{who:Node|string|null;where:Node|string|null},inh?:Inherited,rule:Settings={}):(Node|string)[]{
+function lineSays(e:RuleCatalogueEntry,l:RuleLine,names:Namer,links:{who:Node|string|null;where:Node|string|null},inh?:Inherited,rule:Settings={},applied?:AppliedLine):(Node|string)[]{
   // Where names its values while they are few (every filter said: "Physical Urgent Care · Evening shift"); the reach
   // link ("9 clinics") stands in for a long list. The Where heading always carries the link.
   const few=(t:Conditions)=>valuesOf(t).length<=3&&!t.conditions.some(c=>'conditions' in c);
-  const a=amountWords(e,l,inh,rule),who=l.who?.conditions.length?links.who||treeText(l.who,names,'everyone'):'everyone',where=l.where?.conditions.length?(few(l.where)?treeText(l.where,names,''):links.where||treeText(l.where,names,'')):'all clinics';
+  const a=amountWords(e,l,inh,rule,applied),who=l.who?.conditions.length?links.who||treeText(l.who,names,'everyone'):'everyone',where=l.where?.conditions.length?(few(l.where)?treeText(l.where,names,''):links.where||treeText(l.where,names,'')):'all clinics';
   const at=l.where?.conditions.length?placeWord(l.where):'at';
-  const levels=Object.entries({...inh,...l.numbers}).filter(([k,v])=>v.value!=null||k==='apply').map(([k])=>({key:k,level:strengthOf(e,k,l,inh)}));
+  const levels=Object.entries({...inh,...l.numbers}).filter(([k,v])=>v.value!=null||k==='apply').map(([k])=>({key:k,level:strengthOf(e,k,l,inh,applied)}));
   const strengths=new Set(levels.map(v=>v.level)).size>1?` (${levels.map(v=>`${(LONG_LABELS[v.key]||numberLabel(e,v.key)).toLowerCase()} ${strength(v.level).slice(2,-1)}`).join('; ')})`:strength(a.level);
   // Rest between duties: which duty types may not (or should not) follow which.
   const avoid=modeText(e,l,rule)===words(e.modes?.[2]||''),kind=avoid?'shift_succession':'forbidden_transition';
@@ -1276,18 +1289,20 @@ function when(l:RuleLine):string{
   const days=(l.weekdays?.length||7)<7||l.start_time&&l.start_time!=='00:00'||l.end_time&&l.end_time!=='24:00'?daysText(l):'',valid=validText(l);
   return [days,valid==='Always'?'':valid.replace(/^./,c=>c.toLowerCase())].filter(Boolean).map(x=>', '+x).join('');
 }
-/** " (mandatory)", " (advisory · high)", " (strength from the broader line)"; no number: nothing. */
+/** " (mandatory)", " (advisory · high)", " (strength from the broader line)", " (strength varies)"; no number: nothing. */
 function strength(level:string|null|undefined):string{
-  return level===undefined?'':level==='mandatory'?' (mandatory)':level?` (advisory · ${level})`:' (strength from the broader line)';
+  return level===undefined?'':level==='mandatory'?' (mandatory)':level===VARIES||level===UNRESOLVED?` (${levelWords(level).toLowerCase()})`:level?` (advisory · ${level})`:' (strength from the broader line)';
 }
 /** Each number keeps its own strength. A target whose slots are advisory can never become mandatory. */
 const mandatoryNumber=(e:RuleCatalogueEntry,k:string)=>e.levels.includes('mandatory')&&!(e.numbers[k]||[]).every(s=>s.advisory);
 /** A blank strength with no broader line to take it from: what the server applies (rule_lines._levels' fallback). */
 const fallbackLevel=(e:RuleCatalogueEntry,k:string)=>e.id==='allocation_order'?
   e.default_line.numbers?.[k]?.level??'medium':mandatoryNumber(e,k)?'mandatory':'medium';
-/** A number's strength as it applies: its own, else the broader line's, else the fallback (null: the broader line's is blank too). */
-function strengthOf(e:RuleCatalogueEntry,k:string,line:RuleLine,inh?:Inherited):string|null{
-  return displayedStrength(line,k,line.numbers?.[k]?.level??(inh?.[k]?inh[k].level:fallbackLevel(e,k))).level;
+/** A number's strength as it applies: its own, else (a number of its own) as the live read applies it, else the broader
+ *  line's, else the fallback (null: the broader line's is blank too). */
+function strengthOf(e:RuleCatalogueEntry,k:string,line:RuleLine,inh?:Inherited,applied?:AppliedLine):string|null{
+  const own=line.numbers?.[k];
+  return displayedStrength(line,k,own?.level??(own?appliedLevel(applied?.[k]):undefined)??(inh?.[k]?inh[k].level:fallbackLevel(e,k))).level;
 }
 const hardSafetyNumber=(e:RuleCatalogueEntry,k:string,line?:RuleLine)=>{
   const slots=(e.numbers[k]||[]) as Array<RuleCatalogueEntry['numbers'][string][number]&{mandatory_reason?:string}>;
@@ -1305,9 +1320,10 @@ const LONG_LABELS:Record<string,string>={min:'Minimum',max:'Maximum',target:'Tar
 export const noNumberText=(label:string)=>'No '+label.toLowerCase();
 const INHERIT='inherit';
 export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],inh:Inherited|undefined,from:(id:string)=>string,
-  /** D8: a new number's strength from the broader line with the same where (else the rule's default). */broader?:(k:string)=>string|null):HTMLElement{
+  /** D8: a new number's strength from the broader line with the same where (else the rule's default). */broader?:(k:string)=>string|null,
+  /** The check's applied strengths for this line: what an Inherit chip on a number of its own says it takes. */applied?:AppliedLine):HTMLElement{
   const cells=Object.keys(e.numbers).map(k=>{
-    const own=w.numbers?.[k],got=inh?.[k],label=numberLabel(e,k,true);
+    const own=w.numbers?.[k],got=inh?.[k],label=numberLabel(e,k,true),resolved=own?appliedLevel(applied?.[k]):undefined;
     // The strengths this number may have: the rule's levels (mandatory only where its slots allow), and Inherit.
     const options=[...e.levels.filter(v=>v!=='mandatory'||mandatoryNumber(e,k)).map(v=>({key:v,label:v==='mandatory'?'Mandatory':v==='off'?'Off · not applied':`Advisory · ${v}`})),
       ...(tier(w)>1||own?.level===null?[{key:INHERIT,label:'Same as the broader line ↰'}]:[])];
@@ -1316,8 +1332,9 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     // A reader who cannot edit gets the strength as a fact (text), never a disabled menu button.
     const chip=editable?el('button',{type:'button',class:'rc-strength',...popup('menu')}):el('span',{class:'rc-strength'});
     const paintChip=()=>{const m=level==='mandatory',i=level===null;chip.dataset.level=i?'inherit':m?'mandatory':'advisory';
-      const bare=i&&!got,lv=bare?fallbackLevel(e,k):level,what=i&&!bare?'strength from the broader line':lv==='mandatory'?'mandatory':lv==='off'?'off, not applied':`advisory · ${lv}`;
-      const text=i?'↰ '+levelWords(bare?lv:got?.level??null):levelWords(lv),name=`${label}: ${what}`;
+      // An Inherit choice stays Inherit (stored null); its words are what the check applies, else the broader line's, else the fallback.
+      const bare=i&&!got&&resolved===undefined,lv=bare?fallbackLevel(e,k):level,what=i&&!bare?'strength from the broader line':lv==='mandatory'?'mandatory':lv==='off'?'off, not applied':`advisory · ${lv}`;
+      const text=i?'↰ '+levelWords(bare?lv:resolved??got?.level??null):levelWords(lv),name=`${label}: ${what}`;
       if(editable){chip.textContent=text;chip.setAttribute("aria-label",name);}
       else chip.replaceChildren(el('span',{'aria-hidden':'true'},text),el('span',{class:'sr-only'},name));
       chip.dataset.tip=what[0].toUpperCase()+what.slice(1);};
@@ -1349,7 +1366,7 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     else if(w.source_bindings?.[x.k])numbers[x.k]={value:null,level:w.numbers[x.k]?.level??null};}w.numbers=numbers;});
   return el('div',{class:'rc-lp-numbers'},...cells.map(x=>x.node));
 }
-export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;
+export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;
   /** Lines whose counting period ends before they stop applying (rule_lines.counting_attention). */counting_attention?:(CountingEnd&{line_id:string})[];inherited?:Record<string,Inherited>;line_specificity?:Record<string,number>;
   /** Who and where each line reaches today (rule_map.reach_details; rule_line_reach.ts reads it). */reach_details?:{lines:Row[]}};
 export const ackKey=(x:Row)=>`${x.line_id}>${(x.winner_ids as string[]).join(',')}`;
@@ -1721,12 +1738,12 @@ export const unitWords=(e:RuleCatalogueEntry,l:RuleLine)=>{const n=l.numbers?.ma
 export const NUMBER_LABELS:Record<string,string>={min:'Min',max:'Max',target:'Target',priority:'Priority',session_priority:'Session priority',lead_priority:'Lead priority',apply:'Applies'};
 /** One number of a line: its own ("3!"), "None", inherited ("2↰") or "—". */
 /** One number of a line in a table cell: its own ("3"), "None", inherited ("2↰") or "—", with its strength. */
-const numberPart=(l:RuleLine,k:string,inh?:Inherited):NumberPart|null=>{const n=l.numbers?.[k],i=inh?.[k];
-  if(n)return n.value==null&&k!=='apply'?{text:shown(n)}:{text:k==='apply'?'Yes':shown(n),...displayedStrength(l,k,n.level??i?.level)};
+const numberPart=(l:RuleLine,k:string,inh?:Inherited,applied?:AppliedLine):NumberPart|null=>{const n=l.numbers?.[k],i=inh?.[k];
+  if(n)return n.value==null&&k!=='apply'?{text:shown(n)}:{text:k==='apply'?'Yes':shown(n),...displayedStrength(l,k,n.level??appliedLevel(applied?.[k])??i?.level)};
   return i&&i.value!=null?{text:shown(i)+'↰',from:i.from,...displayedStrength(l,k,i.level)}:null;};
-const shownNumber=(l:RuleLine,k:string,inh?:Inherited)=>{const x=numberPart(l,k,inh);return x?partsText([x]):'—';};
+const shownNumber=(l:RuleLine,k:string,inh?:Inherited,applied?:AppliedLine)=>{const x=numberPart(l,k,inh,applied);return x?partsText([x]):'—';};
 // One number per column (Min, Max…): its strength and ↰ are marks, the min – max → target notation is not drawn here.
-const numberCell=(l:RuleLine,k:string,inh:Inherited|undefined,from:(id:string)=>string,key:RuleViewKey)=>{const x=numberPart(l,k,inh);
+const numberCell=(l:RuleLine,k:string,inh:Inherited|undefined,from:(id:string)=>string,key:RuleViewKey,applied?:AppliedLine)=>{const x=numberPart(l,k,inh,applied);
   return !x||x.level===undefined?el('span',{class:'rule-num muted'},x?.text||'—'):key.numbers(numbersEl([x],from),false);};
 export function setNumber(l:RuleLine,k:string,v:{value:number|null;level:string}|null){
   const numbers={...l.numbers};if(!v||(k!=='apply'&&v.value===null)){if(l.source_bindings?.[k])numbers[k]={value:null,level:(v?.level??numbers[k]?.level??null) as 'mandatory'|null};else delete numbers[k];}
@@ -1741,8 +1758,9 @@ export function lineChanges(before:RuleLine[],after:RuleLine[]):Change[]{
   return [...after.flatMap((l):Change[]=>!old.has(l.id)?[{kind:'added',line:l}]:lineJSON(l)!==lineJSON(old.get(l.id)!)?[{kind:'changed',line:l,was:old.get(l.id)}]:[]),
     ...before.filter(l=>!now.has(l.id)).map((l):Change=>({kind:'removed',line:l}))];
 }
-/** "Everyone at #VIP_Clinics · Sun–Sat · 2 – 5! → 4 · 1 Sep → 30 Nov": one line in a sentence. */
-export const lineWords=(e:RuleCatalogueEntry,l:RuleLine,names:Namer,max=4,rule:Settings={})=>`${treeText(l.who,names,'Everyone',max)} ${placeWord(l.where)} ${treeText(l.where,names,'all clinics',max)} · ${daysText(l)} · ${numbersText(l,undefined,appliesWord(e),e.measures&&l.numbers.apply?'':unitText(e,l,rule))||'no number'} · ${validText(l)}`;
+/** "Everyone at #VIP_Clinics · Sun–Sat · 2 – 5! → 4 · 1 Sep → 30 Nov": one line in a sentence (`applied`: its live
+ *  applied strengths, for a blank strength). */
+export const lineWords=(e:RuleCatalogueEntry,l:RuleLine,names:Namer,max=4,rule:Settings={},applied?:AppliedLine)=>`${treeText(l.who,names,'Everyone',max)} ${placeWord(l.where)} ${treeText(l.where,names,'all clinics',max)} · ${daysText(l)} · ${numbersText(l,undefined,appliesWord(e),e.measures&&l.numbers.apply?'':unitText(e,l,rule),applied)||'no number'} · ${validText(l)}`;
 /** A long list's first items and "Show N more", which shows the rest in place (a move into the catalogue can list
  *  hundreds of lines or rules). */
 function capped(items:HTMLElement[],noun:[string,string],limit=20):HTMLElement[]{

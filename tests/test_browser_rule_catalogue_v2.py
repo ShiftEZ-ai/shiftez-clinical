@@ -3,6 +3,7 @@ from .browser_seed import seeded
 import os
 import re
 import uuid
+from copy import deepcopy
 from pathlib import Path
 from typing import get_args
 
@@ -21,7 +22,9 @@ from .test_browser_rule_catalogue import flag, rule_action, rules_action
 from .test_browser_rule_filter_builder import pick, rota_this_week
 from .test_browser_shared_controls import panel_has_handle
 from .test_browser_cp_sat import cp_server  # noqa: F401
-from .test_rule_catalogue_api import propose as propose_rule
+from .test_rule_catalogue_api import approve, person, propose as propose_rule
+from .test_client_rules_plain_words import _strength_block
+from .test_conversion_safety_kinds import store_level
 from .test_scheduling_facts_api import decide, workload
 
 pytestmark = pytest.mark.browser
@@ -112,6 +115,104 @@ def test_allocation_order_editor_offers_mandatory_and_keeps_it_in_the_proposal(b
         assert saved['numbers']['session_priority'] == {'value': 10, 'level': 'mandatory'}
     finally:
         context.close()
+
+
+def blank_strength_children(h):
+    """Each donor line and a narrower child for the first seeded person with its own amount, the child's strength then
+    set to blank on the same line ids by an approved edit (first authoring fills blank strengths); and one historical
+    stored advisory safety line. Returns {entry: child line id}."""
+    flag(h, legacy=False)
+    who = person(h.seed['people'][0])
+    period = {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
+    children = {}
+    for key, number, broad, narrow, level, options in (
+            ('allocation_order', 'session_priority', 20, 10, 'mandatory', {}),
+            ('workload_limit', 'max', 5, 3, 'high', period)):
+        current = v2_rule(h, key, [line({number: {'value': broad, 'level': level}}, **options),
+                                   line({number: {'value': narrow, 'level': level}}, who=who, **options)])
+        lines = deepcopy(current['definition']['rule']['lines'])
+        child = lines[1]
+        child['numbers'][number]['level'] = None
+        check = h.client('coordinator').post(f'/api/rules/catalogue/{key}/check', json={'catalogue_version': 2, 'lines': lines})
+        assert check.status_code == 200, check.text
+        record = approve(h, propose_rule(h, key, lines, revision=current['revision'], policy_id=current['id'],
+                                         acknowledged=[row['line_id'] for row in check.json()['overlaps']],
+                                         catalogue_version=2)['record'])
+        assert record['definition']['rule']['lines'][1]['numbers'][number] == {'value': narrow, 'level': None}
+        children[key] = child['id']
+    rest = v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
+    store_level(h, rest, 0, 'min')
+    return children
+
+
+def test_a_blank_strength_reads_as_applied_in_the_list_editor_and_both_pack_formats(browser, live_server, h):
+    children = blank_strength_children(h)
+    named = {e['id']: e['name'] for e in RULE_CATALOGUE_V2}
+    day = h.get('coordinator', '/api/rules/catalogue?version=2')['day']
+    explained_url = f'/api/rules-explained?group_by=question&at={day}'
+    explained = h.get('coordinator', explained_url)
+    shown = {line_id for rule in explained['rules'] for line_id in rule.get('line_ids') or []}
+    assert set(children.values()) <= shown, 'the fixture lines are in force on the read day'
+    fp = ' '.join(explained['fingerprint'][i:i + 4] for i in (0, 4, 8)).upper()
+    expected = {'allocation_order': 'Mandatory', 'workload_limit': 'Advisory · high', 'duty_spacing': 'Mandatory'}
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules')
+        main = page.locator('#main')
+        # The live list: each rule's one strength, the child's blank strength read as the server applies it.
+        for key, words in expected.items():
+            badges = main.locator(f'li.rt-item[data-rule="{key}"] .rt-title > .rt-levels .rc-level')
+            expect(badges).to_have_text([words])
+
+        # The editor keeps the stored Inherit choice and the child's own amount; its chip and sentence say the level.
+        for key, amount, says in (('allocation_order', '10', None), ('workload_limit', '3', '(advisory · high)')):
+            navigate(page, f'rules/{key}/{children[key]}')
+            panel = page.locator('.rc-line-panel')
+            chip = panel.locator('.rc-strength[data-level=inherit]')
+            expect(chip).to_have_text('↰ ' + expected[key])
+            assert amount in panel.locator('.rc-lp-num input[type=number]').evaluate_all('xs => xs.map(x => x.value)')
+            if says:
+                expect(panel.locator('.rc-says')).to_contain_text(says)
+            chip.click()
+            expect(page.get_by_role('menu').get_by_role('menuitemradio', name='Same as the broader line ↰', exact=True)).to_have_attribute('aria-checked', 'true')
+            page.keyboard.press('Escape')
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+
+        navigate(page, 'rules')
+        rules_action(page, 'Print or export…')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        preview = dialog.locator('.export-preview')
+        dialog.locator('.export-preset').click()
+        page.get_by_role('menu', name='Presets').get_by_role('menuitemradio', name='Sign-off pack · A4 portrait', exact=True).click()
+        for key, amount in (('allocation_order', 'session priority 10'), ('workload_limit', '≤ 3'), ('duty_spacing', '≥ 11')):
+            printed = preview.locator('.rp-rule').filter(has=page.locator('.rp-name strong', has_text=re.compile(f'^{re.escape(named[key])}$')))
+            expect(printed.locator('.rp-level')).to_have_text(expected[key])
+            bullet = printed.locator('ul li').filter(has_text=amount)
+            expect(bullet).to_contain_text(expected[key])
+            expect(bullet).not_to_contain_text('Advisory' if expected[key] == 'Mandatory' else 'Mandatory')
+            expect(printed.locator('p').first).not_to_be_empty()  # the server's sentence stays
+        expect(preview.locator('.rp-rule').filter(has=page.locator('.rp-name strong', has_text=named['duty_spacing'])).locator('.rp-safety')).to_have_count(1)
+        definitions = preview.locator('.rp-def strong')
+        expect(definitions.filter(has_text=re.compile('^Mandatory$'))).to_have_count(1)
+        expect(definitions.filter(has_text=re.compile('^Advisory · high$'))).to_have_count(1)
+        expect(preview.locator('.export-page').first.locator('.export-head')).to_contain_text(f'Rule set {fp}')
+        expect(preview.locator('.rp-sign .rp-fp')).to_contain_text(f'Reviewed rule set {fp} · ')
+
+        dialog.get_by_role('radiogroup', name='Format', exact=True).get_by_role('radio', name='Plain words (TXT)', exact=True).click()
+        with page.expect_download() as pending:
+            dialog.get_by_role('button', name='Save TXT', exact=True).click()
+        text = Path(pending.value.path()).read_text(encoding='utf-8').splitlines()
+        _strength_block(text, named['allocation_order'], 'session priority 10', 'Mandatory')
+        _strength_block(text, named['workload_limit'], '≤ 3', 'Advisory · high')
+        rest = _strength_block(text, named['duty_spacing'], '≥ 11', 'Mandatory')
+        assert 'Safety' in rest[0]
+        assert any(x.startswith(f'Reviewed rule set {fp} · ') for x in text)
+    finally:
+        context.close()
+    # The same unfiltered day and scope reads the same rule set: display strengths are not fingerprint inputs.
+    again = h.get('coordinator', explained_url)
+    assert again['fingerprint'] == explained['fingerprint']
+    assert [(r['rule_id'], r.get('revision')) for r in again['rules']] == [(r['rule_id'], r.get('revision')) for r in explained['rules']]
 
 
 def reason(page, text, label):

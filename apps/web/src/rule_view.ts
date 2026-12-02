@@ -51,8 +51,12 @@ export function allLimits(definition:Row):Limits[]{
 /** One piece of a rule's numbers: its text ("3", "2↰", "1–2"), its strength (`level`: "mandatory", an advisory level,
  *  null taken from the broader line; absent on a separator) and, for a number taken from a broader line, that line. */
 export type NumberPart={text:string;from?:string;level?:string|null;reason?:string};
-/** A strength in words: "Mandatory", "Advisory · high", "Inherited strength". */
-export const levelWords=(level:string|null|undefined)=>level==='mandatory'?'Mandatory':level==='advisory'?'Advisory':level==='off'?'Off':level?`Advisory · ${(STRENGTH_LABELS[level as keyof typeof STRENGTH_LABELS]||level).toLowerCase()}`:'Inherited strength';
+/** A live number whose applied strength (the server's applied_strengths) differs across who and where it matches on the
+ *  day, or cannot be worked out from the catalogue read: words, never a level. */
+export const VARIES='varies',UNRESOLVED='unresolved';
+/** A strength in words: "Mandatory", "Advisory · high", "Inherited strength", "Strength varies", "Strength unresolved". */
+export const levelWords=(level:string|null|undefined)=>level==='mandatory'?'Mandatory':level==='advisory'?'Advisory':level==='off'?'Off'
+  :level===VARIES?'Strength varies':level===UNRESOLVED?'Strength unresolved':level?`Advisory · ${(STRENGTH_LABELS[level as keyof typeof STRENGTH_LABELS]||level).toLowerCase()}`:'Inherited strength';
 /** Rule numbers, one style everywhere: min – max → target as "1 – 2", "≥ 1", "≤ 5",
  *  "2 – 5 → 4" ("↰" inherited), in parts so an inherited number can be drawn muted; the strength is a labelled badge. */
 export function rangeParts(min:NumberPart|null,max:NumberPart|null,target:NumberPart|null):NumberPart[]{
@@ -82,11 +86,13 @@ export const setAdvisoryWeights=(w:Record<string,number>|undefined)=>{weights={.
   for(const b of document.querySelectorAll<HTMLElement>('.rc-level[data-level=advisory][data-strength]'))b.dataset.tip=levelTip(b.dataset.strength);};
 /** A strength badge's tooltip: what the word does ("Counts 3× a low advisory rule in the schedule score"). */
 export const levelTip=(level:string|null|undefined)=>level==='mandatory'?'Must hold: the auto-schedule never breaks it'
+  :level===VARIES?'Differs by person, duty or clinic on this day'
+  :level===UNRESOLVED?'Depends on duties or roles this list does not read; each duty is still checked at the strength that applies to it'
   :!level||level==='off'||level==='advisory'?'':weights[level]&&weights.low?`Counts ${Math.round(weights[level]/weights.low)}× a low advisory rule in the schedule score`
   :'Its weight in the schedule score is set in Configuration › Auto-schedule & scoring';
 export const levelBadge=(level:string|null|undefined,reason?:string)=>{
   const label=badge(levelWords(level),'','rc-level',{tip:reason||levelTip(level),
-    'data-level':level==='mandatory'?'mandatory':level?'advisory':'inherit','data-strength':level||undefined});
+    'data-level':level==='mandatory'||level===VARIES||level===UNRESOLVED?level:level?'advisory':'inherit','data-strength':level||undefined});
   if(reason)label.append(el('span',{class:'sr-only'},`. ${reason}`));
   return label;
 };

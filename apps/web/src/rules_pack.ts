@@ -41,16 +41,19 @@ export type RuleScope={name:string;entries:Entry[];filters:string[];all?:boolean
 type Printed={r:RuleSummary;e?:Entry;name:string;level:string;lines:RuleLine[];words:string[]};
 
 /** The pack's content for a scope: the rules in force among those the view lists, and the generated definitions. */
-function packOf(d:DepartmentRules,scope:RuleScope,ctx:Context,names:Namer){
+function packOf(d:DepartmentRules,scope:RuleScope,ctx:Context,names:Namer,captured:boolean){
   const byId=new Map(scope.entries.map(e=>[e.id,e])),rules=d.rules??[],returned=new Set(rules.map(r=>r.rule_id));
+  // Heading, lines and Definitions read the catalogue's applied strengths for the rule in force; a captured source keeps
+  // its stored levels.
+  const applied=(e:Entry)=>captured?undefined:e.applied_strengths;
   const printed:Printed[]=rules.map(r=>{const e=byId.get(r.catalogue_id||''),ids=new Set(r.line_ids??[]);
     const lines=e?linesOf(e).filter(l=>ids.has(l.id)).sort((a,b)=>specificFirst(a)-specificFirst(b)):[];
-    const level=(e&&ruleLevels(e,lines).map(levelWords).join(' and '))||levelWords(r.level);
-    return {r,e,name:e?.name||r.summary_short||r.summary_sentence,level,lines,words:e?lines.map(l=>lineWords(e,l,names,Infinity,settingsOf(e))):[]};});
+    const level=(e&&ruleLevels(e,lines,applied(e)).map(levelWords).join(' and '))||levelWords(r.level);
+    return {r,e,name:e?.name||r.summary_short||r.summary_sentence,level,lines,words:e?lines.map(l=>lineWords(e,l,names,Infinity,settingsOf(e),applied(e)?.[l.id])):[]};});
   // The view can list rules not in force (a proposal, unsaved changes, off or ended): they are left out and counted.
   const left=scope.entries.filter(e=>!e.rule||!returned.has(String(e.rule.id))).length;
   // Reading these rules: each strength the printed lines use (mandatory first), Safety, and how lines combine.
-  const strengths=[...new Set(printed.flatMap(p=>p.e?p.lines.flatMap(l=>ruleLevels(p.e!,[l])):[p.r.level]))].sort((a,b)=>Number(b==='mandatory')-Number(a==='mandatory'));
+  const strengths=[...new Set(printed.flatMap(p=>p.e?p.lines.flatMap(l=>ruleLevels(p.e!,[l],applied(p.e!),true)):[p.r.level]))].sort((a,b)=>Number(b==='mandatory')-Number(a==='mandatory'));
   const used=[...new Map(printed.filter(p=>p.e).map(p=>[p.e!.id,p.e!])).values()];
   const combine=[[true,'Lines of a safety rule'],[false,'Lines of other rules']] as const;
   const reading:[string,string][]=[...strengths.map(l=>[levelWords(l),levelTip(l)] as [string,string]),
@@ -77,7 +80,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{i
   async function pages(s:Print):Promise<Paged>{
     const scope=o.scope(s.view_id),ids=scope.all?null:[...new Set(scope.entries.flatMap(e=>e.rule?[String(e.rule.id)]:[]))].sort();
     if(ids&&ids.length>DEPARTMENT_EXPLAINED_RULE_ID_LIMIT)throw new Error(`This view lists more than ${DEPARTMENT_EXPLAINED_RULE_ID_LIMIT} rules. Narrow it with Search or Filter to print it.`);
-    const d=await read(ids),pack=packOf(d,scope,ctx,names),inc=(k:Include)=>s.include.includes(k);
+    const d=await read(ids),pack=packOf(d,scope,ctx,names,captured),inc=(k:Include)=>s.include.includes(k);
     const day=formatDate(d.at,'UTC'),fp=ruleSet(d.fingerprint),n=pack.printed.length;
     // Approved person exceptions in force on the day are part of the rule set; none, and the wording stays as it was.
     const rules=`${plural(n,'rule')}${d.person_exception_count>0?` · ${plural(d.person_exception_count,'person exception')}`:''}`;
