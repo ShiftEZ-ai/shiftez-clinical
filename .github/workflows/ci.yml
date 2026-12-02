@@ -641,6 +641,33 @@ jobs:
       with:
         pattern: ci-test-${{ github.run_attempt }}-*
         path: .candidate-evidence/test-results
+    - name: Restore the identity of a single downloaded shard
+      if: steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run == '' && needs.checks.outputs.unit_count == '1' && needs.checks.outputs.browser_count == '0'
+      shell: python
+      env:
+        GH_TOKEN: ${{ github.token }}
+        MIXED_ATTEMPTS: ${{ steps.reports.outputs.mixed_attempts }}
+      run: |
+        import json
+        import os
+        from pathlib import Path
+        import re
+        import subprocess
+
+        root = Path(".candidate-evidence/test-results")
+        if (root / "reports").is_dir():
+            # The download action drops the artifact-name directory when exactly one artifact matches.
+            prefix = "ci-test-" if os.environ["MIXED_ATTEMPTS"] == "true" else f"ci-test-{os.environ['GITHUB_RUN_ATTEMPT']}-"
+            endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts?per_page=100"
+            pages = subprocess.check_output(["gh", "api", "--paginate", "--slurp", endpoint])
+            names = [a["name"] for page in json.loads(pages) for a in page["artifacts"]
+                     if a["name"].startswith(prefix) and not a["expired"]]
+            if len(names) != 1 or not re.fullmatch(r"ci-test-[1-9][0-9]*-unit-1-1", names[0]):
+                raise SystemExit("Single shard download does not match one unit artifact")
+            flat = root.with_name("single-shard")
+            root.rename(flat)
+            root.mkdir()
+            flat.rename(root / names[0])
     - name: Install the trusted pinned Python for the workflow inventory
       if: steps.producers.outputs.run_verdict == 'true' && github.event_name == 'pull_request'
       working-directory: .trusted-verdict

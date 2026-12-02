@@ -314,6 +314,42 @@ def test_earliest_red_with_in_job_recovery_counts_once(plan, rerun):
     assert summary.read_text(encoding="utf-8").count("recovered on re-run (attempt 1)") == 1
 
 
+def ci_gate_steps():
+    return yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]["steps"]
+
+
+@pytest.mark.parametrize("attempts", [[1], [1, 2]])
+def test_ci_preserves_server_artifact_identity_for_one_unit_shard(tmp_path, monkeypatch, attempts):
+    step = next(step for step in ci_gate_steps() if step.get("name") == "Restore the identity of a single downloaded shard")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    monkeypatch.setenv("MIXED_ATTEMPTS", "true")
+    directory = Path(".candidate-evidence/test-results")
+    folder = directory / "reports"
+    report = folder / "junit.xml"
+    folder.mkdir(parents=True)
+    report.touch()
+
+    def list_artifacts(command):
+        assert command == ["gh", "api", "--paginate", "--slurp",
+                           "repos/example/project/actions/runs/123/artifacts?per_page=100"]
+        return json.dumps([{"artifacts": [{"name": f"ci-test-{attempt}-unit-1-1", "expired": False}]}
+                           for attempt in attempts]).encode()
+
+    monkeypatch.setattr("subprocess.check_output", list_artifacts)
+    if len(attempts) == 1:
+        exec(step["run"], {})
+        artifact = directory / "ci-test-1-unit-1-1"
+        assert latest_reports.artifact_shard(artifact) == ("1", ("unit", 1, 1))
+        assert (artifact / "reports/junit.xml").is_file()
+    else:
+        with pytest.raises(SystemExit, match="does not match one unit artifact"):
+            exec(step["run"], {})
+        assert report.is_file()
+
+
 def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     ci = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]
     reusable = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
@@ -333,7 +369,7 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
                             names.add(prefix)
                             assert name == prefix + attempt
     assert names == {"ci-plan-", "ci-dependencies-", "ci-browser-", "ci-web-"}
-    steps = ci["ci-gate"]["steps"]
+    steps = ci_gate_steps()
     downloads = {step["with"]["pattern"]: step for step in steps if "pattern" in step.get("with", {})}
     assert downloads["ci-test-*"]["with"]["merge-multiple"] == "false"
     run_verdict = "steps.producers.outputs.run_verdict == 'true'"
@@ -347,6 +383,10 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     reuse = next(step for step in steps if step.get("name") == "Verify reused merge-group reports")
     assert seal["if"] == run_verdict
     assert steps.index(seal) < steps.index(detect) < steps.index(verdict)
+    normalize = next(step for step in steps if step.get("name") == "Restore the identity of a single downloaded shard")
+    assert normalize["if"] == f"{ordinary} && needs.checks.outputs.unit_count == '1' && needs.checks.outputs.browser_count == '0'"
+    assert all(steps.index(download) < steps.index(normalize) for download in downloads.values())
+    assert steps.index(normalize) < steps.index(verdict)
     assert steps.index(seal) < steps.index(reuse)
     verdict_run = verdict["run"]
     assert verdict_run.index("python3 -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")
