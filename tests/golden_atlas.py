@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from apps.api.services.planning import adjusted_rules, scoped_adjusted_rule
 from packages.contracts.schemas import PolicyDefinition, SpreadEvenly
 from packages.domain.feasibility import check
+from packages.domain.quotas import quota_context_bounds
 from packages.domain.rule_lines import weakens_safety_rules
 from packages.domain.rule_map import weakens_safety
 from packages.domain.validation import evaluate, finding_observations
@@ -75,9 +76,12 @@ def check_first_place_choices(data, ids, spec):
     quota['definition'] = PolicyDefinition.model_validate({
         'severity': 'advisory', 'strength': 'high', 'scope': {'person_ids': [ranked]},
         'rule': {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 1,
-                 'starts_on': '2027-01-01', 'ends_on': '2027-01-10'}
+                 'starts_on': repeat['workspace']['starts_on'], 'ends_on': repeat['workspace']['ends_on']}
     }).model_dump(mode='json')
     repeat['policies'].append(quota)
+    # The snapshot already contains the full synthetic block, which has no publications.
+    start, end = quota_context_bounds(quota, repeat['organisation']['timezone'])
+    repeat['quota_context'] = {'start': start.isoformat(), 'end': end.isoformat(), 'complete': True, 'publications': []}
     repeat['generation_options']['scoring']['weights']['rules'] = 100
     for draft in candidates(repeat):
         [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == ranked]
