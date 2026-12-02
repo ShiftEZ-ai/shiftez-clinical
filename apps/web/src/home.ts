@@ -98,7 +98,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
 
   // Get the app, then Turn on alerts: offered on a phone until Not now, on this device only (P1–P3, D31).
   if(phone)main.append(offerRow());
-  const duties=me.person_id&&hooks.allowed('schedule')?dutyPanels(ctx,hooks,!team,reading):null;
+  const duties=me.person_id&&hooks.allowed('schedule')?dutyPanels(ctx,hooks,!team):null;
   if(duties?.hero)main.append(duties.hero);
   // Whoever watches the service keeps its health one click away, healthy or not.
   const needs=needsCard(ctx,hooks,phone,reading,!phone&&grants(me.roles,'system.operations')?link('Service health',()=>ctx.navigate('system/operations')):null,
@@ -543,7 +543,7 @@ const personChip=(id:string,known:string,p:Row,key:Legend,tip:string)=>el('span'
 
 /** The person's next duties from one read: staff get the next one as the hero card and up to eight after it as Coming up;
  *  planners get My next duties. No footer status: the hero says it (D-111). */
-function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<HomeData|Error>){
+function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   const zone=ctx.me.organisation.timezone;
   const day=(iso:string)=>formatDay(iso,zone);
   const time=(e:Row)=>`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`;
@@ -555,15 +555,13 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<Ho
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
     const {duties,pairs}:Upcoming=await upcoming(ctx);
     const next=duties[0];
-    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),time(next),clinic(next),reading);subscribe.hidden=true;}
+    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),time(next),clinic(next));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     const rest=(staff?duties.slice(1):duties).slice(0,8),key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
     if(!rest.length)return [emptyLine(staff&&next?'Nothing else in the next two weeks.':'You have no duties coming up.',null,'home-none')];
-    // SW-05: every duty still ahead has the hero's actions behind its ⋯ (one swap-recipient read for the whole list).
-    const offerable=staff?canOffer():null;
     return [el('ul',{class:'home-duty-list'},...rest.map(e=>el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
       el('span',{class:'home-clinic',title:[e.label,e.location_name].filter(Boolean).join(' · ')},clinic(e)),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
-      offerable?dutyMenu(ctx,e,clinic(e),offerable,reading):null))),key.root];
+      staff?dutyMenu(ctx,e,clinic(e)):null))),key.root];
   },el('span',{class:'home-links'},subscribe,
     // Staff-only accounts reach Insights (their hours and fairness) from here, not the sidebar.
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
@@ -586,7 +584,7 @@ function calendarCard(hooks:HomeHooks){
   return node;
 }
 
-function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Record<string,string>,day:string,time:string,clinic:string,reading:Promise<HomeData|Error>){
+function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Record<string,string>,day:string,time:string,clinic:string){
   const zone=ctx.me.organisation.timezone,today=toLocal(new Date().toISOString(),zone).slice(0,10);
   const days=Math.round((Date.parse(toLocal(e.start,zone).slice(0,10))-Date.parse(today))/864e5);
   const when=Date.parse(e.start)<=Date.now()?'On duty now':`Next duty · ${days===0?'today':days===1?'tomorrow':`in ${days} days`}`;
@@ -608,23 +606,15 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
     // The one person pill (D78): a colleague's opens their card; yours is drawn.
     member:x=>{const id=x.p.person_id;return id!==me&&pairs[id]?personPill({base:personLink(id,nameOf(id),ctx.navigate,pairs[id]),label:nameOf(id)}):personPill({label:nameOf(id),full:fullName(id)});}});
   const calendar=button('Add to calendar',()=>subscribeAfter(hero,calendar,hooks),'secondary small',{'aria-expanded':'false'});
-  const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
   const facts=el('p',{},[clinic,withWho].filter(Boolean).join(' · '),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
-  hero.replaceChildren(el('small',{class:'home-hero-when'},when),el('h2',{id:'home-hero-title'},`${day} · ${time}`),facts,...(box?[box]:[]),
-    el('div',{class:'actions'},offer,calendar,cant),key.root);
-  // Already reported (their request waits for cover): the hero says so instead of offering the duty's actions.
-  void reading.then(d=>{if(d instanceof Error||!reportedOn(d,e))return;  // also before the hero is on the page
-    // The report's time is when it was made; whether anyone was told yet is not known here, so it is not claimed.
-    hero.replaceChildren(el('small',{class:'home-hero-when'},`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`),el('h2',{id:'home-hero-title'},`${day} · ${time}`),facts,...(box?[box]:[]),
-      el('div',{class:'home-hero-status'},badge('Reported · waiting for approval','warn','',{icon:'clock'})),key.root);});
+  const reported=e.report_status;
+  const heroWhen=reported?`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`:when;
+  const [offer,cant]=dutyButtons(ctx,e,clinic);
+  hero.replaceChildren(el('small',{class:'home-hero-when'},heroWhen),el('h2',{id:'home-hero-title'},`${day} · ${time}`),facts,...(box?[box]:[]),
+    reported?el('div',{class:'home-hero-status'},badge(reported==='approved'?'Reported · approved':'Reported · waiting for approval','warn','',{icon:'clock'})):
+      el('div',{class:'actions'},offer,calendar,cant),key.root);
   hero.hidden=false;
 }
-
-/** Offer swap is always offered for a duty ahead: whether a colleague can receive it is said by the swap sheet itself
- *  (offerFields), so Home never reads the swap options (one of the slowest reads, every Home load: SW3-C-03/P01). */
-const canOffer=()=>Promise.resolve(true);
-/** Their "Can't make it" already waits for cover on this duty (Home's request summary carries the duty's dates, maintenance). */
-const reportedOn=(d:HomeData,e:Row)=>d.my_requests.some(r=>isAbsenceReport(r)&&r.stage==='waiting'&&Date.parse(r.start)===Date.parse(e.start)&&Date.parse(r.end)===Date.parse(e.end));
 
 /** SW-05 (B6, D13): what a person can do about one of their own published duties still ahead — Offer swap (before it
  *  starts) and Can't make it (until it ends; the coordinator is told and finds cover). One definition for Home's hero,
@@ -636,34 +626,20 @@ function dutyActs(ctx:Context,e:Row,clinic:string){
   return {offer:own&&ctx.me.staff_swap_access&&Date.parse(e.start)>Date.now()?()=>ctx.navigate('requests?new=1&type=swap&duty='+encodeURIComponent(e.id)):null,
     cant:own&&canCreateRequest(ctx)&&Date.parse(e.end)>Date.now()?()=>cantMakeIt(ctx,e,day,time,clinic):null};
 }
-/** Duties reported this visit (the reply is in before any list is read again). */
-const reportedNow=new Set<string>();
-/** SX-19: the person's own Can't make it already covers this duty (waiting or approved): it is never offered twice. */
-export const reportedDuty=(ctx:Context,e:Row)=>get<{items:Row[]}>('/api/requests/all?type=other&status=waiting,approved&limit=100').then(p=>p.items.some(r=>isAbsenceReport(r)&&r.person_id===ctx.me.person_id
-    &&Date.parse(r.start)===Date.parse(e.start)&&Date.parse(r.end)===Date.parse(e.end)),()=>false);
-/** The duty actions as buttons [Offer swap, Can't make it] (hero, Schedule panel); Offer swap is always offered; the swap sheet
- *  says when nobody can receive it (canOffer). `reported`: once the duty is reported, Can't make it says Reported. */
-export function dutyButtons(ctx:Context,e:Row,clinic:string,offerable=canOffer(),reported?:Promise<boolean>):(HTMLElement|null)[]{
+/** The calendar or published session supplies the status of this assignment. */
+export function dutyButtons(ctx:Context,e:Row,clinic:string):(HTMLElement|null)[]{
   const a=dutyActs(ctx,e,clinic);
-  const offer=a.offer?button('Offer swap',a.offer,'secondary small'):null;
-  if(offer)void offerable.then(ok=>{if(!ok)offer.remove();});
-  if(!a.cant)return [offer,null];
-  const ask=button(ABSENCE_REPORT_LABEL,a.cant,'ghost small'),said=badge('Reported','warn');
-  // The server's list decides (a report withdrawn elsewhere offers it again).
-  void reported?.then(yes=>{const now=[ask,said].find(alive),next=yes?said:ask;if(!yes)reportedNow.delete(String(e.id));if(now&&now!==next)now.replaceWith(next);});
-  return [offer,reportedNow.has(String(e.id))?said:ask];
+  return [a.offer?button('Offer swap',a.offer,'secondary small'):null,
+    a.cant?e.report_status?badge('Reported','warn'):button(ABSENCE_REPORT_LABEL,a.cant,'ghost small'):null];
 }
 /** A Coming up row's ⋯ with the same actions; a duty already reported says so instead. */
-function dutyMenu(ctx:Context,e:Row,clinic:string,offerable:Promise<boolean>,reading:Promise<HomeData|Error>){
+function dutyMenu(ctx:Context,e:Row,clinic:string){
   const a=dutyActs(ctx,e,clinic);if(!a.offer&&!a.cant)return null;
+  if(e.report_status)return badge('Reported','warn');
   const when=`${formatDay(e.start,ctx.me.organisation.timezone)} ${formatTime(e.start,ctx.me.organisation.timezone)}`;
-  // Whether a swap may be offered is read with Home; the menu opens once it is known (it usually already is).
-  const b=opens(iconButton(`Actions for ${when}`,'dots',()=>void offerable.then(ok=>menu(b,`Actions for ${when}`,[
-    ...(ok&&a.offer?[{label:'Offer swap',icon:'swap' as const,run:()=>a.offer!()}]:[]),
-    ...(a.cant?[{label:ABSENCE_REPORT_LABEL,icon:'leave' as const,run:()=>a.cant!()}]:[])],{placement:'below-end'})),{class:'bare home-duty-more'}),'menu');
-  if(reportedNow.has(String(e.id)))return badge('Reported','warn');
-  // Home's read may land before this row is put on the page: replace it then too (no-op once the row is gone).
-  void reading.then(d=>{if(!(d instanceof Error)&&reportedOn(d,e))b.replaceWith(badge('Reported','warn'));});
+  const b=opens(iconButton(`Actions for ${when}`,'dots',()=>menu(b,`Actions for ${when}`,[
+    ...(a.offer?[{label:'Offer swap',icon:'swap' as const,run:()=>a.offer!()}]:[]),
+    ...(a.cant?[{label:ABSENCE_REPORT_LABEL,icon:'leave' as const,run:()=>a.cant!()}]:[])],{placement:'below-end'}),{class:'bare home-duty-more'}),'menu');
   return b;
 }
 
@@ -682,9 +658,8 @@ function cantMakeIt(ctx:Context,e:Row,day:string,time:string,clinic:string){
     return async()=>{
       // The duty's publication and assignment (the calendar's source_id and participant id), as maintenance asks.
       const {record,message}=await reportAbsence({publication_id:String(e.source_id),assignment_id:String(e.id),reason,category:reason,note:note.input.value.trim()||undefined});
-      reportedNow.add(String(e.id));
       notify(message,'success',{label:'Undo',run:()=>withdrawRequest({id:record.id,revision:record.revision},'Undo: reported by mistake')
-        .then(()=>{reportedNow.delete(String(e.id));notify('Report withdrawn.');void ctx.refresh();},(err:Error)=>notify(err.message,'error',undefined,err))});
+        .then(()=>{notify('Report withdrawn.');void ctx.refresh();},(err:Error)=>notify(err.message,'error',undefined,err))});
       void offerAlertsAfterReport();
       void ctx.refresh();};
   },'Tell the coordinator');

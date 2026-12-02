@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.contracts.schemas import ABSENCE_REPORT_LABEL, FINDING_MESSAGES
 
 from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, wait_held, wait_until  # noqa: F401
 from .test_browser import choose_radio, close_popover, restart_app, view_settings
@@ -247,6 +248,7 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
 APPROVED = 'Leave approved · cover being arranged'
 RECORDED = 'Leave recorded · cover being arranged'
 UNAVAILABLE = 'Unavailable for this duty'
+DUTY_DATABASES = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 
 
 def expect_published_duty(page, viewport, shift, viewer, notice, *, grid=False):
@@ -285,8 +287,8 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
     viewer, relief = h.seed['people'][0], h.seed['people'][2]
     shifts = {}
     for day in (5, 6, 7, 8):
-        session = interval(day, '08:00', '14:00')
-        own = {'person_id': viewer, **interval(day, '09:00', '12:00')}
+        session = interval(day, '09:00', '12:00')
+        own = {'person_id': viewer, **session}
         if day == 7:
             own['segments'] = [interval(day, '09:00', '10:00'), interval(day, '10:30', '12:00')]
         duty = h.shift(w, **session, people=[own, {'person_id': relief, **session}])
@@ -340,6 +342,7 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
         context.close()
 
 
+@DUTY_DATABASES
 @pytest.mark.parametrize('role', ['staff', 'linked_coordinator'])
 @pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
 def test_fresh_published_duties_decide_attendance_with_a_warm_check(browser, live_server, h, role, viewport):
@@ -362,6 +365,13 @@ def test_fresh_published_duties_decide_attendance_with_a_warm_check(browser, liv
         page.add_init_script('window.EventSource = undefined')
         page.route('**/api/pulse', lambda route: route.fulfill(json=pulse))
         restart_app(page)
+        page.clock.set_fixed_time(page.evaluate('new Date().toISOString()'))
+        detail = '/api/publications/' + pub
+        pinned = f'schedule/week/2026-10-05?edit=none&source={pub}'
+        with page.expect_response(lambda r: r.url.endswith(detail) and r.ok) as original:
+            navigate(page, pinned)
+        expect_published_duty(page, viewport, cleared, viewer, APPROVED)
+        expect_published_duty(page, viewport, surviving, viewer, APPROVED)
         availability_reads = []
         coverage = f'/api/publications/{pub}/coverage'
         page.on('request', lambda r: availability_reads.append(r.url) if r.url.endswith('/api/availability') else None)
@@ -413,6 +423,25 @@ def test_fresh_published_duties_decide_attendance_with_a_warm_check(browser, liv
         expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
         for shift, notice in expected:
             expect_published_duty(page, viewport, shift, viewer, notice)
+        # Reopen the same edition while its revalidation is held. The old approval cannot flash on screen.
+        with holding(page) as held:
+            held.hold('**' + detail)
+            previous = page.locator('#schedule-view').element_handle()
+            page.evaluate("route => {location.hash = route}", pinned)
+            wait_held(page, held['**' + detail])
+            stale = page.locator(f'#schedule-view [data-session="{cleared}"], #schedule-view [data-shift="{cleared}"]')
+            expect(stale.get_by_text(APPROVED, exact=True)).to_have_count(0)
+            with page.expect_response(lambda r: r.url.endswith(detail) and r.ok) as updated:
+                held.release('**' + detail)
+        page.wait_for_function('node => !node.isConnected', arg=previous)
+        expect(page.get_by_text(re.compile(r'· version .* is published and read-only'))).to_be_visible()
+        assert updated.value.json()['publication']['id'] == original.value.json()['publication']['id'] == pub
+        for key in ('input_revision', 'availability_revision'):
+            assert updated.value.json()[key] == window[key] == rechecked.value.json()[key]
+        assert updated.value.json()['availability_revision'] > original.value.json()['availability_revision']
+        expect_published_duty(page, viewport, cleared, viewer, None)
+        expect_published_duty(page, viewport, surviving, viewer, APPROVED)
+        navigate(page, 'schedule/week/2026-10-05?edit=none')
         if viewport == PHONE:
             layout.get_by_role('radio', name='Grid', exact=True).click()
             for shift, notice in expected:
@@ -443,20 +472,233 @@ def test_fresh_published_duties_decide_attendance_with_a_warm_check(browser, liv
         context.close()
 
 
+@DUTY_DATABASES
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
+def test_input_only_rotation_change_refreshes_findings_and_cover(browser, live_server, h, viewport):
+    from .test_rotation_leave_policy import resident
+    from .test_rotation_attachments import remove_rotation
+
+    h.policy({'kind': 'minimum_cover', 'minimum': 1})
+    _, pub, (cleared, surviving) = issue(h, days=(5, 6))
+    viewer = h.seed['people'][0]
+    identity(h, 'linked_coordinator', ['coordinator'], person=viewer)
+    _, value, _ = resident(h, create=False)
+    rotations = [h.configure('rotations', {**value, 'department_available': False,
+        'starts_on': f'2026-10-{day:02}', 'ends_on': f'2026-10-{day+1:02}'})['record'] for day in (5, 6)]
+    context, page = sign_in(browser, live_server, 'linked_coordinator', viewport=viewport)
+    check = f'/api/publications/{pub}/coverage'
+    issue_words = re.compile(re.escape(FINDING_MESSAGES['EXTERNAL_ROTATION']))
+
+    def grid():
+        if viewport == PHONE:
+            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+
+    def check_reply(body, affected):
+        evaluation = body['evaluation']
+        assert {f['shift_id'] for f in evaluation['findings'] if f['code'] == 'EXTERNAL_ROTATION'} == affected
+        for sid in (cleared, surviving):
+            rows = [r for r in evaluation['coverage'] if r['shift_id'] == sid]
+            assert rows and max(r['places_open'] for r in rows) == int(sid in affected)
+
+    def check_grid(sid, affected):
+        view = page.locator('#schedule-view')
+        pill = view.locator(f'.pchip[data-shift="{sid}"][data-person="{viewer}"]').first
+        expect(pill).to_be_visible()
+        marker = pill.locator('.iss-mark')
+        place = view.locator(f'.pchip.gap[data-open="fill"][data-shift="{sid}"]').first
+        if affected:
+            expect(pill).to_have_class(re.compile(r'\babsent\b'))
+            expect(pill).to_have_accessible_name(issue_words)
+            expect(marker).to_be_visible()
+            expect(place).to_be_visible()
+            expect(place).to_have_accessible_name(re.compile('1 place open'))
+            marker.click()
+            expect(page.locator('.iss-pop').get_by_text(FINDING_MESSAGES['EXTERNAL_ROTATION'], exact=True)).to_be_visible()
+        else:
+            expect(pill).not_to_have_class(re.compile(r'\babsent\b'))
+            expect(pill).not_to_have_accessible_name(issue_words)
+            expect(marker).to_have_count(0)
+            expect(place).to_have_count(0)
+
+    try:
+        pulse = h.get('linked_coordinator', '/api/pulse')
+        page.add_init_script('window.EventSource = undefined')
+        page.route('**/api/pulse', lambda route: route.fulfill(json=pulse))
+        restart_app(page)
+        with page.expect_response(lambda r: r.url.endswith(check) and r.ok) as warm:
+            navigate(page, 'schedule/month/2026-10-05?edit=none')
+        before = warm.value.json()
+        check_reply(before, {cleared, surviving})
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
+        grid()
+        assert remove_rotation(h, rotations[0])['removed'] == 1
+        with holding(page) as held:
+            held.hold('**' + check)
+            with page.expect_response(lambda r: '/api/schedule/sessions?' in r.url and r.ok) as latest:
+                navigate(page, 'schedule/week/2026-10-05?edit=none')
+            window = latest.value.json()
+            assert window['input_revision'] > before['input_revision']
+            assert window['availability_revision'] == before['availability_revision']
+            wait_held(page, held['**' + check])
+            expect(page.locator('#schedule-view[data-live-checked]')).to_have_count(0)
+            # Deliver the real Month body against the new Week. Only its input stamp is wrong.
+            delayed = held['**' + check].pop(0)
+            with page.expect_response(lambda r: r.url.endswith(check) and r.ok) as late:
+                delayed.fulfill(json=before)
+            late.value.finished()
+            # Same dates and publication: a new draw must ask again, even with availability unchanged.
+            navigate(page, 'schedule/week/2026-10-05?edit=none&range=week')
+            wait_held(page, held['**' + check])
+            expect(page.locator('#schedule-view[data-live-checked]')).to_have_count(0)
+            with page.expect_response(lambda r: r.url.endswith(check) and r.ok) as rechecked:
+                held.release('**' + check)
+        result = rechecked.value.json()
+        for key in ('input_revision', 'availability_revision'):
+            assert result[key] == window[key]
+        check_reply(result, {surviving})
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
+        grid()
+        check_grid(cleared, False)
+        check_grid(surviving, True)
+    finally:
+        context.close()
+
+
+def amend_other_duty(h, pub, duty):
+    from .test_published_changes import change
+    edit = change(h, pub, duty)
+    submitted = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review later duty'},
+                          target=pub, revision=edit['workspace']['revision'])
+    approved = h.lifecycle(submitted['workspace'], 'approve', 'approver')['workspace']
+    return h.lifecycle(approved, 'publish')['publication_id']
+
+
+@DUTY_DATABASES
 @pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
 def test_replacement_duty_stays_available_after_a_report_on_the_original(browser, live_server, h, viewport):
-    _, pub, (first,) = issue(h, (6,))
-    shift, = h.get('staff', '/api/publications/'+pub)['snapshot']['shifts']
+    _, pub, (_, first, later) = issue(h, (5, 6, 7))
+    issued = {s['id']: s for s in h.get('staff', '/api/publications/'+pub)['snapshot']['shifts']}
     viewer = h.seed['people'][0]
-    report_duty(h, pub, shift['participants'][0]['id'])
+    original_assignment = issued[first]['participants'][0]['id']
+    original = report_duty(h, pub, original_assignment)['record']
+    calendar = '/api/calendar?start=2026-10-05&end=2026-10-08&person_id=' + viewer
+    assert [e['report_status'] for e in h.get('staff', calendar)['events'] if e['id'] == original_assignment] == ['submitted']
+    identity(h, 'other_reader', ['coordinator', 'staff'], person=h.seed['people'][1])
+    for role in ('coordinator', 'other_reader'):
+        assert all('report_status' not in e for e in h.get(role, calendar)['events'])
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
+    hero = page.locator('.home-hero')
+    coming = page.get_by_role('region', name='Coming up').locator('.home-duty-list li').first
+    schedule = 'schedule/week/2026-10-06?edit=none'
+    panel = page.locator('.dock-panel')
+
+    def open_duty(shift):
+        selector = f'.ag-item[data-session="{shift}"]' if viewport == PHONE else f'.pchip[data-shift="{shift}"][data-person="{viewer}"]'
+        page.locator('#schedule-view ' + selector).first.click()
+
     try:
-        navigate(page, 'schedule/week/2026-10-06?edit=none')
+        navigate(page, schedule)
         expect_published_duty(page, viewport, first, viewer, UNAVAILABLE)
-        _, second = replace_reported_duty(h, pub, shift)
+        amended = amend_other_duty(h, pub, issued[later])
+        clone = next(s for s in h.get('staff', '/api/publications/'+amended)['snapshot']['shifts']
+                     if s['start'] == issued[first]['start'])
         restart_app(page)
-        navigate(page, 'schedule/week/2026-10-06?edit=none')
+        navigate(page, 'home')
+        expect(coming.get_by_text('Reported', exact=True)).to_be_visible()
+        navigate(page, schedule)
+        expect_published_duty(page, viewport, clone['id'], viewer, UNAVAILABLE)
+        open_duty(clone['id'])
+        expect(panel.get_by_text('Reported', exact=True)).to_be_visible()
+        expect(panel.get_by_role('button', name=ABSENCE_REPORT_LABEL)).to_have_count(0)
+
+        successor, second = replace_reported_duty(h, amended, clone)
+        replacement = h.get('staff', '/api/publications/'+successor)['snapshot']
+        clinic, = [s['name'] for s in replacement['services'].values()]
+        restart_app(page)
+        navigate(page, 'home')
+        expect(coming).to_contain_text(clinic)
+        coming.get_by_role('button', name=re.compile('^Actions for ')).click()
+        expect(page.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL)).to_be_visible()
+        page.keyboard.press('Escape')
+        # B becomes the next duty once the earlier, unaltered duty has ended.
+        page.clock.set_fixed_time('2026-10-05T16:00:00+03:00')
+        navigate(page, schedule)
+        navigate(page, 'home')
+        expect(hero.get_by_role('button', name=ABSENCE_REPORT_LABEL)).to_be_visible()
+        expect(hero).to_contain_text(clinic)
+        expect(hero).not_to_contain_text('Reported')
+        navigate(page, schedule)
         expect_published_duty(page, viewport, second, viewer, None)
+        open_duty(second)
+        panel.get_by_role('button', name=ABSENCE_REPORT_LABEL).click()
+        dialog = page.get_by_role('dialog', name=ABSENCE_REPORT_LABEL + '?')
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and
+                                  r.request.post_data_json.get('kind') == 'request.create') as sent:
+            dialog.get_by_role('button', name='Tell the coordinator').click()
+        assert sent.value.ok
+        expect(dialog).to_have_count(0)
+        issued_again, = h.get('staff', '/api/publications/'+successor)['snapshot']['shifts']
+        assignment = issued_again['participants'][0]['id']
+        assert sent.value.request.post_data_json['payload']['assignment_id'] == assignment
+        history = {r['id']: r['assignment_id'] for r in h.get('staff', '/api/home')['my_requests'] if r.get('kind') == 'absence_report'}
+        own, = issued_again['absence_reports']
+        assert own['request_id'] != original['id'] and history == {original['id']: original_assignment, own['request_id']: assignment}
+    finally:
+        context.close()
+
+
+@DUTY_DATABASES
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
+def test_notification_replace_resolves_the_current_reported_duty(browser, live_server, h, viewport, monkeypatch):
+    from apps.worker.main import dispatch_batch
+    from sqlalchemy import select
+
+    _, pub, (first, later) = issue(h, (6, 7))
+    original = {s['id']: s for s in h.get('coordinator', '/api/publications/'+pub)['snapshot']['shifts']}
+    report = report_duty(h, pub, original[first]['participants'][0]['id'])['record']
+    amended = amend_other_duty(h, pub, original[later])
+    clone, = h.get('staff', '/api/publications/'+amended)['snapshot']['shifts']
+    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
+                         report['id'], report['revision'])
+    action = approved['replace_action']
+    assert (action['publication_id'], action['shift_id'], action['assignment_id']) == (amended, clone['id'], clone['participants'][0]['id'])
+    assert approved['record']['details']['replace_action'] == report['details']['replace_action']
+    with monkeypatch.context() as clock:
+        after_grace = m.now() + timedelta(minutes=1)
+        clock.setattr(m, 'now', lambda: after_grace)
+        with transaction(h.app.state.engine, write=True) as db:
+            dispatch_batch(db)
+            event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == 'request-decision:' + report['id']))
+            assert event.state == 'available_in_app' and event.payload['replace_action'] == report['details']['replace_action']
+
+    def inbox(role):
+        return [n for n in h.get(role, '/api/notifications')['notifications'] if n['link'].get('request_id') == report['id']]
+
+    note, = [n for n in inbox('coordinator') if n['replace_action']]
+    destination = '/api/notifications/' + note['id'] + '/destination'
+    assert note['replace_action'] == h.get('coordinator', destination)['notification']['replace_action'] == action
+    staff_notes = inbox('staff')
+    assert staff_notes and all(not n.get('replace_action') for n in staff_notes)
+    h.get('staff', destination, status=404)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
+    try:
+        pulse = h.get('coordinator', '/api/pulse')
+        page.add_init_script('window.EventSource = undefined')
+        page.route('**/api/pulse', lambda route: route.fulfill(json=pulse))
+        restart_app(page)
+        navigate(page, 'inbox')
+        replace = page.get_by_role('button', name=re.compile('^Replace:'))
+        expect(replace).to_be_visible()
+        # The notice stays on screen while a different publication covers the hours with another person.
+        w = h.command('coordinator', 'workspace.create', {'name': 'Replacement rota', 'starts_on': '2026-10-06',
+            'ends_on': '2026-10-11', 'replaces_publication_id': amended})['workspace']
+        w = h.shift(w, clone['start'], clone['end'], people=[h.seed['people'][2]])['workspace']
+        h.publish(w)
+        with page.expect_response(lambda r: r.url.endswith(destination) and r.ok) as fresh:
+            replace.click()
+        assert fresh.value.json()['notification']['replace_action'] is None
+        expect(page.get_by_text('This duty no longer needs replacement cover.', exact=True)).to_be_visible()
+        expect(page).to_have_url(re.compile('#inbox'))
     finally:
         context.close()
 

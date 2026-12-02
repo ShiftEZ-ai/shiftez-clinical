@@ -85,6 +85,50 @@ def test_own_leave_requires_the_current_record_and_a_matching_leave_decision(h):
     assert own('staff') == {meeting_duty: 'recorded', routed_duty: None}
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('surface', ['sessions', 'publication', 'coverage'])
+def test_published_attendance_and_revisions_share_one_read(h, monkeypatch, surface):
+    from apps.api import main
+    from .test_leave_types import request_leave
+    from .test_published_operational import issue
+
+    _, pub, (sid,) = issue(h, (5,))
+    person = h.seed['people'][0]
+    request = request_leave(h, start='2026-10-05T09:00:00+03:00', end='2026-10-05T10:00:00+03:00')['record']
+    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm leave'},
+                         request['id'], request['revision'])['record']
+    before = h.get('coordinator', '/api/pulse')
+    path = '/api/publications/' + pub
+    if surface == 'sessions':
+        path = '/api/schedule/sessions?start=2026-10-05&end=2026-10-06'
+    elif surface == 'coverage':
+        path += '/coverage'
+    authenticate = main.authenticate
+
+    def withdraw_after_sign_in(*args, **kwargs):
+        actor = authenticate(*args, **kwargs)
+        monkeypatch.setattr(main, 'authenticate', authenticate)
+        h.command('approver', 'request.undo', {'reason': 'Withdraw approval'}, approved['id'], approved['revision'])
+        return actor
+
+    monkeypatch.setattr(main, 'authenticate', withdraw_after_sign_in)
+    first = h.get('coordinator', path)
+    second = h.get('coordinator', path)
+    after = h.get('coordinator', '/api/pulse')
+    assert after['availability_revision'] > before['availability_revision']
+    for key in ('input_revision', 'availability_revision'):
+        assert (first[key], second[key]) == (before[key], after[key])
+    for body, blocked in ((first, True), (second, False)):
+        if surface == 'coverage':
+            findings = body['evaluation']['findings']
+        else:
+            shifts = body['snapshot']['shifts'] if surface == 'publication' else body['shifts']
+            duty, = shifts
+            assert duty['id'] == sid
+            findings = duty.get('double_booking_conflicts', [])
+        assert any(f['code'] == 'UNAVAILABLE' and f['person_id'] == person for f in findings) is blocked
+
+
 def test_admin_only_reads_planner_days_sessions_and_all_events(h):
     identity(h, 'admin_only', ['admin'])
     publication_id = published_rota(h)

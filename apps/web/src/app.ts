@@ -3,7 +3,7 @@ import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,checkBoundMs} from './rule_check_api.js';
 import type {CheckWorker} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
-import {homePage,seeNotices,dutyButtons,reportedDuty} from './home.js';
+import {homePage,seeNotices,dutyButtons} from './home.js';
 import {quotaPanel, quotaUnits} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
@@ -65,7 +65,7 @@ import {dataTable,conditionFilter,joinFilter,mentions as conditionsMention,holds
 import {peopleView,refreshPeople,findsPerson,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,SETTING_LABELS,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,peopleChoices,colourSwatches,catalogueForm,workspaceForm,shiftForm,sessionsHeld,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
-import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession} from './types.js';
+import type {DutyRevisions,Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession} from './types.js';
 import {fillOptions} from './candidates.js';
 import {applyEditDelta,applyCheckDelta,withoutOwnCheck,remoteEdit} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
@@ -167,8 +167,12 @@ let phoneReview='';
 // Keyed like the server's coverage cache: a new version, a change of current version, or new rules, people or availability load them again.
 let publishedCache:{key:string;data:Promise<PublicData>;coverage?:Promise<Row>;evaluation?:Evaluation}|null=null;
 function publicationCache(id:string,current:unknown){
-  const org=me!.organisation,key=[id,current,org.input_revision,org.availability_revision].join('|');
-  if(publishedCache?.key!==key){const c:NonNullable<typeof publishedCache>={key,data:get<PublicData>('/api/publications/'+id)};c.data.catch(()=>{if(publishedCache===c)publishedCache=null;});publishedCache=c;}
+  observeDutyRevisions(me!.organisation);
+  const key=[id,current,checkBasis({input_revision:scheduleCache.inputRevision,availability_revision:scheduleCache.availabilityRevision})].join('|');
+  if(publishedCache?.key!==key){
+    const c={key,data:readPublication(id)};
+    c.data.catch(()=>{if(publishedCache===c)publishedCache=null;});publishedCache=c;
+  }
   return publishedCache;
 }
 // A planner view is a layout (planMode: week = the calendar grid, person, coverage, list) over a range of days (planRange).
@@ -242,6 +246,27 @@ const phoneBannerOff=new Set<string>();
 // `source`: the one publication a ?source= view shows, reused by a redraw (G-01: a coordinator's publication read is
 // megabytes and was read again by every redraw, e.g. once its change list arrived); any refresh reads it again.
 const scheduleCache={inputRevision:0,availabilityRevision:0,drafts:new Map<string,WorkspaceData>(),windows:new Map<string,Promise<unknown>>(),source:null as {id:string;read:Promise<PublicData>}|null};
+function observeDutyRevisions(r:DutyRevisions,range?:string,sourceId?:string){
+  const inputs=r.input_revision??0,availability=r.availability_revision??0;
+  if(inputs<=scheduleCache.inputRevision&&availability<=scheduleCache.availabilityRevision)return;
+  scheduleCache.inputRevision=Math.max(scheduleCache.inputRevision,inputs);
+  scheduleCache.availabilityRevision=Math.max(scheduleCache.availabilityRevision,availability);
+  for(const key of scheduleCache.windows.keys())if(key!==range)scheduleCache.windows.delete(key);
+  if(scheduleCache.source?.id!==sourceId)scheduleCache.source=null;
+}
+const olderDuties=(r:DutyRevisions)=>!(r.input_revision>=scheduleCache.inputRevision&&r.availability_revision>=scheduleCache.availabilityRevision);
+async function readCurrentSchedule<T extends DutyRevisions>(url:string,initial=get<T>(url)):Promise<T>{
+  const epoch=scheduleEpoch;
+  let data=await initial;
+  if(epoch===scheduleEpoch&&olderDuties(data))data=await background<T>(url);
+  if(olderDuties(data))throw new Error('The schedule changed. Reload to see the current duties.');
+  return data;
+}
+async function readPublication(id:string){
+  const epoch=scheduleEpoch,data=await readCurrentSchedule<PublicData>('/api/publications/'+encodeURIComponent(id));
+  if(epoch===scheduleEpoch)observeDutyRevisions(data,undefined,id);
+  return data;
+}
 let draftReadIn='';
 let replaceMisses=0,routePerson='';
 const forgetSchedule=()=>{plannerMemo=null;scheduleCache.drafts.clear();scheduleCache.windows.clear();scheduleCache.source=null;scheduleEpoch++;};
@@ -2306,6 +2331,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const planner=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)&&(!phoneLite()||!!phoneReview&&workspaceId===phoneReview&&acts('submitted')),zoneNow=zone(),today=toLocal(new Date().toISOString(),zoneNow).slice(0,10),ws=me!.organisation.week_start;
   // A view change, period move or search reuses what this visit already read (rota list, saved views, the draft, published
   // windows): no request. Any save, refresh or live update reads again (a conditional GET answers 304 when unchanged).
+  observeDutyRevisions(me!.organisation);
   const memo=reuseFor===renderSerial&&plannerMemo&&plannerMemo.offset===workspaceListOffset?plannerMemo:null;
   // Year and Month draw from day summaries: the draft's sessions are read only when an action needs them.
   const needDraft=schedView!=='year';
@@ -2345,7 +2371,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // Missing or forbidden versions show the normal read failure; never silently substitute a different rota.
   let source:PublicData|null=null;
   const readSource=(id:string)=>{if(memo&&scheduleCache.source?.id===id)return scheduleCache.source.read;
-    const read=get<PublicData>('/api/publications/'+encodeURIComponent(id)),kept={id,read};scheduleCache.source=kept;
+    const read=readPublication(id),kept={id,read};scheduleCache.source=kept;
     read.catch(()=>{if(scheduleCache.source===kept)scheduleCache.source=null;});return read;};
   if(sourcePublication){
     source=await readSource(sourcePublication);
@@ -2453,35 +2479,23 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     if(scheduleCache.windows.size>=24)scheduleCache.windows.delete(scheduleCache.windows.keys().next().value!);
     // A failed read: with a draft, the draft still shows (and a toast says what is missing); without one, the view says so.
     const url='/api/schedule/sessions?'+range;
-    const epoch=scheduleEpoch;
-    const older=(win:ScheduleWindow)=>(win.input_revision??0)<scheduleCache.inputRevision||
-      (win.availability_revision??0)<scheduleCache.availabilityRevision;
-    const read:Promise<ScheduleWindow|{failed:string;cause:unknown}>=(async()=>{
-      let win=await (pre?.range===range&&pre.window||get<ScheduleWindow>(url));
-      if(epoch===scheduleEpoch&&older(win))win=await background<ScheduleWindow>(url);
-      if(epoch===scheduleEpoch&&older(win))throw new Error('The schedule changed. Reload to see the current duties.');
-      return win;
-    })().catch(e=>{if(scheduleCache.windows.get(range)===read)scheduleCache.windows.delete(range);if(sessionChanged(e))throw e;
+    const read:Promise<ScheduleWindow|{failed:string;cause:unknown}>=readCurrentSchedule<ScheduleWindow>(
+      url,pre?.range===range&&pre.window||get<ScheduleWindow>(url)).catch(e=>{if(scheduleCache.windows.get(range)===read)scheduleCache.windows.delete(range);if(sessionChanged(e))throw e;
       if(draftData)notify(couldntLoad('the published sessions',e),'error',undefined,e);return {failed:(e as Error).message,cause:e as unknown};});
     scheduleCache.windows.set(range,read);}
   const got=windowed?await scheduleCache.windows.get(range) as ScheduleWindow|{failed:string;cause?:unknown}|null:null;
   const failed=got&&'failed' in got?got.failed:'',cause=got&&'failed' in got?got.cause:undefined,win=failed?null:got as ScheduleWindow|null;
   if(mySerial!==renderSerial)return;
-  if(win&&((win.input_revision??0)>scheduleCache.inputRevision||(win.availability_revision??0)>scheduleCache.availabilityRevision)){
-    scheduleCache.inputRevision=Math.max(scheduleCache.inputRevision,win.input_revision??0);
-    scheduleCache.availabilityRevision=Math.max(scheduleCache.availabilityRevision,win.availability_revision??0);
-    // A fresh Week also outdates attendance in an already opened Month and publication detail.
-    for(const key of scheduleCache.windows.keys())if(key!==range)scheduleCache.windows.delete(key);
-    scheduleCache.source=null;
-  }
+  if(win)observeDutyRevisions(win,range);
   // The issued check as stored (team readers; staff get only whether it was valid): never a fresh check of the source.
   const issued=source?.original_validation as {coverage?:Row[];findings?:Row[]}|undefined;
-  const sourceWindow:ScheduleWindow|null=source?{starts_on:source.publication.starts_on,ends_on:source.publication.ends_on,summary:source.summary,sources:[{...source.publication,operational:source.operational}],shifts:source.snapshot.shifts as PlannerSession[],coverage:issued?.coverage||[],findings:issued?.findings||[],people:source.snapshot.people,locations:source.snapshot.locations,services:source.snapshot.services}:null;
+  const sourceWindow:ScheduleWindow|null=source?{input_revision:source.input_revision,availability_revision:source.availability_revision,starts_on:source.publication.starts_on,ends_on:source.publication.ends_on,summary:source.summary,sources:[{...source.publication,operational:source.operational}],shifts:source.snapshot.shifts as PlannerSession[],coverage:issued?.coverage||[],findings:issued?.findings||[],people:source.snapshot.people,locations:source.snapshot.locations,services:source.snapshot.services}:null;
   const layer=sourceWindow||win,team=may('schedule.read_team');
   // Staff have no catalogues: names come with the window (only what it shows).
   const sctx=():Context=>({...ctx(),catalogues:{...catalogues,people:merged(rows('people'),layer?.people) as PersonRow[],locations:merged(rows('locations'),layer?.locations),services:merged(rows('services'),layer?.services)}});
   // SX-04 (D38): the published grid counts the change list as staged (an absence's open place shows at once).
-  const shown=layered(draftData||null,layer,layerMode,period,zoneNow,!draftData&&publishedLive?.key===liveKey(layer)?stagedCoverage(publishedLive.evaluation as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
+  const live=!draftData&&!source&&publishedLive?.key===liveKey(layer)?publishedLive.evaluation:null;
+  const shown=layered(draftData||null,layer,layerMode,period,zoneNow,live?stagedCoverage(live as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
   if(!draftData&&!(source?may('publications.read_team'):team))shown.participantsFiltered=true;
   // Live coverage of the published days (open places from leave recorded since): planners, and staff for their own duties.
   // SW-15: only roles the server lets read it (publications.read_team, else a staff member's own duties), never a 403.
@@ -2812,16 +2826,16 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     build:dock=>{const {body,close}=dock;
       // A published-only schedule's checks are the live check of what is published (publishedLive), current when read.
       const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
-      const live=!draftData&&publishedLive?.key===liveKey(layer)?publishedLive.evaluation as unknown as Row:null;
       const dutyPerson=(id:string)=>people[id]??layer?.colleague_people?.[id];
-      const summary=(person?:(p:Row)=>Node|null)=>sessionSummary(sctx(),s,{validation:s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored),name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh:draftData?fresh:true,kept:reading,person});
+      const summary=(person?:(p:Row)=>Node|null)=>sessionSummary(sctx(),s,{validation:s.context?null:draftData?draftData.workspace.validation as Row|undefined:((live as unknown as Row|null)||stored),name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh:draftData?fresh:true,kept:reading,person});
       const pub=String(s.publication_id||source?.publication.id||'');
       const published=!acts&&(s.context||!draftData)&&!!pub&&changeable(s);
       if(pubHooks&&published)publishedSession(dock,s,pub,pubHooks,summary);else body.append(summary());
       // SW-05: the person's own published duty still ahead offers Offer swap and Can't make it, as Home does.
-      const mine=published&&!pubHooks?(s.participants as Row[]).find(p=>p.person_id&&p.person_id===me!.person_id):null;
-      const duty=mine?{...mine,source_id:pub,start:mine.start||s.start,end:mine.end||s.end}:null;
-      const own=duty?dutyButtons(ctx(),duty,`${s.type_snapshot.name} · ${labelOf(locations[s.location_id])}`,undefined,reportedDuty(ctx(),duty)).filter(Boolean):[];
+      const mine=published&&!pubHooks&&(!source||source.publication.current)?(s.participants as Row[]).find(p=>p.person_id&&p.person_id===me!.person_id):null;
+      const duty=mine?{...mine,source_id:pub,start:mine.start||s.start,end:mine.end||s.end,
+        report_status:(s.absence_reports as Row[]|undefined)?.find(r=>r.assignment_id===mine.id)?.status}:null;
+      const own=duty?dutyButtons(ctx(),duty,`${s.type_snapshot.name} · ${labelOf(locations[s.location_id])}`).filter(Boolean):[];
       if(own.length)body.append(el('footer',{class:'form-footer pc-foot'},own[0]!,el('span',{class:'grow'}),...own.slice(1)));
       if(acts)body.append(el('div',{class:'actions'},acts.edit?button('Edit session',acts.edit,'primary'):'',...acts.more.map(m=>button(m.label,()=>{close();m.run();},'secondary'))));
       if(acts&&sessionsHeld(draftData))body.append(el('p',{class:'hint sessions-held'},onlyRotaCoordinator('add')));}});
@@ -2872,7 +2886,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // Motion: a new view fades in; paging slides the way you moved. Plain re-renders (live updates) do not animate.
   const viewKey=`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':viewKey,'data-redraw-key':`${viewKey}|${range}`,'aria-label':`${SCHED_VIEWS.find(v=>v.key===schedView)!.label} view`});
   // The live check lands after its read, in a later redraw (loadLiveCoverage): this says which page has it drawn.
-  viewPanel.toggleAttribute('data-live-checked',!draftData&&publishedLive?.key===liveKey(layer));
+  viewPanel.toggleAttribute('data-live-checked',!!live);
   target.append(viewPanel);
   // The window on screen until the whole rota lands (wholeRota): read-only, its writes held; then the page draws it whole.
   // The week drawn from its window stays still (no dimming, no top bar) while the whole rota is read quietly; it is read,
@@ -3206,27 +3220,28 @@ async function academicBand(days:string[]):Promise<HTMLElement[]>{
 }
 // Published days in view (planners): the stored check first, then the live coverage against today's availability.
 let publishedLive:{key:string;evaluation:Evaluation}|null=null;
-const checkBasis=(revision:number|undefined)=>[me?.identity_id,me?.person_id,me?.department.id,me?.roles.join(','),me?.organisation.input_revision,revision].join('|');
-const liveKey=(layer:ScheduleWindow|null)=>layer?[...layer.sources.map(s=>s.id),layer.starts_on,layer.ends_on,checkBasis(layer.availability_revision)].join('|'):'';
+const checkBasis=(r:DutyRevisions)=>[me?.identity_id,me?.person_id,me?.department.id,me?.roles.join(','),r.input_revision,r.availability_revision].join('|');
+const liveKey=(layer:ScheduleWindow|null)=>layer?[...layer.sources.map(s=>s.id),layer.starts_on,layer.ends_on,checkBasis(layer)].join('|'):'';
 // One live check per publication (and account, rules and availability), whichever days are in view: moving between
 // Week and Month filters it again instead of asking again. Only the current check of the publications in view is held:
 // each is a whole publication's evaluation (megabytes for a published year) and every change elsewhere outdates it.
-type PublicationCheck={evaluation:Evaluation;availability_revision:number};
+type PublicationCheck=DutyRevisions&{publication_id:string;evaluation:Evaluation};
+const matchesWindow=(r:PublicationCheck,id:string,w:DutyRevisions)=>r.publication_id===id&&r.input_revision===w.input_revision&&r.availability_revision===w.availability_revision;
 const liveChecks=new Map<string,{key:string;read:Promise<PublicationCheck>}>();
-function liveOf(p:Row,availabilityRevision:number){
-  const key=checkBasis(availabilityRevision);
+function liveOf(p:Row,window:DutyRevisions){
+  const key=checkBasis(window);
   let held=liveChecks.get(p.id);
   if(held?.key!==key){const read=background<PublicationCheck>('/api/publications/'+p.id+'/coverage'),mine={key,read};held=mine;liveChecks.set(p.id,mine);
     const forget=()=>{if(liveChecks.get(p.id)===mine)liveChecks.delete(p.id);};
-    void read.then(r=>{if(r.availability_revision!==availabilityRevision)forget();},forget);}
+    void read.then(r=>{if(!matchesWindow(r,p.id,window))forget();},forget);}
   return held.read;
 }
 function loadLiveCoverage(layer:ScheduleWindow){
-  const key=liveKey(layer),revision=layer.availability_revision;if(revision==null||publishedLive?.key===key||!layer.sources.length)return;
+  const key=liveKey(layer);if(layer.input_revision==null||layer.availability_revision==null||publishedLive?.key===key||!layer.sources.length)return;
   for(const id of [...liveChecks.keys()])if(!layer.sources.some(s=>s.id===id))liveChecks.delete(id);
-  const ids=new Set(layer.shifts.map(s=>s.id));
-  void Promise.all(layer.sources.map(p=>liveOf(p,revision))).then(results=>{
-    if(results.some(r=>r.availability_revision!==revision))return;
+  const serial=renderSerial,ids=new Set(layer.shifts.map(s=>s.id));
+  void Promise.all(layer.sources.map(p=>liveOf(p,layer))).then(results=>{
+    if(serial!==renderSerial||olderDuties(layer)||results.some((r,i)=>!matchesWindow(r,layer.sources[i].id,layer)))return;
     const findings=results.flatMap(r=>r.evaluation.findings.filter(f=>!f.shift_id||ids.has(f.shift_id))),coverage=results.flatMap(r=>r.evaluation.coverage.filter((c:Row)=>ids.has(c.shift_id)));
     publishedLive={key,evaluation:{valid:!findings.some(f=>f.severity==='error'),error_count:findings.filter(f=>f.severity==='error').length,warning_count:findings.filter(f=>f.severity!=='error').length,findings,coverage}};
     if(view==='schedule'&&!workspaceId)void redraw();
@@ -8150,9 +8165,14 @@ function noteItem(n:Row,after:()=>void,tag:'li'|'div'='li'){
     [formatDay(String(x.start),zone()),`${formatTime(String(x.start),zone())}–${formatTime(String(x.end),zone())}`,x.type,(x.services as string[]|undefined)?.join(', ')||x.location].filter(Boolean).join(' · '));
   if(dc&&(dc.removed?.length||dc.added?.length))item.querySelector('.note-main')!.append(el('ul',{class:'note-duties'},...(dc.removed||[]).map(x=>line(x,'No longer')),...(dc.added||[]).map(x=>line(x,'Now'))));
   // A coordinator's notice about an absence on a published duty: Replace opens on that duty.
-  const ra=n.replace_action as {shift_id?:string;assignment_id?:string;start?:string}|undefined;
-  if(ra?.shift_id&&ra.assignment_id&&permits(CAPABILITY.COORDINATOR)){const day=ra.start?toLocal(String(ra.start),zone()).slice(0,10):'';
-    item.append(button('Replace',()=>navigate(`schedule/week/${day||departmentToday()}?edit=none&shift=${encodeURIComponent(ra.shift_id!)}&replace=${encodeURIComponent(ra.assignment_id!)}`),'secondary small',{'aria-label':'Replace: '+title}));}
+  if(n.replace_action&&permits(CAPABILITY.COORDINATOR)){
+    item.append(button('Replace',async()=>{
+      const {notification}=await background<{notification:Row}>(`/api/notifications/${encodeURIComponent(n.id)}/destination`);
+      const action=notification.replace_action;
+      if(!action){notify('This duty no longer needs replacement cover.','warning');return;}
+      const day=toLocal(action.start,zone()).slice(0,10);
+      navigate(`schedule/week/${day}?edit=none&shift=${encodeURIComponent(action.shift_id)}&replace=${encodeURIComponent(action.assignment_id)}`);
+    },'secondary small',{'aria-label':'Replace: '+title}));}
   return item;
 }
 /** The bell's menu opens on the click (maintenance: it used to wait for its read, so a first click looked dead and a second

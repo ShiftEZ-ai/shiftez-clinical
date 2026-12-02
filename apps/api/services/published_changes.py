@@ -756,21 +756,44 @@ def reported_duties(department_id, *filters):
                A.end == old_assignment.end, A.participation == old_assignment.participation))
 
 
-def absence_attention(db, actor):
-    if not actor.permits('coordinator'):
-        return None
+def _replace_action(publication_id, shift_id, assignment_id):
+    return {'key': 'amend_publication', 'publication_id': publication_id,
+            'shift_id': shift_id, 'assignment_id': assignment_id}
+
+
+def _current_reported_duties(db, actor, *filters):
     R, P, S = m.RequestRecord, m.Person, m.Shift
     zone = schedule.zone_of(db, actor.department_id)
     publications = schedule.current_publications(db, [actor.department_id], m.now().astimezone(ZoneInfo(zone)).date(), light=True)
     if not publications:
         return None
-    duties = reported_duties(actor.department_id, R.end > m.now())
-    query = (select(R.id.label('request_id'), R.person_id, P.display_name.label('person_name'),
+    duties = reported_duties(actor.department_id, R.end > m.now(), *filters)
+    return (select(R.id.label('request_id'), R.person_id, P.display_name.label('person_name'),
         R.start.label('start_at'), R.end.label('end_at'), R.status.label('request_status'),
         duties.c.shift_id, duties.c.assignment_id, duties.c.publication_id)
         .select_from(duties).join(R, R.id == duties.c.request_id).join(P, P.id == R.person_id)
         .join(S, S.id == duties.c.shift_id).where(S.cancelled.is_(False),
             or_(*(schedule.in_force_clause(p, zone) for p in publications))))
+
+
+def approved_replace_actions(db, actor, request_ids):
+    if not request_ids:
+        return {}
+    R = m.RequestRecord
+    query = _current_reported_duties(db, actor, R.id.in_(request_ids), R.status == 'approved')
+    if query is None:
+        return {}
+    return {r.request_id: {**_replace_action(r.publication_id, r.shift_id, r.assignment_id),
+                           'start': aware(r.shift_start).isoformat()}
+            for r in db.execute(query.add_columns(m.Shift.start.label('shift_start')))}
+
+
+def absence_attention(db, actor):
+    if not actor.permits('coordinator'):
+        return None
+    query = _current_reported_duties(db, actor)
+    if query is None:
+        return None
     source = query.subquery()
     session_filter = select(source.c.shift_id).distinct()
     count = db.scalar(select(func.count()).select_from(session_filter.subquery()))
@@ -780,8 +803,7 @@ def absence_attention(db, actor):
                         .order_by(ranked.c.start_at, ranked.c.request_id).limit(5)) if count else []
     return {'key': 'absence_reported', 'count': count, 'session_filter': session_filter, 'sample': [
         {'request_id': rid, 'person_id': pid, 'person': name, 'start': aware(start).isoformat(),
-         'end': aware(end).isoformat(), 'status': status, 'replace_action': {
-             'key': 'amend_publication', 'publication_id': pub, 'shift_id': sid, 'assignment_id': aid}}
+         'end': aware(end).isoformat(), 'status': status, 'replace_action': _replace_action(pub, sid, aid)}
         for rid, pid, name, start, end, status, sid, aid, pub, _ in sample]} if count else None
 
 
@@ -873,8 +895,7 @@ def create_absence_report(db, actor, command):
                             R.start == assignment.start, R.end == assignment.end)
     duplicate = db.scalar(select(duties.c.request_id).where(duties.c.assignment_id == assignment.id))
     require(duplicate is None, 'REQUEST_DUPLICATE', 'This absence has already been reported', 409)
-    action = {'key': 'amend_publication', 'publication_id': publication.id, 'shift_id': shift.id,
-              'assignment_id': assignment.id}
+    action = _replace_action(publication.id, shift.id, assignment.id)
     request = m.RequestRecord(department_id=actor.department_id, person_id=person_id, kind='absence_report',
         start=assignment.start, end=assignment.end, private_reason=value.reason, created_by=actor.identity_id,
         details={'replace_action': action, 'availability_kind': 'actual_absence', 'leave_type': '',

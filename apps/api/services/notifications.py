@@ -38,13 +38,16 @@ def _rows(db, actor, *filters, limit=100, offset=0):
             | (m.AnnouncementReceipt.event_occurrence_id == m.EventOccurrence.id))
             & (m.AnnouncementReceipt.identity_id == N.identity_id))
         .where(*_scope(db, actor), *filters).order_by(N.created_at.desc(), N.seq.desc()).limit(limit).offset(offset))
+    from .published_changes import approved_replace_actions
+    actions = approved_replace_actions(db, actor, {payload['request_id'] for _, _, payload, *_ in rows
+        if payload and payload.get('request_id') and payload.get('replace_action')}) if actor.permits('coordinator') else {}
     links = ("workspace_id", "publication_id", "request_id", "swap_id", "feedback_report_id", "event_id", "staged_id")
     result = [{**record(row), "kind": kind,
         "acknowledged_at": json_value(acknowledged_at if row.source_kind in {"department_content", "event"}
                                       else row.acknowledged_at),
         "acknowledgement_required": importance == "must_acknowledge" or bool(
             data and not cancelled and data.get("type", {}).get("attendance") == "must_acknowledge"),
-        'replace_action': (payload or {}).get('replace_action') if actor.permits('coordinator') else None,
+        'replace_action': actions.get((payload or {}).get('request_id')) if (payload or {}).get('replace_action') else None,
         'duty_changes': ((payload or {}).get('person_changes') or {}).get(actor.person_id),
         'published_impact': {'count': payload['count'], 'sessions': payload.get('sessions', [])}
             if kind == 'credential_impact' and actor.permits('coordinator', 'approver', 'credentialer') else None,

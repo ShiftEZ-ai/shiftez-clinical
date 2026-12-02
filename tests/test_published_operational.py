@@ -108,7 +108,7 @@ def test_report_does_not_follow_an_amendment_that_changes_the_duty_service(h):
     report_duty(h, pub, issued['participants'][0]['id'])
     draft = h.workspace('Amend duty service', base=pub)
     clone, = h.detail(draft)['shifts']
-    draft = update_duty(h, draft, clone, service_ids=[h.seed['services'][1]])['workspace']
+    draft = update_duty(h, draft, clone, service_ids=[h.seed['services'][1]])
     amended = h.publish(draft)['publication_id']
     changed, = h.get('staff', '/api/publications/'+amended)['snapshot']['shifts']
     assert changed['id'] == clone['id'] and changed['absence_reports'] == []
