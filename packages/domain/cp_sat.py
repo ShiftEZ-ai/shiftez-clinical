@@ -1793,7 +1793,6 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         # against the freshly prepared model below instead of being discarded.
         if saved_checkpoint.get('checkpoint_assignments'):
             state['checkpoint_assignments'] = saved_checkpoint['checkpoint_assignments']
-            state['has_solution'] = True
         state['search_elapsed_seconds'] = control.search_spent
         if checkpoint is not None:
             checkpoint(state)
@@ -1826,26 +1825,21 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     prepared['data']['_check_budget'] = control.check
     prepared['before_data']['_check_budget'] = control.check
 
-    hint_repaired = False
-    if not reused and state.get('checkpoint_assignments'):
+    hint = state.get('hint', [])
+    has_solution = state.get('has_solution', bool(hint))
+    if not has_solution and state.get('checkpoint_assignments'):
         selected_pairs = {tuple(pair) for pair in state['checkpoint_assignments']
                           if isinstance(pair, (list, tuple)) and len(pair) == 2}
-        repaired = [0] * prepared['score_variable_start']
-        # Preserve the preparation's safe defaults (lead/supervision and
-        # existing assignments), then overlay only assignment ids that still
-        # exist in the new model.  Ineligible/stale checkpoint pairs are left
-        # out and the normal search can repair them.
-        original_hint = prepared['model'].proto.solution_hint
-        for index, value in zip(original_hint.vars, original_hint.values):
-            if index < len(repaired):
-                repaired[index] = value
-        for pair, variable in prepared['choices'].items():
-            if variable.index < len(repaired):
-                repaired[variable.index] = int(pair in selected_pairs)
-        if repaired:
-            state['hint'] = repaired
-            state['has_solution'] = True
-            hint_repaired = True
+        # Assignment IDs can guide search after a rebuild. Only the solver can confirm an incumbent.
+        model = prepared['model']
+        solution_hint = model.proto.solution_hint
+        hints = dict(zip(solution_hint.vars, solution_hint.values))
+        hints.update((prepared['choices'][pair].index, int(pair in selected_pairs))
+                     for pair in sorted(prepared['decisions']) if pair[0] in prepared['selected'])
+        model.clear_hints()
+        solution_hint = model.proto.solution_hint
+        solution_hint.vars.extend(hints.keys())
+        solution_hint.values.extend(hints.values())
 
     last_checkpoint = [None]
 
@@ -1882,9 +1876,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
 
     control.checkpoint_solution = keep_hint
     result = _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
-                     diagnostic_proposal, deterministic, hint=state.get('hint', []),
-                     has_solution=state.get('has_solution', bool(state.get('hint'))),
-                     hint_repaired=hint_repaired,
+                     diagnostic_proposal, deterministic, hint=hint, has_solution=has_solution,
                      strict_probe_seconds=(options.diagnostic_seconds
                                            if options.on_conflict == 'report' and not feasibility_only
                                            and not diagnostic_proposal and not _diagnostic_continuation else None),
@@ -1922,7 +1914,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
 
 
 def _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
-            deterministic, *, hint, has_solution, hint_repaired=False, result, data, selected, editable, tolerated, gap_before, choices, pairings,
+            deterministic, *, hint, has_solution, result, data, selected, editable, tolerated, gap_before, choices, pairings,
             overtime_choices, lead_vars, participants, by_shift, decisions, counted_shifts, objectives, objective_order,
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
@@ -2085,16 +2077,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             values, pairs, overtime_values, lead_values = keep_incumbent(hint)
             compiled_score_complete = False
         elif status == cp_model.INFEASIBLE:
-            if hint_repaired:
-                # Rules or eligibility may have changed since the checkpoint.
-                # A repaired hint is advisory; discard it and solve the new
-                # model rather than turning a stale hint into a translation
-                # failure.
-                has_solution = False
-                hint = []
-                model.clear_hints()
-            else:
-                return {**result, 'status': 'translation_error', 'message': 'The saved solution no longer satisfies its prepared model.'}
+            return {**result, 'status': 'translation_error', 'message': 'The saved solution no longer satisfies its prepared model.'}
         else:
             return {**result, 'status': 'model_invalid' if status == cp_model.MODEL_INVALID else
                     'unknown_time_limit' if feasibility_only else 'needs_more_time', 'candidate_evidence': evidence}

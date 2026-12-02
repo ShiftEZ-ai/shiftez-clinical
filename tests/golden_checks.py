@@ -13,7 +13,7 @@ from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, _id
 
 
-def solve(data, seed, *, feasibility_only=False):
+def solve(data, seed, *, feasibility_only=False, checkpoint=None, resume_state=None):
     """Vary both input order and the actual CP-SAT seed, with one worker."""
     data = copy.deepcopy(data)
     rng = Random(seed)
@@ -31,7 +31,8 @@ def solve(data, seed, *, feasibility_only=False):
 
     # Test-only injection: the production API does not expose a random-seed setting.
     with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
-        return generate(data, 5, workers=1, feasibility_only=feasibility_only)
+        return generate(data, 5, workers=1, feasibility_only=feasibility_only,
+                        checkpoint=checkpoint, resume_state=resume_state)
 
 
 def shift(data, id_):
@@ -58,6 +59,7 @@ def expected_findings(data, ids, expected, rule):
 
 def check_pooled_cover_line(data, ids, spec):
     from packages.domain.score import schedule_score
+    from packages.domain.solver_resume import compress_state
 
     expected = spec['expect']
     rid = ids['cover']
@@ -71,8 +73,15 @@ def check_pooled_cover_line(data, ids, spec):
     place(short, ids['duty'], [ids['p0']])
     assert gaps(evaluate(short), 'error') == [tuple(expected['validator'])]
 
-    for seed in expected['seed_robustness']['seeds']:
-        result = solve(data, seed)
+    saved = []
+
+    def checkpoint(state):
+        if 'model' in state:
+            saved.append(compress_state(state))
+
+    seeds = expected['seed_robustness']['seeds']
+    for seed in seeds:
+        result = solve(data, seed, checkpoint=checkpoint if seed == seeds[0] else None)
         candidate = feasible(data, result)
         validation = evaluate(candidate)
         assert gaps(validation, 'warning') == [tuple(expected['boundary'])]
@@ -80,7 +89,19 @@ def check_pooled_cover_line(data, ids, spec):
         score = schedule_score(candidate, validation, options)['components']['rules']['value']
         assert score < 1
         assert abs(result['compiled_component_values']['rules'] - score) <= 0.000051
-    return {'assertions': {'boundary', 'validator', 'seed_robustness'}, 'bindings': {'cover': 1}}
+        if seed == seeds[0]:
+            [state] = saved
+            resumed = solve(data, seed, resume_state=state)
+            assert resumed['preparation_reused'], resumed
+            assert resumed['status'] == result['status'] == 'candidate_feasible'
+            assert resumed['solver_status'] == result['solver_status'] == 'OPTIMAL'
+            assert resumed['validation']['valid'] and not gaps(resumed['validation'], 'error')
+            assert gaps(resumed['validation'], 'warning') == [tuple(expected['boundary'])]
+            coverage = next(row for row in resumed['objectives'] if row['name'] == 'coverage')
+            assert coverage['value'] == expected['resume']['coverage_seat_minutes'] and coverage['proven_optimal']
+            for field in ('additions', 'removals', 'compiled_component_values'):
+                assert resumed[field] == result[field], field
+    return {'assertions': {'boundary', 'validator', 'seed_robustness', 'resume'}, 'bindings': {'cover': 1}}
 
 
 def disabled(data, rid):
