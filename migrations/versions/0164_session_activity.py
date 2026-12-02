@@ -17,10 +17,13 @@ def upgrade():
         sa.Column('expires_at', sa.DateTime(timezone=True)))
     if op.get_bind().dialect.name == 'postgresql':
         op.execute("""DO $$ BEGIN
+            REVOKE ALL ON session_activity FROM PUBLIC;
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rota_app') THEN
+                REVOKE ALL ON session_activity FROM rota_app;
                 GRANT SELECT, INSERT, UPDATE ON session_activity TO rota_app;
             END IF;
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rota_worker') THEN
+                REVOKE ALL ON session_activity FROM rota_worker;
                 GRANT SELECT, DELETE ON session_activity TO rota_worker;
             END IF;
         END $$""")

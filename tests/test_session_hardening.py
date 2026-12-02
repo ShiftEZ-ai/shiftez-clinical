@@ -6,10 +6,11 @@ from datetime import date, timedelta
 from http.cookies import SimpleCookie
 from pathlib import Path
 from threading import Event
+from uuid import uuid4
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, field_validator
 import pytest
-from sqlalchemy import delete, event, func, select
+from sqlalchemy import delete, event, func, select, text
 from apps.api import models as m
 from apps.api.auth import digest, SESSION_COOKIE_MAX_AGE_SECONDS
 from apps.api.db import make_engine, transaction
@@ -249,6 +250,192 @@ def test_requests_activity_overlapping_a_department_edit(request, database, edit
     assert staff.get('/api/pulse').status_code == 200
     clock[0] = deadline
     assert staff.get('/api/pulse').status_code == 401
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_policy_transition_accounts_for_activity_at_its_commit_boundary(request, database, monkeypatch):
+    from apps.api import session_activity
+    from apps.api.services import accounts
+
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    staff = h.client('staff')
+    key = digest(staff.cookies['rota_session'])
+    clock[0] = start + timedelta(minutes=2)
+    assert staff.get('/api/me').status_code == 200
+    with transaction(h.app.state.engine) as db:
+        session_id = db.scalar(select(m.Session.id).where(m.Session.token_hash == key))
+
+    clock[0] = start + timedelta(minutes=4)
+    engine = make_engine(h.settings.database_url, settings=h.settings)
+    reconciled, admission, release = Event(), Event(), Event()
+    reconcile, publish = accounts.reconcile_session_limits, session_activity.publish
+
+    def pause_policy(*args):
+        reconcile(*args)
+        reconciled.set()
+        assert release.wait(10), 'The independent request did not reach admission'
+
+    def observe_admission(connection, **kwargs):
+        if kwargs['session_id'] == session_id:
+            admission.set()
+        return publish(connection, **kwargs)
+
+    monkeypatch.setattr(accounts, 'reconcile_session_limits', pause_policy)
+    monkeypatch.setattr(session_activity, 'publish', observe_admission)
+    reader = TestClient(create_app(h.settings, engine), base_url=h.settings.public_origin, cookies=staff.cookies)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            changed = pool.submit(set_session_policy, h, idle_minutes=6, max_hours=1)
+            try:
+                assert reconciled.wait(10)
+                pending = pool.submit(reader.get, '/api/requests/all')
+                assert admission.wait(10)
+                with transaction(engine) as db:
+                    mark = session_activity.load(db.connection(), session_id)
+                    assert aware(mark.last_active_at) == start + timedelta(minutes=2)
+                assert not pending.done()
+            finally:
+                release.set()
+            assert changed.result(timeout=10)['sessions']['idle_minutes'] == 6
+            assert pending.result(timeout=10).status_code == 200
+        deadline = start + timedelta(minutes=8)
+        assert expiry(h, key) == deadline
+        clock[0] = deadline - timedelta(seconds=1)
+        assert reader.get('/api/pulse').status_code == 200
+        clock[0] = deadline
+        assert reader.get('/api/pulse').status_code == 401
+    finally:
+        reader.close()
+        engine.dispose()
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_ending_other_sessions_preserves_only_the_current_credential(request, database, monkeypatch):
+    from apps.api import session_activity
+    from .conftest import TEST_PASSWORD
+
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    old = h.client('staff')
+    old_key = digest(old.cookies['rota_session'])
+    with transaction(h.app.state.engine) as db:
+        old_id = db.scalar(select(m.Session.id).where(m.Session.token_hash == old_key))
+
+    clock[0] = start + timedelta(minutes=4)
+    with TestClient(h.app, base_url=h.settings.public_origin) as current:
+        current.headers['origin'] = h.settings.public_origin
+        assert current.post('/auth/login', json={'username': 'staff', 'password': TEST_PASSWORD}).status_code == 200
+        current.headers['x-csrf-token'] = current.cookies['rota_csrf']
+        ready, finish = Event(), Event()
+        publish = session_activity.publish
+
+        def pause_previous_session(connection, **kwargs):
+            if kwargs['session_id'] == old_id:
+                ready.set()
+                assert finish.wait(10), 'The session-ending command did not finish'
+            return publish(connection, **kwargs)
+
+        monkeypatch.setattr(session_activity, 'publish', pause_previous_session)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(old.get, '/api/requests/all')
+            try:
+                assert ready.wait(10)
+                clock[0] = start + timedelta(minutes=5)
+                ended = current.post('/api/commands', headers={'idempotency-key': str(uuid4())},
+                    json={'kind': 'account.end_other_sessions', 'payload': {'reason': 'End other sessions'}})
+                assert ended.status_code == 200, ended.text
+                assert ended.json()['ended'] == 0  # Report only sessions live at the decision.
+            finally:
+                finish.set()
+            assert pending.result(timeout=10).status_code == 401
+        assert current.get('/api/pulse').status_code == 200
+        assert old.get('/api/pulse').status_code == 401
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Session, old_id).revoked
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize('preview', [False, True], ids=['command', 'preview'])
+def test_foreground_trial_and_save_renew_before_the_writer(request, database, preview, monkeypatch):
+    from contextlib import nullcontext
+    from apps.api import commands
+    from apps.api.services import planner_tools
+
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    coordinator = h.client('coordinator')
+    key = digest(coordinator.cookies['rota_session'])
+    if preview:
+        workspace = h.shift(h.workspace())['workspace']
+        before = h.detail(workspace)
+        body = {'kind': 'shift.action', 'expected_revision': workspace['revision'], 'payload': {
+            'workspace_id': workspace['id'], 'shift_ids': [before['shifts'][0]['id']],
+            'action': 'cancel', 'reason': 'Preview a change'}}
+        path = '/api/planner/preview'
+    else:
+        body = {'kind': 'notification.ack_all', 'payload': {}}
+        path = '/api/commands'
+
+    clock[0] = start + timedelta(minutes=4)
+    authenticating, allow_auth, in_operation, finish = Event(), Event(), Event(), Event()
+    if not preview:
+        authenticate = commands.authenticate
+
+        def wait_for_holder(*args, **kwargs):
+            authenticating.set()
+            assert allow_auth.wait(10)
+            return authenticate(*args, **kwargs)
+
+        monkeypatch.setattr(commands, 'authenticate', wait_for_holder)
+    module, name = (planner_tools, 'difference') if preview else (commands, '_execute')
+    operation = getattr(module, name)
+
+    def pause_operation(*args, **kwargs):
+        in_operation.set()
+        assert finish.wait(10)
+        return operation(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, pause_operation)
+    engine = make_engine(h.settings.database_url, settings=h.settings)
+    observer = TestClient(create_app(h.settings, engine), base_url=h.settings.public_origin, cookies=coordinator.cookies)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(coordinator.post, path, json=body, headers={'idempotency-key': str(uuid4())})
+            try:
+                with nullcontext() if preview else engine.begin() as holder:
+                    if not preview:
+                        assert authenticating.wait(10)
+                        if database == 'pg':
+                            holder.scalar(select(m.Session.id).where(m.Session.token_hash == key).with_for_update())
+                        else:
+                            holder.execute(text('BEGIN IMMEDIATE'))
+                        allow_auth.set()
+                    assert in_operation.wait(10)
+                    clock[0] = start + timedelta(minutes=5)
+                    assert observer.get('/api/pulse').status_code == 200
+                    assert not pending.done()
+            finally:
+                allow_auth.set()
+                finish.set()
+            response = pending.result(timeout=10)
+        assert response.status_code == 200, response.text
+        if preview:
+            assert response.json()['preview'] and not response.json()['committed']
+            with transaction(engine) as db:
+                assert db.get(m.Workspace, workspace['id']).revision == workspace['revision']
+                assert not db.get(m.Shift, before['shifts'][0]['id']).cancelled
+        clock[0] = start + timedelta(minutes=9)
+        assert observer.get('/api/pulse').status_code == 401
+    finally:
+        observer.close()
+        engine.dispose()
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -743,13 +930,15 @@ def test_worker_keeps_a_session_with_live_activity_and_prunes_orphaned_marks(req
     engine = h.app.state.engine
     with transaction(engine) as db:
         session = db.scalar(select(m.Session).where(m.Session.token_hash == key))
-        revision = db.get(m.Department, session.department_id).revision
+        revision = session_activity.current_policy(db, session.department_id)
     last_activity = start + timedelta(days=7, hours=23)
     deadline = last_activity + timedelta(days=8)
     orphan_id = m.uid()
     with engine.begin() as connection:
-        session_activity.publish(connection, session.id, revision, last_activity, deadline)
-        session_activity.publish(connection, orphan_id, revision, last_activity, deadline)
+        assert session_activity.publish(connection, session.id, revision, last_activity, deadline,
+                                        department_id=session.department_id)
+        assert session_activity.publish(connection, orphan_id, revision, last_activity, deadline,
+                                        department_id=session.department_id)
 
     clock[0] = start + timedelta(days=15, hours=1)
     monkeypatch.setattr(worker, '_pruned', {})

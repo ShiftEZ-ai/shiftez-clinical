@@ -169,6 +169,36 @@ def test_preflight_detects_dangerous_grants_on_tables_outside_runtime_metadata(p
     assert 'synthetic_extra_privileges:TRIGGER' in findings
 
 
+def test_session_activity_grants_after_migration_and_template(pg, runtime, monkeypatch):
+    migration = importlib.import_module('migrations.versions.0164_session_activity')
+    owner = pg.app.state.engine
+    with owner.begin() as db:
+        schema = db.scalar(text('SELECT current_schema()'))
+        for role in (runtime.api_role, runtime.worker_role, 'PUBLIC'):
+            db.exec_driver_sql(f'ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT ALL ON TABLES TO {role}')
+        db.exec_driver_sql('DROP TABLE session_activity')  # This fixture owns the disposable database.
+    apply_grants(owner, schema, runtime.api_role, worker_role=runtime.worker_role)
+    with owner.begin() as db:
+        operations = Operations(MigrationContext.configure(db))
+        execute = operations.execute
+        monkeypatch.setattr(migration, 'op', operations)
+        monkeypatch.setattr(operations, 'execute', lambda sql: execute(
+            sql.replace('rota_app', runtime.api_role).replace('rota_worker', runtime.worker_role)))
+        migration.upgrade()
+
+    def assert_rights():
+        for engine, allowed in ((runtime.app.state.engine, {'SELECT', 'INSERT', 'UPDATE'}),
+                                (runtime.worker_engine, {'SELECT', 'DELETE'})):
+            with engine.connect() as db:
+                for verb in ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'):
+                    assert db.scalar(text("SELECT has_table_privilege(current_user, 'session_activity', :verb)"),
+                                     {'verb': verb}) == (verb in allowed)
+
+    assert_rights()
+    apply_grants(owner, schema, runtime.api_role, worker_role=runtime.worker_role)
+    assert_rights()
+
+
 def test_password_hardening_upgrade_preserves_rows_and_revokes_previous_api_prune_grant(pg, runtime, monkeypatch):
     migration = importlib.import_module('migrations.versions.0116_password_login_hardening')
     schema = 'rota_test_' + uuid.uuid4().hex

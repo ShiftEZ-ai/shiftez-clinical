@@ -2,13 +2,13 @@
 from contextlib import closing
 from sqlite3 import Error as SQLiteError
 
-from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, delete, or_, select
+from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.schema import CreateTable
 
 from .db import DatabaseWriteTimeout
-from .models import Session
+from .models import DefinitionHistory, Session
 
 
 activity = Table('session_activity', MetaData(),
@@ -20,6 +20,8 @@ activity = Table('session_activity', MetaData(),
 # SQLite's BEGIN IMMEDIATE locks every attached writable database. Attach only on demand,
 # and detach before that statement so application writers never reserve the activity writer.
 local = activity.to_metadata(MetaData(), schema='activity_store')
+POLICY_HISTORY = 'department_sessions'
+POLICY_LOCK_NAMESPACE = 1891276801
 
 
 def _attach(raw):
@@ -28,7 +30,7 @@ def _attach(raw):
             database = cursor.fetchone()[2]
         if not database:
             return False
-        with closing(raw.execute('ATTACH DATABASE ? AS activity_store', (database + '.activity',))):
+        with closing(raw.execute('ATTACH DATABASE ? AS activity_store', (database + '.activity.sqlite',))):
             return True
     except SQLiteError:
         raise DatabaseWriteTimeout() from None
@@ -79,11 +81,38 @@ def load(connection, session_id):
     return connection.execute(select(records).where(records.c.session_id == session_id)).first()
 
 
-def publish(connection, session_id, policy_revision, last_active_at, expires_at):
+def policy_history(department_id):
+    return (DefinitionHistory.department_id == department_id, DefinitionHistory.kind == POLICY_HISTORY,
+            DefinitionHistory.object_id == department_id)
+
+
+def current_policy(db, department_id, through_revision=None):
+    query = select(func.max(DefinitionHistory.object_revision)).where(*policy_history(department_id))
+    if through_revision is not None:
+        query = query.where(DefinitionHistory.object_revision <= through_revision)
+    return db.scalar(query) or 0
+
+
+def lock_policy(connection, department_id, *, changing=False):
+    if connection.dialect.name == 'postgresql':
+        key = func.hashtextextended(department_id, POLICY_LOCK_NAMESPACE)
+        lock = func.pg_advisory_xact_lock if changing else func.pg_advisory_xact_lock_shared
+        connection.execute(select(lock(key))).close()
+    else:
+        # Reserve the companion's writer without changing a row, until the primary policy commits.
+        records = table(connection)
+        connection.execute(update(records).where(records.c.session_id.is_(None))
+                           .values(policy_revision=records.c.policy_revision)).close()
+
+
+def publish(connection, session_id, policy_revision, last_active_at, expires_at, *, department_id):
     records = table(connection)
     is_sqlite = connection.dialect.name == 'sqlite'
-    if records is local:
+    if records is local and not connection.connection.driver_connection.in_transaction:
         connection.exec_driver_sql('PRAGMA activity_store.synchronous=FULL').close()
+    lock_policy(connection, department_id)
+    if current_policy(connection, department_id) != policy_revision:
+        return False
     insert = sqlite_insert if is_sqlite else postgres_insert
     statement = insert(records).values(session_id=session_id, policy_revision=policy_revision,
                                       last_active_at=last_active_at, expires_at=expires_at)
@@ -93,6 +122,7 @@ def publish(connection, session_id, policy_revision, last_active_at, expires_at)
         'expires_at': statement.excluded.expires_at,
     }, where=or_(records.c.policy_revision < policy_revision,
                  (records.c.policy_revision == policy_revision) & (records.c.last_active_at < last_active_at))))
+    return True
 
 
 def prune_orphans(db, batch):

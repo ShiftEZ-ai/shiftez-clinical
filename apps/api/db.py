@@ -902,13 +902,14 @@ def commit_read_activity(db, operation):
         connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
     try:
         with connection.begin():
-            operation(connection)
+            result = operation(connection)
     finally:
         if snapshot:
             connection.execution_options(isolation_level='REPEATABLE READ',
                                          postgresql_readonly=options.get('postgresql_readonly', False))
     if explicit_sqlite:
         db.execute(text('BEGIN'))
+    return result
 
 
 @contextmanager
@@ -947,7 +948,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
         if write or (request_db is not None and request_db.activity_at is not None):
             connection = engine.connect()
             session.bind = connection
-            if not write and not request_db.write_intent:
+            if not write:
                 session.info['_commit_read_activity'] = True
         if write:
             session.connection()
@@ -999,25 +1000,19 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
         if write:
             with _write_phase(state, "flush"):
                 session.flush()
-                if activity is not None and not snapshot:
-                    activity(connection, best_effort=False)
                 with closing(connection.connection.driver_connection.cursor()) as cursor:
                     _write_timeouts(connection, cursor, state)
         with _write_phase(state, "commit") if write else nullcontext():
             session.commit()
         if activity is not None:
-            if not write or snapshot:
-                # Keep the same checkout, with the reader's snapshot and its locks released.
-                # A trial or a read-only snapshot must never include the session write.
-                connection.info.pop("rota_write", None)
-                if snapshot:
-                    connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
-                try:
-                    with connection.begin():
-                        activity(connection, best_effort=True)
-                except SQLAlchemyError as exc:
-                    log.warning('session_activity_fold_unavailable', extra={'error_code': type(exc).__name__})
-            request_db.activity_at = None
+            # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
+            if snapshot:
+                connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
+            try:
+                with connection.begin():
+                    activity(connection)
+            except SQLAlchemyError as exc:
+                log.warning('session_activity_fold_unavailable', extra={'error_code': type(exc).__name__})
         if pending := session.info.pop('_live_changes', []):
             from . import live
             for topic, change in pending:

@@ -28,7 +28,6 @@ PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
 LOGIN_ACCOUNT_BUCKET_COUNT = 1 << 16
 _PASSWORD_SESSION_REFUSALS = {"DEPARTMENT_REQUIRED", "UNPROVISIONED_IDENTITY", "FORBIDDEN"}
 CATALOGUE_READ_ROLES = PERMISSIONS["catalogue.read"]
-SESSION_POLICY_HISTORY = 'department_sessions'
 log = logging.getLogger("rota.auth")
 
 
@@ -223,26 +222,22 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
                   roles, identity.person_id, session.id)
     request_db = request_database.get()
-    if request_db is not None and request_db.activity_at is not None:
+    if request_db is not None and request_db.activity_at is not None and db.info.get('_commit_read_activity'):
         arrived = request_db.activity_at
+        request_db.activity_at = None
         if values := _activity_values(state, arrived, limits):
-            accepted = now()
-            require(session_active(state, accepted, limits),
+            require(session_active(state, now(), limits),
                     "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
-            published = bool(db.info.get('_commit_read_activity'))
-            record = partial(_record_authorized_activity, session.id, arrived, accepted, department.revision, settings,
-                             published=published)
+            policy_revision = session_activity.current_policy(db, department.id, department.revision)
+            fold = partial(_fold_session_activity, session.id, arrived, policy_revision, settings)
+            published = commit_read_activity(db, partial(session_activity.publish, session_id=session.id,
+                department_id=department.id, policy_revision=policy_revision, last_active_at=arrived,
+                expires_at=None if values['expiry_unlimited'] else values['expires_at']))
+            # The handler and its authority checks use one fresh view after the separate commit.
+            db.expire_all()
+            actor = authenticate(db, token, csrf, write, settings=settings)
             if published:
-                policy_revision = db.scalar(select(func.max(DefinitionHistory.object_revision)).where(
-                    *_session_policy_history(department.id), DefinitionHistory.object_revision <= department.revision)) or 0
-                commit_read_activity(db, partial(session_activity.publish, session_id=session.id,
-                    policy_revision=policy_revision, last_active_at=arrived,
-                    expires_at=None if values['expiry_unlimited'] else values['expires_at']))
-                request_db.activity_at = None
-                # The handler and its authority checks use one fresh view after the separate commit.
-                db.expire_all()
-                actor = authenticate(db, token, csrf, write, settings=settings)
-            db.info['_session_activity'] = record
+                db.info['_session_activity'] = fold
     from .services import workspace_access  # registers the shared graph visibility policy
     db.info['workspace_actor'] = actor
     return actor
@@ -424,6 +419,8 @@ def revoke_session(session, *, cleanup=True):
 
 def reconcile_session_limits(db, department_id, previous, current):
     """Apply a policy transition atomically, anchored to actual activity, preserving ended sessions."""
+    if db.info.get('_locked_session_policy') != department_id:
+        session_activity.lock_policy(db.connection(), department_id, changing=True)
     moment = now()
     rows = db.scalars(select(Session).where(Session.department_id == department_id, live_session_clause(moment, db=db))
                       .with_for_update())
@@ -450,14 +447,9 @@ def _session_activity_lookup():
             .where(Session.revoked.is_(False)))
 
 
-def _session_policy_history(department_id):
-    return (DefinitionHistory.department_id == department_id, DefinitionHistory.kind == SESSION_POLICY_HISTORY,
-            DefinitionHistory.object_id == department_id)
-
-
 def _session_policy_changed(department_id, since_revision, through_revision=None):
     history = select(DefinitionHistory.id).where(
-        *_session_policy_history(department_id), DefinitionHistory.object_revision > since_revision)
+        *session_activity.policy_history(department_id), DefinitionHistory.object_revision > since_revision)
     if through_revision is not None:
         history = history.where(DefinitionHistory.object_revision <= through_revision)
     return history.correlate_except(DefinitionHistory).exists()
@@ -495,28 +487,21 @@ def _activity_values(row, moment, limits):
     return None
 
 
-def _record_authorized_activity(session_id, arrived, accepted, department_revision, settings, connection, *,
-                                published, best_effort):
+def _fold_session_activity(session_id, arrived, policy_revision, settings, connection):
     if connection.dialect.name == 'postgresql':
-        if best_effort:
-            connection.exec_driver_sql("SET LOCAL lock_timeout = '1ms'")
+        connection.exec_driver_sql("SET LOCAL lock_timeout = '1ms'")
         # Lock first so the policy read uses a fresh snapshot after any concurrent refresh or policy change.
         if connection.scalar(select(Session.id).where(Session.id == session_id)
-                             .with_for_update(skip_locked=best_effort)) is None:
+                             .with_for_update(skip_locked=True)) is None:
             return
-    elif best_effort:
+    else:
         with sqlite_no_busy_wait(connection):
             connection.exec_driver_sql('BEGIN IMMEDIATE')
     # Token rotation changes credentials and revision. Accepted activity belongs to the session.
     row = connection.execute(_session_activity_lookup().where(Session.id == session_id)).first()
-    if row is None or (row.department_revision != department_revision and
-                       connection.scalar(select(_session_policy_changed(row.department_id, department_revision)))):
+    if row is None or session_activity.current_policy(connection, row.department_id) != policy_revision:
         return
     limits = session_limits(row, settings)
-    if not published:
-        state = _session_with_activity(connection, row, session_activity.load(connection, session_id), row.department_revision)
-        if not session_active(state, accepted, limits) or not _activity_values(state, arrived, limits):
-            return
     values = _activity_values(row, arrived, limits)
     if values and (values['expiry_unlimited'] or values['expires_at'] > now()):
         connection.execute(update(Session).where(Session.id == session_id).values(**values))

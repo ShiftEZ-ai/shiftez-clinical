@@ -1084,6 +1084,11 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         nonlocal fresh_activation
         writer_started = time.monotonic() if activation_command else None
         require_current_schema(db)
+        if command.kind == 'department.sessions' and db.get_bind().dialect.name == 'sqlite':
+            from .session_activity import lock_policy
+            # Reserve the activity file before authentication opens a snapshot of it.
+            lock_policy(db.connection(), command.target_id, changing=True)
+            db.info['_locked_session_policy'] = command.target_id
         changed_department.clear()
         db.info.pop("self_approved", None)  # a retried attempt starts clean
         db.info.pop("entered_on_behalf_by", None)

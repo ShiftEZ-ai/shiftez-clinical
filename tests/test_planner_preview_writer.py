@@ -208,5 +208,5 @@ def test_preview_returns_a_retriable_response_when_serialization_retries_are_exh
         assert response.content == reference.content
     else:
         assert response.status_code == 503, response.text
-        assert response.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
+        assert response.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
     assert pg.detail(workspace) == before

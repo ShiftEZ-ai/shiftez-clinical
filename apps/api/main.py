@@ -246,6 +246,12 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.session_authenticated = True
         return actor
 
+    def admit_before_writer(request, *, csrf=False):
+        # The handler rechecks authority in its own transaction, including after a writer wait.
+        if request.state.database.activity_at is not None:
+            with transaction(engine) as db:
+                actor_for(request, db, write=csrf)
+
     def install_cookies(response, values, max_age=None):
         if max_age is None:
             max_age = session_cookie_max_age(values.get("cookie_expires_at", values["expires_at"]))
@@ -715,6 +721,7 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "password-change", [identity_id or peer_key(request)], 5, 900,
                 "Too many password attempts; wait a few minutes and try again")
         from .services import accounts
+        admit_before_writer(request, csrf=True)
 
         outcome = {}
         def operation(db):
@@ -1170,6 +1177,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get('/api/email/microsoft')
     def microsoft_mailbox(request: Request):
         from .services import mailboxes
+        admit_before_writer(request)
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db)
             require_role(actor, 'admin', 'coordinator')
@@ -1182,6 +1190,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                    error: str | None = Query(default=None, max_length=500)):
         request.state.database.write_intent = True
         from .services import mailboxes
+        admit_before_writer(request)
         # Consume state even on a rejected grant; provider bodies never enter the response or logs.
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db)
@@ -1330,6 +1339,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/feedback/{report_id}/screenshot")
     def feedback_screenshot(report_id: str, request: Request):
         from .services import feedback
+        admit_before_writer(request)
         def read(db):
             actor = actor_for(request, db)
             db.info["correlation_id"] = request.state.correlation_id
@@ -1945,6 +1955,7 @@ def create_app(settings: Settings | None = None, engine=None):
         if async_options or 'respond-async' in request.headers.get('prefer', '').lower():
             request.state.database.write_intent = True
             from .services import jobs
+            admit_before_writer(request, csrf=True)
             with transaction(engine, write=True) as db:
                 actor = actor_for(request, db, write=True)
                 queued = jobs.queue_fill_options(db, actor, value)
@@ -1993,6 +2004,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/planner/issues/replace-preview")
     def issues_replace_preview(value: s.IssuePreviewInput, request: Request):
         from .services.issues import preview
+        admit_before_writer(request, csrf=True)
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db, write=True)
             return disclose_leave(db, actor, preview(db, actor, value))
@@ -2021,8 +2033,11 @@ def create_app(settings: Settings | None = None, engine=None):
     def planner_preview(command: s.Command, request: Request, async_preview: bool = Query(False)):
         # Roll out the durable path explicitly.  Existing clients keep the old
         # response until they send Prefer: respond-async (or async_preview=1).
-        if async_preview or 'respond-async' in request.headers.get('prefer', '').lower():
+        asynchronous = async_preview or 'respond-async' in request.headers.get('prefer', '').lower()
+        if asynchronous:
             request.state.database.write_intent = True
+        admit_before_writer(request, csrf=True)
+        if asynchronous:
             from .services import jobs
             with transaction(engine, write=True) as db:
                 actor = actor_for(request, db, write=True)
@@ -3272,6 +3287,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post('/api/timeline/preview', response_model=s.TimelinePreview)
     def timeline_preview(value: s.TimelineRotationInput, request: Request):
         from .services.timeline_commands import preview
+        admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: preview(db, actor_for(request, db, write=True), value))
 
     @app.get('/api/leave-balance-settings', response_model=s.LeaveBalanceSettings)
@@ -3913,6 +3929,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/score-imports/{import_id}/check")
     def score_import_check(import_id: str, request: Request):
         from .services import score_check_api
+        admit_before_writer(request)
         # Refreshing the check writes gaps and inferred dates. Queue behind other writers before reading the import.
         with transaction(engine, write=True) as db:
             actor = score_actor_for(request, db)
@@ -4081,6 +4098,7 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
 
         def change(db):
             return monitors.change_token(db, actor_for(request, db, write=True), data, request.state.correlation_id)
@@ -4433,6 +4451,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/bulk/staged")
     def bulk_staged_list(request: Request):
         from .services import bulk_staged
+        admit_before_writer(request)
         return retry_write(engine, lambda db: bulk_staged.list_mine(db, actor_for(request, db), settings))
 
     @app.post("/api/bulk/staged/{staged_id}/reopen")
