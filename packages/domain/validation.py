@@ -18,6 +18,7 @@ from .time import configured_duration_matches, aware, duration_hours, local_midn
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
+from .input_manifest import digest
 from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change_points, conditions_match,
                          has_dated_person_lines, has_session_lines, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, safety_scope_inputs, scope_applies,
@@ -34,8 +35,9 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 50: bind conflict-aware supervision and its trial-cache dependencies to validation results.
 # 53: invalidate checks made without both parent capacity chains.
 # 54: invalidate checks made without overtime permission for extra-cover placements.
-# 55: bind current safety scopes with their current department definitions.
-ENGINE_VERSION = "manual-core-55"
+# 55: invalidate checks without the counted population of supervision capacity findings.
+# 56: bind current safety scopes with their current department definitions.
+ENGINE_VERSION = "manual-core-56"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -1672,7 +1674,7 @@ def workload_gaps(data, rule, selected, targets):
 
 
 def supervision_capacity(data, rule, paired, a, b, *, supervisor_id):
-    """Named trainee load and permitted capacity, including explicitly configured rank-limited overflow."""
+    """Named trainee counts, permitted overflow and the exact trainee rows that counted."""
     data = safety_scope_inputs(data, rule)
     selected = set(rule['trainee_category_ids'])
     counted = [p for p in paired if not selected or selected.intersection(categories_for(data, p['person_id'], a, b))]
@@ -1682,7 +1684,7 @@ def supervision_capacity(data, rule, paired, a, b, *, supervisor_id):
     detail = {'maximum': rule['maximum'], 'scheduled': len(counted)}
     if rule.get('overflow_maximum', 0):
         detail.update(supervisor_person_id=supervisor_id, permitted_extra=extra, permitted_maximum=rule['maximum'] + extra)
-    return detail
+    return detail, counted
 
 
 def supervision_counts(data, policy, shift, a, b, *, available=None):
@@ -1697,8 +1699,8 @@ def supervision_counts(data, policy, shift, a, b, *, available=None):
     for supervisor in available:
         pid = supervisor['person_id']
         if qualified_supervisor(data, shift, supervisor, a, b, definition=definition) and policy_applies(data, policy, pid, shift, a, b):
-            detail = supervision_capacity(data, rule, [p for p in trainees if p.get('supervisor_person_id') == pid], a, b,
-                                          supervisor_id=pid)
+            detail, _ = supervision_capacity(data, rule, [p for p in trainees if p.get('supervisor_person_id') == pid],
+                                             a, b, supervisor_id=pid)
             rows.append((pid, detail))
     return rows
 
@@ -2036,7 +2038,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         return True
 
     def add(code, message, shift=None, person=None, a=None, b=None, severity="error", rule=None, extra=None,
-            explanation=None):
+            explanation=None, counted_trainees=None):
         policy = rule if isinstance(rule, dict) else policies_by_id.get(rule)
         if isinstance(rule, dict):
             line = rule.get('template_line') or {}
@@ -2056,7 +2058,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # Keep the approved-leave duty fact on the finding itself so the
             # Fix list can group it with any related quota observations.
             extra = {**(extra or {}), **leave_classification}
-        key = (code, shift, person, str(a), str(b), rule, str(extra))
+        # Keep a comparable population without copying trainee identities into the finding.
+        population = digest(sorted(p['person_id'] for p in counted_trainees)) if counted_trainees is not None else None
+        key = (code, shift, person, str(a), str(b), rule, str(extra), population)
         if key in seen:
             return
         seen.add(key)
@@ -2075,6 +2079,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                          "shift_id": shift, "person_id": person, "start": a.isoformat() if a else None,
                          "end": b.isoformat() if b else None, "rule_id": rule, "detail": extra,
                          "outside_rota": outside, **leave_classification, **(explanation or {}),
+                         **({"supervision_population": population} if population is not None else {}),
                          **({"window": {"start": a.isoformat(), "end": b.isoformat()}} if outside else {})})
 
     if data.get('operational'):
@@ -2490,8 +2495,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 trainees = [p for p in available if is_trainee(data, supervision, p, a, b)]
                 supervisors = [p for p in available if qualified_supervisor(data, shift, p, a, b, definition=definition)]
                 supervisor_ids = {p['person_id'] for p in supervisors}
+                paired_by_supervisor = defaultdict(list)
                 for trainee in trainees:
                     pair = trainee.get('supervisor_person_id')
+                    if pair in supervisor_ids:
+                        paired_by_supervisor[pair].append(trainee)
                     for message, policy in pairing_obligations(data, shift, trainee, supervisor_ids, a, b, counted_policies):
                         add('SUPERVISION_PAIRING', message, sid, trainee['person_id'], a, b, rule=policy)
                     # A required attachment: with the consultant here and able to supervise, the trainee is theirs.
@@ -2502,15 +2510,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             sid, trainee['person_id'], a, b, extra={'supervisor_person_id': required[0]})
                 cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainees))
                 for supervisor_id in supervisor_ids:
-                    paired = sum(p.get('supervisor_person_id') == supervisor_id for p in trainees)
-                    if paired > cap:
+                    paired = paired_by_supervisor[supervisor_id]
+                    if len(paired) > cap:
                         add('SUPERVISOR_CAPACITY', 'Named supervision exceeds this supervisor’s configured capacity',
-                            sid, supervisor_id, a, b, extra={'maximum': cap, 'scheduled': paired})
+                            sid, supervisor_id, a, b, extra={'maximum': cap, 'scheduled': len(paired)},
+                            counted_trainees=paired)
                 for supervisor_id in supervisor_ids:
                     limits = supervision_limit_policies(data, shift, supervisor_id, a, b, policies=counted_policies)
+                    paired = paired_by_supervisor[supervisor_id]
                     for policy in limits:
                         rule = policy['definition']['rule']
-                        paired = [p for p in trainees if p.get('supervisor_person_id') == supervisor_id]
                         selected = set(rule['trainee_category_ids'])
                         if rule['mode'] == 'allowed_ranks':
                             scope_data = safety_scope_inputs(data, rule)
@@ -2519,11 +2528,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                     add('SUPERVISION_RANK', 'This supervisor is restricted from supervising the trainee rank',
                                         sid, trainee['person_id'], a, b, rule=policy, extra={'supervisor_person_id': supervisor_id})
                         else:
-                            detail = supervision_capacity(data, rule, paired, a, b, supervisor_id=supervisor_id)
-                            count, extra = detail['scheduled'], detail.get('permitted_extra', 0)
-                            if count > rule['maximum'] + extra:
+                            detail, counted = supervision_capacity(data, rule, paired, a, b, supervisor_id=supervisor_id)
+                            count = detail['scheduled']
+                            if count > detail.get('permitted_maximum', detail['maximum']):
                                 add('SUPERVISOR_SCOPED_CAPACITY', 'Named supervision exceeds the configured rank-specific capacity',
-                                    sid, supervisor_id, a, b, rule=policy, extra=detail)
+                                    sid, supervisor_id, a, b, rule=policy, extra=detail, counted_trainees=counted)
                             elif count > rule['maximum']:
                                 add('CAPACITY_OVERFLOW', 'Named supervision uses explicitly permitted extra places',
                                     sid, supervisor_id, a, b, severity='warning', rule=policy, extra=detail)
