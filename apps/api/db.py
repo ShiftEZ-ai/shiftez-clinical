@@ -281,29 +281,38 @@ def _wish_budget_has_no_readers(session, row, *, include_archived=False):
     from types import SimpleNamespace
     from . import models as m
     from .services.wishes import period_of, scoring
-    from .workspace_baselines import latest_many
-    W = m.Workspace.__table__.c if include_archived else m.Workspace
-    B = m.WorkspaceBaseline
+    from .workspace_baselines import ranked_baseline_keys
+    W = m.Workspace.__table__.c
+    B = m.WorkspaceBaseline.__table__
     reach = timedelta(days=92)  # A wish period is at most a quarter, so no window reaches further.
     with session.no_autoflush:
-        readers = session.execute(select(W.id, W.starts_on, W.ends_on).where(
+        candidates = select(W.id, W.starts_on, W.ends_on).where(
             W.department_id == row.department_id, W.id != row.id,
-            *(() if include_archived else (W.archived_at.is_(None),)),
-            W.starts_on < row.ends_on + reach, W.ends_on > row.starts_on - reach)).all()
+            W.starts_on < row.ends_on + reach, W.ends_on > row.starts_on - reach)
+        if not include_archived:
+            candidates = candidates.where(W.archived_at.is_(None))
+        candidates = candidates.cte()
+        ranked = ranked_baseline_keys(select(B.c.id).join(candidates, B.c.workspace_id == candidates.c.id))
+        latest = candidates.outerjoin(ranked, and_(ranked.c.workspace_id == candidates.c.id, ranked.c.position == 1))
+        source = latest.outerjoin(B, B.c.id == ranked.c.id)
+        path = ('departments', row.department_id, 'generation_defaults', 'scoring', 'wish_period')
+        query = select(candidates.c.starts_on, candidates.c.ends_on, ranked.c.id.label('baseline_id'),
+                       B.c.canonical_payload[path].as_string().label('frozen_period')).select_from(source)
+        # The department-wide stamp needs private reader periods from this same write transaction.
+        readers = session.connection().execute(query).all()
         if not readers:
             return True
+        if include_archived and any(reader.baseline_id is None for reader in readers):
+            return False  # Missing evidence cannot rule out a longer frozen budget window.
         department = session.get(m.Department, row.department_id)
         week_start = session.get(m.Organisation, department.organisation_id).week_start
         current = scoring(session, row.department_id).wish_period
-        # A rota's baseline may freeze older scoring settings; an absent period there means the default month.
-        baselines = latest_many(session, [reader.id for reader in readers])
-        if include_archived and len(baselines) != len(readers):
-            return False  # Missing evidence cannot rule out a longer frozen budget window.
-        path = ('departments', row.department_id, 'generation_defaults', 'scoring', 'wish_period')
-        frozen = dict(session.execute(select(B.workspace_id, B.canonical_payload[path].as_string()).where(
-            B.id.in_([baseline.id for baseline in baselines.values()]))).all()) if baselines else {}
     for reader in readers:
-        for period in {current, *([frozen.get(reader.id) or 'month'] if reader.id in baselines else [])}:
+        # A rota's baseline may freeze older scoring settings; an absent period there means the default month.
+        periods = {current}
+        if reader.baseline_id is not None:
+            periods.add(reader.frozen_period or 'month')
+        for period in periods:
             settings = SimpleNamespace(wish_period=period)
             lo = period_of(reader.starts_on, settings, week_start)[0]
             hi = period_of(reader.ends_on - timedelta(days=1), settings, week_start)[1]
@@ -316,32 +325,36 @@ def isolated_publication(session, workspace, inputs):
     """Prove that a new publication cannot enter another rota's check inputs."""
     from datetime import timedelta
     from . import models as m
-    from .snapshots import snapshot_department_ids, snapshot_window
+    from .snapshots import SNAPSHOT_WINDOW_PADDING, snapshot_department_ids, snapshot_window
     from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES, entry_kinds
     from packages.contracts.schemas import BLOCK_QUOTA_MAX_DAYS
-    from packages.domain.overlap import overlap_dates
+    from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
 
     if workspace.base_publication_id or workspace.replaces_publication_id or inputs['wishes']:
         return False
+    W = m.Workspace.__table__.c
+    # Later rotas in this department can read the publication or its ledgers as history, regardless of distance.
+    if session.scalar(select(exists().where(W.department_id == workspace.department_id,
+            W.id != workspace.id, W.starts_on >= workspace.starts_on))):
+        return False
     department = session.get(m.Department, workspace.department_id)
     organisation = session.get(m.Organisation, department.organisation_id)
-    W = m.Workspace.__table__.c
-    # Include private and archived rotas whose checks may be read later.
-    readers = session.execute(select(W.department_id, W.starts_on, W.ends_on).where(
-        W.department_id.in_(snapshot_department_ids(session, organisation.id)), W.id != workspace.id)).all()
-    if not readers:
-        return True
-    if any(reader.department_id == workspace.department_id and reader.starts_on >= workspace.starts_on
-           for reader in readers):
-        return False  # Later rotas can read the publication or its ledgers as history.
 
     def reaches_publication(lo, hi):
         first, last = overlap_dates(lo, hi, organisation.timezone)
         return workspace.starts_on < last and first < workspace.ends_on
 
     quota_reach = timedelta(days=BLOCK_QUOTA_MAX_DAYS)
+    # Round the elapsed-time envelope out to dates and allow up to two days for the change in UTC offset.
+    reach = timedelta(days=(SNAPSHOT_WINDOW_PADDING + quota_reach + MAX_DUTY_DURATION).days + 3)
     quota_readers = set()
     try:
+        # The access-filtered workspace view omits private and archived readers.
+        readers = session.execute(select(W.department_id, W.starts_on, W.ends_on).where(
+            W.department_id.in_(snapshot_department_ids(session, organisation.id)), W.id != workspace.id,
+            W.starts_on < workspace.ends_on + reach, W.ends_on > workspace.starts_on - reach)).all()
+        if not readers:
+            return True
         for reader in readers:
             lo, hi = snapshot_window(reader, organisation.timezone)
             if reaches_publication(lo, hi):
@@ -370,13 +383,17 @@ def isolated_publication(session, workspace, inputs):
     def fact_may_set_quota(data):
         return or_(quota_catalogue(data['catalogue_id']), data['overtime_duty_cap'].as_string().is_not(None))
 
-    # Captured definitions and saved proposals can still be checked.
+    # Captured versions are resolved by retained object ID, and saved proposals can still be checked.
+    policies = P.department_id.in_(quota_readers)
+    facts = F.department_id.in_(quota_readers)
+    history = H.department_id.in_(quota_readers)
     return not session.scalar(select(or_(
-        exists().where(P.department_id.in_(quota_readers), rule_may_set_quota(P.definition['rule'])),
-        exists().where(H.department_id.in_(quota_readers), or_(
-            and_(H.kind == 'policy', rule_may_set_quota(H.snapshot['definition']['rule'])),
-            and_(H.kind == 'scheduling_fact', fact_may_set_quota(H.snapshot['data'])))),
-        exists().where(F.department_id.in_(quota_readers), fact_may_set_quota(F.data)))))
+        exists().where(policies, rule_may_set_quota(P.definition['rule'])),
+        exists().where(facts, fact_may_set_quota(F.data)),
+        exists().where(history, H.kind == 'policy', H.object_id.in_(select(P.id).where(policies)),
+                       rule_may_set_quota(H.snapshot['definition']['rule'])),
+        exists().where(history, H.kind == 'scheduling_fact', H.object_id.in_(select(F.id).where(facts)),
+                       fact_may_set_quota(H.snapshot['data'])))))
 
 
 def _event_audience_input_organisations(session, organisation_ids):
