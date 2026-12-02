@@ -15,11 +15,12 @@ export const baselineSourceLabel=(source:string)=>BASELINE_SOURCES.find(s=>s[0]=
 /** A refresh row's state (workspace_baselines._diff) in words; a rules conflict says whether a mandatory or safety
  *  rule is in it. */
 const CHANGE:Record<string,string>={department:'Department changed',draft:'Changed in this draft',same:'Same change in both',conflict:'Conflict'};
-export const changeLabel=(c:{status:string;safety?:boolean;mandatory?:boolean})=>c.status==='conflict'&&c.safety
-  ?(c.mandatory===false?'Conflict · advisory':'Conflict · mandatory safety'):CHANGE[c.status]||c.status;
-export const SAFETY_KEEP='mandatory safety rules stay with the department';
-/** A safety conflict has one outcome: said as its decision, never a picker with one usable value. */
-export const SAFETY_DECIDED=`Use department · ${SAFETY_KEEP}`;
+export const changeLabel=(c:{source?:string;status:string;mandatory?:boolean;rule_changes?:{baseline_known:boolean}[]})=>{
+  if(c.status!=='conflict'||c.source!=='rules')return CHANGE[c.status]||c.status;
+  if(c.mandatory&&c.rule_changes?.some(rule=>!rule.baseline_known))return CHANGE.conflict;
+  return c.mandatory?'Conflict · mandatory':'Conflict · advisory';};
+/** The server requires this outcome for binding department changes and uncertain historical severity. */
+export const SAFETY_DECIDED='Use department (required)';
 export const UNDECIDED='Choose an outcome for each conflict';
 /** A group can have both a confirmed change and missing historical values. Count only the confirmed changes. */
 export function refreshPlan({changes=[],unknown_sources,unknown_omitted_sources=[]}:{changes?:{status:string}[];unknown_sources?:string[];unknown_omitted_sources?:string[]}){

@@ -35,19 +35,18 @@ def test_refresh_offers_a_decision_only_for_conflicts_and_apply_only_for_departm
     out = node(client_modules, """const m=await mod('draft_baseline.js');
 const plans=[[],[{status:'draft'}],[{status:'department'},{status:'same'}],[{status:'conflict'},{status:'draft'}]]
   .map(changes=>m.refreshPlan({changes}));
-const labels=[{status:'conflict',safety:true},{status:'conflict',safety:false},{status:'department',safety:true},
-  {status:'conflict',safety:true,mandatory:true},{status:'conflict',safety:true,mandatory:false}].map(m.changeLabel);
-console.log(JSON.stringify({plans,labels,keep:m.SAFETY_KEEP,decided:m.SAFETY_DECIDED,undecided:m.UNDECIDED}));""")
+const labels=[{source:'rules',status:'conflict',mandatory:true},{source:'display',status:'conflict'},{source:'rules',status:'department',mandatory:true},
+  {source:'rules',status:'conflict',mandatory:true,rule_changes:[{baseline_known:false}]},{source:'rules',status:'conflict',mandatory:false}].map(m.changeLabel);
+console.log(JSON.stringify({plans,labels,decided:m.SAFETY_DECIDED,undecided:m.UNDECIDED}));""")
     none, draft_only, plain, conflicts = out['plans']
     empty = 'No department changes since this baseline was saved'
     assert none == draft_only == {'empty': empty, 'decide': False, 'apply': False, 'count': 0, 'missing': ''}, out
     assert plain == {'empty': '', 'decide': False, 'apply': True, 'count': 2, 'missing': ''}, out
     assert conflicts == {'empty': '', 'decide': True, 'apply': True, 'count': 1, 'missing': ''}, out
     # Issue 1030: a conflict between advisory rules only says so; one with a mandatory or safety rule keeps its label.
-    assert out['labels'] == ['Conflict · mandatory safety', 'Conflict', 'Department changed',
-                             'Conflict · mandatory safety', 'Conflict · advisory'], out
-    assert out['keep'] == 'mandatory safety rules stay with the department'
-    assert out['decided'] == 'Use department · mandatory safety rules stay with the department'
+    assert out['labels'] == ['Conflict · mandatory', 'Conflict', 'Department changed',
+                             'Conflict', 'Conflict · advisory'], out
+    assert out['decided'] == 'Use department (required)'
     assert out['undecided'] == 'Choose an outcome for each conflict'
 
 
