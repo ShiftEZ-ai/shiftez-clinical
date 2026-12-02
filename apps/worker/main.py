@@ -610,7 +610,7 @@ def generation_preparation_key(snapshot):
 
 def recover_saved_checkpoint(job, terminal):
     from packages.domain.cp_sat import (checkpoint_assignments, checkpoint_candidate, checkpoint_has_unexpected_errors,
-                                       valid_decision_prefix)
+                                       set_diagnostic_mode, valid_decision_prefix)
     from packages.domain.generation import assignment_fixed
     from packages.domain.generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
     from packages.domain.proposal_reconciliation import participant
@@ -630,6 +630,8 @@ def recover_saved_checkpoint(job, terminal):
     # Restore the immutable model once. The attendance list alone cannot bind named pairs or effective edits.
     try:
         prepared = restore(decompress_state(job.resume_state), key)
+        if prepared is not None and checkpoint.get('diagnostic_proposal'):
+            set_diagnostic_mode(prepared, True)
     except (KeyError, TypeError, ValueError, OSError, EOFError, zlib.error):
         return None
     if prepared is None:
@@ -687,7 +689,7 @@ def recover_saved_checkpoint(job, terminal):
         validation = recovered['validation']
         if not validation.get('valid') or validation.get('error_count'):
             if translation_failed or checkpoint_has_unexpected_errors(
-                    snapshot, validation, job.resume_state, bool(recovered.get('diagnostic_proposal'))):
+                    snapshot, validation, prepared, bool(recovered.get('diagnostic_proposal'))):
                 continue
         recovered = {key: value for key, value in recovered.items()
                      if key not in {'checkpoint_assignments', 'solver_status', 'weighted_status', 'generation_outcome'}}

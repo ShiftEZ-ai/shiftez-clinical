@@ -319,6 +319,11 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
             assert job.resume_state is None and job.resume_checkpoint is None
             assert job.result['conflict'] == proof[0] and job.result['diagnostics'] == proof
             assert not job.result['additions'] and not job.result['removals']
+            manifest = job.input_snapshot['generation_manifest']
+            assert manifest['job']['id'] == manifest['job']['run_id'] == job_id
+            assert manifest['job']['status'] == 'failed' and manifest['job']['completed_at']
+            assert manifest['input_fingerprint'] == job.input_fingerprint
+            assert manifest['result']['status'] == 'failed' and manifest['result']['hash']
         for view in generation_views(h, workspace['id'], job_id):
             JobResult.model_validate(view['result'])
             assert view['status'] == view['outcome'] == view['result']['status'] == 'failed'

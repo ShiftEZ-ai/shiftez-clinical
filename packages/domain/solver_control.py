@@ -486,10 +486,14 @@ class SolverControl:
                 self._solve_started = None
             elif completion_seconds is not None:
                 self.completion_spent += time.monotonic() - solve_started
+        if status == cp_model.MODEL_INVALID:
+            if self.cancelled():
+                raise Cancelled()
+            return status
         try:
             self.check()
         except StopGraceExpired:
-            if tier is None or status == cp_model.MODEL_INVALID or (
+            if tier is None or (
                     searching and not self.checkpoint_provisional and status in (cp_model.FEASIBLE, cp_model.OPTIMAL)):
                 return status
             raise

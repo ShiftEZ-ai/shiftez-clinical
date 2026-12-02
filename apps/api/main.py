@@ -3705,7 +3705,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import (current_source_digest, full_job_result, generation_currency, legacy_generation_results,
-                                              legacy_projection_versions, metadata, result_stale)
+                                              legacy_projection_versions, legacy_run_context, metadata, result_stale)
             from .services.jobs import superseded_flag
             from .serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result,
                                         job_result_with_reconciliation, public_generation_result)
@@ -3733,10 +3733,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 result = legacy[job.id]
             elif full and retained.get(JOB_RESULT_VISIBILITY) is not False:
                 result = full_job_result(db, job)
-            elif job.read_metadata is None and job.kind == 'generation':
-                result = None
             else:
                 result = job_detail_result(job.kind, (job.result_summary or {}).get('result'))
+                if result is not None and job.kind == 'generation' and job.read_metadata is None:
+                    snapshot = {**snapshot, 'run_context': legacy_run_context(db, job)}
             if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
                 result = job_result_with_reconciliation(job, result)
             result = public_generation_result(result)

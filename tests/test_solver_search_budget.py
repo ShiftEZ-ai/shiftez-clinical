@@ -278,6 +278,15 @@ def test_legacy_overlay_cannot_inherit_verification_for_a_replacement_hint(compr
         assert changed['hint'] == [0, 1] and changed['provisional'] is True
 
 
+def test_decision_prefix_preserves_fixed_zero_and_one():
+    model = cp_model.CpModel()
+    model.new_constant(0)
+    model.new_constant(1)
+    assert cp_sat.valid_decision_prefix(model, [0, 1], 2)
+    assert not cp_sat.valid_decision_prefix(model, [1, 1], 2)
+    assert not cp_sat.valid_decision_prefix(model, [0, 0], 2)
+
+
 def test_restored_prefix_cannot_replace_a_fixed_assignment_domain(h, monkeypatch):
     typ = h.configure('assignment_types', {'name': 'Optional synthetic duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 0, 'maximum': 1}]}})['record']['id']

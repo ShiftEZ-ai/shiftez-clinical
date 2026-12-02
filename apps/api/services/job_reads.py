@@ -6,7 +6,7 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILITY, candidate_evidence_count,
                                     effective_input_fingerprint, job_read_metadata, job_result_metadata,
-                                    job_result_projection, public_generation_result)
+                                    job_result_projection, job_run_context, public_generation_result)
 from packages.domain.generation_outcome import unvalidated_checkpoint
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation
 
@@ -36,6 +36,7 @@ def legacy_generation_results(db, jobs, *, detail=False):
     stop, conflict = raw['search_stop'], raw['conflict']
     unvalidated = unvalidated_checkpoint_column(db)
     strict = and_(raw['status'].as_string() == 'requirements_conflict',
+                  func.coalesce(conflict['input_fingerprint'].as_string(), job.input_fingerprint) == job.input_fingerprint,
                   conflict['strict_status'].as_string() == 'INFEASIBLE',
                   conflict['implementation_error'].as_boolean().is_not(True))
     explanation = case((strict, conflict), else_=literal(None, JSON)) if detail else literal(None, JSON)
@@ -79,6 +80,32 @@ def metadata(job, *, load_legacy=True, legacy_results=None):
     return {**projection, 'input_snapshot': {'run_context': None, **projection['input_snapshot']}, 'result': result}
 
 
+def legacy_run_context(db, job):
+    """Rebuild the old detail context from selected duty headers and dates only."""
+    source = m.Job.input_snapshot
+    version = (m.Job.id == job.id, m.Job.revision == job.revision)
+    row = db.execute(select(source['workspace', 'starts_on'].as_string(), source['workspace', 'ends_on'].as_string(),
+        source['generation_session_ids'], source['focus_ids']).where(*version)).one_or_none()
+    if row is None:
+        return None
+    start, end, selected, focus = row
+    ids = selected if selected is not None else focus
+    if not (start and end) or ids is None:
+        return None
+    postgres = db.bind.dialect.name == 'postgresql'
+    if postgres:
+        shifts = case((func.json_typeof(source['shifts']) == 'array', source['shifts']), else_=literal([], JSON))
+        entries = func.json_array_elements(shifts).table_valued(column('value', JSON)).render_derived()
+    else:
+        entries = func.json_each(source, '$.shifts').table_valued(column('value', JSON))
+    shift = entries.c.value
+    fields = [shift[key].as_string().label(key) for key in ('id', 'start', 'end')]
+    fields.append(shift['service_ids'].label('service_ids'))
+    shifts = db.execute(select(*fields).select_from(m.Job).join(entries, true()).where(
+        *version, fields[0].in_(ids))).mappings().all() if ids else []
+    return job_run_context({'workspace': {'starts_on': start, 'ends_on': end}, 'focus_ids': ids, 'shifts': shifts})
+
+
 def status_metadata(db, job):
     """Select status facts only; retained reconciliation checks and manifests can be arbitrarily large."""
     from apps.api.serialization import JOB_INPUT_FIELDS, JOB_SUMMARY_FIELDS
@@ -96,7 +123,8 @@ def status_metadata(db, job):
     values = db.execute(select(*[m.Job.read_metadata['input_snapshot', key] for key in inputs],
         *[m.Job.read_metadata[('result', *path)] for path in paths], engine_type,
         m.Job.read_metadata['input_fingerprint'].as_string(), m.Job.input_fingerprint,
-        m.Job.read_metadata.is_(None), m.Job.read_metadata[JOB_RESULT_VISIBILITY].as_boolean()
+        m.Job.read_metadata['input_snapshot'].as_string().is_(None),
+        m.Job.read_metadata[JOB_RESULT_VISIBILITY].as_boolean()
         ).where(m.Job.id == job.id)).one()
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
     engine_index = len(inputs) + len(paths)
@@ -270,7 +298,7 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
     stats_path = [*group, *(['shifts', shift_id] if shift_id else ['all'])]
     top_level = job.kind == 'generation' and phase is None and diagnostic_index is None
     raw = (job.result or {}) if job.read_metadata is None else None
-    if top_level and unvalidated_checkpoint(raw):
+    if job.kind == 'generation' and unvalidated_checkpoint(raw):
         raw = {}
     if raw is not None and not (top_level and CANDIDATE_EVIDENCE_REF in raw):
         # Legacy null projections page the same loaded payload their counts came from, without a second read.

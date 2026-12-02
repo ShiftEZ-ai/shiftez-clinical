@@ -108,7 +108,7 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
            'reconciliation': {'id': 'staged', 'changed_facts': [{'detail': canary}] * 600}}
     indexed = job_read_metadata(snapshot, raw)
     detail_index = job_result_projection('generation', raw)
-    private = shape in {'legacy_stop', 'legacy_conflict', 'legacy_private'}
+    private = shape in {'legacy_stop', 'legacy_conflict', 'legacy_private', 'null_stop'}
     if shape in {'legacy_stop', 'legacy_conflict', 'null_stop'}:
         reason = 'operator_stop' if shape != 'legacy_conflict' else 'conflict'
         raw.update(stop_reason=reason, search_stop={'reason': reason, 'search_seconds': 42, 'detail': canary})

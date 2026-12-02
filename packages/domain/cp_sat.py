@@ -489,21 +489,12 @@ def _proposal_has_unexpected_errors(data, observations, kept_finding, locked_sup
                for f in observations)
 
 
-def checkpoint_has_unexpected_errors(snapshot, validation, preparation, diagnostic_proposal):
+def checkpoint_has_unexpected_errors(snapshot, validation, prepared, diagnostic_proposal):
     """Check canonical errors against the translator's frozen baseline."""
-    from .solver_resume import decompress_state, unpack
-
-    try:
-        saved = decompress_state(preparation)['prepared']['mapping']
-        policies = unpack(saved['data']['mapping']['policies'], None)
-        tolerated, gap_before, locked_staffing = (
-            unpack(saved[field], None) for field in ('tolerated', 'gap_before', 'locked_staffing'))
-    except (AttributeError, EOFError, KeyError, OSError, TypeError, ValueError):
-        return True
-    data = {**snapshot, 'policies': policies}
-    _, _, kept_finding = _proposal_checks(data, set(), tolerated, gap_before)
+    data = {**snapshot, 'policies': prepared['data']['policies']}
+    _, _, kept_finding = _proposal_checks(data, set(), prepared['tolerated'], prepared['gap_before'])
     return _proposal_has_unexpected_errors(data, finding_observations(validation), kept_finding,
-                                           _locked_supervision_keys(locked_staffing), diagnostic_proposal)
+                                           _locked_supervision_keys(prepared['locked_staffing']), diagnostic_proposal)
 
 
 def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None):
@@ -1997,7 +1988,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     }
 
 
-def _diagnostic_mode(prepared, enabled):
+def set_diagnostic_mode(prepared, enabled):
     """Switch only the permitted shortfalls; assignments and safety ceilings keep the same model."""
     for index, maximum in prepared['diagnostic_domains'].items():
         domain = prepared['model'].proto.variables[index].domain
@@ -2162,7 +2153,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
             issues = precheck_issues(findings, classification, previous=issues)
         control.context['precheck_issues'] = issues
     diagnostic_proposal = diagnostic_proposal or bool(state.get('diagnostic_proposal'))
-    _diagnostic_mode(prepared, diagnostic_proposal)
+    set_diagnostic_mode(prepared, diagnostic_proposal)
     control.context['diagnostic_proposal'] = diagnostic_proposal
     state['diagnostic_proposal'] = diagnostic_proposal
     # The durable copy is already stored; callbacks only need changing hints and the final validated result.
@@ -2268,7 +2259,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     if (result['status'] == 'requirements_conflict' and _diagnostic_continuation and not feasibility_only and not diagnostic_proposal
             and prepared['diagnostic_domains']):
         diagnostic_budget = max(0, time_budget_seconds - result.get('_deterministic_search_seconds', 0))
-        _diagnostic_mode(prepared, True)
+        set_diagnostic_mode(prepared, True)
         control.context['diagnostic_proposal'] = True
         prepared['result']['preparation_reused'] = True
         prepared['result']['diagnostic_continued'] = True

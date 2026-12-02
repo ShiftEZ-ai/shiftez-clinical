@@ -946,7 +946,7 @@ def test_legacy_unvalidated_checkpoint_is_private_on_all_reads_and_apply(budget_
     from sqlalchemy import update
     from apps.api.auth import authenticate
     from apps.api.errors import Problem
-    from apps.api.serialization import job_read_metadata, job_result_projection
+    from apps.api.serialization import JOB_RESULT_VISIBILITY, job_read_metadata, job_result_projection
     from apps.api.services import generation_reconciliation, job_reads, jobs
     from packages.contracts import schemas
     from tests.test_autoschedule_budget_api import start
@@ -963,7 +963,6 @@ def test_legacy_unvalidated_checkpoint_is_private_on_all_reads_and_apply(budget_
     raw.update(checkpointed=True)
     # Simulate both old materialized projections, which can survive a worker upgrade.
     metadata = job_read_metadata(claim['input'], proposal)
-    from apps.api.serialization import JOB_RESULT_VISIBILITY
     metadata.pop(JOB_RESULT_VISIBILITY)
     summary = job_result_projection('generation', proposal)
     state = {'key': worker.generation_preparation_key(claim['input']), 'model': 'synthetic preparation',
