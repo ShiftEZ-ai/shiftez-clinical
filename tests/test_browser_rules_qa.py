@@ -42,8 +42,9 @@ def test_needs_attention_words_and_the_selection_count(browser, live_server, h, 
         expect(issue).to_contain_text('Line 1 and line 2 both apply to 1 person: the stricter number binds')
         expect(issue).not_to_contain_text('other numbers')
         # The footer counts in the Fix list's level words, never "issues" (#2270): Both apply could be improved.
-        expect(main.locator('.dt-count').filter(has_text='could improve').first).to_be_attached()
-        expect(main.locator('.dt-count').filter(has_text='issue')).to_have_count(0)
+        count = page.locator('.app-footer .dt-count')
+        expect(count).to_contain_text('could improve')
+        expect(count).not_to_contain_text('issue')
         if width < 720:  # a phone scrolls the table sideways rather than crushing the sentence to a word a line
             assert issue.locator('td').nth(3).bounding_box()['width'] >= 200
         # A picked issue that a search hides is still picked: the bar's count and its action agree.

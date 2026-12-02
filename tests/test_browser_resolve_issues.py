@@ -182,7 +182,7 @@ def test_undo_applies_in_place_with_one_request_keeping_scroll_selection_and_foc
         expect(resolved).to_be_visible()
         expect(resolved.get_by_role('checkbox')).to_have_count(0)
         expect(main.locator('tbody tr[data-row]').filter(has=page.locator('td[data-col=fix] .muted')).get_by_role('checkbox')).to_have_count(0)
-        main.get_by_role('checkbox', name='Select all issues shown', exact=True).check()
+        main.get_by_role('checkbox', name='Select all checks shown', exact=True).check()
         expect(bar).to_contain_text(f'{left} issues selected')
         bar.get_by_role('button', name='Clear selection').click()
 
@@ -642,7 +642,7 @@ def test_revealed_issues_clear_selection_and_undo_stay_clickable_beside_the_toas
         bar.get_by_role('button', name='Unassign', exact=True).click()
         toast = page.locator('.toast').filter(has_text='issues resolved')
         expect(toast).to_be_visible()
-        main.get_by_role('checkbox', name='Select all issues shown', exact=True).check()
+        main.get_by_role('checkbox', name='Select all checks shown', exact=True).check()
         clear = bar.get_by_role('button', name='Clear selection', exact=True)
         clear.scroll_into_view_if_needed()
         clear.click()
