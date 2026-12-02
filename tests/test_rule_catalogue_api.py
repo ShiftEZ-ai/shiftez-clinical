@@ -3,7 +3,8 @@ version per rule, approval by another person, undo, and one rule in force per en
 import time
 import uuid
 from collections import OrderedDict
-from datetime import date
+from copy import deepcopy
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import event
@@ -48,6 +49,52 @@ def test_the_catalogue_lists_every_entry_and_its_rule(h):
     assert {e['id'] for e in page['entries'] if e['rule']} == {'fair_share'}
     assert all(e['proposed'] is None for e in page['entries'])
     h.get('staff', '/api/rules/catalogue', status=403)
+
+
+@pytest.mark.parametrize('catalogue_id,number,amounts,level,fallback,period', [
+    ('allocation_order', 'session_priority', (20, 10), 'mandatory', 'medium', {}),
+    ('workload_limit', 'max', (5, 3), 'high', 'mandatory', {'measure': 'duties', 'period': {'kind': 'calendar_week'}}),
+])
+def test_live_display_strength_agrees_with_editor_and_preserves_source(h, catalogue_id, number, amounts, level, fallback, period):
+    department = h.get('admin', '/api/me')['department']
+    h.command('admin', 'department.display', {'rule_catalogue': True, 'reason': 'Enable catalogue fixture'},
+              department['id'], department['revision'])
+    root = '/api/rules/catalogue'
+    today = h.get('coordinator', root + '?version=2')['day']
+    tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+    url = root + f'?version=2&day={today}'
+    check_url = root + f'/{catalogue_id}/check'
+    broad, narrow = lines = [
+        line(numbers={number: {'value': amounts[0], 'level': level}}, ends_on=tomorrow, **period),
+        line(numbers={number: {'value': amounts[1], 'level': level}}, who=person(h.seed['people'][0]), **period),
+    ]
+    response = h.client('coordinator').post(check_url, json={'catalogue_version': 2, 'lines': lines})
+    assert response.status_code == 200, response.text
+    assert not response.json()['issues']
+    saved = approve(h, propose(h, catalogue_id, lines, catalogue_version=2,
+                               acknowledged=[row['line_id'] for row in response.json()['overlaps']])['record'])
+    lines = deepcopy(saved['definition']['rule']['lines'])
+    lines[1]['numbers'][number]['level'] = None
+    response = h.client('coordinator').post(check_url, json={'catalogue_version': 2, 'lines': lines})
+    assert response.status_code == 200, response.text
+    checked = response.json()
+    assert not checked['issues']
+    expected = {ln['id']: {number: [level]} for ln in (broad, narrow)}
+    assert checked['applied_strengths'] == expected
+    assert number not in checked['inherited'].get(narrow['id'], {})
+
+    saved = approve(h, propose(h, catalogue_id, lines, revision=saved['revision'], policy_id=saved['id'],
+                               acknowledged=[row['line_id'] for row in checked['overlaps']], catalogue_version=2)['record'])
+    explained_url = f'/api/rules-explained?at={today}&rule_ids={saved["id"]}'
+    explained = h.get('coordinator', explained_url)
+    active, = (e for e in h.get('auditor', url)['entries'] if e['id'] == catalogue_id)
+    assert active['applied_strengths'] == expected
+    assert active['rule']['definition']['rule']['lines'][1]['numbers'][number] == {'value': amounts[1], 'level': None}
+    detail = h.get('coordinator', root + f'/{catalogue_id}/detail?version=2&day={today}&line_id={narrow["id"]}')
+    assert detail['check']['applied_strengths'] == expected
+    after, = (e for e in h.get('auditor', root + f'?version=2&day={tomorrow}')['entries'] if e['id'] == catalogue_id)
+    assert after['applied_strengths'] == {narrow['id']: {number: [fallback]}}
+    assert h.get('coordinator', explained_url) == explained
 
 
 def test_catalogue_read_reuses_revision_projection_and_invalidates_after_policy_change(h, monkeypatch):

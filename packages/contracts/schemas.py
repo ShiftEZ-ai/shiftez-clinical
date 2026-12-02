@@ -5061,6 +5061,8 @@ class RuleLineReplacement(Schema):
 class RuleCatalogueInForceEntry(Schema):
     also_in_force: list[RuleInForce]
     line_replaces: dict[ID, list[RuleLineReplacement]] = Field(default_factory=dict)
+    applied_strengths: dict[ID, dict[str, list[Level] | None]] = Field(default_factory=dict,
+        description='Live display levels by source line and number on the read day. Null means unresolved.')
 
 
 class RuleCatalogueCounts(Schema):

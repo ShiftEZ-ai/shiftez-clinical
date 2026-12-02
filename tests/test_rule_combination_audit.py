@@ -100,6 +100,40 @@ def test_blank_strength_comes_from_the_broader_line_that_covers_the_person(unrel
     assert [(c['definition']['rule']['maximum'], c['definition']['severity']) for c in applicable] == [(6, 'mandatory')]
 
 
+def test_catalogue_display_strengths_keep_people_and_quota_window_distinctions(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from apps.api.services import people
+    from apps.api.services.rule_catalogue import _strength_projection
+    from packages.domain.rule_lines import expand
+    from packages.domain.time import local_midnight
+
+    dates = {'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}
+    broad = line(numbers={'max': n(5, 'low')}, **dates)
+    group = line(who={'conditions': [{'field': 'category_ids', 'values': [C]}]}, numbers={'max': n(4, 'high')}, **dates)
+    own = line(who=person(A, B), numbers={'max': n(3, None)}, **dates)
+    row = rule('duties_per_month', broad, group, own)
+    data = world([row])
+    earlier, other = data['memberships']
+    ended = {**earlier, 'ends_on': '2026-10-15'}
+    moved = {**earlier, 'category_id': VIP, 'starts_on': '2026-10-15'}
+    data['memberships'] = [moved, other]
+    reads = []
+
+    def period_records(_db, department_id, first, last):
+        reads.append((department_id, first.isoformat(), last.isoformat()))
+        return {'memberships': [ended, moved, other]}
+
+    monkeypatch.setattr(people, 'period_records', period_records)
+    start, end = (local_midnight(date(2026, 10, day), 'UTC') for day in (20, 21))
+    copies = {row['id']: expand(row, outrank=False)}
+    projected = _strength_projection(None, SimpleNamespace(department_id='d'), data, copies, start, end)
+    assert projected[row['id']][own['id']] == {'max': ['low', 'high']}
+    assert reads == [('d', dates['starts_on'], dates['ends_on'])]
+    assert data['memberships'] == [moved, other]
+
+
 def test_quota_explicit_block_does_not_apply_before_its_line_starts():
     row = rule('duties_per_month', line(numbers={'max': n(1)}, starts_on='2026-11-01', ends_on='2026-12-01',
                                       settings={'block_quota': {'starts_on': '2026-10-01', 'ends_on': '2027-01-01'}}))

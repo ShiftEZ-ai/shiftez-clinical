@@ -1,13 +1,14 @@
 """Clinic-scoped skills affect a catalogue line only on matching duties."""
 import copy
 import uuid
+from datetime import date
 
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate, policy_applies
 
 
@@ -82,6 +83,13 @@ def test_inherited_strength_keeps_the_current_clinic_in_both_caches(h, version, 
         _line(1, level='low'), _line(2, who=_who('capability_ids', skill), level='high'),
         _line(3, who=_who('person_ids', person), level=None)]
     own = policy['definition']['rule']['lines'][-1]['id']
+    from apps.api.services.rule_catalogue import _strength_projection
+    from packages.domain.rule_lines import expand
+
+    zone = data['organisation']['timezone']
+    day = local_midnight(date(2026, 10, 4), zone), local_midnight(date(2026, 10, 5), zone)
+    unranked = {policy['id']: expand(policy, outrank=False)}
+    assert _strength_projection(None, None, data, unranked, *day)[policy['id']][own] == {'max': ['low', 'high']}
     data['policies'] = active_rules([policy])
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
     inherited = [p for p in data['policies'] if p['template_line']['id'] == own]

@@ -94,6 +94,10 @@ def test_v1_advisory_safety_conversion(h, entry_id, key, slot):
     ], catalogue_version=1)['record'])
     store_level(h, source, 0, key)
     assert source['definition']['rule']['lines'][0]['numbers'][key]['level'] == 'medium'
+    entry, = (e for e in h.get('coordinator', '/api/rules/catalogue')['entries'] if e['id'] == entry_id)
+    saved_line, = entry['rule']['definition']['rule']['lines']
+    assert saved_line['numbers'][key]['level'] == 'medium' and key in saved_line['mandatory_reasons']
+    assert entry['applied_strengths'][saved_line['id']][key] == ['mandatory']
     assert_refused(h, source, SAFETY_REVIEW_REASON)
 
 

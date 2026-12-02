@@ -3340,7 +3340,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Duplicates, overlaps, warnings and issues of these lines, as you type (nothing is saved)."""
         from .services import rule_catalogue
         with transaction(engine) as db:
-            return JSONResponse(rule_catalogue.check(db, actor_for(request, db), catalogue_id, body))
+            return JSONResponse(rule_catalogue.check(db, actor_for(request, db), catalogue_id, body, display_strengths=True))
 
     @app.get('/api/rules/catalogue/{catalogue_id}/history')
     def rule_catalogue_history(catalogue_id: str, request: Request, version: int = Query(1, ge=1, le=2),

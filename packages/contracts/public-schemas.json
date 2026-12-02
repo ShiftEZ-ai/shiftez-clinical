@@ -64966,6 +64966,37 @@
         },
         "title": "Line Replaces",
         "type": "object"
+      },
+      "applied_strengths": {
+        "description": "Live display levels by source line and number on the read day. Null means unresolved.",
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "mandatory",
+                      "critical",
+                      "high",
+                      "medium",
+                      "low",
+                      "off"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object"
+          }
+        },
+        "title": "Applied Strengths",
+        "type": "object"
       }
     },
     "required": [

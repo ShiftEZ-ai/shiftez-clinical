@@ -11,6 +11,7 @@ from threading import Event, RLock
 from types import SimpleNamespace as Line
 from typing import NamedTuple
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func, literal, select, tuple_
 from sqlalchemy.sql.elements import BindParameter
@@ -288,7 +289,7 @@ def _reach_scope_needs_duty_witness(scope):
     return False
 
 
-def _reach(data, rows, a, b, *, include_held=True):
+def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
     """Per catalogue line, on one day [a, b): (the people it would hold for alone, the people it holds for once more
     specific lines take theirs). Each distinct people side is asked once; a line naming people asks only them."""
     import json
@@ -320,7 +321,10 @@ def _reach(data, rows, a, b, *, include_held=True):
                               if scope_applies(data, scope, pid, None, a, b)}
         return asked[key]
     for row in rows:
-        for c in expand(row, outrank=False):
+        copies = expand(row, outrank=False)
+        if strength_copies is not None and row['id'] in strength_copies:
+            strength_copies[row['id']] = copies
+        for c in copies:
             line = c["template_line"]["id"]
             would[line] = would.get(line, set()) | people(c["definition"]["scope"], c)
         lines = row["definition"]["rule"].get("lines") or []
@@ -342,6 +346,95 @@ def _reach(data, rows, a, b, *, include_held=True):
             if line['id'] not in numeric:
                 held[line['id']] = would.get(line['id'], set())  # authored None-only lines still have reach
     return would, held
+
+
+def _strength_projection(db, actor, data, by_policy, a, b):
+    """Resolve the day's display levels with one shared context budget and one dated fact read if needed."""
+    from packages.domain.conditions import INHERITED_LEVEL, has_session_lines
+    from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
+    from packages.domain.time import local_midnight
+    from packages.domain.validation import index_person_rows, within_dates
+    from .people import period_records
+
+    zone = data['organisation']['timezone']
+    first, last = a.astimezone(ZoneInfo(zone)).date(), b.astimezone(ZoneInfo(zone)).date()
+    fact_first, fact_last = first, last
+    for copies in by_policy.values():
+        for copy in copies:
+            definition = copy['definition']
+            rule = definition['rule']
+            if (rule['kind'] != 'block_quota' or not rule.get('ends_on') or not within_dates(rule, a, b, zone)
+                    or not has_session_lines(definition['scope'].get('conditions'), {INHERITED_LEVEL})):
+                continue
+            start, end = date.fromisoformat(rule['starts_on']), date.fromisoformat(rule['ends_on'])
+            if (end - start).days <= s.BLOCK_QUOTA_MAX_DAYS:
+                fact_first, fact_last = min(fact_first, start), max(fact_last, end)
+    if (fact_first, fact_last) != (first, last):
+        data = {**data, **period_records(db, actor.department_id, fact_first, fact_last)}
+    data = {**data, '_person_rows': index_person_rows(data), '_person_dates_cache': {}, '_condition_contexts': {}}
+    fact_bounds = local_midnight(fact_first, zone), local_midnight(fact_last, zone)
+    budget = [MAX_SUBJECT_CONTEXTS]
+    return {policy_id: _applied_strengths(data, copies, a, b, budget, fact_bounds=fact_bounds)
+            for policy_id, copies in by_policy.items()}
+
+
+def _applied_strengths(data, copies, a, b, budget, *, fact_bounds):
+    """Levels of each source slot where its line matches, before any other line replaces its number."""
+    from packages.domain.conditions import ScopeContextLimit, has_session_lines, selector_sources
+    from packages.domain.rule_lines import LEVELS
+    from packages.domain.time import local_midnight
+    from packages.domain.validation import named_people, within_dates
+
+    zone = data['organisation']['timezone']
+    slots = {}
+    for row in copies:
+        definition, template = row['definition'], row['template_line']
+        rule = definition['rule']
+        if not within_dates(row, a, b, zone) or (
+                rule['kind'] == 'block_quota' and not within_dates(rule, a, b, zone)):
+            continue
+        level = 'mandatory' if definition['severity'] == 'mandatory' else definition['strength']
+        for key in template['slot'].split('+'):
+            slots.setdefault((template['id'], key), {}).setdefault(level, []).append(row)
+
+    # Selector sources in the expanded copies are indexed once for this policy.
+    cache = {}
+    context = {**data, 'policies': copies, '_line_index_cache': cache, '_quota_subject_context_budget': budget}
+
+    def witnessed(row):
+        scope = row['definition']['scope']
+        sources = selector_sources(copies, scope.get('conditions'), cache)
+        if not sources:
+            return True
+        rule = row['definition']['rule']
+        if rule['kind'] == 'block_quota' and (not rule.get('ends_on')
+                or local_midnight(date.fromisoformat(rule['starts_on']), zone) < fact_bounds[0]
+                or local_midnight(date.fromisoformat(rule['ends_on']), zone) > fact_bounds[1]):
+            raise ScopeContextLimit('This strength needs a complete quota fact window')
+        scopes = [scope, *(source['definition']['scope'] for source in sources)]
+        if any(has_session_lines(item.get('conditions'), {'usual_assignee_ids', 'roles'}) for item in scopes):
+            raise ScopeContextLimit('This strength needs duty or role facts outside the catalogue')
+        use_duty = any(_reach_scope_needs_duty_witness(item) for item in scopes)
+        named = named_people(scope)
+        for person in context['people'] if named is None else named & context['people'].keys():
+            if budget[0] <= 0:
+                raise ScopeContextLimit('The catalogue strength context budget is exhausted')
+            budget[0] -= 1
+            if use_duty:
+                if scope_has_duty_witness(context, scope, person, a, b, row['department_id'], budget=budget):
+                    return True
+            elif scope_applies(context, scope, person, None, a, b):
+                return True
+        return False
+
+    result = {}
+    for (line_id, key), choices in slots.items():
+        try:
+            levels = [level for level in LEVELS if any(witnessed(row) for row in choices.get(level, ()))]
+        except ScopeContextLimit:
+            levels = []
+        result.setdefault(line_id, {})[key] = levels or None
+    return result
 
 
 def _tagged(data, rows):
@@ -1050,7 +1143,12 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     authors = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
         m.Identity.id.in_({p['created_by'] for p in rows if p['status'] == 'proposed' and p.get('created_by')}))).all())
     tagged = {p["id"]: p for p in _tagged(data, [*active, *projected])}
-    would, reach = _reach(data, list(tagged.values()), a, b)
+    strength_copies = ({p['id']: [] for p in active if p['definition']['rule']['id'] in entry_ids
+                        and (catalogue_id is None or p['definition']['rule']['id'] == catalogue_id)}
+                       if capture is None else None)
+    would, reach = _reach(data, list(tagged.values()), a, b, strength_copies=strength_copies)
+    strengths = (_strength_projection(db, actor, data, strength_copies, a, b)
+                 if strength_copies is not None else None)
     live_definitions = _catalogue_definitions(rows) if capture is None else {}
     source_options = None if shared_body or capture is not None else _source_options(db, actor, live_definitions)
     entries = []
@@ -1069,6 +1167,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         if waiting and rule and rule['definition'].get('balance_between_people', True) != waiting['definition'].get('balance_between_people', True):
             diff['balance_between_people'] = waiting['definition'].get('balance_between_people', True)
         entries.append({**entry, "rule": rule,
+                        **({'applied_strengths': strengths.get(rule['id'], {}) if rule else {}}
+                           if strengths is not None else {}),
                         'also_in_force': [row for row in by_entry.get(entry['id'], []) if not rule or row['id'] != rule['id']],
                         "proposed": waiting and {**waiting, "diff": diff,
                                                                          'created_by_name': authors.get(waiting.get('created_by')),
@@ -1226,7 +1326,7 @@ def _catalogue_stamp(db, actor):
             m.RuleAcknowledgement.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v5', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v6', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements))
 
@@ -1372,6 +1472,13 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
         found = _check(db, actor, entry, {**rule, 'lines': lines,
             'balance_between_people': selected['definition'].get('balance_between_people', True)}, people=people,
             policy_ends_on=selected.get('ends_on'), stored=True)
+        if selected is entry['rule']:
+            found['applied_strengths'] = entry['applied_strengths']
+        else:
+            from packages.domain.rule_lines import expand
+            [tagged] = _tagged(data, [selected])
+            copies = {selected['id']: expand(tagged, outrank=False)}
+            found['applied_strengths'] = _strength_projection(db, actor, data, copies, a, b)[selected['id']]
     reached = policy_reach(db, actor, day, workspace_id, starts_on, ends_on, True, selected['id'], line_id,
                           people=people if starts_on is None else None) if selected is not None and (
                               workspace_id is not None or selected['id'] in in_force_ids or selected['status'] == 'proposed') else None
@@ -1487,7 +1594,7 @@ def _check_issue(error):
     return {'field': '.'.join(map(str, error['loc'])), 'code': 'INVALID_RULE_DEFINITION', 'message': message}
 
 
-def check(db, actor, catalogue_id, body):
+def check(db, actor, catalogue_id, body, *, display_strengths=False):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
     changes), warnings (a narrower safety line weaker than a broader one: the broader still binds; lines of equal tier
@@ -1500,9 +1607,10 @@ def check(db, actor, catalogue_id, body):
         from .leadership import conversion_plan
         preview = conversion_plan(db, actor, s.LegacyLeadCheckInput.model_validate(
             {'legacy_effective_on': body['legacy_effective_on']}).legacy_effective_on)
-        found = _check(db, actor, entry, {**body, 'lines': preview['lines']}, reach_preview=True)
+        found = _check(db, actor, entry, {**body, 'lines': preview['lines']}, reach_preview=True,
+                       display_strengths=display_strengths)
         return {**found, **preview}
-    result = _check(db, actor, entry, body, reach_preview=True)
+    result = _check(db, actor, entry, body, reach_preview=True, display_strengths=display_strengths)
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
         current = catalogue_version(db, actor, catalogue_id, 'active')
@@ -1519,7 +1627,8 @@ def check(db, actor, catalogue_id, body):
     return result
 
 
-def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False):
+def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
+           display_strengths=False):
     from pydantic import ValidationError
     from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, outranking, outranking_by_number, tier, when
     from packages.domain.solver_rules import definition_issues
@@ -1556,6 +1665,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                   for k, n in duplicate_pairs]
     overlaps, warnings, line_overlaps, inherited_now, line_replaces = [], [], {}, {}, {}
     details = {'lines': []}
+    strengths = {}
     if not issues and not duplicates:
         row = {"id": "00000000-0000-4000-9000-000000000000", "name": entry["name"], "kind": "catalogue", "status": "active", "active": True,
                "revision": 1, "department_id": actor.department_id, "starts_on": "2000-01-01", "ends_on": None, "definition": definition}
@@ -1630,6 +1740,17 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         rule, tagged = row["definition"]["rule"], row["definition"]["rule"]["lines"]
         if defaults_changed:
             would, _ = _reach(data, [row], a, b, include_held=False)
+        if display_strengths:
+            from packages.domain.rule_lines import expand
+            from packages.domain.time import local_midnight
+            today = independence.today(db, actor.department_id)
+            zone = data['organisation']['timezone']
+            start, end = local_midnight(today, zone), local_midnight(today + timedelta(days=1), zone)
+            display_data = people_data(db, actor, today)[0] if (a, b) != (start, end) else data
+            draft = {**row, 'starts_on': current.starts_on if current else today,
+                     'ends_on': current.ends_on if current else None}
+            copies = {draft['id']: expand(draft, outrank=False)}
+            strengths = _strength_projection(db, actor, display_data, copies, start, end)[draft['id']]
         from packages.contracts.rule_catalogue import slot_for_number, staffing_pool_message
         for n, line in enumerate(lines):
             minimum = line['numbers'].get('min') or {}
@@ -1707,6 +1828,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             'relations': line_relations(row, would) if not issues and not duplicates else {},
             'lines': lines,
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),
+            **({'applied_strengths': strengths} if display_strengths else {}),
             "line_specificity": {line['id']: tier(line) for line in tagged} if not issues and not duplicates else {}}
 
 

@@ -280,8 +280,10 @@ def test_captured_catalogue_retains_folded_lines_and_ended_legacy_rules(h):
     ], on=False)['record'])
     draft = h.workspace('Historical rules source')
     query = f'day=2030-01-01&workspace_id={draft["id"]}'
-    primary = next(entry['rule'] for entry in h.get('coordinator', f'/api/rules/catalogue?{query}')['entries']
-                   if entry['id'] == 'duties_per_week')
+    entry, = (entry for entry in h.get('coordinator', f'/api/rules/catalogue?{query}')['entries']
+              if entry['id'] == 'duties_per_week')
+    assert 'applied_strengths' not in entry
+    primary = entry['rule']
     records = {row['id']: row for row in h.get('coordinator', f'/api/rules/catalogue?version=2&{query}')['captured_other_rules']}
     for policy in (primary, records[folded['id']]):
         numbers = [ln['numbers']['max'] for ln in policy['definition']['rule']['lines']]
