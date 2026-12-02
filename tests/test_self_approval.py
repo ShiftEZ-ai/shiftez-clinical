@@ -7,7 +7,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.independence import today
 from apps.worker.main import process_one
-from packages.contracts.schemas import INDEPENDENT_ACTIONS, ROLE_NAMES
+from packages.contracts.schemas import INDEPENDENT_ACTIONS, ROLE_NAMES, ReviewDecisionInput
 from .governance_support import identity
 
 
@@ -60,6 +60,61 @@ def test_role_permission_lets_a_builder_approve_and_publish_their_own_rota(h):
     # The approval stays valid at publication even after the permission ends.
     h.command('admin', 'self_approval.revoke', {'reason': 'Cover over'}, permission['id'], permission['revision'])
     assert h.command('solo', 'workspace.publish', {'reason': 'Publish'}, own['id'], own['revision'])['workspace']['status'] == 'published'
+
+
+def test_rota_review_keeps_the_optional_note_separate_from_the_reason():
+    note = ReviewDecisionInput.model_validate({'note': ' Reviewed the handover '})
+    assert note.reason == ''
+    assert note.recorded_reason == 'Reviewed the handover'
+    reason = ReviewDecisionInput.model_validate({'reason': ' Checked the gaps myself '})
+    assert reason.note is None
+    assert reason.reason == reason.recorded_reason == 'Checked the gaps myself'
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_submitters_need_self_approval_permission_even_if_they_did_not_edit(h):
+    submitter = identity(h, 'submitter', ['coordinator', 'approver'])
+    resubmitter = identity(h, 'resubmitter', ['coordinator', 'approver'])
+    w = h.shift(h.workspace())['workspace']
+    path = f"/api/workspaces/{w['id']}"
+
+    w = h.lifecycle(w, 'submit', role='submitter')['workspace']
+    refused = h.lifecycle(w, 'approve', role='submitter', status=403)
+    assert refused['error']['code'] == 'SELF_APPROVAL'
+    w = h.lifecycle(w, 'reopen', role='approver')['workspace']
+    assert w['return_note']['by'] == h.seed['identities']['approver']
+    w = h.lifecycle(w, 'submit', role='resubmitter')['workspace']
+    assert not {w['created_by'], w['last_edited_by']} & {submitter, resubmitter}
+    with transaction(h.app.state.engine) as db:
+        assert not db.scalar(select(m.ChangeSet.id).where(
+            m.ChangeSet.workspace_id == w['id'], m.ChangeSet.actor_id.in_([submitter, resubmitter])).limit(1))
+
+    for viewer in ('submitter', 'resubmitter', 'approver'):
+        for view in (path, path + '?view=compact'):
+            detail = h.get(viewer, view)
+            assert detail['reviewer_involved'] is (viewer != 'approver')
+            assert detail['review_progress']['can_decide'] is (viewer == 'approver')
+            assert not detail['approvals']
+            assert detail['review_progress']['steps'][0]['reviewers'] == []
+    refused = h.lifecycle(w, 'approve', role='resubmitter', status=403)
+    assert refused['error']['code'] == 'SELF_APPROVAL'
+
+    permission = grant(h, actions=('rota.approve',), identity_id=resubmitter)
+    detail = h.get('resubmitter', path + '?view=compact')
+    assert detail['reviewer_involved'] and detail['review_progress']['can_decide']
+    refused = h.command('resubmitter', 'workspace.approve', {'note': 'Reviewed the handover'},
+                        w['id'], w['revision'], status=422)
+    assert refused['error']['code'] == 'SELF_APPROVAL_REASON'
+    reason = 'Checked the staffing after the return'
+    approved = h.command('resubmitter', 'workspace.approve', {'reason': reason}, w['id'], w['revision'])
+    assert approved['workspace']['status'] == 'approved'
+    reviewer, = h.detail(w)['review_progress']['steps'][0]['reviewers']
+    assert (reviewer['approved_by'], reviewer['self_approval_id'], reviewer['reason']) == (
+        resubmitter, permission['id'], reason)
+    event, = (e for e in h.get('auditor', '/api/audit?self_approved=true')['events']
+              if e['action'] == 'workspace.approve' and e['target_id'] == w['id'])
+    assert event['reason'] == reason
+    assert event['detail']['self_approved'] == [{'action': 'rota.approve', 'permission_id': permission['id']}]
 
 
 def rota_review_access(h, *, second_reviewer=False, permission_state=None):
