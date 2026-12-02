@@ -49,4 +49,5 @@ export interface WorkspaceData {/** Only the days in view (app.ts readWindow): n
   swap_id?: string | null;
   /** The department's named dates in view, by day (date_sets.ts dateMarks): from the published window's read. */
   date_set_markers?: Record<string,DateSetMarker[]>}
-export interface PublicData {summary?: PublishedScheduleSummary; publication: Row; snapshot: {workspace: Row; shifts: Row[]; timezone: string; people: Record<string, Row>; locations: Record<string, Row>; services: Record<string, Row>}; original_validation: unknown; /** Current absences on its issued duties (published_operational.py), apart from the issued check. */ operational?: Row}
+export type DutyRevisions=Pick<WorkspaceData,'current_input_revision'|'current_availability_revision'>;
+export interface PublicData extends DutyRevisions {summary?: PublishedScheduleSummary; publication: Row; snapshot: {workspace: Row; shifts: Row[]; timezone: string; people: Record<string, Row>; locations: Record<string, Row>; services: Record<string, Row>}; original_validation: unknown; /** Current absences on its issued duties (published_operational.py), apart from the issued check. */ operational?: Row}

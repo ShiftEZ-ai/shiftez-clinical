@@ -42,6 +42,162 @@ def absence(h, kind, start='2026-10-06T09:00:00+03:00', end='2026-10-06T10:00:00
             'start': start, 'end': end, 'private_reason': 'Private recorded explanation'})
 
 
+def report_duty(h, pub, assignment_id, status=200):
+    return h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': assignment_id, 'reason': 'Unable to attend this assignment'}, status=status)
+
+
+def replace_reported_duty(h, pub, shift, *later):
+    workspace = h.command('coordinator', 'workspace.create', {'name': 'Replacement rota',
+        'starts_on': shift['start'][:10], 'ends_on': '2026-10-11', 'replaces_publication_id': pub})['workspace']
+    new = h.shift(workspace, shift['start'], shift['end'], location=1, service=1)
+    workspace = new['workspace']
+    for duty in later:
+        workspace = h.shift(workspace, duty['start'], duty['end'], location=1, service=1)['workspace']
+    return h.publish(workspace)['publication_id'], new['shift_id']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_absence_report_follows_only_the_issued_assignment_and_its_amendments(h):
+    from .test_published_changes import change
+    from .test_be16_published import notify
+    _, pub, (reported_id, other_id) = issue(h, (6, 7))
+    original = {s['id']: s for s in h.get('coordinator', '/api/publications/'+pub)['snapshot']['shifts']}
+    original_assignment = original[reported_id]['participants'][0]['id']
+    window = '/api/schedule/sessions?start=2026-10-06&end=2026-10-07'
+    reader = h.client('staff')
+    before = reader.get(window)
+    report = report_duty(h, pub, original_assignment)['record']
+    after = reader.get(window, headers={'If-None-Match': before.headers['ETag']})
+    assert after.status_code == 200
+    assert after.json()['shifts'][0]['absence_reports'][0]['assignment_id'] == original_assignment
+    edited = change(h, pub, original[other_id])
+    submitted = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review other duty'},
+                          target=pub, revision=edited['workspace']['revision'])
+    approved = h.lifecycle(submitted['workspace'], 'approve', 'approver')['workspace']
+    amended = h.lifecycle(approved, 'publish')['publication_id']
+    clone = next(s for s in h.get('staff', '/api/publications/'+amended)['snapshot']['shifts']
+                 if s['start'] == original[reported_id]['start'])
+    clone_assignment = clone['participants'][0]['id']
+    assert clone_assignment != original_assignment and clone['id'] != reported_id
+    assert [(r['request_id'], r['assignment_id']) for r in clone['absence_reports']] == [(report['id'], clone_assignment)]
+    assert report_duty(h, amended, clone_assignment, 409)['error']['code'] == 'REQUEST_DUPLICATE'
+
+    def replace_action(request_id, publication_id, duty_id, assignment_id):
+        item, = [i for i in h.get('coordinator', '/api/home')['attention'] if i['key'] == 'absence_reported']
+        entry, = item['sample']
+        assert item['count'] == 1 and entry['request_id'] == request_id
+        assert entry['replace_action'] == {'key': 'amend_publication', 'publication_id': publication_id,
+                                           'shift_id': duty_id, 'assignment_id': assignment_id}
+
+    for role in ('staff', 'coordinator'):
+        projected, = h.get(role, window)['shifts']
+        assert projected['id'] == clone['id'] and projected['absence_reports'] == clone['absence_reports']
+    replace_action(report['id'], amended, clone['id'], clone_assignment)
+
+    calendar = '/api/calendar?start=2026-10-06&end=2026-10-07'
+    def calendar_duty(role):
+        duty, = [e for e in h.get(role, calendar)['events'] if e['kind'] == 'duty']
+        return duty
+
+    assert calendar_duty('staff')['own_report_status'] == 'submitted'
+    assert 'own_report_status' not in calendar_duty('coordinator')
+    decision = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm the reported duty'},
+                         report['id'], report['revision'])['record']
+    notice = notify(h, 'request-decision:'+report['id'], 'coordinator')
+    assert notice['link']['publication_id'] == pub and notice['link']['request_id'] == report['id']
+    action = dict(notice['replace_action'])
+    assert aware(action.pop('start')) == aware(clone['participants'][0]['start'])
+    assert action == {'key': 'amend_publication', 'publication_id': amended, 'shift_id': clone['id'],
+                      'assignment_id': clone_assignment}
+    assert calendar_duty('staff')['own_report_status'] == 'approved'
+    def reread_notice():
+        return next(n for n in h.get('coordinator', '/api/notifications')['notifications'] if n['id'] == notice['id'])
+    report = h.command('approver', 'request.undo', {'reason': 'Reconsider the approval'},
+                       report['id'], decision['revision'])['record']
+    assert not reread_notice()['replace_action']
+
+    successor, sid = replace_reported_duty(h, amended, clone)
+    assert 'own_report_status' not in calendar_duty('staff')
+
+    def check_replacement(role, expected_reports, blocked):
+        detail = h.get(role, '/api/publications/'+successor)['snapshot']['shifts']
+        for rows in (detail, h.get(role, window)['shifts']):
+            duty, = rows
+            assert duty['id'] == sid and duty['participants'][0]['person_id'] == h.seed['people'][0]
+            assert [(r['request_id'], r['assignment_id']) for r in duty['absence_reports']] == [
+                (rid, duty['participants'][0]['id']) for rid in expected_reports]
+            assert not duty.get('own_approved_leave_ids')
+            assert any(c['code'] == 'UNAVAILABLE' for c in duty.get('double_booking_conflicts', [])) is blocked
+        return duty['participants'][0]['id']
+
+    assignment = check_replacement('staff', [], False)
+    assert check_replacement('coordinator', [], False) == assignment
+    assert 'absence_reported' not in {i['key'] for i in h.get('coordinator', '/api/home')['attention']}
+    own = report_duty(h, successor, assignment)['record']
+    for role in ('staff', 'coordinator'):
+        check_replacement(role, [own['id']], False)
+    replace_action(own['id'], successor, sid, assignment)
+    assert report_duty(h, successor, assignment, 409)['error']['code'] == 'REQUEST_DUPLICATE'
+    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Able to attend'},
+              own['id'], own['revision'])
+    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm the original absence'},
+                         report['id'], report['revision'])['record']
+    for role in ('staff', 'coordinator'):
+        check_replacement(role, [], True)
+    assert 'absence_reported' not in {i['key'] for i in h.get('coordinator', '/api/home')['attention']}
+    assert attention(h)
+    stale = reread_notice()
+    assert stale['link'] == notice['link'] and not stale['replace_action']
+    assert 'own_report_status' not in calendar_duty('staff')
+    with transaction(h.app.state.engine) as db:
+        action = db.get(m.RequestRecord, report['id']).details['replace_action']
+        assert (action['publication_id'], action['shift_id'], action['assignment_id']) == (pub, reported_id, original_assignment)
+        assert db.get(m.Outbox, notice['outbox_id']).payload['replace_action'] == action
+    h.command('approver', 'request.undo', {'reason': 'Withdraw the approval'}, report['id'], approved['revision'])
+    for role in ('staff', 'coordinator'):
+        check_replacement(role, [], False)
+    assert not attention(h)
+    assert 'absence_reported' not in {i['key'] for i in h.get('coordinator', '/api/home')['attention']}
+    original_shift = next(s for s in h.get('staff', '/api/publications/'+pub)['snapshot']['shifts'] if s['id'] == reported_id)
+    assert [(r['request_id'], r['assignment_id'], r['status']) for r in original_shift['absence_reports']] == [
+        (report['id'], original_assignment, 'submitted')]
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('change', ['service', 'ambiguous lineage', 'reordered snapshot'])
+def test_report_needs_an_unchanged_unambiguous_amendment(h, change):
+    _, pub, _ = issue(h, (6,))
+    issued, = h.get('staff', '/api/publications/'+pub)['snapshot']['shifts']
+    report_duty(h, pub, issued['participants'][0]['id'])
+    draft = h.workspace('Amend duty service', base=pub)
+    clone, = h.detail(draft)['shifts']
+    if change == 'service':
+        draft = update_duty(h, draft, clone, service_ids=[h.seed['services'][1]])
+    elif change == 'ambiguous lineage':
+        extra = h.shift(draft, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00')
+        draft = extra['workspace']
+        # Simulate ambiguous historical lineage while both assignments and their dates are valid.
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Shift, extra['shift_id']).lineage_id = issued['id']
+    else:
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.Shift, clone['id'])
+            row.type_snapshot = dict(reversed(row.type_snapshot.items()))
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(row, 'type_snapshot')
+    amended = h.publish(draft)['publication_id']
+    duties = h.get('staff', '/api/publications/'+amended)['snapshot']['shifts']
+    changed = next(s for s in duties if s['id'] == clone['id'])
+    if change == 'reordered snapshot':
+        assert [r['assignment_id'] for r in changed['absence_reports']] == [changed['participants'][0]['id']]
+        assert report_duty(h, amended, changed['participants'][0]['id'], 409)['error']['code'] == 'REQUEST_DUPLICATE'
+        return
+    assert all(not s['absence_reports'] for s in duties)
+    assert 'absence_reported' not in {i['key'] for i in h.get('coordinator', '/api/home')['attention']}
+    report_duty(h, amended, changed['participants'][0]['id'])
+
+
 def approved_leave_and_reclassified_meeting(h):
     _, pub, duties = issue(h, days=(4, 5, 6))
     meeting = approve_meeting(h, meeting_request(h))

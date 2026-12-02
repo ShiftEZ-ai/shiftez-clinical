@@ -124,6 +124,18 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                     **teams[participant["id"]],
                     "team_lead": participant.get("team_lead", False),
                     "overtime": participant.get("overtime", False)})
+    # Only the reporter's own published duty carries its current report status.
+    own_duties = [e for e in events if e['kind'] == 'duty' and e['state'] == 'published'
+                  and e['person_id'] == actor.person_id]
+    if own_duties and actor.permits('staff'):
+        from .published_changes import reported_duties
+        R = m.RequestRecord
+        duties = reported_duties(db, actor.department_id, R.person_id == actor.person_id, R.start < hi, R.end > lo)
+        statuses = dict(db.execute(select(duties.c.assignment_id, R.status).select_from(duties).join(R, R.id == duties.c.request_id)
+            .where(duties.c.publication_id.in_([p.id for p in pubs]))).all())
+        for duty in own_duties:
+            if duty['id'] in statuses:
+                duty['own_report_status'] = statuses[duty['id']]
     rotations = list(db.scalars(select(m.Rotation).where(m.Rotation.department_id == actor.department_id,
         m.Rotation.person_id.in_(ids), m.Rotation.starts_on < end, m.Rotation.ends_on > start,
         catalogue_scope(db, actor, "rotations", m.Rotation))))

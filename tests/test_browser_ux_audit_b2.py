@@ -11,16 +11,17 @@ from sqlalchemy import insert
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.availability import AVAILABILITY_LIST_LIMIT
+from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 from packages.domain.time import aware, local_midnight
 
 from .governance_support import identity
 from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, restart_app, wait_held, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import selected
-from .test_published_operational import absence, approved_leave_and_reclassified_meeting, issue
+from .test_published_operational import absence, approved_leave_and_reclassified_meeting, issue, replace_reported_duty, report_duty
 from .test_rotation_leave_policy import record_away, resident
 
-from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
+from .test_browser import choose_radio, close_popover, view_settings, DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
 DESKTOP = [({'width': 1440, 'height': 1000}, 'light'), ({'width': 1024, 'height': 900}, 'dark')]
 PHONE = {'width': 390, 'height': 844}
@@ -353,6 +354,9 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
         assert bool(leave_reads) == (role == 'staff')
         assert all(url.endswith('start=2026-10-05&end=2026-10-10') for url in leave_reads)
         warmed = len(leave_reads)
+        pinned = 'schedule/month/2026-10-05?edit=none&source='+pub
+        navigate(page, pinned)
+        check(cleared, approved_words)
         h.command('approver', 'request.undo', {'reason': 'Withdraw approval'}, decision['id'], decision['revision'])
         anchor = date(2026, 10, 5)
         start = anchor - timedelta(days=(anchor.weekday() - h.get('staff', '/api/me')['organisation']['week_start']) % 7)
@@ -378,6 +382,22 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
             check(weekly, generic, grid=True)
             check(approved, approved_words, grid=True)
         expect(view.locator(f'.pchip[data-shift="{reported}"][data-person="{person}"]')).to_have_class(re.compile(r'\babsent\b'))
+        # The range picker redraws the Month that was open before Undo without a page navigation.
+        panel = view_settings(page.locator('.planner-toolbar'))
+        month = '/api/schedule/sessions?start=2026-10-01&end=2026-11-01'
+        with page.expect_response(lambda r: r.url.endswith(month) and r.ok) as reopened:
+            choose_radio(panel, 'Range', 'Month')
+        close_popover(page)
+        assert reopened.value.json()['current_availability_revision'] == fresh.value.json()['current_availability_revision']
+        expect(view).to_have_attribute('aria-label', 'Month view')
+        check(cleared, '', grid=viewport == PHONE)
+        check(weekly, generic, grid=viewport == PHONE)
+        check(approved, approved_words, grid=viewport == PHONE)
+        with page.expect_response(lambda r: r.url.endswith('/api/publications/'+pub) and r.ok) as detail:
+            navigate(page, pinned)
+        assert detail.value.json()['current_availability_revision'] == fresh.value.json()['current_availability_revision']
+        check(cleared, '', grid=viewport == PHONE)
+        check(weekly, generic, grid=viewport == PHONE)
         navigate(page, 'schedule/list/2026-10-05?range=week')
         clear_row = view.locator(f'tbody tr[data-session="{cleared}"]')
         expect(clear_row).to_be_visible()
@@ -385,7 +405,7 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
         expect(clear_row).not_to_contain_text('(absent)')
         for sid in (weekly, approved, other, reported):
             expect(view.locator(f'tbody tr[data-session="{sid}"]')).to_contain_text('Absent · needs cover')
-        assert sum('/api/availability?' in url for url in reads) == warmed
+        assert sum('/api/availability?' in url for url in reads) == warmed + int(role == 'staff')
         if viewport != PHONE:
             navigate(page, 'schedule/day/2026-10-07')
             bar = view.locator('button.sd-bar')
@@ -393,6 +413,126 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
             expect(bar).to_have_accessible_name(re.compile(approved_words))
             bar.hover()
             expect(page.locator('.hovercard').get_by_text(approved_words, exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
+def test_input_only_rotation_removal_refreshes_coverage_and_pinned_duty(browser, live_server, h, viewport):
+    from .test_rotation_withdrawal import remove
+    _, pub, (sid,) = issue(h, days=(6,))
+    _, value, _ = resident(h, create=False)
+    rotation = h.configure('rotations', {**value, 'starts_on': '2026-10-06', 'ends_on': '2026-10-07',
+                                         'department_available': False})['record']
+    person = h.seed['people'][0]
+    identity(h, 'linked-planner', ['coordinator', 'staff'], person)
+    context, page = sign_in(browser, live_server, 'linked-planner', viewport=viewport)
+    path = '/api/publications/'+pub
+    pinned = 'schedule/month/2026-10-06?edit=none&source='+pub
+    def duty_words(away):
+        if viewport == PHONE:
+            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        chip = page.locator(f'#schedule-view .pchip[data-shift="{sid}"][data-person="{person}"]')
+        expect(chip).to_be_visible()
+        if away:
+            expect(chip).to_have_class(re.compile(r'\babsent\b'))
+            expect(chip).to_have_accessible_name(re.compile('Your duty overlaps unavailability'))
+        else:
+            expect(chip).not_to_have_class(re.compile(r'\babsent\b'))
+            expect(chip).not_to_have_accessible_name(re.compile('unavailability|absent|Leave approved', re.I))
+
+    try:
+        pin_schedule_changes(page, h.get('linked-planner', '/api/pulse'))
+        navigate(page, pinned)
+        duty_words(True)
+        with page.expect_response(lambda r: r.url.endswith(path+'/coverage') and r.ok) as before:
+            navigate(page, 'schedule/month/2026-10-06?edit=none')
+        old = before.value.json()
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
+        assert any(f.get('shift_id') == sid and f['code'] == 'EXTERNAL_ROTATION' for f in old['evaluation']['findings'])
+        assert remove(h, [rotation])['removed'] == 1
+        with page.expect_response(lambda r: r.url.endswith(path+'/coverage') and r.ok) as after:
+            navigate(page, 'schedule/week/2026-10-06?edit=none')
+        new = after.value.json()
+        assert new['input_revision'] > old['input_revision'] and new['availability_revision'] == old['availability_revision']
+        assert not any(f.get('shift_id') == sid and f['code'] == 'EXTERNAL_ROTATION' for f in new['evaluation']['findings'])
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
+        duty_words(False)
+        with page.expect_response(lambda r: r.url.endswith(path) and r.ok) as reopened:
+            navigate(page, pinned)
+        assert reopened.value.json()['current_input_revision'] == new['input_revision']
+        duty_words(False)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
+def test_submitted_report_marks_only_its_own_published_duty(browser, live_server, h, viewport):
+    from .test_published_changes import change
+    from .test_browser_fe_c4 import sent_commands
+    _, pub, (first, later, other) = issue(h, days=(5, 6, 8))
+    shifts = {s['id']: s for s in h.get('staff', '/api/publications/'+pub)['snapshot']['shifts']}
+    for sid in (first, later):
+        report_duty(h, pub, shifts[sid]['participants'][0]['id'])
+    changed = change(h, pub, shifts[other])
+    submitted = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review other duty'},
+                          target=pub, revision=changed['workspace']['revision'])
+    approved = h.lifecycle(submitted['workspace'], 'approve', 'approver')['workspace']
+    amended = h.lifecycle(approved, 'publish')['publication_id']
+    clones = sorted(h.get('staff', '/api/publications/'+amended)['snapshot']['shifts'], key=lambda s: s['start'])
+    context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
+    hero = page.locator('#main .home-hero')
+    upcoming = page.get_by_role('region', name='Coming up').locator('.home-duty-list li').first
+    panel = page.locator('.dock-panel')
+    ask = lambda container: container.get_by_role('button', name=ABSENCE_REPORT_LABEL, exact=True)
+
+    def open_duty(shift, reported):
+        navigate(page, 'schedule/week/2026-10-05?edit=none')
+        if viewport == PHONE:
+            page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        aid = shift['participants'][0]['id']
+        chip = page.locator(f'#schedule-view .pchip[data-assignment="{aid}"]')
+        expect(chip).to_be_visible()
+        if reported:
+            expect(chip).to_have_class(re.compile(r'\babsent\b'))
+        else:
+            expect(chip).not_to_have_class(re.compile(r'\babsent\b'))
+        expect(chip).not_to_have_accessible_name(re.compile('Leave approved'))
+        chip.click()
+
+    try:
+        expect(hero).to_contain_text('Reported · waiting for approval')
+        expect(upcoming.get_by_text('Reported', exact=True)).to_be_visible()
+        open_duty(clones[0], True)
+        expect(panel.get_by_text('Reported', exact=True)).to_be_visible()
+        expect(ask(panel)).to_have_count(0)
+        successor, _ = replace_reported_duty(h, amended, clones[0], clones[1])
+        restart_app(page)
+        navigate(page, 'home')
+        expect(ask(hero)).to_be_visible()
+        more = upcoming.get_by_role('button', name=re.compile('^Actions for '))
+        more.click()
+        expect(page.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL)).to_be_visible()
+        page.keyboard.press('Escape')
+        replacements = sorted(h.get('staff', '/api/publications/'+successor)['snapshot']['shifts'], key=lambda s: s['start'])
+        open_duty(replacements[0], False)
+        expect(ask(panel)).to_be_visible()
+        sent = sent_commands(page, ('request.create',))
+        if viewport == PHONE:
+            navigate(page, 'home')
+            ask(hero).click()
+        else:
+            ask(panel).click()
+        page.get_by_role('dialog', name=ABSENCE_REPORT_LABEL+'?').get_by_role('button', name='Tell the coordinator').click()
+        expect(page.get_by_role('status').filter(has_text='Reported. An approver decides the absence')).to_be_visible()
+        assignment = replacements[0]['participants'][0]['id']
+        assert [(c['payload']['publication_id'], c['payload']['assignment_id']) for c in sent] == [(successor, assignment)]
+        current = sorted(h.get('staff', '/api/publications/'+successor)['snapshot']['shifts'], key=lambda s: s['start'])
+        assert [r['assignment_id'] for r in current[0]['absence_reports']] == [assignment]
+        assert current[1]['absence_reports'] == []
+        navigate(page, 'home')
+        expect(hero).to_contain_text('Reported · waiting for approval')
+        expect(more).to_be_visible()
     finally:
         context.close()
 
@@ -434,7 +574,7 @@ def test_staff_approval_words_follow_current_decision_after_reclassification(bro
         notice(edited, generic)
         notice(meeting, generic)
         notice(genuine, 'Leave approved')
-        assert len(reads) == warmed
+        assert len(reads) == warmed + 1
     finally:
         context.close()
 

@@ -440,31 +440,26 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     # A submitted absence report exists before approval creates Availability, so
     # it must be projected from the request itself.  Team readers see the
     # assignment; staff readers are limited to their own assignment.
-    report_keys = {(shift['id'], participant['person_id'], participant['id'], participant['start'], participant['end'])
-                  for shift in shifts for participant in shift['participants']
-                  if team or participant['person_id'] == actor.person_id}
-    if report_keys:
-        person_ids = {person_id for _, person_id, *_ in report_keys}
-        lo = min(aware(start) for *_, start, _ in report_keys)
-        hi = max(aware(end) for *_, _, end in report_keys)
-        reports = list(db.scalars(select(m.RequestRecord).where(
-            m.RequestRecord.department_id == actor.department_id,
-            m.RequestRecord.kind == 'absence_report',
-            m.RequestRecord.status.in_(('submitted', 'approved')),
-            m.RequestRecord.person_id.in_(person_ids),
-            m.RequestRecord.start < hi, m.RequestRecord.end > lo)))
-        by_assignment = {(row.person_id, aware(row.start), aware(row.end)): row for row in reports}
-        absence = {}
-        for shift_id, person_id, assignment_id, start, end in report_keys:
-            row = by_assignment.get((person_id, aware(start), aware(end)))
-            if row is not None:
-                absence.setdefault(shift_id, []).append({'request_id': row.id, 'person_id': person_id,
-                    'assignment_id': assignment_id, 'status': row.status})
-        shifts = [{**shift, 'absence_reports': sorted(absence.get(shift['id'], []),
-                                                       key=lambda row: (row['status'], row['person_id'], row['assignment_id']))}
-                  for shift in shifts]
-    else:
-        shifts = [{**shift, 'absence_reports': []} for shift in shifts]
+    from .published_changes import reported_duties
+    from .planning import chunks
+    visible = [p for shift in shifts for p in shift['participants'] if team or p['person_id'] == actor.person_id]
+    absence = {}
+    if visible:
+        R = m.RequestRecord
+        lo = min(aware(p['start']) for p in visible)
+        hi = max(aware(p['end']) for p in visible)
+        filters = [] if team else [R.person_id == actor.person_id]
+        duties = reported_duties(db, actor.department_id, R.start < hi, R.end > lo, *filters)
+        query = select(duties.c.shift_id, duties.c.request_id, R.person_id, duties.c.assignment_id,
+                       R.status).select_from(duties).join(R, R.id == duties.c.request_id)
+        for ids in chunks([p['id'] for p in visible]):
+            for shift_id, request_id, person_id, assignment_id, status in db.execute(
+                    query.where(duties.c.assignment_id.in_(ids))):
+                absence.setdefault(shift_id, []).append({'request_id': request_id, 'person_id': person_id,
+                    'assignment_id': assignment_id, 'status': status})
+    for shift in shifts:
+        shift['absence_reports'] = sorted(absence.get(shift['id'], []),
+            key=lambda row: (row['status'], row['person_id'], row['assignment_id'], row['request_id']))
     from .series_conflicts import session_actions
     shifts = session_actions(db, actor, shifts, disclose=team)
     # Closure uses complete usual-assignee evidence before provenance and other people's fields are redacted.
@@ -522,10 +517,11 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
               if shift['id'] in visible_ids]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    representation = "sessions-v3" if planner else "sessions-with-duty-colleague-directory-v3"
+    representation = "sessions-with-assignment-reports-v4"
     tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, zone, organisation.input_revision,
                organisation.availability_revision, department.leave_reason_display,
                m.now().astimezone(ZoneInfo(zone)).date().isoformat(),
+               [(shift['id'], shift['absence_reports']) for shift in shifts if shift.get('absence_reports')],
                sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows], events, markers, filtering['signature'])
     if if_none_match == tag:
         return tag, None

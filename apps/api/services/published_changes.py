@@ -6,7 +6,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, select
+from sqlalchemy import Text, cast, delete, func, or_, select
+from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.auth import require_role
@@ -719,24 +720,91 @@ def personal_changes(db, previous, publication):
     return {pid: change for pid, change in result.items() if change['removed'] != change['added']}
 
 
+def reported_duties(db, department_id, *filters):
+    """The recorded assignment, then matching reservations in direct published amendments."""
+    R, A, S, P = m.RequestRecord, m.Assignment, m.Shift, m.Publication
+    action = R.details['replace_action']
+    duties = (select(R.id.label('request_id'), P.id.label('publication_id'),
+                     S.id.label('shift_id'), A.id.label('assignment_id'))
+              .select_from(R).join(A, A.id == action['assignment_id'].as_string())
+              .join(S, S.id == A.shift_id).join(P, P.workspace_id == S.workspace_id)
+              .where(R.department_id == department_id, P.department_id == department_id,
+                     R.kind == 'absence_report', R.status.in_(('submitted', 'approved')),
+                     R.person_id == A.person_id, R.start == A.start, R.end == A.end,
+                     P.id == action['publication_id'].as_string(),
+                     S.id == action['shift_id'].as_string(), *filters).cte(recursive=True))
+    old_shift, old_assignment = aliased(S), aliased(A)
+
+    def services(shift):
+        return select(m.ShiftService.service_id).where(m.ShiftService.shift_id == shift.id).correlate(shift)
+
+    def same_values(left, right):
+        return ~left.except_(right).exists() & ~right.except_(left).exists()
+
+    def same_json(model, old, field):
+        left, right = getattr(model, field), getattr(old, field)
+        # Snapshot objects can carry the same fields in another order. Array order is significant.
+        if db.get_bind().dialect.name == 'postgresql':
+            from sqlalchemy.dialects.postgresql import JSONB
+            return cast(left, JSONB) == cast(right, JSONB)
+
+        def entries(column, owner):
+            rows = func.json_tree(column).table_valued('fullkey', 'type', 'atom')
+            return select(rows.c.fullkey, rows.c.type, rows.c.atom).correlate(owner)
+
+        return (cast(left, Text) == cast(right, Text)) | same_values(entries(left, model), entries(right, old))
+
+    def unique_lineage(shift):
+        sibling = aliased(S)
+        return ~select(sibling.id).where(sibling.workspace_id == shift.workspace_id, sibling.id != shift.id,
+            func.coalesce(sibling.lineage_id, sibling.id) == func.coalesce(shift.lineage_id, shift.id)).correlate(shift).exists()
+
+    old_services, new_services = services(old_shift), services(S)
+    return duties.union_all(
+        select(duties.c.request_id, P.id, S.id, A.id).select_from(duties)
+        .join(old_shift, old_shift.id == duties.c.shift_id)
+        .join(old_assignment, old_assignment.id == duties.c.assignment_id)
+        .join(P, P.supersedes_id == duties.c.publication_id)
+        .join(S, S.workspace_id == P.workspace_id).join(A, A.shift_id == S.id)
+        .where(P.department_id == department_id, S.cancelled.is_(False),
+               S.lineage_id == func.coalesce(old_shift.lineage_id, old_shift.id),
+               S.start == old_shift.start, S.end == old_shift.end, S.location_id == old_shift.location_id,
+               unique_lineage(old_shift), unique_lineage(S), S.assignment_type_id == old_shift.assignment_type_id,
+               S.type_revision == old_shift.type_revision, S.series_id.is_not_distinct_from(old_shift.series_id),
+               S.occurrence_on.is_not_distinct_from(old_shift.occurrence_on),
+               same_json(S, old_shift, 'attributes'), same_json(S, old_shift, 'type_snapshot'),
+               same_values(old_services, new_services),
+               A.person_id == old_assignment.person_id, A.start == old_assignment.start,
+               A.end == old_assignment.end, A.participation == old_assignment.participation,
+               A.overtime == old_assignment.overtime, A.team_lead == old_assignment.team_lead,
+               A.supervisor_person_id.is_not_distinct_from(old_assignment.supervisor_person_id),
+               same_json(A, old_assignment, 'segments')))
+
+
+def current_reported_duties(db, actor, *filters):
+    """In-force, still actionable assignments for Home and coordinator notifications."""
+    R, S = m.RequestRecord, m.Shift
+    zone = schedule.zone_of(db, actor.department_id)
+    at = m.now()
+    publications = schedule.current_publications(db, [actor.department_id], at.astimezone(ZoneInfo(zone)).date(), light=True)
+    if not publications:
+        return None
+    duties = reported_duties(db, actor.department_id, R.end > at, *filters)
+    return (select(duties, R.person_id, R.start.label('start_at'), R.end.label('end_at'), R.status.label('request_status'))
+            .select_from(duties).join(R, R.id == duties.c.request_id).join(S, S.id == duties.c.shift_id)
+            .where(S.cancelled.is_(False), or_(*(schedule.in_force_clause(p, zone) for p in publications))).subquery())
+
+
 def absence_attention(db, actor):
     if not actor.permits('coordinator'):
         return None
-    R, P, A, S, Pub = m.RequestRecord, m.Person, m.Assignment, m.Shift, m.Publication
-    zone = schedule.zone_of(db, actor.department_id)
-    publications = schedule.current_publications(db, [actor.department_id], m.now().astimezone(ZoneInfo(zone)).date(), light=True)
-    if not publications:
+    duties = current_reported_duties(db, actor)
+    if duties is None:
         return None
-    from sqlalchemy import and_, or_
-    query = select(R.id.label('request_id'), R.person_id, P.display_name.label('person_name'),
-        R.start.label('start_at'), R.end.label('end_at'), R.status.label('request_status'),
-        S.id.label('shift_id'), A.id.label('assignment_id'), Pub.id.label('publication_id')).join(P, P.id == R.person_id).join(
-        A, and_(A.person_id == R.person_id, A.start == R.start, A.end == R.end)).join(S, S.id == A.shift_id).join(
-        Pub, Pub.workspace_id == S.workspace_id).where(
-        R.department_id == actor.department_id, R.kind == 'absence_report',
-        R.status.in_(('submitted', 'approved')), R.end > m.now(), S.cancelled.is_(False),
-        or_(*(schedule.in_force_clause(p, zone) for p in publications)))
-    from sqlalchemy import func
+    d, P = duties.c, m.Person
+    query = (select(d.request_id, d.person_id, P.display_name.label('person_name'), d.start_at, d.end_at,
+                    d.request_status, d.shift_id, d.assignment_id, d.publication_id)
+             .select_from(duties).join(P, P.id == d.person_id))
     source = query.subquery()
     session_filter = select(source.c.shift_id).distinct()
     count = db.scalar(select(func.count()).select_from(session_filter.subquery()))
@@ -834,10 +902,10 @@ def create_absence_report(db, actor, command):
     settings = report_settings(db, actor)
     require(not settings['document_required'] or bool((value.document_reference or '').strip()),
             'ABSENCE_DOCUMENT_REQUIRED', 'A supporting document reference is required')
-    duplicate = db.scalar(select(m.RequestRecord.id).where(m.RequestRecord.department_id == actor.department_id,
-        m.RequestRecord.person_id == person_id, m.RequestRecord.kind == 'absence_report',
-        m.RequestRecord.start == assignment.start, m.RequestRecord.end == assignment.end,
-        m.RequestRecord.status.in_(('submitted', 'approved'))))
+    R = m.RequestRecord
+    duties = reported_duties(db, actor.department_id, R.person_id == person_id,
+                            R.start == assignment.start, R.end == assignment.end)
+    duplicate = db.scalar(select(duties.c.request_id).where(duties.c.assignment_id == assignment.id))
     require(duplicate is None, 'REQUEST_DUPLICATE', 'This absence has already been reported', 409)
     action = {'key': 'amend_publication', 'publication_id': publication.id, 'shift_id': shift.id,
               'assignment_id': assignment.id}

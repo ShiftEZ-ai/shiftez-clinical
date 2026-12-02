@@ -75,8 +75,7 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
   const read=async():Promise<boolean>=>{
     status.replaceChildren();
     try{
-      const loaded=scheduleLeave(ctx.me,days[0],addDays(days.at(-1)!,1),
-        Math.max(ctx.me.organisation.availability_revision,data.current_availability_revision));
+      const loaded=scheduleLeave(ctx.me,days[0],addDays(days.at(-1)!,1),data);
       const r=loaded.data??await loaded.p;
       apply(r);
       return r.availability_partial;

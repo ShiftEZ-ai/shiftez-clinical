@@ -3,7 +3,7 @@
  *  reuse the planner renderers unchanged. */
 import {grants,type Capability,announce,el,icon,legend,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {fullNameOf} from './person_label.js';
-import {get,keptRead} from './api.js';
+import {get,keptRead,pageReadSignal,request} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
@@ -20,7 +20,7 @@ import {mustWords,couldWords} from './fix_list.js';
 import {teamGroups,teamText} from './planner_teams.js';
 import {teamView,teamProblem,rankOn,BOX_CODES} from './team_view.js';
 import type {Context} from './forms.js';
-import type {Me,PlannerSession,Row,WorkspaceData,Evaluation} from './types.js';
+import type {Me,PlannerSession,Row,WorkspaceData,Evaluation,DutyRevisions} from './types.js';
 import {dateInput} from './date_picker.js';
 import {sidePanel} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
@@ -84,11 +84,13 @@ export const sessionPieces=(start:string,end:string,max:number)=>{const out:[str
 
 const LEAVE_READS={cap:1,scopes:['availability','catalogue','access','settings']} as const;
 /** One shared leave read for the drawn days. Large export ranges use the same bounded pieces as session reads. */
-export function scheduleLeave(me:Me,start:string,end:string,revision=me.organisation.availability_revision){
-  const key=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.organisation.timezone,revision,start,end]);
+export function scheduleLeave(me:Me,start:string,end:string,source:DutyRevisions){
+  const key=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.organisation.timezone,
+    Math.max(me.organisation.input_revision,source.current_input_revision),
+    Math.max(me.organisation.availability_revision,source.current_availability_revision),start,end]);
   return keptRead(key,()=>{
     const reads=sessionPieces(start,end,AVAILABILITY_RANGE_MAX_DAYS).map(([start,end])=>
-      get<AvailabilityList>('/api/availability?'+new URLSearchParams({start,end})));
+      request<AvailabilityList>('/api/availability?'+new URLSearchParams({start,end}),{signal:pageReadSignal()}));
     return reads.length===1?reads[0]:Promise.all(reads).then(parts=>({
       availability:[...new Map(parts.flatMap(p=>p.availability.map(a=>[a.id,a] as const))).values()],
       availability_partial:parts.some(p=>p.availability_partial),
@@ -168,7 +170,7 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
 }
 
 /** Published sessions of a window (GET /api/schedule/sessions). */
-export type ScheduleWindow={current_input_revision?:number;current_availability_revision?:number;summary?:PublishedScheduleSummary;starts_on:string;ends_on:string;sources:Row[];shifts:PlannerSession[];coverage:Row[];findings:Row[];people:Record<string,Row>;locations:Record<string,Row>;services:Record<string,Row>;
+export type ScheduleWindow=DutyRevisions&{summary?:PublishedScheduleSummary;starts_on:string;ends_on:string;sources:Row[];shifts:PlannerSession[];coverage:Row[];findings:Row[];people:Record<string,Row>;locations:Record<string,Row>;services:Record<string,Row>;
   /** Additional person labels for the duty panel. */colleague_people?:Record<string,Row>;
   /** Named department dates by day (holidays and dates off). */date_set_markers?:Record<string,DateSetMarker[]>};
 /** One data set for every renderer. With a draft: its sessions, plus published ones as read-only context (`context`) on
@@ -179,11 +181,13 @@ export function layered(draft:WorkspaceData|null,win:ScheduleWindow|null,mode:La
     const validation=live||(win?.coverage.length&&{valid:!win.findings.some(f=>f.severity==='error'),error_count:win.findings.filter(f=>f.severity==='error').length,
       warning_count:win.findings.filter(f=>f.severity!=='error').length,findings:win.findings,coverage:win.coverage} as unknown as Evaluation)||null;
     return {workspace:{id:'published',revision:0,status:'published',starts_on:period.days[0],ends_on:addDays(period.days.at(-1)!,1),validation},shifts:published,date_set_markers:win?.date_set_markers,
-      current_fingerprint:'',current_input_revision:0,current_availability_revision:0,approvals:[],review_progress:{route:null,steps:[],pending_step:null,complete:true}};
+      current_fingerprint:'',current_input_revision:win?.current_input_revision??0,current_availability_revision:win?.current_availability_revision??0,approvals:[],review_progress:{route:null,steps:[],pending_step:null,complete:true}};
   }
   const w=draft.workspace,inDraft=(s:Row)=>{const d=toLocal(s.start,zone).slice(0,10);return d>=w.starts_on&&d<w.ends_on;};
   const spans=(win?.sources||[]).filter(s=>s.kind!=='draft').map(s=>[s.starts_on,s.in_force_until||s.ends_on] as [string,string]);
-  return {...draft,context:true,published:spans,date_set_markers:win?.date_set_markers,shifts:[...draft.shifts,...published.filter(s=>mode==='overlay'||!inDraft(s))]};
+  return {...draft,current_input_revision:Math.max(draft.current_input_revision,win?.current_input_revision??0),
+    current_availability_revision:Math.max(draft.current_availability_revision,win?.current_availability_revision??0),
+    context:true,published:spans,date_set_markers:win?.date_set_markers,shifts:[...draft.shifts,...published.filter(s=>mode==='overlay'||!inDraft(s))]};
 }
 
 // ---- Year and Month: one dot per day from the day summaries (GET /api/schedule/days) ----
