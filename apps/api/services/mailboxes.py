@@ -10,7 +10,7 @@ import httpx
 from sqlalchemy import delete, select
 
 from apps.api import models as m
-from apps.api.auth import current_roles, digest, session_active
+from apps.api.auth import current_roles, digest, session_active, session_activity_state
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.errors import Problem, require
 from apps.api.settings import secret_from_env
@@ -28,7 +28,7 @@ def _actor(db, actor):
     require(_eligible(db, actor.identity_id, actor.department_id), "FORBIDDEN",
             "An active editor role is required to connect a sending mailbox", 403)
     session = db.get(m.Session, actor.session_id)
-    require(session is not None and session_active(session)
+    require(session is not None and session_active(session_activity_state(db, session))
             and session.identity_id == actor.identity_id and session.department_id == actor.department_id,
             "SESSION_EXPIRED", "Sign in again before connecting your mailbox", 401)
 
@@ -219,7 +219,8 @@ def prune(db):
             removed += 1
     for flow in db.scalars(select(m.MailboxOAuthFlow)):
         session = db.get(m.Session, flow.session_id)
-        if (flow.used or aware(flow.expires_at) <= m.now() or session is None or not session_active(session)
+        if (flow.used or aware(flow.expires_at) <= m.now() or session is None
+            or not session_active(session_activity_state(db, session))
             or not _eligible(db, flow.identity_id, flow.department_id)):
             db.delete(flow)
     return removed

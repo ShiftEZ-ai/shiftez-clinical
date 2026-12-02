@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from sqlalchemy import func, or_, select, update
 
 from apps.api import models as m
-from apps.api.auth import current_roles, department_roles, session_active, session_limits
+from apps.api.auth import current_roles, department_roles, session_active, session_activity_state, session_limits
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.db import retry_write, transaction
 from apps.api.errors import Problem
@@ -93,7 +93,8 @@ def payload(db, delivery):
     session = db.get(m.Session, install.session_id) if install.session_id else None
     department = db.get(m.Department, delivery.department_id)
     settings = db.bind.get_execution_options().get('rota_write_settings')
-    if session is None or not session_active(session, limits=session_limits(department, settings) if settings else None):
+    if session is None or not session_active(session_activity_state(db, session, department.revision),
+                                             limits=session_limits(department, settings) if settings else None):
         detail = 'generic'
     title = branding.settings(db)['short_name']
     body = policy['test_message'] if delivery.event_id == 'test' else policy['generic_message']

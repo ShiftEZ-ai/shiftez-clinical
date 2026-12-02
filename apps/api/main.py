@@ -4437,7 +4437,6 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/bulk/staged/{staged_id}/reopen")
     def bulk_staged_reopen(staged_id: s.ID, request: Request):
-        request.state.database.write_intent = True
         from .services import bulk_staged
         bulk_read_limit(request)
         return retry_write(engine, lambda db: bulk_staged.reopen(db, actor_for(request, db, write=True), staged_id, settings))

@@ -14,7 +14,7 @@ from sqlalchemy.orm import undefer
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import person_access, require_role, revoke_session, session_event
+from apps.api.auth import person_access, require_role, revoke_session, session_active, session_activity_state, session_event
 from apps.api.errors import require
 from apps.api.identity_store import store_for
 from apps.api.serialization import record
@@ -139,8 +139,8 @@ def anonymise(db, actor, command, settings):
         erased[identity.id] = record(identity, exclude=("password_hash",))
         moment = m.now()
         sessions = _current_rows(db, m.Session, select(m.Session).where(m.Session.identity_id == identity.id),
-            lambda row: row.identity_id == identity.id and not row.revoked and
-                (row.expiry_unlimited or aware(row.expires_at) > moment))
+            lambda row: row.identity_id == identity.id and
+                session_active(session_activity_state(db, row), moment))
         for session in sessions:
             materialise_defaults(session)
             revoke_session(session)

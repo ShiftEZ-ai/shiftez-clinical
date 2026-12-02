@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import (digest, live_session_clause, person_access, reconcile_session_limits, require_permission,
+from apps.api.auth import (SESSION_POLICY_HISTORY, digest, live_session_clause, person_access, reconcile_session_limits, require_permission,
                           require_role, session_event, session_limits)
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
@@ -90,7 +90,7 @@ def issue_link(db, actor, identity_id, purpose, settings):
 
 def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None):
     moment = m.now()
-    query = update(m.Session).where(m.Session.identity_id == identity_id, live_session_clause(moment))
+    query = update(m.Session).where(m.Session.identity_id == identity_id, live_session_clause(moment, db=db))
     if keep:
         query = query.where(m.Session.id != keep)
     ended = list(db.scalars(query.values(revoked=True, revision=m.Session.revision + 1, expiry_unlimited=False, oidc_id_token=None,
@@ -207,7 +207,7 @@ def session_command(db, actor, command, settings):
         department.session_idle_unlimited, department.session_max_unlimited = value.idle_unlimited, value.max_unlimited
         department.revision += 1
         reconcile_session_limits(db, department.id, old_limits, session_limits(department, settings))
-        history(db, actor, "department_sessions", department, value.reason)
+        history(db, actor, SESSION_POLICY_HISTORY, department, value.reason)
     return {"department": record(department), "sessions": session_view(department, settings),
             "previous": previous}
 

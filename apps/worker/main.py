@@ -1164,10 +1164,13 @@ def prune_security_state(engine, batch=500, *, settings=None):
         return 0
     moment = m.now()
     with transaction(engine, write=True) as conn:
+        from apps.api.auth import pending_activity_clause
         from apps.api.services import mailboxes
         mailboxes.prune(conn)
+        cutoff = moment - timedelta(days=EXPIRED_SESSION_DAYS)
         sessions = select(m.Session.id).where(or_(m.Session.expiry_unlimited.is_(False), m.Session.revoked.is_(True)),
-                                               m.Session.expires_at < moment - timedelta(days=EXPIRED_SESSION_DAYS)).limit(batch)
+            m.Session.expires_at < cutoff,
+            or_(m.Session.revoked.is_(True), ~pending_activity_clause(conn, cutoff))).limit(batch)
         attempts = select(m.LoginAttempt.id).where(m.LoginAttempt.created_at < moment - timedelta(
             seconds=settings.password_login_window_seconds) - timedelta(days=1)).limit(batch)
         expired_limits = select(m.RateLimit.key_hash).where(m.RateLimit.expires_at < moment).limit(batch)
@@ -1175,6 +1178,9 @@ def prune_security_state(engine, batch=500, *, settings=None):
                    + conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
                    + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount)
     # Commit disposable state even if separately privileged audit retention is unavailable.
+    from apps.api.session_activity import prune_orphans
+    with transaction(engine) as conn:
+        removed += prune_orphans(conn, batch)
     with transaction(engine, write=True) as conn:
         if engine.dialect.name == "postgresql":
             removed += conn.scalar(text("SELECT prune_auth_login_events(:days, :batch)"),

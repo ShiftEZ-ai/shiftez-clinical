@@ -784,6 +784,7 @@ def make_engine(url: str, *, settings: Settings | None = None):
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")
         def sqlite_pragmas(connection, _record):
+            from .session_activity import initialize_sqlite
             from .services.search import register_sqlite
             register_sqlite(connection)
             connection.execute("PRAGMA foreign_keys=ON")
@@ -791,6 +792,7 @@ def make_engine(url: str, *, settings: Settings | None = None):
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute({"FULL": "PRAGMA synchronous=FULL", "NORMAL": "PRAGMA synchronous=NORMAL",
                                 "OFF": "PRAGMA synchronous=OFF"}[settings.sqlite_synchronous])
+            initialize_sqlite(connection, engine.dialect)
     else:
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, _record):
@@ -803,6 +805,9 @@ def make_engine(url: str, *, settings: Settings | None = None):
     @event.listens_for(engine, "before_cursor_execute")
     def bound_statement(connection, cursor, statement, parameters, context, executemany):
         context._rota_started = time.monotonic()
+        if statement == 'BEGIN IMMEDIATE' and connection.dialect.name == 'sqlite':
+            from .session_activity import detach_before_write
+            detach_before_write(connection)
         if state := connection.info.get("rota_write"):
             _write_timeouts(connection, cursor, state)
             kind = statement.lstrip().split(None, 1)[0].upper()
@@ -885,6 +890,27 @@ def sqlite_no_busy_wait(connection):
             cursor.execute(f'PRAGMA busy_timeout={timeout}')
 
 
+def commit_read_activity(db, operation):
+    """Commit the admission on the reader checkout before opening the handler's read snapshot."""
+    connection = db.connection()
+    postgres = connection.dialect.name == 'postgresql'
+    options = connection.get_execution_options()
+    snapshot = options.get('isolation_level') == 'REPEATABLE READ'
+    explicit_sqlite = not postgres and connection.connection.driver_connection.in_transaction
+    db.commit()
+    if snapshot:
+        connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
+    try:
+        with connection.begin():
+            operation(connection)
+    finally:
+        if snapshot:
+            connection.execution_options(isolation_level='REPEATABLE READ',
+                                         postgresql_readonly=options.get('postgresql_readonly', False))
+    if explicit_sqlite:
+        db.execute(text('BEGIN'))
+
+
 @contextmanager
 def _write_phase(state, phase):
     state["phase"], state["phase_started"] = phase, time.monotonic()
@@ -921,6 +947,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
         if write or (request_db is not None and request_db.activity_at is not None):
             connection = engine.connect()
             session.bind = connection
+            if not write and not request_db.write_intent:
+                session.info['_commit_read_activity'] = True
         if write:
             session.connection()
             log.info("write_connection_acquired", extra={**state["context"], "pool_wait_ms": round((time.monotonic() - started) * 1000, 2)})
@@ -972,7 +1000,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             with _write_phase(state, "flush"):
                 session.flush()
                 if activity is not None and not snapshot:
-                    activity(connection, acquire=False)
+                    activity(connection, best_effort=False)
                 with closing(connection.connection.driver_connection.cursor()) as cursor:
                     _write_timeouts(connection, cursor, state)
         with _write_phase(state, "commit") if write else nullcontext():
@@ -984,8 +1012,11 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 connection.info.pop("rota_write", None)
                 if snapshot:
                     connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
-                with connection.begin():
-                    activity(connection, acquire=True)
+                try:
+                    with connection.begin():
+                        activity(connection, best_effort=True)
+                except SQLAlchemyError as exc:
+                    log.warning('session_activity_fold_unavailable', extra={'error_code': type(exc).__name__})
             request_db.activity_at = None
         if pending := session.info.pop('_live_changes', []):
             from . import live

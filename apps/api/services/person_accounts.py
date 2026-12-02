@@ -2,7 +2,7 @@
 from sqlalchemy import func, or_, select
 from apps.api import models as m
 from apps.api.auth import (SESSION_EVENT_REASONS, department_roles, revoke_session, session_active,
-                           session_deadline, session_event, session_limits)
+                           session_activity_state, session_deadline, session_event, session_limits)
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
@@ -38,11 +38,12 @@ def accounts(db, actor, person_id):
         for identity, username, email, accepted, password_changed, signed_in in rows]})
 
 
-def session_view(session, actor, limits):
-    active = session_active(session, m.now(), limits)
+def session_view(db, session, actor, limits):
+    state = session_activity_state(db, session)
+    active = session_active(state, m.now(), limits)
     return json_value({"id": session.id, "identity_id": session.identity_id, "revision": session.revision,
-                       "created_at": session.created_at, "last_active_at": session.last_active_at,
-                       "expires_at": session_deadline(session, limits),
+                       "created_at": session.created_at, "last_active_at": state.last_active_at,
+                       "expires_at": session_deadline(state, limits),
                        "revoked": session.revoked, "active": active,
                        "current": session.id == actor.session_id, "device_label": session.device_label,
                        "network_label": session.network_label, "can_revoke": active})
@@ -55,7 +56,7 @@ def sessions(db, actor, person_id, limit=100, offset=0, *, settings):
     total = db.scalar(select(func.count()).select_from(m.Session).join(m.Identity).where(*where))
     rows = db.scalars(select(m.Session).join(m.Identity).where(*where)
                       .order_by(m.Session.created_at.desc(), m.Session.seq.desc()).offset(offset).limit(limit))
-    return {"person_id": person_id, "sessions": [session_view(row, actor, limits) for row in rows],
+    return {"person_id": person_id, "sessions": [session_view(db, row, actor, limits) for row in rows],
             "total": total, "limit": limit, "offset": offset}
 
 
@@ -96,7 +97,7 @@ def revoke(db, actor, command, settings):
     session, person_id = session_access(db, actor, command.target_id, lock=True)
     expected(session, command.expected_revision)
     limits = session_limits(db.get(m.Department, actor.department_id), settings)
-    require(session_active(session, m.now(), limits),
+    require(session_active(session_activity_state(db, session), m.now(), limits),
             "SESSION_INACTIVE", "This session has already ended", 409)
     revoke_session(session)
     session_event(db, session, person_id, "auth.session_revoke", actor_id=actor.identity_id)
@@ -104,4 +105,4 @@ def revoke(db, actor, command, settings):
     db.add(m.DefinitionHistory(department_id=actor.department_id, kind='session', object_id=session.id,
                               object_revision=session.revision, actor_id=actor.identity_id, reason=value.reason,
                               snapshot={'id': session.id, 'person_id': person_id, 'revoked': True}))
-    return {"person_id": person_id, "session": session_view(session, actor, limits)}
+    return {"person_id": person_id, "session": session_view(db, session, actor, limits)}

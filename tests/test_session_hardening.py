@@ -1,6 +1,7 @@
 """Idle session timeout, pruning of expired security state, fail-safe ROTA_ENV, no echoed values in errors, proxy trust."""
 from .clock_support import freeze_clock
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date, timedelta
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -100,6 +101,9 @@ def test_foreground_post_read_counts_without_csrf_but_a_refused_save_does_not(h,
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('change', ['refresh', 'logout'])
 def test_foreground_activity_at_idle_expiry_during_session_change(request, database, change, monkeypatch):
+    from apps.api.auth import session_activity_state, session_deadline
+    from apps.api.services import availability
+
     h = request.getfixturevalue(database)
     clock = [m.now()]
     start = freeze_clock(monkeypatch, lambda: clock[0])
@@ -108,38 +112,48 @@ def test_foreground_activity_at_idle_expiry_during_session_change(request, datab
     old_key = digest(staff.cookies['rota_session'])
     arrived = start + timedelta(minutes=4)
     clock[0] = arrived
-    engine = make_engine(h.settings.database_url, settings=h.settings)
-    session_locked, activity_started, release = Event(), Event(), Event()
+    read_settings = replace(h.settings, db_pool_size=1, db_max_overflow=0, db_pool_timeout_seconds=1)
+    engine = make_engine(read_settings.database_url, settings=read_settings)
+    observer_engine = make_engine(h.settings.database_url, settings=h.settings)
+    session_locked, in_handler, finish_read, release = Event(), Event(), Event(), Event()
     field = 'token_hash=' if change == 'refresh' else 'revoked='
 
     def hold_session_change(_conn, _cursor, statement, *_args):
         if statement.startswith('UPDATE sessions SET') and field in statement:
             session_locked.set()
-            assert release.wait(10), 'Foreground read did not reach session activity'
+            assert release.wait(20), 'Foreground read did not finish while the writer held the lock'
 
-    def observe_activity(_conn, _cursor, statement, *_args):
-        if (statement == 'BEGIN IMMEDIATE' or
-                statement.startswith('SELECT sessions.id ') and statement.rstrip().endswith('FOR UPDATE')):
-            activity_started.set()
+    list_all = availability.list_all
 
-    reader = TestClient(create_app(h.settings, engine), base_url=h.settings.public_origin, cookies=staff.cookies)
+    def pause_handler(*args, **kwargs):
+        in_handler.set()
+        assert finish_read.wait(10), 'The concurrent pulse did not finish'
+        return list_all(*args, **kwargs)
+
+    monkeypatch.setattr(availability, 'list_all', pause_handler)
+    reader = TestClient(create_app(read_settings, engine), base_url=h.settings.public_origin, cookies=staff.cookies)
+    observer = TestClient(create_app(h.settings, observer_engine), base_url=h.settings.public_origin, cookies=staff.cookies)
     event.listen(h.app.state.engine, 'after_cursor_execute', hold_session_change)
-    event.listen(engine, 'before_cursor_execute', observe_activity)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
             mutation = pool.submit(staff.post, f'/auth/{change}')
             try:
                 assert session_locked.wait(10), 'The session change did not reach its row update'
-                read = pool.submit(reader.get, '/api/me')
-                assert activity_started.wait(10), 'Authorized read did not attempt to record activity'
+                read = pool.submit(reader.get, '/api/requests/all')
+                assert in_handler.wait(10), 'Requests did not reach the handler after admission'
                 clock[0] = start + timedelta(minutes=5)
+                assert observer.get('/api/pulse').status_code == 200
+                assert not read.done() and not mutation.done()
+                finish_read.set()
+                foreground = read.result(timeout=10)
+                assert not mutation.done(), 'The writer was released before the response'
             finally:
+                finish_read.set()
                 release.set()
             changed = mutation.result(timeout=10)
-            foreground = read.result(timeout=10)
         assert changed.status_code == foreground.status_code == 200
         assert not foreground.headers.get_list('set-cookie')
-        assert reader.get('/api/pulse').status_code == 401
+        assert observer.get('/api/pulse').status_code == 401
         if change == 'logout':
             with transaction(engine) as db:
                 ended = db.scalar(select(m.Session).where(m.Session.token_hash == old_key))
@@ -149,8 +163,15 @@ def test_foreground_activity_at_idle_expiry_during_session_change(request, datab
             return
         new_key = digest(staff.cookies['rota_session'])
         assert new_key != old_key
-        assert expiry(h, new_key) == arrived + timedelta(minutes=5)
-        assert staff.get('/api/pulse').status_code == 200  # another app sees the durable mark
+        with transaction(observer_engine) as db:
+            session = db.scalar(select(m.Session).where(m.Session.token_hash == new_key))
+            state = session_activity_state(db, session)
+            assert aware(state.last_active_at) == arrived
+            assert session_deadline(state) == arrived + timedelta(minutes=5)
+        observer.cookies.update(staff.cookies)
+        assert observer.get('/api/pulse').status_code == 200
+        clock[0] = arrived + timedelta(minutes=5)
+        assert observer.get('/api/pulse').status_code == 401  # pulse never extends the deadline
         absolute = start + timedelta(hours=1)
         clock[0] = absolute - timedelta(minutes=2)
         with transaction(engine, write=True) as db:
@@ -162,10 +183,100 @@ def test_foreground_activity_at_idle_expiry_during_session_change(request, datab
         clock[0] = absolute
         assert staff.get('/api/pulse').status_code == 401
     finally:
-        event.remove(engine, 'before_cursor_execute', observe_activity)
         event.remove(h.app.state.engine, 'after_cursor_execute', hold_session_change)
+        observer.close()
         reader.close()
+        observer_engine.dispose()
         engine.dispose()
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize('edit', ['display', 'session', 'session-undo'])
+def test_requests_activity_overlapping_a_department_edit(request, database, edit, monkeypatch):
+    from apps.api import session_activity
+    from apps.api.services import availability
+
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    staff = h.client('staff')
+    key = digest(staff.cookies['rota_session'])
+    with transaction(h.app.state.engine) as db:
+        session_id = db.scalar(select(m.Session.id).where(m.Session.token_hash == key))
+    department = h.get('admin', '/api/me')['department']
+    clock[0] = start + timedelta(minutes=4)
+    admitted, finish = Event(), Event()
+    list_all = availability.list_all
+    publish = session_activity.publish
+
+    def hold_after_authorization(*args, **kwargs):
+        admitted.set()
+        assert finish.wait(10), 'The department edit did not finish'
+        return list_all(*args, **kwargs)
+
+    def hold_before_registration(connection, **kwargs):
+        if kwargs['session_id'] == session_id:
+            admitted.set()
+            assert finish.wait(10), 'The department edit did not finish'
+        return publish(connection, **kwargs)
+
+    if edit == 'session':
+        monkeypatch.setattr(availability, 'list_all', hold_after_authorization)
+    else:
+        monkeypatch.setattr(session_activity, 'publish', hold_before_registration)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(staff.get, '/api/requests/all')
+        try:
+            assert admitted.wait(10), 'Requests did not reach the expected admission boundary'
+            if edit == 'display':
+                h.command('admin', 'department.display', {'reason': 'Change display settings'},
+                          department['id'], department['revision'])
+                deadline = start + timedelta(minutes=9)
+            else:
+                policy = set_session_policy(h, idle_minutes=6, max_hours=1)
+                deadline = start + timedelta(minutes=10)  # new policy starts from registered activity
+                if edit == 'session-undo':
+                    set_session_policy(h, **policy['previous'], reason='Undo')
+                    deadline = start + timedelta(minutes=5)
+        finally:
+            finish.set()
+        response = pending.result(timeout=10)
+
+    assert response.status_code == 200, response.text
+    assert expiry(h, key) == deadline
+    clock[0] = deadline - timedelta(seconds=1)
+    assert staff.get('/api/pulse').status_code == 200
+    clock[0] = deadline
+    assert staff.get('/api/pulse').status_code == 401
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_requests_failed_activity_registration_is_retryable_and_does_not_extend_expiry(request, database, monkeypatch):
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    h = request.getfixturevalue(database)
+    start = m.now()
+    clock = [start]
+    freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    staff = h.client('staff')
+    clock[0] = start + timedelta(minutes=4)
+
+    def fail_registration(_connection, _cursor, statement, *_args):
+        if statement.startswith(('INSERT INTO session_activity', 'INSERT INTO activity_store.session_activity')):
+            raise PoolTimeout('Synthetic activity store timeout')
+
+    engine = h.app.state.engine
+    event.listen(engine, 'before_cursor_execute', fail_registration)
+    try:
+        response = staff.get('/api/requests/all')
+    finally:
+        event.remove(engine, 'before_cursor_execute', fail_registration)
+    assert response.status_code == 503, response.text
+    assert response.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
+    clock[0] = start + timedelta(minutes=5)
+    assert staff.get('/api/pulse').status_code == 401
 
 
 def test_api_activity_and_commands_never_reemit_session_cookies(h):
@@ -617,6 +728,45 @@ def test_worker_prunes_only_expired_security_state_in_bounded_batches(h, monkeyp
         assert set(db.scalars(select(m.Session.token_hash).where(m.Session.token_hash.like("unlimited-%")))) == {"unlimited-False"}
         assert db.scalar(select(func.count()).select_from(m.AuditEvent)) == audits
     assert h.client("staff").get("/api/me").status_code == 200
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_worker_keeps_a_session_with_live_activity_and_prunes_orphaned_marks(request, database, monkeypatch):
+    from apps.api import session_activity
+
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=8 * 24 * 60, max_hours=30 * 24)
+    staff = h.client('staff')
+    key = digest(staff.cookies['rota_session'])
+    engine = h.app.state.engine
+    with transaction(engine) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == key))
+        revision = db.get(m.Department, session.department_id).revision
+    last_activity = start + timedelta(days=7, hours=23)
+    deadline = last_activity + timedelta(days=8)
+    orphan_id = m.uid()
+    with engine.begin() as connection:
+        session_activity.publish(connection, session.id, revision, last_activity, deadline)
+        session_activity.publish(connection, orphan_id, revision, last_activity, deadline)
+
+    clock[0] = start + timedelta(days=15, hours=1)
+    monkeypatch.setattr(worker, '_pruned', {})
+    worker.prune_security_state(engine)
+    assert staff.get('/api/pulse').status_code == 200
+    with transaction(engine) as db:
+        assert db.get(m.Session, session.id) is not None
+        assert session_activity.load(db.connection(), session.id) is not None
+        assert session_activity.load(db.connection(), orphan_id) is None
+
+    clock[0] = deadline + timedelta(days=8)
+    monkeypatch.setattr(worker, '_pruned', {})
+    worker.prune_security_state(engine)
+    assert staff.get('/api/pulse').status_code == 401
+    with transaction(engine) as db:
+        assert db.get(m.Session, session.id) is None
+        assert session_activity.load(db.connection(), session.id) is None
 
 
 def test_unset_environment_means_production(monkeypatch):

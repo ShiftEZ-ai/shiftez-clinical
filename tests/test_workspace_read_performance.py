@@ -226,11 +226,13 @@ def test_cached_requests_check_out_one_connection_at_a_time_and_record_activity(
         active -= 1
 
     def observe_sql(_conn, _cursor, statement, *_args):
-        for prefix, kind in [('UPDATE sessions SET', 'activity'), ('INSERT INTO workspace_read_projections', 'cache')]:
+        for prefix, kind in [('INSERT INTO session_activity', 'admission'), ('UPDATE sessions SET', 'activity'),
+                             ('INSERT INTO workspace_read_projections', 'cache')]:
             if statement.startswith(prefix):
                 writes.append((kind, bodies))
 
     def build(*args, **kwargs):
+        assert writes == [('admission', 0)]
         builds.append(1)
         return list_all(*args, **kwargs)
 
@@ -276,7 +278,7 @@ def test_cached_requests_check_out_one_connection_at_a_time_and_record_activity(
     assert miss.json() == hit.json()
     assert builds == [1]
     assert (active, peak, bodies) == (0, 1, 2)
-    assert writes == [('activity', 0), ('cache', 1)]
+    assert writes == [('admission', 0), ('activity', 0), ('cache', 1)]
     with transaction(engine) as db:
         session = db.scalar(select(m.Session).where(m.Session.token_hash == token_hash))
         assert session.last_active_at == arrived
