@@ -6,7 +6,12 @@ import sqlalchemy as sa
 revision = '0164_session_activity'
 down_revision = '0163_service_location_codes'
 branch_labels = depends_on = None
-SAFETY_CLASS = 'additive'
+SAFETY_CLASS = 'destructive'
+DESTRUCTIVE_REVIEWED = (
+    'Creates an empty activity table and restricts its PostgreSQL grants. The conditional grant block is outside '
+    'the additive proof. Confirm this revision after a verified backup. Recover with a forward repair or restore '
+    'the verified backup with its compatible image.'
+)
 
 
 def upgrade():

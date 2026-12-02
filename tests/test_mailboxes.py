@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import event, select
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from apps.api import data_crypto, models as m
+from apps.api import data_crypto, models as m, session_activity
 from apps.api.auth import authenticate, digest
 from apps.api.db import transaction
 from apps.api.errors import Problem
@@ -20,6 +20,7 @@ from apps.api.services import mailboxes
 from apps.api.settings import Settings
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+from .clock_support import freeze_clock
 from .governance_support import identity
 
 
@@ -311,7 +312,7 @@ def test_prune_drops_consent_when_access_ends(h, mailbox, monkeypatch, revocatio
             for role in db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == mailbox.identity_id)):
                 role.ends_on = m.now().date()
         db.flush()
-        assert mailboxes.prune(db) == 1
+        assert mailboxes.prune(db, h.settings) == 1
         db.flush()
         assert db.scalar(select(m.MailboxConnection)) is None
         assert db.scalar(select(m.MailboxOAuthFlow)) is None
@@ -392,7 +393,8 @@ def test_mailbox_callback_timeout_after_exchange_is_a_save_timeout(h, mailbox, m
     assert exchanges == [1]
     assert response.status_code == 503
     code = s.COMMAND_WRITE_TIMEOUT
-    assert response.json()['error'] == {'code': code, 'message': s.DATABASE_TIMEOUT_MESSAGES[code], 'details': None}
+    assert response.json()['error'] == {
+        'code': code, 'message': 'The system is busy. We could not confirm whether this change was saved.', 'details': None}
     assert s.UNAVAILABLE_OUTCOME[code] == 'unknown'
     with transaction(engine) as db:
         assert db.scalar(select(m.MailboxConnection)) is None
@@ -471,7 +473,7 @@ def test_unlimited_sessions_connect_and_callback_without_losing_live_oauth_flows
     with transaction(h.app.state.engine, write=True) as db:
         flow = db.scalar(select(m.MailboxOAuthFlow))
         flow_id = flow.id
-        assert mailboxes.prune(db) == 0
+        assert mailboxes.prune(db, h.settings) == 0
         db.flush()
         assert db.get(m.MailboxOAuthFlow, flow_id) is not None
     tokens(monkeypatch)
@@ -482,10 +484,46 @@ def test_unlimited_sessions_connect_and_callback_without_losing_live_oauth_flows
     with transaction(h.app.state.engine, write=True) as db:
         flow = db.scalar(select(m.MailboxOAuthFlow))
         flow.expires_at = m.now() - timedelta(seconds=1)
-        mailboxes.prune(db)
+        mailboxes.prune(db, h.settings)
         db.flush()
         assert db.scalar(select(m.MailboxOAuthFlow)) is None
         assert db.scalar(select(m.MailboxConnection)) is not None
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize('committed', [False, True])
+def test_consent_cleanup_defers_pending_activity(request, database, committed, monkeypatch):
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    engine = h.app.state.engine
+    client = h.client('coordinator')
+    with transaction(engine, write=True) as db:
+        actor = authenticate(db, client.cookies['rota_session'], settings=h.settings)
+        session = db.get(m.Session, actor.session_id)
+        session.expires_at = start + timedelta(minutes=5)
+        flow = m.MailboxOAuthFlow(identity_id=actor.identity_id, department_id=actor.department_id,
+            session_id=session.id, state_hash=digest('synthetic-state'), configuration_hash=digest('synthetic-config'),
+            encrypted_verifier='synthetic-verifier', expires_at=start + timedelta(minutes=10))
+        db.add(flow)
+        db.flush()
+        flow_id = flow.id
+
+    with engine.connect() as connection, connection.begin() as pending:
+        session_activity.lock_admission(connection, actor.department_id, actor.session_id)
+        session_activity.publish(connection, actor.session_id, 0, start + timedelta(minutes=4), start + timedelta(minutes=9))
+        clock[0] = start + timedelta(minutes=5)
+        with transaction(engine, write=True) as db:
+            mailboxes.prune(db, h.settings)
+            db.flush()
+            assert db.get(m.MailboxOAuthFlow, flow_id) is not None
+        if not committed:
+            pending.rollback()
+
+    with transaction(engine, write=True) as db:
+        mailboxes.prune(db, h.settings)
+        db.flush()
+        assert (db.get(m.MailboxOAuthFlow, flow_id) is not None) == committed
 
 
 @pytest.mark.parametrize('state', ['expired', 'revoked-unlimited'])
@@ -503,6 +541,6 @@ def test_ended_sessions_cannot_connect_or_callback_and_pending_flows_are_pruned(
             with pytest.raises(Problem) as stopped:
                 operation()
             assert stopped.value.code == 'SESSION_EXPIRED'
-        mailboxes.prune(db)
+        mailboxes.prune(db, h.settings)
         db.flush()
         assert db.scalar(select(m.MailboxOAuthFlow)) is None

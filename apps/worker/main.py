@@ -1166,10 +1166,11 @@ def prune_security_state(engine, batch=500, *, settings=None):
     with transaction(engine, write=True) as conn:
         from apps.api.auth import pending_activity_clause
         from apps.api.services import mailboxes
-        mailboxes.prune(conn)
+        mailboxes.prune(conn, settings)
         cutoff = moment - timedelta(days=EXPIRED_SESSION_DAYS)
+        consent = select(m.MailboxOAuthFlow.id).where(m.MailboxOAuthFlow.session_id == m.Session.id).exists()
         sessions = select(m.Session.id).where(or_(m.Session.expiry_unlimited.is_(False), m.Session.revoked.is_(True)),
-            m.Session.expires_at < cutoff,
+            m.Session.expires_at < cutoff, ~consent,
             or_(m.Session.revoked.is_(True), ~pending_activity_clause(conn, cutoff))).limit(batch)
         attempts = select(m.LoginAttempt.id).where(m.LoginAttempt.created_at < moment - timedelta(
             seconds=settings.password_login_window_seconds) - timedelta(days=1)).limit(batch)

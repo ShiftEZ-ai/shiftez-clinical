@@ -17,7 +17,8 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from alembic.script.revision import ResolutionError
 from pydantic import ValidationError
-from sqlalchemy import func, inspect, select
+from sqlalchemy import create_engine, func, inspect, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from apps.api.settings import (Settings, new_department_display_settings, new_department_session_limits,
                                refuse_test_flags, secret_from_env)
@@ -123,7 +124,23 @@ def check_migrations(url, confirmed=()):
     Returns the pending revision ids, oldest first.
     """
     script = ScriptDirectory.from_config(alembic_config(url))
-    engine = make_engine(url)
+    parsed = make_url(url)
+    if parsed.get_backend_name() == 'sqlite':
+        inspection_url = 'sqlite://'
+        if parsed.database not in (None, '', ':memory:') and parsed.query.get('uri') in {'true', '1'}:
+            in_memory = parsed.database == 'file::memory:' or parsed.query.get('mode') == 'memory'
+            inspection_url = parsed if in_memory else parsed.update_query_dict({'mode': 'ro'})
+        elif parsed.database not in (None, '', ':memory:'):
+            path = Path(parsed.database)
+            try:
+                path.stat()
+            except FileNotFoundError:
+                pass  # A missing database is fresh, without creating it to inspect it.
+            else:
+                inspection_url = parsed.set(database=path.resolve().as_uri()).update_query_dict({'mode': 'ro', 'uri': 'true'})
+        engine = create_engine(inspection_url, hide_parameters=True)
+    else:
+        engine = make_engine(url)
     try:
         with engine.connect() as db:
             db.exec_driver_sql('SET TRANSACTION READ ONLY' if db.dialect.name == 'postgresql'

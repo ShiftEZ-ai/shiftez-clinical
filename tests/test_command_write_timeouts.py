@@ -12,10 +12,10 @@ import uuid
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 
-from apps.api import db
+from apps.api import db, models as m
 from apps.api.main import create_app
 from apps.api.settings import Settings
 from packages.contracts import schemas as s
@@ -121,6 +121,42 @@ def test_timeout_reply_follows_operation_through_its_database_phases(h, method, 
     assert response.json()['correlation_id'] == response.headers['x-correlation-id']
 
 
+@pytest.mark.parametrize('committed', [False, True])
+def test_command_preflight_timeout_keeps_the_existing_receipt_outcome(h, committed):
+    key = str(uuid.uuid4())
+    engine = h.app.state.engine
+    client = h.client('coordinator')
+    name = 'Synthetic receipt workspace'
+    command = {'kind': 'workspace.create', 'payload': {
+        'name': name, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}}
+    headers = {'idempotency-key': key}
+    if committed:
+        original = client.post('/api/commands', headers=headers, json=command)
+        assert original.status_code == 200, original.text
+
+    def timeout(_connection, _cursor, statement, *_args):
+        if statement.startswith('INSERT INTO rate_limits'):
+            raise PoolTimeout('Synthetic timeout before receipt lookup')
+
+    event.listen(engine, 'before_cursor_execute', timeout)
+    try:
+        response = client.post('/api/commands', headers=headers, json=command)
+    finally:
+        event.remove(engine, 'before_cursor_execute', timeout)
+    assert response.status_code == 503
+    assert response.json()['error'] == {'code': s.COMMAND_WRITE_TIMEOUT,
+        'message': 'The system is busy. We could not confirm whether this change was saved.', 'details': None}
+    receipt = client.get(f'/api/commands/{key}')
+    assert receipt.status_code == (200 if committed else 404)
+    if committed:
+        assert receipt.json()['result'] == original.json()
+        replay = client.post('/api/commands', headers=headers, json=command)
+        assert replay.status_code == 200 and replay.json() == original.json()
+    with db.transaction(engine) as session:
+        assert session.scalar(select(func.count()).select_from(m.CommandReceipt).where(m.CommandReceipt.key == key)) == int(committed)
+        assert session.scalar(select(func.count()).select_from(m.Workspace).where(m.Workspace.name == name)) == int(committed)
+
+
 @pytest.fixture
 def advisory_lock_timeout(bounded,pg,caplog,monkeypatch,request):
     settings,engine=bounded
@@ -163,7 +199,7 @@ def test_command_advisory_lock_times_out_without_receipt_and_reads_stay_usable(a
     assert before.status_code==200
     assert response.status_code==503,response.text
     assert response.json()["error"]["code"]=="COMMAND_WRITE_TIMEOUT"
-    assert response.json()["error"]["message"]=="The system is busy, so this change was not saved. Try again."
+    assert response.json()["error"]["message"]=="The system is busy. We could not confirm whether this change was saved."
     assert after.status_code==200
     assert receipts==0
     assert workspaces==0

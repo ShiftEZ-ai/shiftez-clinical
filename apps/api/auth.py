@@ -203,9 +203,14 @@ def _session_lookup(db, token_hash):
 SESSION_EXPIRED_MESSAGE = "Your session has expired or was revoked; sign in again"
 
 
-class _IdleExpired(Problem):
-    def __init__(self, session, message):
+class SessionExpired(Problem):
+    def __init__(self, message):
         super().__init__(401, "SESSION_EXPIRED", message)
+
+
+class _IdleExpired(SessionExpired):
+    def __init__(self, session, message):
+        super().__init__(message)
         self.department_id, self.session_id = session.department_id, session.id
 
 
@@ -215,7 +220,7 @@ def _check_deadline(session, state, limits, moment, message=SESSION_EXPIRED_MESS
     absolute = session_expiry(aware(session.created_at), moment, None, limits[1])
     if not session.revoked and not session.remember_me and (absolute is None or absolute > moment):
         raise _IdleExpired(session, message)
-    raise Problem(401, "SESSION_EXPIRED", message)
+    raise SessionExpired(message)
 
 
 def _authorize_session(db, token, csrf, write, settings):
@@ -537,16 +542,31 @@ def require_live_session(db, session, settings, message=SESSION_EXPIRED_MESSAGE)
     except _IdleExpired as expired:
         _lock_idle_check(db.connection(), expired)
         session = db.get(Session, expired.session_id, populate_existing=True)
-        require(session is not None, "SESSION_EXPIRED", message, 401)
+        if session is None:
+            raise SessionExpired(message)
         return current()
 
 
-def _session_with_activity(db, session, mark, department_revision):
-    if mark is None or mark.last_active_at is None or aware(mark.last_active_at) <= aware(session.last_active_at or session.created_at):
+def sessions_with_activity(db, query, department):
+    """Resolve one department's device page with one policy-history lookup."""
+    marks = session_activity.table(db.connection())
+    policy = session_activity.current_policy(db, department.id, department.revision)
+    rows = db.execute(query.outerjoin(marks, marks.c.session_id == Session.id)
+                      .add_columns(marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at))
+    return [(row.Session, _session_with_activity(db, row.Session, row, department.revision, policy=policy))
+            for row in rows]
+
+
+def _session_with_activity(db, session, mark, department_revision, *, policy=None):
+    if session.revoked or mark is None or mark.last_active_at is None or aware(mark.last_active_at) <= aware(
+            session.last_active_at or session.created_at):
         return session
     if department_revision is not None and mark.policy_revision > department_revision:
         return session
-    if department_revision != mark.policy_revision and db.scalar(select(
+    if policy is not None:
+        if mark.policy_revision < policy:
+            return session
+    elif department_revision != mark.policy_revision and db.scalar(select(
             _session_policy_changed(session.department_id, mark.policy_revision, department_revision))):
         return session
     return SimpleNamespace(created_at=session.created_at, revoked=False, remember_me=session.remember_me,

@@ -1,9 +1,10 @@
 """Department-scoped linked sign-ins and their sessions, for administrators and the person."""
 from sqlalchemy import func, or_, select
 from apps.api import models as m
-from apps.api.auth import (SESSION_EVENT_REASONS, department_roles, revoke_session, session_active,
-                           session_activity_state, session_deadline, session_event, session_limits)
-from apps.api.errors import require
+from apps.api.auth import (SESSION_EVENT_REASONS, SessionExpired, department_roles, require_live_session,
+                           revoke_session, session_active, session_deadline, session_event, session_limits,
+                           sessions_with_activity)
+from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -38,8 +39,7 @@ def accounts(db, actor, person_id):
         for identity, username, email, accepted, password_changed, signed_in in rows]})
 
 
-def session_view(db, session, actor, limits):
-    state = session_activity_state(db, session)
+def session_view(session, state, actor, limits):
     active = session_active(state, m.now(), limits)
     return json_value({"id": session.id, "identity_id": session.identity_id, "revision": session.revision,
                        "created_at": session.created_at, "last_active_at": state.last_active_at,
@@ -51,12 +51,14 @@ def session_view(db, session, actor, limits):
 
 def sessions(db, actor, person_id, limit=100, offset=0, *, settings):
     require_person(db, actor, person_id, readers=("admin",))
-    limits = session_limits(db.get(m.Department, actor.department_id), settings)
+    department = db.get(m.Department, actor.department_id)
+    limits = session_limits(department, settings)
     where = (m.Session.department_id == actor.department_id, m.Identity.person_id == person_id)
     total = db.scalar(select(func.count()).select_from(m.Session).join(m.Identity).where(*where))
-    rows = db.scalars(select(m.Session).join(m.Identity).where(*where)
-                      .order_by(m.Session.created_at.desc(), m.Session.seq.desc()).offset(offset).limit(limit))
-    return {"person_id": person_id, "sessions": [session_view(db, row, actor, limits) for row in rows],
+    query = (select(m.Session).join(m.Identity).where(*where)
+             .order_by(m.Session.created_at.desc(), m.Session.seq.desc()).offset(offset).limit(limit))
+    rows = sessions_with_activity(db, query, department)
+    return {"person_id": person_id, "sessions": [session_view(row, state, actor, limits) for row, state in rows],
             "total": total, "limit": limit, "offset": offset}
 
 
@@ -85,7 +87,7 @@ def session_access(db, actor, session_id, *, lock=False):
     query = select(m.Session, m.Identity.person_id).join(m.Identity).where(
         m.Session.id == session_id, m.Session.department_id == actor.department_id)
     if lock:
-        query = query.with_for_update(of=m.Session)
+        query = query.with_for_update(of=m.Session).execution_options(populate_existing=True)
     row = db.execute(query).first()
     require(row is not None and row.person_id is not None, "NOT_FOUND", "Session not found", 404)
     require_person(db, actor, row.person_id, readers=("admin",))
@@ -96,13 +98,14 @@ def revoke(db, actor, command, settings):
     value = s.Decision.model_validate(command.payload)
     session, person_id = session_access(db, actor, command.target_id, lock=True)
     expected(session, command.expected_revision)
-    limits = session_limits(db.get(m.Department, actor.department_id), settings)
-    require(session_active(session_activity_state(db, session), m.now(), limits),
-            "SESSION_INACTIVE", "This session has already ended", 409)
+    try:
+        _, limits = require_live_session(db, session, settings)
+    except SessionExpired:
+        raise Problem(409, "SESSION_INACTIVE", "This session has already ended") from None
     revoke_session(session)
     session_event(db, session, person_id, "auth.session_revoke", actor_id=actor.identity_id)
     # Keep the existing safe revision history; never serialize a Session row.
     db.add(m.DefinitionHistory(department_id=actor.department_id, kind='session', object_id=session.id,
                               object_revision=session.revision, actor_id=actor.identity_id, reason=value.reason,
                               snapshot={'id': session.id, 'person_id': person_id, 'revoked': True}))
-    return {"person_id": person_id, "session": session_view(db, session, actor, limits)}
+    return {"person_id": person_id, "session": session_view(session, session, actor, limits)}

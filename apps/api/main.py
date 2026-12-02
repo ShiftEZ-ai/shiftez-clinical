@@ -1186,7 +1186,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db)
             require_role(actor, 'admin', 'coordinator')
-            mailboxes.prune(db)
+            mailboxes.prune(db, settings)
             return mailboxes.status(db, actor, settings)
 
     @app.get('/api/email/microsoft/callback')
@@ -1201,6 +1201,8 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             try:
                 result = mailboxes.callback(db, actor, settings, state, '' if error else code)
+            except DatabaseWriteTimeout:
+                raise
             except Problem as exc:
                 result = JSONResponse(status_code=exc.status, content={'error': {'code': exc.code,
                     'message': exc.message}, 'draft_available': True}, headers={'Cache-Control': 'no-store'})

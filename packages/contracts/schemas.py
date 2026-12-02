@@ -38,7 +38,7 @@ ROLE_LABELS["operator"] = "Developer"
 COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
 DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
 DATABASE_TIMEOUT_MESSAGES = {
-    COMMAND_WRITE_TIMEOUT: 'The system is busy, so this change was not saved. Try again.',
+    COMMAND_WRITE_TIMEOUT: 'The system is busy. We could not confirm whether this change was saved.',
     DATABASE_READ_TIMEOUT: 'The system is busy. Try again.',
 }
 # A 503 is definite only when raised before any request write can commit; otherwise the client must confirm.

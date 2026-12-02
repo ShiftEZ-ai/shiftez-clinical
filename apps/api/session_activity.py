@@ -1,6 +1,6 @@
 """Durable foreground activity, independent of session and application writers."""
 from contextlib import closing
-from sqlite3 import Error as SQLiteError
+from sqlite3 import Error as SQLiteError, SQLITE_BUSY, SQLITE_LOCKED
 
 from sqlalchemy import MetaData, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
@@ -126,8 +126,14 @@ def lock_idle_check(connection, department_id, session_id):
         if not connection.scalar(select(policy)) or not connection.scalar(select(admission)):
             raise DatabaseWriteTimeout()
     else:
-        with sqlite_no_busy_wait(connection):
-            lock_policy(connection, department_id)
+        try:
+            with sqlite_no_busy_wait(connection):
+                lock_policy(connection, department_id)
+        except OperationalError as error:
+            code = (getattr(error.orig, 'sqlite_errorcode', 0) or 0) & 0xff
+            if code in {SQLITE_BUSY, SQLITE_LOCKED}:
+                raise DatabaseWriteTimeout() from None
+            raise
 
 
 def publish(connection, session_id, policy_revision, last_active_at, expires_at):

@@ -10,8 +10,9 @@ import httpx
 from sqlalchemy import delete, select
 
 from apps.api import models as m
-from apps.api.auth import current_roles, digest, require_live_session, session_active, session_activity_state
+from apps.api.auth import SessionExpired, current_roles, digest, require_live_session
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
+from apps.api.db import DatabaseWriteTimeout
 from apps.api.errors import Problem, require
 from apps.api.settings import secret_from_env
 from packages.contracts import schemas as s
@@ -96,7 +97,7 @@ def start(db, actor, settings):
     _actor(db, actor, settings)
     config, redirect, signature = _configuration(db, actor.department_id, settings)
     _client_secret()
-    prune(db)
+    prune(db, settings)
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     context = _context("oauth-verifier", actor.identity_id, actor.department_id)
     try:
@@ -188,7 +189,7 @@ def disconnect(db, actor):
 
 def access_token(db, identity_id, department_id, settings):
     if not _eligible(db, identity_id, department_id):
-        prune(db)
+        prune(db, settings)
         raise _unavailable()
     config, _, signature = _configuration(db, department_id, settings)
     connection = _connection(db, identity_id, department_id)
@@ -211,17 +212,26 @@ def access_token(db, identity_id, department_id, settings):
     return tokens["access_token"]
 
 
-def prune(db):
-    """End local consent as soon as an identity loses its department editing access."""
+def prune(db, settings):
+    """Remove lost consent and flows whose authorizing sessions have ended."""
     removed = 0
     for connection in db.scalars(select(m.MailboxConnection)):
         if not _eligible(db, connection.identity_id, connection.department_id):
             db.delete(connection)
             removed += 1
     for flow in db.scalars(select(m.MailboxOAuthFlow)):
-        session = db.get(m.Session, flow.session_id)
-        if (flow.used or aware(flow.expires_at) <= m.now() or session is None
-            or not session_active(session_activity_state(db, session))
-            or not _eligible(db, flow.identity_id, flow.department_id)):
+        if flow.used or aware(flow.expires_at) <= m.now() or not _eligible(db, flow.identity_id, flow.department_id):
             db.delete(flow)
+            continue
+        session = db.get(m.Session, flow.session_id)
+        if session is None:
+            db.delete(flow)
+            continue
+        try:
+            require_live_session(db, session, settings)
+        except SessionExpired:
+            db.delete(flow)
+        except DatabaseWriteTimeout:
+            # A pending foreground mark can still extend the authorizing session.
+            continue
     return removed

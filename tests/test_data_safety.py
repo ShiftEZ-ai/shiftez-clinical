@@ -1763,9 +1763,30 @@ def test_gate_passes_current_and_fresh_databases(tmp_path, migrated, capsys):
     from apps.api.schema import supported_revision
     url, _ = migrated
     assert manage.check_migrations(url) == []
-    fresh = manage.check_migrations('sqlite:///' + str(tmp_path / 'fresh.db'))
+    path = tmp_path / 'missing-directory' / 'fresh.db'
+    fresh = manage.check_migrations('sqlite:///' + str(path))
     assert fresh[0] == '0001_core' and fresh[-1] == supported_revision()
+    assert not path.parent.exists()
     assert 'pending: 0' in capsys.readouterr().out
+
+
+def test_pending_activity_migration_preflight_keeps_storage_untouched(tmp_path, monkeypatch):
+    path = tmp_path / 'gate.db'
+    url = 'sqlite:///' + str(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)')
+        db.execute('INSERT INTO alembic_version VALUES (?)', ('0163_service_location_codes',))
+    original = path.read_bytes()
+    revision = '0164_session_activity'
+    confirmed = safety.reviewed_confirmations()
+    monkeypatch.setenv('ROTA_ENV', 'production')
+
+    assert revision in confirmed
+    with pytest.raises(SystemExit, match='--confirm-destructive ' + revision):
+        manage.check_migrations(url, tuple(value for value in confirmed if value != revision))
+    assert manage.check_migrations(url, confirmed)[0] == revision
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize('version_table', [False, True])

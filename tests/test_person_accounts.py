@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, event, func, inspect, select
 from .clock_support import freeze_clock
-from apps.api import auth, models as m
+from apps.api import auth, models as m, session_activity
 from apps.api.db import transaction
 from apps.api.services import person_accounts
 from migrations.safety import unreviewed
@@ -403,6 +403,19 @@ def test_person_account_query_budget_at_department_scale(linked):
             db.add(m.RoleBinding(identity_id=identity.id, department_id=department.id, role="staff", starts_on=date(2020, 1, 1)))
             db.add(m.Session(identity_id=identity.id, department_id=department.id, token_hash=auth.digest(f"budget-{index}"),
                              csrf_hash=auth.digest("budget-csrf"), expires_at=m.now() + timedelta(hours=1)))
+        identities = (linked.seed["identities"]["staff"], linked.seed["account_identity"])
+        marked = list(db.scalars(select(m.Session).where(m.Session.identity_id.in_(identities))
+                                 .order_by(m.Session.identity_id)))
+        arrival = m.now()
+        department.revision += 2  # One policy edit followed by an unrelated department edit.
+        policy = department.revision - 1
+        db.add(m.DefinitionHistory(department_id=department.id, kind=session_activity.POLICY_HISTORY,
+            object_id=department.id, object_revision=policy, actor_id=linked.seed["identities"]["admin"],
+            reason="Synthetic policy revision", snapshot={}))
+        for row, revision in zip(marked, (policy, policy - 1), strict=True):
+            row.created_at = arrival - timedelta(minutes=2)
+            session_activity.publish(db.connection(), row.id, revision, arrival, arrival + timedelta(hours=2))
+        current_mark_id, older_mark_id = (row.id for row in marked)
     statements = []
 
     def counted(conn, cursor, statement, parameters, context, executemany):
@@ -418,8 +431,59 @@ def test_person_account_query_budget_at_department_scale(linked):
             statements.clear()
             sessions = person_accounts.sessions(db, actor, person, settings=linked.settings)
             assert sessions["sessions"] and len(statements) <= 5
+            by_id = {row["id"]: row for row in sessions["sessions"]}
+            assert datetime.fromisoformat(by_id[current_mark_id]["last_active_at"]) == arrival
+            assert by_id[older_mark_id]["last_active_at"] is None
     finally:
         event.remove(linked.app.state.engine, "before_cursor_execute", counted)
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize(('role', 'committed'), [('staff', True), ('admin', True), ('staff', False), ('admin', False)])
+def test_ending_one_device_defers_pending_activity(request, database, role, committed, monkeypatch):
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        identity = db.get(m.Identity, h.seed['identities']['staff'])
+        department = db.get(m.Department, h.seed['department_id'])
+        department.session_idle_minutes, department.session_max_hours = 5, 1
+        device = m.Session(identity_id=identity.id, department_id=department.id,
+                           token_hash=auth.digest('synthetic-other-device'), csrf_hash=auth.digest('synthetic-device-csrf'),
+                           created_at=start, expires_at=start + timedelta(minutes=5))
+        db.add(device)
+        db.flush()
+        device_id, department_id = device.id, department.id
+    clock[0] = start + timedelta(minutes=5)
+    h.client(role)
+    key = str(uuid.uuid4())
+    payload = {'reason': 'End a synthetic device'}
+
+    with engine.connect() as connection, connection.begin() as pending:
+        session_activity.lock_admission(connection, department_id, device_id)
+        session_activity.publish(connection, device_id, 0, start + timedelta(minutes=4), start + timedelta(minutes=9))
+        blocked = h.command(role, 'session.revoke', payload, device_id, 1, key=key, status=503)
+        assert blocked['error']['code'] == s.COMMAND_WRITE_TIMEOUT
+        if not committed:
+            pending.rollback()
+
+    result = h.command(role, 'session.revoke', payload, device_id, 1, key=key, status=200 if committed else 409)
+    if committed:
+        assert result['session']['revoked'] and result['session']['revision'] == 2
+    else:
+        assert result['error']['code'] == 'SESSION_INACTIVE'
+    with transaction(engine) as db:
+        device = db.get(m.Session, device_id)
+        assert device.revoked == committed and device.revision == 1 + committed
+        audit = db.scalar(select(func.count()).select_from(m.AuditEvent).where(
+            m.AuditEvent.action == 'auth.session_revoke', m.AuditEvent.target_id == device_id))
+        history = db.scalar(select(func.count()).select_from(m.DefinitionHistory).where(
+            m.DefinitionHistory.kind == 'session', m.DefinitionHistory.object_id == device_id))
+        assert audit == history == int(committed)
+    receipt = h.get(role, f'/api/commands/{key}', status=200 if committed else 404)
+    if committed:
+        assert receipt['result'] == result
 
 
 @pytest.mark.parametrize("role", s.ROLE_NAMES)
@@ -444,7 +508,7 @@ def test_end_other_sessions_keeps_current_and_other_identities_for_every_role(li
                                     expires_at=m.now() - timedelta(hours=1))
         db.add_all([peer_session, ended_session, expired_session])
         db.flush()
-        untouched_ids = (peer_session.id, ended_session.id, expired_session.id)
+        peer_id, ended_id, expired_id = peer_session.id, ended_session.id, expired_session.id
         active_others = db.scalar(select(func.count()).select_from(m.Session).where(
             m.Session.identity_id == identity_id, m.Session.id != current_id,
             m.Session.revoked.is_(False), m.Session.expires_at > m.now()))
@@ -458,11 +522,14 @@ def test_end_other_sessions_keeps_current_and_other_identities_for_every_role(li
     with transaction(linked.app.state.engine, write=True) as db:
         assert not db.get(m.Session, current_id).revoked and db.get(m.Session, current_id).revision == 1
         assert db.get(m.Session, other_id).revoked and db.get(m.Session, other_id).revision == 2
-        assert all(db.get(m.Session, session_id).revision == 1 for session_id in untouched_ids)
-        assert not db.get(m.Session, untouched_ids[0]).revoked and not db.get(m.Session, untouched_ids[2]).revoked
+        peer, already_ended, expired = (db.get(m.Session, session_id) for session_id in (peer_id, ended_id, expired_id))
+        assert not peer.revoked and peer.revision == 1
+        assert already_ended.revoked and already_ended.revision == 1
+        assert expired.revoked and expired.revision == 2
         events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "auth.session_revoke",
                                                            m.AuditEvent.detail["identity_id"].as_string() == identity_id)))
         assert len(events) == active_others and all(row.actor_id == identity_id for row in events)
+        assert all(row.target_id != expired_id for row in events)
         revoked = next(row for row in events if row.target_id == other_id)
         assert revoked.detail["device_label"] == "Firefox / Windows / Desktop"
         assert revoked.detail["network_label"] == "Private network"
