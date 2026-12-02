@@ -784,6 +784,10 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
       const selector='[role=group][aria-label="Built-in"]',group=menu.querySelector<HTMLElement>(selector);
       const next=o.items(close).find(n=>n.matches(selector));
       if(!group||!next){syncSaved?.();return;}
+      const pressed=menu.querySelector<HTMLElement>('[data-view-key]:active');
+      const pressedTop=pressed?.getBoundingClientRect().top;
+      // A bottom sheet grows upwards. Keep its open menu at the same height through this press.
+      if(pressed)menu.style.setProperty('height',menu.getBoundingClientRect().height+'px');
       const choices=(g:HTMLElement)=>[...g.querySelectorAll<HTMLElement>('[data-view-key]')];
       const existing=new Map(choices(group).map(n=>[n.dataset.viewKey,n]));
       let previous=group.firstElementChild!;  // the group heading
@@ -801,6 +805,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
       // A status can disappear when its count drops to zero. Use the normal focus fallback if it was focused.
       if([...existing.values()].some(n=>n.contains(document.activeElement)))syncSaved?.();
       else for(const removed of existing.values())removed.remove();
+      if(pressed?.isConnected&&pressedTop!==undefined)menu.scrollTop+=pressed.getBoundingClientRect().top-pressedTop;
     };
     // The catalogue may arrive after opening. Refresh the menu without rebuilding the collection or moving focus.
     syncSaved=()=>{if(queued||!menu.isConnected||!savedBtn.isConnected)return;queued=true;queueMicrotask(()=>{

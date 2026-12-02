@@ -489,14 +489,24 @@ def test_status_views_replace_status_tabs_with_counts_and_a_warning(browser, liv
 
 
 def test_all_requests_opens_once_when_counts_arrive_during_a_press(browser, live_server, h):
+    check_all_requests_press(browser, live_server, h, None)
+
+
+@pytest.mark.parametrize('drag_away', [False, True], ids=['stationary', 'drag-away'])
+def test_phone_saved_view_press_during_counts(browser, live_server, h, drag_away):
+    check_all_requests_press(browser, live_server, h, PHONE, drag_away)
+
+
+def check_all_requests_press(browser, live_server, h, viewport, drag_away=False):
     waiting = leave(h)
     approved = leave(h, on=day(1))
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
               approved['id'], approved['revision'])
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', viewport)
     counts = '**/api/requests/all?limit=1&offset=0'
     all_rows = re.compile(r'/api/requests/all\?limit=100&offset=0$')
     reads = []
+    records = page.locator('#main article.dt-card[data-row]') if viewport else rows(page)
     page.on('request', lambda r: reads.append(r.url) if all_rows.search(r.url) else None)
     try:
         with holding(page) as held:
@@ -507,34 +517,47 @@ def test_all_requests_opens_once_when_counts_arrive_during_a_press(browser, live
             wait_held(page, held[counts])
             views = page.locator('#main .dt-saved')
             expect(views).to_have_accessible_name('Saved views: Waiting for you')
-            expect(rows(page)).to_have_count(1)
+            expect(records).to_have_count(1)
             views.click()
             menu = page.get_by_role('menu', name='Saved views')
             choice = menu.get_by_role('menuitemradio', name=re.compile('^All requests'))
             expect(choice.locator('.hint')).to_have_text('0')
             choice.hover()
+            box = choice.bounding_box()
+            point = [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2]
+            page.mouse.move(*point)
             page.mouse.down()
             held.release(counts)
             expect(choice.locator('.hint')).to_have_text('2')
             expect(choice).to_be_focused()
             expect(menu.get_by_role('menuitemradio', name=re.compile('^Approved')).locator('.hint')).to_have_text('1')
+            assert choice.evaluate('(button, p) => button.contains(document.elementFromPoint(...p))', point)
             assert not reads
-            with page.expect_response(all_rows) as loaded:
+            if drag_away:
+                menu.get_by_role('menuitemradio', name=re.compile('^Approved')).hover()
                 page.mouse.up()
+                expect(menu).to_be_visible()
+                expect(views).to_have_accessible_name('Saved views: Waiting for you')
+                assert not reads
+            with page.expect_response(all_rows) as loaded:
+                if drag_away:
+                    choice.click()
+                else:
+                    page.mouse.up()
             expected = {waiting['id'], approved['id']}
             assert {item['id'] for item in loaded.value.json()['items']} == expected
             expect(menu).to_be_hidden()
             expect(views).to_contain_text('All requests')
-            expect(rows(page)).to_have_count(2)
-            assert set(rows(page).evaluate_all('rs => rs.map(r => r.dataset.row)')) == expected
+            expect(records).to_have_count(2)
+            assert set(records.evaluate_all('rs => rs.map(r => r.dataset.row)')) == expected
             views.click()
             expect(choice).to_have_attribute('aria-checked', 'true')
             expect(choice.locator('.hint')).to_have_text('2')
             assert len(reads) == 1
             menu.get_by_role('menuitemradio', name=re.compile('^Approved')).press('Enter')
             expect(views).to_contain_text('Approved')
-            expect(rows(page)).to_have_count(1)
-            expect(rows(page)).to_have_attribute('data-row', approved['id'])
+            expect(records).to_have_count(1)
+            expect(records).to_have_attribute('data-row', approved['id'])
     finally:
         context.close()
 
