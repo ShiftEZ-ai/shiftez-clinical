@@ -36,12 +36,12 @@ def check_supervisor_preference(data, ids, spec):
     for result in results:
         candidate = feasible(seeded, result)
         assert {sid: pairing(candidate, sid)['supervisor_person_id'] for sid in pairs} == pairs
-        assert loss(candidate) == 0
+        assert loss(candidate) == SCORE_SCALE * expected['recorded_pair']['preferred_loss']
         wrong = copy.deepcopy(candidate)
         for sid, supervisor in pairs.items():
             [other] = supervisors - {supervisor}
             pairing(wrong, sid)['supervisor_person_id'] = other
-        assert loss(wrong) == SCORE_SCALE
+        assert loss(wrong) == SCORE_SCALE * expected['recorded_pair']['other_loss']
 
     return {'assertions': {'role_transfer', 'recorded_pair', 'seed_robustness'},
             'bindings': {'preference': len(pairs)}}

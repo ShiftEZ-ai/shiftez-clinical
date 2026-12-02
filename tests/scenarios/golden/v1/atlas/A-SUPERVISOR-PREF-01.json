@@ -11,6 +11,8 @@
   "commands": [
     {"key":"rank","role":"admin","kind":"catalogue.create",
      "payload": {"catalogue":"categories","value":{"name":"Duty lead rank","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
+    {"key":"supervisor_rank","role":"admin","kind":"catalogue.create",
+     "payload": {"catalogue":"categories","value":{"name":"Supervisor rank","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
     {"key":"trainee_rank","role":"admin","kind":"catalogue.create",
      "payload": {"catalogue":"categories","value":{"name":"Trainee rank","starts_on":"2027-01-01"},"reason":"Synthetic scenario"}},
     {"key":"service","role":"admin","kind":"catalogue.create",
@@ -41,6 +43,10 @@
      "payload": {"person_id":"$first","category_id":"$rank","starts_on":"2027-01-01","ends_on":"2027-01-05"}},
     {"key":"after_membership","role":"admin","kind":"membership.create",
      "payload": {"person_id":"$second","category_id":"$rank","starts_on":"2027-01-05"}},
+    {"key":"before_cover_membership","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$second","category_id":"$supervisor_rank","starts_on":"2027-01-01","ends_on":"2027-01-05"}},
+    {"key":"after_cover_membership","role":"admin","kind":"membership.create",
+     "payload": {"person_id":"$first","category_id":"$supervisor_rank","starts_on":"2027-01-05"}},
     {"key":"trainee_membership","role":"admin","kind":"membership.create",
      "payload": {"person_id":"$trainee","category_id":"$trainee_rank","starts_on":"2027-01-01"}},
     {"key":"workspace","role":"coordinator","kind":"workspace.create",
@@ -66,6 +72,7 @@
   "expect": {
     "binding_rules": ["preference"],
     "role_transfer": {"before": "first", "after": "second"},
+    "recorded_pair": {"preferred_loss": 0, "other_loss": 1},
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
   }
 }
