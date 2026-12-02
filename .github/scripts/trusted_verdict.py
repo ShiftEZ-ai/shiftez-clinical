@@ -1,6 +1,7 @@
 """Compare candidate evidence with target policy using only the protected dev verifier."""
 import argparse
 from functools import partial
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,16 @@ from trusted_ci import (PR_SMOKE, affected_files, census_files, pr_changed_files
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
 from latest_reports import earlier_reports, validate_selected_reports
 import stale_evidence
+
+RENAME_CONTEXT_PATHS = (
+    ".github/scripts/hosted_ci.py", ".github/scripts/sentinel_plugin.py", ".github/scripts/trusted_ci.py",
+    ".github/workflows/ci-tests.yml", ".github/workflows/ci.yml",
+    "ci/known-skips.json", "ci/quarantine_registry.py", "conftest.py",
+    "pyproject.toml", "requirements/build.lock", "requirements/postgres.lock", "requirements/test.lock",
+    "tests/__init__.py", "tests/conftest.py", "tests/quarantine.json", "tests/quarantine.py",
+)
+# Re-review the hooks, autouse fixtures and runner inputs before refreshing this Git tree seal.
+RENAME_CONTEXT_SHA256 = "981fce467f7941e0d408ef34e37dd696fae572e3ed1e498084e07751db37df39"
 
 
 def git(*args):
@@ -126,20 +137,35 @@ def stale_options(kind, branch, data, base, candidate, scope):
     return {}
 
 
+def rename_context(base, candidate, nodes, maker):
+    for revision in (base, candidate, "HEAD"):
+        inputs = git("ls-tree", "-z", revision, "--", *RENAME_CONTEXT_PATHS)
+        if hashlib.sha256(inputs).hexdigest() != RENAME_CONTEXT_SHA256:
+            return False
+    quarantine = policy.decode(policy.read_file(base, QUARANTINE))
+    skips = policy.decode(policy.read_file(base, "ci/known-skips.json"))["skips"]
+    registered = {row["node"] for row in skips}
+    for row in quarantine:
+        node = row["nodeid"]
+        registered.add(node if maker.SAFE_NODE.fullmatch(node) else maker.canonical_node(node))
+    return not (nodes & registered)
+
+
 def compare_census(before, after, ledger, candidate_ledger, census_base, candidate, maker):
     def read_sources(path):
         return policy.read_file(census_base, path), policy.read_file(candidate, path)
 
-    renames = node_census.source_renames(before, after, read_sources, maker.canonical_node)
+    possible, renames = node_census.source_renames(before, after, read_sources, maker.canonical_node)
     if renames:
         paths = policy.paths(git("diff", "--no-renames", "--name-only", "-z", census_base, candidate, "--"))
         modules = {node.split("::", 1)[0].encode() for node in renames}
         # A changed fixture, dependency, or collection hook can change the meaning of the test.
-        if set(paths) - modules - {b"ci/removed-tests.json"}:
+        if (set(paths) - modules - {b"ci/removed-tests.json"}
+                or not rename_context(census_base, candidate, set(renames) | set(renames.values()), maker)):
             renames = {}
     allowed = node_census.allowed_removals(
-        ledger, candidate_ledger, before, after | renames.keys(), maker.SAFE_NODE.fullmatch)
-    return node_census.compare(before, after, allowed, renames=renames)
+        ledger, candidate_ledger, before, after | possible.keys(), maker.SAFE_NODE.fullmatch)
+    return node_census.compare(before, after, allowed - possible.keys(), renames=renames)
 
 
 def bootstrap_verdict(plan, reports, output, candidate, base, census_base, maker, flags):

@@ -96,7 +96,7 @@ def pytest_call(node, name):
     return isinstance(node, ast.Call) and ast.unparse(node.func) == name
 
 
-def explicit_labels(function):
+def explicit_labels(function, *, normalize=True, literal_only=True):
     """Read a literal parametrization and remove only its display labels from the AST."""
     matches = [node for node in function.decorator_list if pytest_call(node, "pytest.mark.parametrize")]
     if len(matches) != 1:
@@ -109,8 +109,8 @@ def explicit_labels(function):
     parameters = ast.literal_eval(names)
     if not isinstance(parameters, str) or not isinstance(cases, (ast.List, ast.Tuple)):
         return None
-    arity = sum(bool(name.strip()) for name in parameters.split(","))
-    if not arity:
+    parameters = tuple(name.strip() for name in parameters.split(",") if name.strip())
+    if not parameters:
         return None
     ids = ast.literal_eval(decorator.keywords[0].value) if decorator.keywords else [None] * len(cases.elts)
     if not isinstance(ids, (list, tuple)) or len(ids) != len(cases.elts):
@@ -125,16 +125,18 @@ def explicit_labels(function):
                 override = ast.literal_eval(case.keywords[0].value)
                 if override is not None:
                     label = override
-                case.keywords = []
-        elif arity == 1:
+                if normalize:
+                    case.keywords = []
+        elif len(parameters) == 1:
             row = [case]
         elif isinstance(case, (ast.List, ast.Tuple)):
             row = case.elts
         else:
             return None
-        if len(row) != arity:
+        if len(row) != len(parameters):
             return None
-        literals = [ast.literal_eval(value) for value in row]
+        if label is None or literal_only:
+            literals = [ast.literal_eval(value) for value in row]
         if label is None:
             if any(type(value) not in (str, bool, int, float, complex, type(None)) for value in literals):
                 return None
@@ -144,14 +146,54 @@ def explicit_labels(function):
         labels.append(label)
     if len(set(labels)) != len(labels):
         return None
-    decorator.keywords = []
-    return labels
+    if normalize:
+        decorator.keywords = []
+    return parameters, labels
+
+
+def standalone_module(module):
+    """Restrict automatic proof to plain assertions over direct, literal inputs."""
+    expressions = (ast.Assert, ast.Constant, ast.Name, ast.Load, ast.Compare, ast.cmpop,
+                   ast.BoolOp, ast.boolop, ast.UnaryOp, ast.unaryop, ast.BinOp, ast.operator,
+                   ast.Call, ast.Tuple, ast.List, ast.Dict, ast.Set, ast.Subscript, ast.Slice)
+    for statement in module.body:
+        if isinstance(statement, ast.Import) and ast.unparse(statement) == "import pytest":
+            continue
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str):
+            continue
+        if not isinstance(statement, ast.FunctionDef) or not statement.name.startswith("test_"):
+            return False
+        args = statement.args
+        if args.posonlyargs or args.kwonlyargs or args.vararg or args.kwarg or args.defaults:
+            return False
+        if (statement.returns is not None or getattr(statement, "type_params", ())
+                or any(arg.annotation is not None for arg in args.args)):
+            return False
+        parameters = ()
+        if statement.decorator_list:
+            if len(statement.decorator_list) != 1:
+                return False
+            table = explicit_labels(statement, normalize=False)
+            if table is None:
+                return False
+            parameters, _ = table
+        if tuple(arg.arg for arg in args.args) != parameters or not all(isinstance(node, ast.Assert) for node in statement.body):
+            return False
+        for item in statement.body:
+            for node in ast.walk(item):
+                if not isinstance(node, expressions):
+                    return False
+                if isinstance(node, ast.Name) and node.id not in (*parameters, "len"):
+                    return False
+                if isinstance(node, ast.Call) and (not isinstance(node.func, ast.Name) or node.func.id != "len"):
+                    return False
+    return True
 
 
 def source_renames(before, after, read_sources, canonical):
-    """Prove rename pairs from trusted Git blobs and both collected inventories."""
+    """Find source rename pairs and the subset independent of module-level dispatch and fixtures."""
     if not (before - after and after - before):
-        return {}
+        return {}, {}
     old, new = function_nodes(before), function_nodes(after)
     candidates = {}
     old_groups, new_groups = rename_groups(old, new), rename_groups(new, old)
@@ -163,41 +205,49 @@ def source_renames(before, after, read_sources, canonical):
     for name in old.keys() & new.keys():
         if len(old[name]) == len(new[name]) and old[name] != new[name]:
             candidates.setdefault(name.split("::", 1)[0], []).append((name, name))
-    proven = {}
+    possible, proven = {}, {}
     for path, pairs in candidates.items():
         base_source, head_source = read_sources(path)
         if base_source is None or head_source is None:
             continue
         try:
             base_module, head_module = ast.parse(base_source), ast.parse(head_source)
+            standalone = False
+            if path.count("/") == 1:
+                try:
+                    standalone = standalone_module(base_module) and standalone_module(head_module)
+                except (ValueError, TypeError):
+                    pass  # Nonliteral inputs do not support automatic proof.
             renames = {}
             for previous, current in pairs:
                 base_def = declaration(base_module, previous)
                 head_def = declaration(head_module, current)
                 if base_def is None or head_def is None:
                     break
-                if previous != current and old[previous] == {""}:
+                if previous != current:
+                    if standalone and old[previous] != {""}:
+                        table = explicit_labels(base_def, normalize=False)
+                        standalone = table is not None and (
+                            {canonical(f"{previous}[{label}]") for label in table[1]} ==
+                            {previous + suffix for suffix in old[previous]})
                     base_def.name = head_def.name
-                    renames[previous] = current
+                    renames.update((previous + suffix, current + suffix) for suffix in old[previous])
                     continue
-                base_labels, head_labels = explicit_labels(base_def), explicit_labels(head_def)
-                if base_labels is None or head_labels is None:
+                base_table = explicit_labels(base_def, literal_only=standalone)
+                head_table = explicit_labels(head_def, literal_only=standalone)
+                if base_table is None or head_table is None:
                     break
+                _, base_labels = base_table
+                _, head_labels = head_table
                 base_nodes = [canonical(f"{previous}[{label}]") for label in base_labels]
                 head_nodes = [canonical(f"{current}[{label}]") for label in head_labels]
                 if (set(base_nodes) != {previous + case for case in old[previous]}
                         or set(head_nodes) != {current + case for case in new[current]}):
                     break
-                if previous != current:
-                    if base_labels != head_labels:
-                        break
-                    base_def.name = head_def.name
-                    renames.update(zip(base_nodes, head_nodes))
-                    continue
                 # The collection hook in tests/conftest.py derives marks from this ID token.
                 if any(("postgresql" in left.split("-")) != ("postgresql" in right.split("-"))
                        for left, right in zip(base_labels, head_labels)):
-                    break
+                    standalone = False
                 changed = {left: right for left, right in zip(base_nodes, head_nodes) if left != right}
                 if (changed.keys() != set(base_nodes) - set(head_nodes)
                         or set(changed.values()) != set(head_nodes) - set(base_nodes)):
@@ -206,10 +256,12 @@ def source_renames(before, after, read_sources, canonical):
             else:
                 # Include module helpers, marks, and enclosing fixtures in the proof.
                 if ast.dump(base_module) == ast.dump(head_module):
-                    proven.update(renames)
+                    possible.update(renames)
+                    if standalone:
+                        proven.update(renames)
         except (SyntaxError, TypeError, ValueError, RecursionError):
             continue
-    return proven
+    return possible, proven
 
 
 def compare(before,after,allowed,*,renames=None):

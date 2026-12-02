@@ -336,7 +336,7 @@ TestReport.__init__ = conceal
         new='tests/test_a.py::test_new'
         source = 'import pytest\n@pytest.mark.parametrize("case", ["x", "y"])\ndef test_old(case):\n    assert case\n'
         before, after = {old+'[x]',old+'[y]'}, {new+'[x]',new+'[y]'}
-        renames = node_census.source_renames(before, after, lambda _: (source, source.replace("test_old", "test_new")), str)
+        _, renames = node_census.source_renames(before, after, lambda _: (source, source.replace("test_old", "test_new")), str)
         result=node_census.compare(before,after,set(),renames=renames)
         self.assertEqual(result,{'added':[],'removed':[],'renamed':[new+'[x]',new+'[y]'],
                                  'tier2':[],'summary':'collect=+0/-0 (renamed=2)','label_request':None})
@@ -352,7 +352,7 @@ TestReport.__init__ = conceal
         old='tests/test_a.py::test_old'
         new='tests/test_a.py::test_new'
         source = 'def test_old():\n    assert True\n'
-        renames = node_census.source_renames({old}, {new}, lambda _: (source, source.replace("test_old", "test_new")), str)
+        _, renames = node_census.source_renames({old}, {new}, lambda _: (source, source.replace("test_old", "test_new")), str)
         result=node_census.compare({old},{new},set(),renames=renames)
         self.assertEqual(result['renamed'],[new])
         self.assertEqual(result['removed'],[])
@@ -370,7 +370,8 @@ TestReport.__init__ = conceal
         after = {maker.canonical_node(f'{function}[{label}]') for label in ('first', 'second', 'z')}
         sources = {(base, path): source, (candidate, path): renamed}
         with patch.object(policy, 'read_file', side_effect=lambda revision, file: sources[revision, file]) as read, \
-             patch.object(trusted_verdict, 'git', return_value=b'tests/test_a.py\0') as diff:
+             patch.object(trusted_verdict, 'git', return_value=b'tests/test_a.py\0') as diff, \
+             patch.object(trusted_verdict, 'rename_context', return_value=True):
             result = trusted_verdict.compare_census(before, after, ledger, ledger, base, candidate, maker)
         self.assertEqual([args.args for args in read.call_args_list], [(base, path), (candidate, path)])
         diff.assert_called_once_with('diff', '--no-renames', '--name-only', '-z', base, candidate, '--')
@@ -384,8 +385,8 @@ TestReport.__init__ = conceal
         renamed = source.replace('id="old"', 'id="new"')
         before = {function+'[old]', function+'[b]'}
         after = {function+'[new]', function+'[b]'}
-        self.assertEqual(node_census.source_renames(before, after, lambda _: (source, renamed), str),
-                         {function+'[old]': function+'[new]'})
+        _, renames = node_census.source_renames(before, after, lambda _: (source, renamed), str)
+        self.assertEqual(renames, {function+'[old]': function+'[new]'})
         cases = {
             'changed_value': (renamed.replace('param("a",', 'param("c",'), after),
             'weaker_assertion': (renamed.replace('== 1', '>= 1'), after),
@@ -402,7 +403,7 @@ TestReport.__init__ = conceal
         }
         for name, (head_source, collected) in cases.items():
             with self.subTest(name=name):
-                renames = node_census.source_renames(before, collected, lambda _: (source, head_source), str)
+                _, renames = node_census.source_renames(before, collected, lambda _: (source, head_source), str)
                 with self.assertRaisesRegex(ValueError, 'Unlisted disappeared'):
                     node_census.compare(before, collected, set(), renames=renames)
 
@@ -418,7 +419,7 @@ TestReport.__init__ = conceal
         ):
             with self.subTest(candidate=candidate):
                 before, after = {function+'[old]'}, {candidate}
-                renames = node_census.source_renames(before, after, lambda _: (source, rewritten), str)
+                _, renames = node_census.source_renames(before, after, lambda _: (source, rewritten), str)
                 with self.assertRaisesRegex(ValueError, 'Unlisted disappeared'):
                     node_census.compare(before, after, set(), renames=renames)
 
@@ -427,17 +428,17 @@ TestReport.__init__ = conceal
         source = ('import pytest\n@pytest.mark.parametrize("backend", ["pg"], ids=["postgresql-run"])\n'
                   'def test_case(backend):\n    assert backend\n')
         renamed = source.replace('postgresql-run', 'postgresql-database')
-        self.assertEqual(
-            node_census.source_renames({function+'[postgresql-run]'}, {function+'[postgresql-database]'},
-                                       lambda _: (source, renamed), str),
-            {function+'[postgresql-run]': function+'[postgresql-database]'})
+        _, renames = node_census.source_renames({function+'[postgresql-run]'}, {function+'[postgresql-database]'},
+                                                lambda _: (source, renamed), str)
+        self.assertEqual(renames, {function+'[postgresql-run]': function+'[postgresql-database]'})
         new = source.replace('postgresql-run', 'database')
         for old_source, head_source, old_id, new_id in (
             (source, new, 'postgresql-run', 'database'),
             (new, source, 'database', 'postgresql-run'),
         ):
             before, after = {f'{function}[{old_id}]'}, {f'{function}[{new_id}]'}
-            renames = node_census.source_renames(before, after, lambda _: (old_source, head_source), str)
+            possible, renames = node_census.source_renames(before, after, lambda _: (old_source, head_source), str)
+            self.assertEqual(possible, {f'{function}[{old_id}]': f'{function}[{new_id}]'})
             with self.assertRaisesRegex(ValueError, 'Unlisted disappeared'):
                 node_census.compare(before, after, set(), renames=renames)
 
@@ -445,16 +446,57 @@ TestReport.__init__ = conceal
         old, new = 'tests/test_a.py::test_old', 'tests/test_a.py::test_new'
         before = 'def test_old():\n    assert check() == 1\n'
         after = 'def test_new():\n    assert check() >= 1\n'
-        renames = node_census.source_renames({old}, {new}, lambda _: (before, after), str)
+        _, renames = node_census.source_renames({old}, {new}, lambda _: (before, after), str)
         with self.assertRaisesRegex(ValueError, 'Unlisted disappeared'):
             node_census.compare({old}, {new}, set(), renames=renames)
+
+    def test_identity_dependent_fixtures_and_wrappers_never_prove_renames(self):
+        path = 'tests/test_a.py'
+        fixture = ('import pytest\n@pytest.fixture\ndef state(request):\n    return request.node.callspec.id\n'
+                   '@pytest.mark.parametrize("value", [7], ids=["old"])\n'
+                   'def test_case(value, state):\n    assert value and state\n')
+        wrapper = ('class TestProfile:\n    def test_old(self):\n        assert True\n'
+                   'apply_profile(globals(), {"test_old": {"node_census"}})\n')
+        cases = (
+            (fixture, fixture.replace('ids=["old"]', 'ids=["new"]'), 'test_case[old]', 'test_case[new]'),
+            (wrapper, wrapper.replace('def test_old', 'def test_new'), 'TestProfile::test_old', 'TestProfile::test_new'),
+        )
+        for base_source, head_source, old_name, new_name in cases:
+            with self.subTest(node=new_name):
+                old, new = (maker.canonical_node(f'{path}::{name}') for name in (old_name, new_name))
+                read = lambda _: (base_source, head_source)
+                possible, automatic = node_census.source_renames({old}, {new}, read, maker.canonical_node)
+                self.assertEqual(possible, {old: new})
+                self.assertEqual(automatic, {})
+                prior = json.dumps({'schema': 2, 'removed': [], 'removed_nodes': [
+                    {'node': old, 'reason': 'Prior cleanup', 'owner': 'test-owner'}]})
+                with patch.object(policy, 'read_file', side_effect=[base_source, head_source]):
+                    with self.assertRaisesRegex(ValueError, 'Unlisted disappeared'):
+                        trusted_verdict.compare_census({old}, {new}, prior, prior, 'a' * 40, 'b' * 40, maker)
+
+    def test_context_requires_both_reviewed_trees_and_unregistered_nodes(self):
+        snapshot = b'reviewed tree entries\0'
+        old, head = 'a' * 40, 'b' * 40
+        node = 'tests/test_a.py::test_case'
+        with patch.object(trusted_verdict, 'RENAME_CONTEXT_SHA256', hashlib.sha256(snapshot).hexdigest()):
+            with patch.object(trusted_verdict, 'git', return_value=snapshot) as git, \
+                 patch.object(policy, 'read_file', side_effect=[b'[]', b'{"skips":[]}']):
+                self.assertTrue(trusted_verdict.rename_context(old, head, {node}, maker))
+                self.assertEqual([call.args[2] for call in git.call_args_list], [old, head, 'HEAD'])
+            with patch.object(trusted_verdict, 'git', side_effect=[snapshot, b'changed\0']):
+                self.assertFalse(trusted_verdict.rename_context(old, head, {node}, maker))
+            with patch.object(trusted_verdict, 'git', side_effect=[snapshot, snapshot, b'changed\0']):
+                self.assertFalse(trusted_verdict.rename_context(old, head, {node}, maker))
+            with patch.object(trusted_verdict, 'git', return_value=snapshot), \
+                 patch.object(policy, 'read_file', side_effect=[json.dumps([{'nodeid': node}]), b'{"skips":[]}']):
+                self.assertFalse(trusted_verdict.rename_context(old, head, {node}, maker))
 
     def test_ambiguous_census_renames_are_refused_in_both_directions(self):
         single={'tests/test_a.py::test_old[x]'}
         multiple={'tests/test_a.py::test_new[x]','tests/test_a.py::test_other[x]'}
         for before,after in ((single,multiple),(multiple,single)):
             with self.subTest(before=before):
-                renames = node_census.source_renames(before, after, lambda _: self.fail("ambiguous match"), str)
+                _, renames = node_census.source_renames(before, after, lambda _: self.fail("ambiguous match"), str)
                 with self.assertRaisesRegex(ValueError,'Unlisted disappeared'):
                     node_census.compare(before,after,set(),renames=renames)
                 self.assertEqual(node_census.compare(before,after,before)['removed'],sorted(before))

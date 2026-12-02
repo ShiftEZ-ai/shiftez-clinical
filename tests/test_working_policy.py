@@ -1323,7 +1323,7 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             self.exercise_verdict_materialization('dev',real_reader=True,still_fails=True)
 
     def test_hosted_census_uses_the_same_rename_proof_for_pr_and_queue(self):
-        before = b'def test_a():\n    assert check() == 1\n'
+        before = b'def test_a():\n    assert len("x") == 1\n'
         renamed = before.replace(b'test_a', b'test_renamed')
         changed = renamed.replace(b"==", b">=")
         profile = verifier.hardening.load()
@@ -1487,6 +1487,7 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                    "TRUSTED_BOOTSTRAP": "false", "RUNNER_TEMP": str(folder),
                    "UNIT_COUNT": "1", "BROWSER_COUNT": "1", "GITHUB_RUN_ID":"1", "GITHUB_RUN_ATTEMPT":"1"}
             with patch.object(node_census,"base_nodes",return_value={"tests/test_a.py::test_a","tests/test_browser_a.py::test_a"}), patch.object(node_census,"removed_nodes",return_value=set()), patch.object(node_census,"emit") as emit_census, patch.object(verifier, "TRUSTED", trusted_root), patch.object(canaries, "verify_directory"), patch.object(sys, "argv", argv), patch.object(sys, "path", list(sys.path)), patch.dict(os.environ, env), \
+                 patch.object(verifier, "rename_context", return_value=True), \
                  patch.object(verifier, "settings", return_value=config), \
                  patch.dict(sys.modules, {"make_known_failures": maker}), patch.object(verifier, "git", side_effect=fake_git), \
                  patch.object(policy, "git", fake_git), patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted) as fetched, \
@@ -1663,33 +1664,38 @@ class BootstrapControlTests(unittest.TestCase):
                 {"node": node, "owner": "test-owner", "reason": "Reviewed removal"}]}).encode()
 
         cases = (
-            ("initial_kept", None, removal(kept), {renamed, kept}, False),
-            ("initial_renamed", None, removal(old), {renamed, kept}, False),
-            ("appended_renamed", empty, removal(old), {renamed, kept}, False),
-            ("initial_removed", None, removal(old), {kept}, True),
-            ("existing_reviewed", removal(old), removal(old), {kept}, True),
-            ("legacy_unchanged", old_ledger, old_ledger, {renamed, kept}, True),
+            ("initial_kept", None, removal(kept), {renamed, kept}, "only add nodes"),
+            ("initial_renamed", None, removal(old), {renamed, kept}, "only add nodes"),
+            ("appended_renamed", empty, removal(old), {renamed, kept}, "only add nodes"),
+            ("unlisted_renamed", None, empty, {renamed, kept}, "Unlisted disappeared"),
+            ("initial_removed", None, removal(old), {kept}, None),
+            ("existing_reviewed", removal(old), removal(old), {kept}, None),
+            ("legacy_unchanged", old_ledger, old_ledger, {old, kept}, None),
         )
-        for name, previous, candidate, collected, passed in cases:
+        for name, previous, candidate, collected, refusal in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
                 root = Path(folder)
                 files = {(head, policy.KNOWN): None, (base, source): before_code, (head, source): after_code,
                          (base, "ci/removed-tests.json"): previous, (head, "ci/removed-tests.json"): candidate}
                 runs = [{node: "passed" for node in collected}] * 2
+                def git(*args):
+                    if args[0] == "diff":
+                        return b".github/scripts/trusted_ci.py\0ci/removed-tests.json\0tests/test_a.py\0"
+                    return b"tests/test_a.py\0"
                 with patch.dict(os.environ, {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}), \
                      patch.object(policy, "read_file", side_effect=lambda revision, path: files[revision, path]) as read, \
-                     patch.object(verifier, "git", return_value=b"tests/test_a.py\0"), \
+                     patch.object(verifier, "git", side_effect=git), \
                      patch.object(node_census, "base_nodes", return_value={old, kept}), \
                      patch.object(maker, "collect_reports", return_value=runs):
                     args = ({"replicas": [1, 2], "tree": "c" * 40}, root, root / "out", head, base, base,
                             maker, {"canaries": False, "node_census": True})
-                    if passed:
+                    if refusal is None:
                         verifier.bootstrap_verdict(*args)
                     else:
-                        with self.assertRaisesRegex(ValueError, "only add nodes this PR actually removes"):
+                        with self.assertRaisesRegex(ValueError, refusal):
                             verifier.bootstrap_verdict(*args)
                 self.assertIn((base, "ci/removed-tests.json"), [call.args for call in read.call_args_list])
-                self.assertEqual((root / "out/verdict.json").is_file(), passed)
+                self.assertEqual((root / "out/verdict.json").is_file(), refusal is None)
 
 
     def test_findings_request_the_control_label_only_for_tier1_rows(self):
