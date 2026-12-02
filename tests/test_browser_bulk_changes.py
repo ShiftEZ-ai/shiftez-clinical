@@ -2409,6 +2409,44 @@ def test_a_late_select_all_reply_never_undoes_a_clear(browser, live_server, h):
         context.close()
 
 
+def test_a_late_saved_view_never_overwrites_a_newer_as_of_day(browser, live_server, h):
+    """A dated Clinic permissions link stays usable while views load. A day chosen there wins over a late default."""
+    person = h.seed['people'][0]
+    clinic = h.configure('services', {'name': 'November clinic', 'starts_on': '2020-01-01'})['record']
+    h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': clinic['id'],
+              'starts_on': '2026-11-10', 'ends_on': '2026-12-01'})
+    table = 'related-eligibilities'
+    saved = h.command('coordinator', 'table_view.create', {'table_key': table, 'name': 'In 2030',
+                      'definition': {'as_of': '2030-01-01'}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': table, 'scope': 'personal', 'view_id': saved['id']})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        views = re.compile(r'/api/table-views\?table=related-eligibilities$')
+        main = page.locator('#main')
+        row = main.locator('tbody tr', has_text='November clinic')
+        with holding(page) as held:
+            held.hold(views)
+            navigate(page, f'people/related/eligibilities?parent=people&of={person}&as_of=2026-11-01')
+            wait_held(page, held[views])
+            day = toolbar(main, 'Filter').get_by_label('As of', exact=True)
+            expect(day).to_have_value(re.compile('1 Nov 2026'))
+            expect(row).to_have_count(0)
+            day.fill('15/11/2026')
+            page.keyboard.press('Tab')
+            close_popover(page)
+            expect(row).to_be_visible()
+            expect(toolbar(main, 'Filter').get_by_label('As of', exact=True)).to_have_value(re.compile('15 Nov 2026'))
+            close_popover(page)
+            held.release(views)
+        menu = toolbar(main, 'Saved views')
+        expect(menu.get_by_role('menuitemradio', name=re.compile('^In 2030'))).to_have_attribute('aria-checked', 'false')
+        close_popover(page)
+        expect(toolbar(main, 'Filter').get_by_label('As of', exact=True)).to_have_value(re.compile('15 Nov 2026'))
+        expect(row).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_people_waits_for_slow_saved_views_then_keeps_a_day_chosen_after(browser, live_server, h):
     """Pre-review #8, as issue 2414 changed it: People on a saved view of 1 Jan 2030, reloaded, with the saved views slow
     to arrive, waits for them (no Filter meanwhile, DESIGN.md Loading) and opens on 1 Jan 2030; 15 Nov 2026 chosen after
