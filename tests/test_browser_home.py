@@ -726,6 +726,8 @@ def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, 
         db.get(m.Identity, h.seed['identities']['coordinator']).person_id = person
     day = local_today()
     starts = (day + timedelta(days=20)).isoformat()
+    organisation = h.get('coordinator', '/api/me')['organisation']
+    revisions = {key: organisation[key] for key in ('input_revision', 'availability_revision')}
 
     def lookahead(route):
         query = calendar_query(route.request.url)
@@ -737,7 +739,7 @@ def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, 
         events = [{'kind': 'duty', 'person_id': person, 'cancelled': False, 'label': 'Look-ahead duty',
                    'start': f'{starts}T08:00:00+03:00', 'end': f'{starts}T12:00:00+03:00',
                    'services': [{'name': 'Look-ahead clinic'}]}] if offset == 14 else []
-        route.fulfill(json={'events': events, 'pair_names': {}})
+        route.fulfill(json={'events': events, 'pair_names': {}, **revisions})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'requests')

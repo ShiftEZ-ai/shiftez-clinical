@@ -1042,13 +1042,23 @@ def create_app(settings: Settings | None = None, engine=None):
                     return
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
+    @contextmanager
+    def published_read():
+        # Duty flags, live evaluations and their revision stamps must see the same committed inputs.
+        with transaction(engine) as db:
+            if engine.dialect.name == 'postgresql':
+                db.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+            elif not db.connection().connection.driver_connection.in_transaction:
+                db.execute(text('BEGIN'))
+            yield db
+
     @app.get("/api/calendar")
     def calendar_view(request: Request, start: s.date, end: s.date, workspace_id: str | None = None,
                       programme_id: str | None = None, category_id: str | None = None, person_id: str | None = None,
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
         from .services.calendar import calendar
         from .services.conditional_reads import conditional_json
-        with transaction(engine) as db:
+        with published_read() as db:
             actor = actor_for(request, db)
             value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                              service_id, location_id, mode)
@@ -1092,16 +1102,6 @@ def create_app(settings: Settings | None = None, engine=None):
             return Response(status_code=304, headers={"ETag": tag})
         response.headers["ETag"] = tag
         return body
-
-    @contextmanager
-    def published_read():
-        # Duty flags, live evaluations and their revision stamps must see the same committed inputs.
-        with transaction(engine) as db:
-            if engine.dialect.name == 'postgresql':
-                db.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
-            elif not db.connection().connection.driver_connection.in_transaction:
-                db.execute(text('BEGIN'))
-            yield db
 
     @app.get("/api/schedule/sessions")
     def schedule_sessions(request: Request, response: Response, start: s.date, end: s.date, exclude: str | None = None,
@@ -3015,6 +3015,16 @@ def create_app(settings: Settings | None = None, engine=None):
                     sort_by=sort_by, sort_direction=sort_direction, collection_filter=collection_filter,
                     decided=decided, for_me=for_me),
                 audience_values=('requests', representation))
+
+    @app.get("/api/requests/{request_id}/replacement")
+    def report_replacement(request: Request, request_id: s.ID):
+        from .services.published_changes import approved_replace_actions
+        with published_read() as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator")
+            org = db.get(m.Organisation, actor.organisation_id)
+            return {"replace_action": approved_replace_actions(db, actor, [request_id]).get(request_id),
+                    "input_revision": org.input_revision, "availability_revision": org.availability_revision}
 
     @app.get("/api/availability")
     def availability_list(request: Request):

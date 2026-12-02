@@ -129,6 +129,64 @@ def test_published_attendance_and_revisions_share_one_read(h, monkeypatch, surfa
         assert any(f['code'] == 'UNAVAILABLE' and f['person_id'] == person for f in findings) is blocked
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_personal_calendar_report_status_and_revisions_share_one_read(h, monkeypatch):
+    from apps.api import main
+    from .test_published_operational import issue, report_duty
+
+    _, pub, _ = issue(h, (5,))
+    duty, = h.get('staff', '/api/publications/' + pub)['snapshot']['shifts']
+    assignment, = duty['participants']
+    report = report_duty(h, pub, assignment['id'])['record']
+    before = h.get('staff', '/api/pulse')
+    authenticate = main.authenticate
+
+    def withdraw_after_sign_in(*args, **kwargs):
+        actor = authenticate(*args, **kwargs)
+        monkeypatch.setattr(main, 'authenticate', authenticate)
+        h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Able to attend'},
+                  report['id'], report['revision'])
+        return actor
+
+    monkeypatch.setattr(main, 'authenticate', withdraw_after_sign_in)
+    path = '/api/calendar?start=2026-10-05&end=2026-10-06&person_id=' + assignment['person_id']
+    first = h.get('staff', path)
+    second = h.get('staff', path)
+    after = h.get('staff', '/api/pulse')
+    assert after['availability_revision'] > before['availability_revision']
+    for key in ('input_revision', 'availability_revision'):
+        assert (first[key], second[key]) == (before[key], after[key])
+    for body, state in ((first, 'submitted'), (second, None)):
+        own, = [event for event in body['events'] if event['kind'] == 'duty']
+        assert (own['id'], own['person_id'], own.get('report_status')) == (assignment['id'], assignment['person_id'], state)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_report_replacement_read_is_coordinator_only_and_department_scoped(h):
+    from .test_published_operational import issue, report_duty
+
+    _, pub, (shift,) = issue(h, (6,))
+    duty, = h.get('staff', '/api/publications/' + pub)['snapshot']['shifts']
+    assignment, = duty['participants']
+    report = report_duty(h, pub, assignment['id'])['record']
+    path = f"/api/requests/{report['id']}/replacement"
+    assert h.get('coordinator', path)['replace_action'] is None
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
+              report['id'], report['revision'])
+    action = h.get('coordinator', path)['replace_action']
+    assert (action['publication_id'], action['shift_id'], action['assignment_id']) == (pub, shift, assignment['id'])
+    h.get('staff', path, status=403)
+    h.get('approver', path, status=403)
+
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Other department')
+        db.add(other)
+        db.flush()
+        department = other.id
+    identity(h, 'other_coordinator', ['coordinator'], department=department)
+    assert h.get('other_coordinator', path)['replace_action'] is None
+
+
 def test_admin_only_reads_planner_days_sessions_and_all_events(h):
     identity(h, 'admin_only', ['admin'])
     publication_id = published_rota(h)

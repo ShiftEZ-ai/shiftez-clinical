@@ -103,7 +103,7 @@ import {CONTACT_KINDS,contactAudience} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
 import {RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED} from './generated.js';
-import {upcoming} from './agenda.js';
+import {upcoming,type DutyCalendar} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter} from './stale_bundle.js';
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
@@ -260,6 +260,11 @@ async function readCurrentSchedule<T extends DutyRevisions>(url:string,initial=g
   let data=await initial;
   if(epoch===scheduleEpoch&&olderDuties(data))data=await background<T>(url);
   if(olderDuties(data))throw new Error('The schedule changed. Reload to see the current duties.');
+  return data;
+}
+async function readDutyCalendar(url:string,initial?:Promise<DutyCalendar>){
+  const epoch=scheduleEpoch,data=await readCurrentSchedule<DutyCalendar>(url,initial);
+  if(epoch===scheduleEpoch)observeDutyRevisions(data);
   return data;
 }
 async function readPublication(id:string){
@@ -1772,7 +1777,10 @@ async function renderPage(live=false){
   // Pages that use deferred lists wait for them; Home and messages read their own bounded endpoints.
   try{if(needsDeferredCatalogues())await ensureCatalogues();
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
-    home:t=>{const phone=phoneLite();return homePage(ctx(),t,{openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:subscriptionPanel,phone,fixList:id=>openIssues(id),allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
+    home:t=>{const phone=phoneLite(),context=ctx();return homePage(context,t,{
+      openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:subscriptionPanel,
+      phone,upcoming:()=>upcoming(context,readDutyCalendar),replaceReportedDuty,
+      fixList:id=>openIssues(id),allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
     schedule:schedulePage,
     requests:t=>requestsPage(ctx(),t,{query:routeQuery,setQuery:q=>{routeQuery=q;history.replaceState(null,'',routeHash(view,routeParts,q));},
       showDay:(day,person)=>navigate(routeHash('schedule',['week',day],{person}).slice(1))}),
@@ -2860,7 +2868,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // Only your own duties in view: My duties on, or a reader the server gives only their own (maintenance); Show everyone where
   // the reader may see the team's.
   const mine={mine:!!me!.person_id&&(mineOnly||!team),onShowEveryone:mineOnly&&team?()=>{mineOnly=false;void redraw();}:undefined,
-    nextDuty:team?undefined:async()=>{const next=(await upcoming(ctx())).duties[0];if(!next)return null;const on=toLocal(next.start,zone()).slice(0,10);
+    nextDuty:team?undefined:async()=>{const next=(await upcoming(ctx(),readDutyCalendar)).duties[0];if(!next)return null;const on=toLocal(next.start,zone()).slice(0,10);
       return {label:`Next duty: ${formatDay(on,'UTC')}`,go:()=>navigate(`schedule/week/${on}`)};}};
   const editing=draft&&!reading;
   const weekHooks:WeekHooks=draftData?{fixedHeld:sessionsHeld(draftData),sessionsHeld:editing&&sessionsHeld(draftData),open:reading?readOnly:undefined,kept:reading,name:displayName,code:shortCode,details:s=>{if(s.context)readOnly(s);else if(!openSession(s))sessionDock(s,weekHooks.sessionActions?.(s));},view:readOnly,dnd,proposal,editable:editing,fresh,selected,onSelect:updateSelectionBar,refresh,
@@ -8150,6 +8158,21 @@ function openNoteTarget(n:Row){
   else if(n.kind==='rule'&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))navigate(ruleNoticeOf(n).hash);else navigate('inbox');
   void loadNavBadges(true);
 }
+type ReportReplacement={shift_id:string;assignment_id:string;start:string};
+function openReportReplacement(action:ReportReplacement|null){
+  if(!action){notify('This duty no longer needs replacement cover.','warning');return;}
+  const day=toLocal(action.start,zone()).slice(0,10);
+  navigate(`schedule/week/${day}?edit=none&shift=${encodeURIComponent(action.shift_id)}&replace=${encodeURIComponent(action.assignment_id)}`);
+}
+async function replaceReportedDuty(requestId:string){
+  const route=location.hash,session=sessionKey();
+  const url='/api/requests/'+encodeURIComponent(requestId)+'/replacement';
+  type Reply=DutyRevisions&{replace_action:ReportReplacement|null};
+  const reply=await readCurrentSchedule<Reply>(url,background<Reply>(url));
+  if(session!==sessionKey()||location.hash!==route)return;
+  observeDutyRevisions(reply);
+  openReportReplacement(reply.replace_action);
+}
 /** A rule notice names its rule (ruleNotice) from the notice's `link.policy_id` and `link.policy_name` (maintenance contract). */
 const ruleNoticeOf=(n:Row)=>ruleNotice(n.link?.policy_id,id=>find('policies',id),n.link?.policy_name);
 const noteTitle=(n:Row)=>n.kind==='rule'?ruleNoticeOf(n).text:String(n.title);
@@ -8168,10 +8191,7 @@ function noteItem(n:Row,after:()=>void,tag:'li'|'div'='li'){
   if(n.replace_action&&permits(CAPABILITY.COORDINATOR)){
     item.append(button('Replace',async()=>{
       const {notification}=await background<{notification:Row}>(`/api/notifications/${encodeURIComponent(n.id)}/destination`);
-      const action=notification.replace_action;
-      if(!action){notify('This duty no longer needs replacement cover.','warning');return;}
-      const day=toLocal(action.start,zone()).slice(0,10);
-      navigate(`schedule/week/${day}?edit=none&shift=${encodeURIComponent(action.shift_id)}&replace=${encodeURIComponent(action.assignment_id)}`);
+      openReportReplacement(notification.replace_action);
     },'secondary small',{'aria-label':'Replace: '+title}));}
   return item;
 }

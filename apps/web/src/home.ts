@@ -7,7 +7,7 @@ import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
-import {upcoming,type Upcoming} from './agenda.js';
+import type {Upcoming} from './agenda.js';
 import {get,command,sessionChanged,ApiError} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
@@ -43,6 +43,8 @@ export interface HomeHooks {
   /** Drawn for a phone: the employee Home, whatever else the account does; Needs you keeps
    *  what is answered or decided in Requests, a person's own duty and a draft's health (its Fix list opens on a phone too, D10). */
   phone:boolean;
+  upcoming:()=>Promise<Upcoming>;
+  replaceReportedDuty:(requestId:string)=>Promise<void>;
   /** A draft's Fix list: the Planner's panel on a desktop, the page on a phone (FIXLIST-UX). */
   fixList?:(rota:string)=>void;
 }
@@ -312,7 +314,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         each(i,{tone:'warn',title:ABSENCE_REPORT_LABEL,phone:true},x=>{const a=x.replace_action as {shift_id?:string;assignment_id?:string}|undefined,
           replace=!!a?.shift_id&&!!a.assignment_id&&x.status==='approved';
           return {action:replace?'Replace':'Open',context:[x.person,when(x),x.status==='approved'?'needs cover':'waiting for approval'].filter(Boolean).join(' · '),
-            go:()=>ctx.navigate(`schedule/week/${dayOf(x)}?edit=none${a?.shift_id?'&shift='+enc(a.shift_id):''}${replace?'&replace='+enc(a!.assignment_id!):''}`)};},
+            go:replace?()=>hooks.replaceReportedDuty(x.request_id):()=>ctx.navigate(`schedule/week/${dayOf(x)}?edit=none${a?.shift_id?'&shift='+enc(a.shift_id):''}`)};},
           {action:'Show',go:()=>ctx.navigate('requests?type=other')});
         continue;
       case 'patterns':row={tone:'warn',title:'Weekly availability',action:'Review',go:()=>ctx.navigate('requests?status=waiting'),to:'requests',context:'Waiting for approval'};break;
@@ -553,7 +555,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   // Add to calendar sits on the hero when there is one, else beside All.
   const subscribe=link('Add to calendar',()=>subscribeAfter(list,subscribe,hooks),{'aria-expanded':'false'});
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
-    const {duties,pairs}:Upcoming=await upcoming(ctx);
+    const {duties,pairs}=await hooks.upcoming();
     const next=duties[0];
     if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),time(next),clinic(next));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
