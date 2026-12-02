@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from time import perf_counter
 from typing import Callable
+from urllib.parse import urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -152,14 +153,39 @@ def open_colleague(run):
 
 def subscribe(run):
     page = run.page
-    navigate(page, "home")
-    page.get_by_role("button", name="Add to calendar", exact=True).click()
-    create = page.get_by_role("button", name="Subscribe in my calendar", exact=True)
-    run.commit("calendar_feed.create", create.click)
-    link = page.get_by_label(CALENDAR_LINK, exact=True)
-    expect(link).to_be_visible()
-    page.wait_for_function(r"""() => /\/calendar\/[\w-]+\.ics$/.test(document.querySelector('.feed-url')?.value || '')""")
-    require(run.h.get("staff", "/api/calendar-feed")["active"], "Calendar subscription did not persist")
+    feed_path = "/api/calendar-feed"
+    feed_status = None
+    stage = "open Home"
+
+    def observe_feed(response):
+        nonlocal feed_status
+        if response.request.method == "GET" and urlsplit(response.url).path == feed_path:
+            feed_status = response.status
+
+    def click_subscribe():
+        nonlocal stage
+        page.get_by_role("button", name="Subscribe in my calendar", exact=True).click()
+        stage = "receive the subscription create response"
+
+    page.on("response", observe_feed)
+    try:
+        navigate(page, "home")
+        stage = "click Add to calendar"
+        page.get_by_role("button", name="Add to calendar", exact=True).click()
+        stage = "click Subscribe in my calendar"
+        run.commit("calendar_feed.create", click_subscribe)
+        stage = "show the private calendar link"
+        link = page.get_by_label(CALENDAR_LINK, exact=True)
+        expect(link).to_be_visible()
+        stage = "check the private calendar link format"
+        page.wait_for_function(r"""() => /\/calendar\/[\w-]+\.ics$/.test(document.querySelector('.feed-url')?.value || '')""")
+        stage = "read the saved subscription"
+        require(run.h.get("staff", feed_path)["active"], "Calendar subscription did not persist")
+    except (PlaywrightError, AssertionError) as exc:
+        read = f"HTTP {feed_status}" if feed_status is not None else "no response observed"
+        raise VerificationError(f"Calendar subscription failed at {stage} ({type(exc).__name__}). Feed read: {read}.") from None
+    finally:
+        page.remove_listener("response", observe_feed)
 
 
 def send_request(run):
