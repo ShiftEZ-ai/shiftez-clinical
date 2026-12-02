@@ -108,10 +108,18 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
         del values[required], values[available]
         return True
 
-    if semantic.get('code') in {'QUOTA_BELOW_MINIMUM', 'QUOTA_ABOVE_MAXIMUM'} and {'amount', 'actual'} <= detail.keys():
-        direction = 1 if semantic['code'] == 'QUOTA_BELOW_MINIMUM' else -1
+    from .quotas import QUOTA_DEVIATION_CODES
+    code = semantic.get('code')
+    if code in QUOTA_DEVIATION_CODES.values() and {'amount', 'actual'} <= detail.keys():
+        direction = 1 if code.startswith('QUOTA_BELOW_') else -1
         if add_measure(detail, 'amount', 'actual', direction):
             detail.pop('difference', None)
+    if code == 'BALANCE_GOAL' and {'expected', 'actual', 'status'} <= detail.keys():
+        from .fairness import parse_quota_goal_id
+        if parse_quota_goal_id(detail.get('goal_id')):
+            if add_measure(detail, 'expected', 'actual', 1 if detail['status'] == 'below' else -1):
+                for field in ('planned', 'low', 'high'):  # These repeat the quota's actual or exact target.
+                    detail.pop(field, None)
     for values in (semantic, detail):
         for required, available, direction in (('required', 'available', 1), ('required', 'available_upper_bound', 1),
                                               ('required_hours', 'actual_hours', 1), ('maximum', 'scheduled', -1),

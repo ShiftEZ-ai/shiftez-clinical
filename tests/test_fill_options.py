@@ -1,7 +1,7 @@
 """Fill options: every person checked for one open place, with only the problems adding them would create."""
 import copy
 import pytest
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, finding_observations
 from apps.api.services import staffing
 from apps.api.services.issues import issue_key
 from packages.contracts import schemas as s
@@ -77,6 +77,74 @@ def test_fill_options_rank_and_explain_and_match_the_full_check(h, extra):
         # more than the candidate-only projection used by this legacy parity check.
         assert {(c, r) for c, r, _ in key(evaluate(trial)) - key(before)} <= {
             (f['code'], f['rule_id']) for f in row['findings']}, row['display_name']
+
+
+@pytest.mark.parametrize(('service', 'queued'), [(0, False), (1, True)], ids=['improves', 'unchanged'])
+def test_fill_options_keep_eligible_candidates_with_existing_quota_targets(h, service, queued):
+    person = h.seed['people'][0]
+    quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 3,
+                      'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
+                     {'person_id': person, 'service_id': h.seed['services'][0]}, severity='advisory')
+    w = h.shift(h.workspace(), people=[person])['workspace']
+    added = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[], service=service)
+    w, shift_id = added['workspace'], added['shift_id']
+    source = h.snapshot(w)
+
+    def shortfalls():
+        return {f['code']: (f['severity'], f['detail']['actual']) for f in finding_observations(evaluate(source))
+                if f['rule_id'] == quota['id'] and f['person_id'] == person}
+
+    assert shortfalls() == {'QUOTA_BELOW_TARGET': ('warning', 1), 'BALANCE_GOAL': ('warning', 1)}
+    result = options(h, w, shift_id)
+    row = next(row for row in result['candidates'] if row['person_id'] == person)
+    assert row['status'] == 'ok' and row['findings'] == []
+    if queued:
+        from apps.worker.main import process_one
+        from tests.test_fill_options_async import enqueue
+
+        job_id = enqueue(h, w, shift_id)['job']['id']
+        assert process_one(h.app.state.engine)
+        job = h.get('coordinator', f'/api/jobs/{job_id}')['job']
+        assert job['status'] == 'succeeded'
+        assert job['result']['candidates'] == result['candidates']
+    trial = next(shift for shift in source['shifts'] if shift['id'] == shift_id)
+    trial['participants'].append({**result['slot'], 'person_id': person, 'id': 'trial', 'shift_id': shift_id})
+    actual = 2 if service == 0 else 1
+    assert shortfalls() == {'QUOTA_BELOW_TARGET': ('warning', actual), 'BALANCE_GOAL': ('warning', actual)}
+    assert next(shift for shift in h.detail(w)['shifts'] if shift['id'] == shift_id)['participants'] == []
+
+
+@pytest.mark.parametrize(('comparison', 'severity', 'code', 'status'), [
+    ('minimum', 'mandatory', 'QUOTA_BELOW_MINIMUM', 'blocked'),
+    ('target', 'advisory', 'QUOTA_BELOW_TARGET', 'warn'),
+])
+@pytest.mark.parametrize('amount', [1, 2], ids=['new', 'worse'])
+def test_fill_options_keep_new_and_worse_replacement_quota_findings(h, comparison, severity, code, status, amount):
+    outgoing, candidate = h.seed['people'][:2]
+    quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': comparison, 'amount': amount,
+                      'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': outgoing}, severity=severity)
+    w = h.shift(h.workspace(), people=[outgoing])['workspace']
+    source = h.snapshot(w)
+    shift = source['shifts'][0]
+
+    def shortfalls():
+        return [(f['severity'], f['detail']['actual'], f['detail']['amount'])
+                for f in finding_observations(evaluate(source))
+                if f['rule_id'] == quota['id'] and f['person_id'] == outgoing and f['code'] == code]
+
+    finding_severity = 'error' if severity == 'mandatory' else 'warning'
+    assert shortfalls() == ([(finding_severity, 1, amount)] if amount > 1 else [])
+    result = options(h, w, shift['id'], replace_assignment_id=shift['participants'][0]['id'])
+    row = next(row for row in result['candidates'] if row['person_id'] == candidate)
+    assert row['status'] == status
+    [finding] = [f for f in row['findings'] if f['code'] == code]
+    assert (finding['rule_id'], finding['person_id']) == (quota['id'], outgoing)
+    assert (finding['severity'], finding['detail']['actual'], finding['detail']['amount']) == (finding_severity, 0, amount)
+    if comparison == 'target':
+        [goal] = [f for f in row['findings'] if f['code'] == 'BALANCE_GOAL' and f['rule_id'] == quota['id']]
+        assert (goal['severity'], goal['person_id'], goal['detail']['actual']) == ('warning', outgoing, 0)
+    shift['participants'][0]['person_id'] = candidate
+    assert shortfalls() == [(finding_severity, 0, amount)]
 
 
 def test_shared_safety_exclusions_keep_finding_detail(h):
@@ -358,7 +426,6 @@ def test_remaining_cover_on_a_later_subinterval_is_not_a_resolution(h):
 def test_every_grouped_cover_line_must_be_resolved(h):
     from .test_rule_catalogue_guard import catalogue, line
     from .test_rule_catalogue_api import person
-    from packages.domain.validation import finding_observations
     w, target, old = companion_case(h)
     data = h.snapshot(w)
     trigger, candidate, other = h.seed['people']

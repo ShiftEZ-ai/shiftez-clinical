@@ -1629,12 +1629,13 @@ def quota_goal_reports(data, report=None):
     return goals
 
 
-def evaluate_goals(data, add, quota_report=None):
+def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
     """Validator findings: one advisory finding per person (or pair) outside the goal's band. Returns the reports."""
     reports = []
     names = lambda pid: data['people'].get(pid, {}).get('display_name', 'Someone')
-    policies = {policy['id']: policy for policy in data['policies'] + balance_goals(data)}
-    groups = goal_groups(data)
+    balance = [] if quota_only else balance_goals(data)
+    policies = {policy['id']: policy for policy in data['policies'] + balance}
+    groups = goal_groups(data, balance)
     if data.get('person_rule_subjects') is not None:
         # Reduced candidate checks consume findings, not department workload scores.
         groups = [group for group in groups if group[0]['definition']['rule']['metric'] != 'workload']

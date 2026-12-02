@@ -1860,7 +1860,7 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 
 
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
-             trial_cache=None, workload_hours_cache=None) -> dict:
+             trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -1870,7 +1870,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     mandatory personal rules, because advisory workload observations do not guide placements.
     `trial_cache` reuses personal rule checks and quota attribution for unchanged duties. Rebuild it after any fact,
     rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
-    `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison."""
+    `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison.
+    Staffing can supply the full quota source for a reduced trial and include target findings in its quota baseline."""
     from .generation import allocation_overtime_allowed
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
@@ -2107,6 +2108,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         # Quota-only rule admission consumes the complete quota report, never a full-rota validity claim.
         from .quotas import evaluate_quotas
         quota_report = evaluate_quotas(data, add, ancestor_ids, exception_for, explain=causes.quota if causes else None, contribution_cache=contribution_cache)
+        if quota_goals and quota_report is not None:
+            from .fairness import evaluate_goals
+            evaluate_goals(data, add, quota_report=quota_report, quota_only=True)
         return {'scope': 'quotas', 'findings': grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
                 'quota_report': quota_report}
 
@@ -2872,7 +2876,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     check()
 
     quota_report = (None if data.get('_skip_staffing_quota') else
-                    evaluate_quotas(data, add, ancestor_ids, exception_for,
+                    evaluate_quotas({**data, **quota_source} if quota_source is not None else data,
+                                    add, ancestor_ids, exception_for,
                                     explain=causes.quota if causes else None,
                                     contribution_cache=contribution_cache))
     check()
