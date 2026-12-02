@@ -368,6 +368,10 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- Short codes (Places & services): a service or location may carry an optional short code by the duty type's rule (A–Z
+  and 0–9, up to 6; `ShortCode` in the contracts), set in its form or in place on one row or many, with Undo; a grid
+  chip says the code while its tip and accessible name keep the name, a schedule image copies the drawn grid, and a
+  blank code shows the name.
 - Times of day (Configuration › Scheduling, `times_of_day.ts`): the department's named parts of the day, one row each by start
   (code in its colour, name, one-character code, start, colour, where it ends), the contract's defaults until saved; a name,
   code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty
@@ -1111,7 +1115,8 @@ and a desktop window narrowed below it gets the same rule at once.
   `00 Contents.csv` first, accounting for every day asked; at most 24 sets.
 - *Images for › Each group* (team readers, images only) adds groups to the sets: saved Schedule views and *Everyone
   else*, each a People image of the published schedule rebuilt from an allow-list (members' names, codes and duties; a
-  duty outside the group's filter dashed; leave as Away alone, never its type); a group with no one is skipped and named.
+  trainee's supervisor line only where the People image draws it, never worked out by the group; a duty outside the
+  group's filter dashed; leave as Away alone, never its type); a group with no one is skipped and named.
 - A saved Schedule view keeps the settings last printed from it; Print from that view starts with them, before the
   session's settings and the personal and department presets.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,

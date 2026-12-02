@@ -98,7 +98,9 @@ def check_pooled_cover_line(data, ids, spec):
 
     short = copy.deepcopy(data)
     place(short, ids['duty'], [ids['p0']])
-    assert gaps(evaluate(short), 'error') == [tuple(expected['validator'])]
+    shortfalls = gaps(evaluate(short), 'error')
+    assert shortfalls == [tuple(expected['validator'])]
+    assert not gaps(evaluate(disabled(short, rid)), 'error'), 'scenario not sensitive'
 
     for seed in expected['seed_robustness']['seeds']:
         result = solve(data, seed)
@@ -109,7 +111,7 @@ def check_pooled_cover_line(data, ids, spec):
         score = schedule_score(candidate, validation, options)['components']['rules']['value']
         assert score < 1
         assert abs(result['compiled_component_values']['rules'] - score) <= 0.000051
-    return {'assertions': {'boundary', 'validator', 'seed_robustness'}, 'bindings': {'cover': 1}}
+    return {'assertions': {'boundary', 'validator', 'seed_robustness'}, 'bindings': {'cover': len(shortfalls)}}
 
 
 def disabled(data, rid):
