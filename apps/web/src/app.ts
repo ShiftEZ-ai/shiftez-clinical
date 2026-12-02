@@ -82,7 +82,7 @@ import {leaveAllowanceSettings} from './leave_balances.js';
 import {personProfilePanels,personSections,personTabs,profileSection,profileRow,type ProfileParts} from './person_profile.js';
 import {bulkImpactDialog,comparePanel,scheduleView} from './planner_tools.js';
 import {mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
-import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
+import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runError} from './findings.js';
 import {issuesPage,issueKey,type IssuesHooks} from './issues.js';
@@ -98,7 +98,7 @@ import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
 import {fairnessPage,resetFairness,restoreFairnessViews,nothingPublished} from './fairness.js';
-import {wishesPanel,wishTypeSettingsFields} from './wishes.js';
+import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
@@ -139,7 +139,7 @@ import {menu,menuSource,opens} from './dom.js';  // the shared menu (UX › cont
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
-import {SAFETY_DECIDED,UNDECIDED,baselineSourceLabel,changeLabel,refreshPlan} from './draft_baseline.js';
+import {SAFETY_DECIDED,UNDECIDED,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -842,6 +842,7 @@ const sectionLabel=(p:Row)=>{const s=String(p.directory_section||'');return /^[a
 // The Names default (department, or the person's own choice) as a label; a view's Person label replaces it.
 // The names default (department, or the person's own choice) as the contract maps it to a label (NAME_LABEL_DEFAULTS).
 const NAME_LABEL=NAME_LABEL_DEFAULTS as unknown as Record<NameMode,PersonLabel>;
+const nameModeLabels:Record<NameMode,string>={code:'Short code',short:'Initial + family name',full:'Full name',number:'Staff number'};
 /** The department's display settings; with person labels on (an admin flag), its own Person label is the default (D75). */
 const displaySettings=()=>((me?.department as Row|undefined)?.display_settings||{}) as Row;
 const labelsDesigned=()=>displaySettings().person_labels_enabled===true;
@@ -2372,8 +2373,7 @@ function openRotaPanel(rotaId:string,ruleId=''){
 type BaselineRefreshPreview={
   workspace_id:string;revision:number;baseline:{id:string;snapshot_hash:string;included_sources:string[];omitted_sources:string[]}|null;
   current_hash:string;comparison_hash:string;
-  changes:{source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety:boolean;mandatory:boolean;
-    rule_changes?:{id:string;name:string;baseline:string[]|null;department:string[]|null;draft:string[]|null;baseline_known:boolean}[]}[];
+  changes:BaselineChange[];
   unknown_sources?:string[];unknown_omitted_sources?:string[];conflicts:string[];ready:boolean;captured_initial?:boolean;local_adjustments?:Row[];target_overrides?:Row[];
 };
 type RefreshPlan=ReturnType<typeof refreshPlan>;
@@ -2429,55 +2429,89 @@ function baselineDriftFor(w:Row,inBar=true,landed?:(control:HTMLElement|null)=>v
 async function refreshDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
   showBaselineReview(w,refreshPage,await baselinePreview(w));
 }
+function baselineSettingValue(field:string,value:unknown):Child{
+  if(value==null)return 'Not set';
+  if(Array.isArray(value))return value.length?el('ul',{},...value.map(x=>el('li',{},baselineSettingValue(field,x)))):'None';
+  if(typeof value==='object'){
+    const entries=Object.entries(value);
+    return entries.length?ruleFacts(entries.map(([k,v])=>[statusLabel(k),baselineSettingValue(field+'.'+k,v)])):'No fields';
+  }
+  if(typeof value==='boolean')return value?'Yes':'No';
+  if(field.startsWith('generation_defaults.')){
+    const key=field.slice('generation_defaults.'.length);
+    const choices:Partial<Record<string,Choice[]>>=GENERATION_CHOICES;
+    const label=choices[key]?.find(c=>c.value===value)?.label;
+    if(label)return label;
+    if(typeof value==='number'){
+      if(key.endsWith('_seconds'))return `${value} s`;
+      if(key.endsWith('_minutes'))return `${value} min`;
+      if(key.endsWith('_percent'))return `${value}%`;
+      if(key==='scoring.wish_debt_cap')return `${value}×`;
+    }
+  }
+  if(typeof value==='string'){
+    if(field==='display_settings.names_default')return nameModeLabels[value as NameMode]??value;
+    if(field.endsWith('.approver_roles'))return roleLabel(value);
+    if(field.startsWith('display_settings.autoschedule_animation.')||field.endsWith('.approval')||
+       field==='generation_defaults.objective_order'||field==='generation_defaults.scoring.lead_balance')return statusLabel(value);
+    return value||'Empty text';
+  }
+  return String(value);
+}
+function comparisonFacts<T>(name:string,values:ComparedValues<T>,show:(value:T)=>Child){
+  const facts=ruleFacts(([['baseline','Saved baseline'],['department','Department'],['draft','This draft']] as const)
+    .map(([key,label])=>[label,key==='baseline'&&!values.baseline_known?'Unknown':show(values[key])]));
+  return el('section',{'aria-label':name},el('strong',{},bidi(name)),facts);
+}
 function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:BaselineRefreshPreview,previousReason?:string){
-  const changed=preview.changes||[],plan=refreshPlan(preview);
+  const groups=reviewGroups(preview.changes||[]),plan=refreshPlan(preview);
   const message=previousReason===undefined?'':'The comparison changed. Review it again.';
   baselineDriftCache.set(baselineDriftKey({id:preview.workspace_id,baseline:preview.baseline}),plan);
   const editable=canReviewBaseline(w)&&editableDraft(w,me!.identity_id);
-  type Change=BaselineRefreshPreview['changes'][number];
-  const comparison=(body:HTMLElement,decide?:(item:Change)=>Child)=>{
+  type Group=typeof groups[number];
+  const comparison=(body:HTMLElement,decide?:(group:Group)=>Child)=>{
     if(!preview.baseline)body.append(el('p',{class:'span-2'},'This draft has no saved baseline.'));
     if(plan.missing)body.append(el('p',{class:'span-2'},`Earlier values are missing for ${plan.missing}.`+
       (editable?' Applying this refresh records the missing values for future comparisons.':'')));
     if(!plan.apply)body.append(note(plan.empty,'info'));
-    if(!changed.length)return;
-    const rows=changed.map(item=>{
-      const details=el('div',{},changeLabel(item));
-      for(const rule of item.rule_changes||[]){
-        const facts=el('dl',{class:'request-facts'});
-        for(const [key,label] of [['baseline','Saved baseline'],['department','Department'],['draft','This draft']] as const){
-          const values=rule[key],words=key==='baseline'&&!rule.baseline_known?'Unknown':values===null?'Not present':values.join(' · ')||'No active statements';
-          facts.append(el('dt',{},label),el('dd',{},words));}
-        details.append(el('section',{'aria-label':rule.name},el('strong',{},bidi(rule.name)),facts));}
-      if(item.source==='rules'&&item.status==='conflict'&&preview.baseline?.omitted_sources.includes('rules'))
-        details.append(el('p',{},'These rules follow department defaults. This draft keeps its adjustments.'));
-      return [baselineSourceLabel(item.source),details,...(decide?[decide(item)]:[])];});
+    if(!groups.length)return;
+    const rows=groups.map(group=>{
+      const details=el('div',{}),labels=group.items.map(c=>baselineSourceLabel(c.source));
+      const statuses=group.items.map(changeLabel);
+      const sameStatus=statuses.every(s=>s===statuses[0]);
+      if(sameStatus)details.append(statuses[0]);
+      group.items.forEach((item,i)=>{
+        if(!sameStatus)details.append(el('p',{},labels[i]+' · '+statuses[i]));
+        for(const rule of item.rule_changes||[])details.append(comparisonFacts(rule.name,rule,values=>
+          values===null?'Not present':values.length?el('div',{},...values.map(v=>el('div',{},bidi(v)))):'No active statements'));
+        for(const setting of item.settings_changes||[]){
+          const wish=setting.field.match(/^wish_settings\.types\.([^.]+)\./);
+          const name=wish?wishKindLabel(wish[1])+' · '+setting.label:setting.label;
+          details.append(comparisonFacts(name,setting,v=>baselineSettingValue(setting.field,v)));
+        }
+        if(item.source==='rules'&&item.status==='conflict'&&preview.baseline?.omitted_sources.includes('rules'))
+          details.append(el('p',{},'These rules follow department defaults. This draft keeps its adjustments.'));
+      });
+      return [labels.join(' / '),details,...(decide?[decide(group)]:[])];});
     const list=table(['Group','Change',...(decide?['Decision']:[])],rows);list.classList.add('span-2');body.append(list);
   };
   if(!plan.apply||!editable){showDialog(editable?'Refresh draft baseline':'Review draft baseline',message,body=>comparison(body));return;}
   const review=formDialog('Refresh draft baseline',message,form=>{
     const decisions=new Map<string,HTMLSelectElement>(),fixed:Record<string,string>={};
-    const shared=['score','auto'];
-    const together=shared.some(k=>preview.baseline?.included_sources.includes(k))&&shared.every(k=>changed.some(c=>c.source===k));
     // L11: Apply waits, saying why, until every conflict is decided ("Choose…" until then).
     const why=el('span',{class:'decide-count',role:'status',id:`refresh-why-${w.id}`});
     const sync=()=>{const b=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
       const open=[...decisions.values()].some(s=>!s.value);why.textContent=open?UNDECIDED:'';
       if(!why.isConnected)form.querySelector('.form-footer')?.prepend(why);
       if(b&&!b.hasAttribute('aria-busy')){b.disabled=open;if(open)b.setAttribute('aria-describedby',why.id);else b.removeAttribute('aria-describedby');}};
-    // The backend marks a binding department choice, including historical changes of unknown severity.
-    const decide=(item:Change)=>{
-      if(item.safety){fixed[item.source]='use_department';return SAFETY_DECIDED;}
-      const linked=together&&shared.includes(item.source);
-      if(!linked&&item.status!=='conflict')return '';
-      if(decisions.has(item.source))return 'Uses the same decision';
-      const keys=linked?shared:[item.source],name=linked?'score and auto-schedule defaults':baselineSourceLabel(item.source);
-      const conflict=linked?preview.conflicts.some(k=>shared.includes(k)):item.status==='conflict';
+    const decide=({source,name,required,conflict,hasDecision}:Group)=>{
+      if(required){fixed[source]='use_department';return SAFETY_DECIDED;}
+      if(!hasDecision)return '';
       const s=select(`Decision for ${name}`,[{value:'use_department',label:'Use department'},{value:'keep_draft',label:'Keep this draft'}],conflict?'':'use_department');
       s.input.setAttribute('aria-label',`Decision for ${name}`);s.input.addEventListener('change',sync);
-      for(const key of keys)decisions.set(key,s.input);
+      decisions.set(source,s.input);
       return s.input;};
-    comparison(form,plan.decide||together||changed.some(c=>c.safety)?decide:undefined);
+    comparison(form,groups.some(g=>g.hasDecision)?decide:undefined);
     const reason=area('Reason',previousReason??'');reason.input.required=true;
     form.append(reason.wrap);
     if(decisions.size)queueMicrotask(sync);  // the footer and its Apply are added after this builder returns
@@ -5262,8 +5296,9 @@ function namesPage(target:HTMLElement){
     honorifics:[...((dept.honorifics as string[]|undefined)||HONORIFIC_DEFAULTS)],name_particles:[...((dept.name_particles as string[]|undefined)||NAME_PARTICLE_DEFAULTS)]};
   const people=rows('people').filter(p=>p.active!==false);
   const used=new Map<string,number>();for(const p of people){const c=shortCode(p);used.set(c,(used.get(c)||0)+1);}
-  const first=people[0],modes:[NameMode,string,string][]=[['code','Short code',first?shortCode(first):'—'],['short','Initial + family name',first?personLabel(first,NAME_LABEL.short):'—'],['full','Full name',first?fullNameOf(first):'—'],['number','Staff number',String(first?.staff_number||'—')]];
-  const modeBox=el('div',{class:'name-modes',role:'radiogroup','aria-label':'Show names as'},...modes.map(([value,label,eg])=>{
+  const first=people[0],modes:[NameMode,string][]=[['code',first?shortCode(first):'—'],['short',first?personLabel(first,NAME_LABEL.short):'—'],['full',first?fullNameOf(first):'—'],['number',String(first?.staff_number||'—')]];
+  const modeBox=el('div',{class:'name-modes',role:'radiogroup','aria-label':'Show names as'},...modes.map(([value,eg])=>{
+    const label=nameModeLabels[value];
     const r=el('input',{type:'radio',name:'name-mode',value}) as HTMLInputElement;r.checked=(isAdmin?dept.names_default||'full':nameMode())===value;r.addEventListener('change',()=>{if(isAdmin){draft.names_default=value;touch();}else{setNameMode(value);notify('Names will show as '+label.toLowerCase()+' on the schedule.');}});
     return el('label',{class:'name-mode'},r,el('span',{},el('strong',{},label),el('small',{},eg)));}));
   const canEdit=permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR);

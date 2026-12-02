@@ -4,14 +4,17 @@ from datetime import date
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.services.workspace_access import append_access
+from apps.api.workspace_baselines import latest, verify
 from .governance_support import identity
 from .test_browser import browser, expect_loaded, live_server, navigate, new_draft, planner_tool, save_dialog, sign_in  # noqa: F401
 from .test_publish_revised_mandatory import revise
+from .test_staff_wishes import department_settings
 from .test_workspace_baselines import legacy_display_draft
 
 pytestmark = pytest.mark.browser
@@ -76,10 +79,8 @@ def test_custom_draft_baseline_survives_reload_and_opens_refresh_review(browser,
             expect(apply).to_have_count(0)
         else:
             expect(refresh.get_by_role("table")).to_be_visible()
-            paired = {"score", "auto"}
-            linked = (paired.intersection(baseline["included_sources"])
-                      and paired.issubset({row["source"] for row in preview["changes"]}))
-            decisions = preview["conflicts"] or linked or any(row["safety"] for row in preview["changes"])
+            decisions = preview["conflicts"] or any(row["safety"] or row.get("decision_group") or row.get("settings_changes")
+                                                     for row in preview["changes"])
             expect(refresh.get_by_role("columnheader", name="Decision")).to_have_count(int(bool(decisions)))
             expect(refresh.get_by_label("Reason", exact=True)).to_have_value("")
             undecided = [c for c in preview["changes"] if c["status"] == "conflict" and not c["safety"]]
@@ -154,7 +155,15 @@ def test_incomplete_comparison_keeps_confirmed_changes_and_conflict_decisions(br
         **current, "unknown_omitted_sources": ["auto"], "unknown_sources": ["auto", "display"],
         "ready": False, "conflicts": ["display", "rules"],
         "comparison_hash": "0" * 64,
-        "changes": [{"source": "display", "status": "conflict", "safety": False},
+        "changes": [{"source": "display", "status": "conflict", "safety": False,
+                     "settings_changes": [{"field": "display_settings.autoschedule_animation.mode",
+                                           "label": "Auto-schedule animation mode", "baseline_known": True,
+                                           "baseline": None, "department": "fly", "draft": "off"},
+                                          {"field": "display_settings.person_labels_enabled", "label": "Person labels",
+                                           "baseline_known": True, "baseline": False, "department": True, "draft": False}]},
+                    {"source": "auto", "status": "department", "safety": False,
+                     "settings_changes": [{"field": "generation_defaults.shortlist_width", "label": "People tried first",
+                                           "baseline_known": False, "baseline": None, "department": 0, "draft": 0}]},
                     {"source": "rules", "status": "conflict", "safety": True, "mandatory": True,
                      "rule_changes": [{"id": "rule-a", "name": "Weekly limit", "baseline_known": False,
                                        "baseline": None, "department": ["At most 4 duties"], "draft": None}]}],
@@ -166,13 +175,21 @@ def test_incomplete_comparison_keeps_confirmed_changes_and_conflict_decisions(br
         sent = []
         page.on("request", lambda request: sent.append(request.post_data_json) if is_baseline_apply(request) else None)
         navigate(page, f"planner/{draft['id']}")
-        page.get_by_role("button", name=re.compile(r"^2 confirmed department changes .*comparison incomplete$")).click()
+        page.get_by_role("button", name=re.compile(r"^3 confirmed department changes .*comparison incomplete$")).click()
         dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
         expect(dialog).to_contain_text("Earlier values are missing for Auto-schedule settings, Display defaults.")
         expect(dialog.get_by_role("row").filter(has_text="Rules and adjustments")).to_contain_text(
             "Use department (required)")
         rule = dialog.get_by_role("region", name="Weekly limit")
         expect(rule.get_by_role("definition")).to_have_text(["Unknown", "At most 4 duties", "Not present"])
+        expect(dialog.get_by_role("region", name="Auto-schedule animation mode").get_by_role("definition")).to_have_text(
+            ["Not set", "Fly", "Off"])
+        expect(dialog.get_by_role("region", name="Person labels").get_by_role("definition")).to_have_text(["No", "Yes", "No"])
+        expect(dialog.get_by_role("region", name="People tried first").get_by_role("definition")).to_have_text(
+            ["Unknown", "0", "0"])
+        auto = dialog.get_by_role("row").filter(has_text="Auto-schedule settings")
+        expect(auto).to_contain_text("Use department (required)")
+        expect(auto.get_by_role("combobox")).to_have_count(0)
         choice = dialog.get_by_label("Decision for Display defaults", exact=True)
         apply = dialog.get_by_role("button", name="Apply refresh", exact=True)
         reason = dialog.get_by_label("Reason", exact=True)
@@ -190,7 +207,8 @@ def test_incomplete_comparison_keeps_confirmed_changes_and_conflict_decisions(br
         assert sent[0]["payload"] == {
             "expected_baseline_hash": reviewed["baseline"]["snapshot_hash"],
             "expected_comparison_hash": reviewed["comparison_hash"],
-            "decisions": {"display": "keep_draft", "rules": "use_department"}, "reason": "Review the confirmed changes",
+            "decisions": {"display": "keep_draft", "rules": "use_department", "auto": "use_department"},
+            "reason": "Review the confirmed changes",
         }
 
         latest = read.value.json()
@@ -395,33 +413,174 @@ def test_background_comparison_retries_the_read_on_the_same_draft(browser, live_
         context.close()
 
 
-def test_one_decision_keeps_both_shared_defaults_with_the_normalized_reason(browser, live_server, h):
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Department, h.seed["department_id"]).generation_defaults = {"mode": "fill_gaps", "scoring": {"wish_debt_cap": 2}}
-    draft = h.workspace("Shared scheduling defaults")
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Department, h.seed["department_id"]).generation_defaults = {"mode": "rebalance", "scoring": {"wish_debt_cap": 7}}
-    context, page = sign_in(browser, live_server, "coordinator")
+def set_review_settings(h, mode, cap, animation):
+    me = h.get("admin", "/api/me")
+    h.command("admin", "department.settings", {**department_settings(h),
+              "generation_defaults": {"mode": mode, "scoring": {"wish_debt_cap": cap}},
+              "autoschedule_animation": {"mode": animation}}, me["department"]["id"], me["organisation"]["revision"])
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
+def test_fresh_review_shows_the_current_personal_target_for_a_paused_goal(browser, live_server, h, width, height):
+    from .test_autoschedule_animation import save as save_animation
+    from .test_rule_catalogue_v2_fairness import convert, revise_person_target
+
+    person = h.seed["people"][0]
+    rule = h.policy({"kind": "balance_goal", "metric": "duties", "aim": "target", "period": "rota",
+                     "amount": 10, "person_amounts": {person: 7}}, severity="advisory")
+    convert(h)
+    save_animation(h, {"mode": "off"})
+    draft = h.workspace("Review a paused goal")
+    h.command("coordinator", "workspace.rule_adjust", {"policy_id": rule["id"], "mode": "off",
+              "reason": "Pause the goal in this draft"}, draft["id"], draft["revision"])
+    save_animation(h, {"mode": "fly"})
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    context, page = sign_in(browser, live_server, "coordinator", viewport={"width": width, "height": height}, phone_notice=True)
     try:
-        navigate(page, f"planner/{draft['id']}")
-        planner_tool(page, "Refresh draft baseline")
+        open_draft(page, live_server, draft, width)
+        expect(page.get_by_role("button", name=re.compile(r"^1 department change since this baseline"))).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith(path)) as opened:
+            planner_tool(page, "Refresh draft baseline")
+        first = opened.value.json()
+        [rule_row] = [r for c in first["changes"] for r in c.get("rule_changes", []) if r["id"] == rule["id"]]
+        dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
+        sides = dialog.get_by_role("region", name=rule_row["name"], exact=True).get_by_role("definition")
+        def target(n):
+            return re.compile(rf": aim for {n} duties\b")
+
+        expect(sides).to_have_text([target(7), target(7), "Not present"])
+        reason = dialog.get_by_label("Reason", exact=True)
+        reason.fill("Review the current target")
+
+        revise_person_target(h, person, 9)
+        goals = h.get("coordinator", "/api/fairness/goals")["goals"]
+        [goal] = [g for g in goals if g["policy_id"] == rule["id"]]
+        assert next(p["expected"] for p in goal["people"] if p["person_id"] == person) == 9
+        requests = []
+        page.on("request", lambda r: requests.append(r.post_data_json) if is_baseline_apply(r) else None)
+        with (page.expect_response(lambda r: is_baseline_apply(r.request)) as refused,
+              page.expect_response(lambda r: r.url.endswith(path)) as fresh):
+            dialog.get_by_role("button", name="Apply refresh").click()
+        assert refused.value.status == 409 and refused.value.json()["error"]["code"] == "STALE_BASELINE"
+        reviewed = fresh.value.json()
+        assert first["revision"] == reviewed["revision"] and first["comparison_hash"] != reviewed["comparison_hash"]
+        expect(dialog).to_contain_text("The comparison changed. Review it again.")
+        expect(sides).to_have_text([target(7), target(9), "Not present"])
+        expect(reason).to_have_value("Review the current target")
+        assert len(requests) == 1
+        reason.fill("Adopt the display change and retain the pause")
+        save_dialog(dialog, "Apply refresh")
+        assert len(requests) == 2 and requests[1]["expected_revision"] == reviewed["revision"]
+        assert requests[1]["payload"] == {
+            "expected_baseline_hash": reviewed["baseline"]["snapshot_hash"], "expected_comparison_hash": reviewed["comparison_hash"],
+            "decisions": {"display": "use_department"}, "reason": "Adopt the display change and retain the pause",
+        }
+        [pause] = h.detail(draft)["workspace"]["rule_adjustments"]
+        assert pause["policy_id"] == rule["id"] and pause["mode"] == "off"
+    finally:
+        context.close()
+
+
+def test_one_decision_keeps_both_shared_defaults_with_the_normalized_reason(browser, live_server, h):
+    check_shared_review(browser, live_server, h, 1440, 900)
+
+
+def test_phone_reviews_settings_and_tag_scopes_before_a_second_apply(browser, live_server, h):
+    check_shared_review(browser, live_server, h, 390, 844)
+
+
+def check_shared_review(browser, live_server, h, width, height):
+    tags = [h.configure("tags", {"name": name, "labels": ["people"]})["record"]["id"]
+            for name in ("First review tag", "Second review tag")]
+
+    def scope(operator):
+        return {"conditions": {"conditions": [{"field": "tags", "op": operator, "values": tags}]}}
+
+    rule = h.policy({"kind": "restriction"}, scope("any"))
+    set_review_settings(h, "fill_gaps", 2, "off")
+    draft = h.workspace("Shared scheduling defaults")
+    set_review_settings(h, "rebalance", 4, "fly")
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    context, page = sign_in(browser, live_server, "coordinator", viewport={"width": width, "height": height}, phone_notice=True)
+    try:
+        open_draft(page, live_server, draft, width)
+        expect(page.get_by_role("button", name=re.compile(r"^3 department changes since this baseline"))).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith(path)) as first:
+            planner_tool(page, "Refresh draft baseline")
         dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
         choice = dialog.get_by_label("Decision for score and auto-schedule defaults", exact=True)
+        display = dialog.get_by_label("Decision for Display defaults", exact=True)
+        shared = dialog.get_by_role("row").filter(has_text="Score and fairness / Auto-schedule settings")
+        expect(shared.get_by_role("combobox")).to_have_count(1)
         expect(choice).to_have_value("use_department")
-        expect(dialog.locator("select")).to_have_count(1)
+        expect(display).to_have_value("use_department")
+        cap = shared.get_by_role("region", name="Preference Debt Cap")
+        expect(cap.get_by_role("definition")).to_have_text(["2×", "4×", "2×"])
         choice.select_option("keep_draft")
+        display.select_option("keep_draft")
         reason = dialog.get_by_label("Reason", exact=True)
         reason.fill("  x  ")
-        dialog.get_by_role("button", name="Apply refresh").click()
+        apply = dialog.get_by_role("button", name="Apply refresh")
+        apply.click()
         expect(dialog).to_contain_text("Give a reason between 3 and 500 characters.")
+        reason.fill("Keep the reviewed defaults")
+
+        set_review_settings(h, "rebalance", 7, "fly")
+        replacement = h.command("coordinator", "policy.create", {
+            "name": rule["name"], "owner": "Rule reviewer", "source": "Synthetic comparison",
+            "starts_on": "2020-01-01", "definition": {"rule": {"kind": "restriction"}, "severity": "mandatory",
+                                                      "scope": scope("all"), "replaces_id": rule["id"]},
+        })["record"]
+        h.command("approver", "policy.activate", {"reason": "Review the updated tag scope"},
+                  replacement["id"], replacement["revision"])
+        sent = []
+        page.on("request", lambda r: sent.append(r.post_data_json) if is_baseline_apply(r) else None)
+        with (page.expect_response(lambda r: is_baseline_apply(r.request)) as refused,
+              page.expect_response(lambda r: r.url.endswith(path)) as fresh):
+            apply.click()
+        assert refused.value.status == 409 and refused.value.json()["error"]["code"] == "STALE_BASELINE"
+        assert sent[0]["payload"]["expected_comparison_hash"] == first.value.json()["comparison_hash"]
+        reviewed = fresh.value.json()
+        expect(dialog).to_contain_text("The comparison changed. Review it again.")
+        expect(reason).to_have_value("Keep the reviewed defaults")
+        expect(choice).to_have_value("use_department")
+        expect(display).to_have_value("use_department")
+        expect(dialog.get_by_role("button", name="Retry")).to_have_count(0)
+        expect(cap.get_by_role("definition")).to_have_text(["2×", "7×", "2×"])
+        modes = shared.get_by_role("region", name="Scheduling mode")
+        expect(modes.get_by_role("definition")).to_have_text(
+            ["Keep assignments and fill gaps", "Rebalance unlocked assignments", "Keep assignments and fill gaps"])
+        motion = dialog.get_by_role("row").filter(has_text="Display defaults").get_by_role("region", name="Auto-schedule animation mode")
+        expect(motion.get_by_role("definition")).to_have_text(["Off", "Fly", "Off"])
+        rules = dialog.get_by_role("row").filter(has_text="Rules and adjustments")
+        expect(rules).to_contain_text("Use department (required)")
+        regions = rules.get_by_role("region", name=rule["name"], exact=True)
+        for side, operator in (("Saved baseline", "any"), ("Department", "all")):
+            matches = regions.locator("dt", has_text=side).locator("+ dd").filter(
+                has_text=f"tags include {operator} of First review tag, Second review tag")
+            expect(matches).to_be_visible()
+        assert len(sent) == 1
+        choice.select_option("keep_draft")
         reason.fill(" " * 501 + "Keep the reviewed defaults" + " ")
         with page.expect_response(lambda r: is_baseline_apply(r.request)) as saved:
             save_dialog(dialog, "Apply refresh")
-        body = saved.value.request.post_data_json["payload"]
-        assert body["decisions"] == {"score": "keep_draft", "auto": "keep_draft"}
-        assert body["reason"] == "Keep the reviewed defaults"
-        assert saved.value.ok
-        current = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+        assert len(sent) == 2 and sent[1]["expected_revision"] == reviewed["revision"]
+        assert sent[1]["payload"] == {
+            "expected_baseline_hash": reviewed["baseline"]["snapshot_hash"], "expected_comparison_hash": reviewed["comparison_hash"],
+            "decisions": {"rules": "use_department", "score": "keep_draft", "display": "use_department"},
+            "reason": "Keep the reviewed defaults",
+        }
+        normalized = {**sent[1]["payload"]["decisions"], "auto": "keep_draft"}
+        assert saved.value.ok and saved.value.json()["result"]["decisions"] == normalized
+        with transaction(h.app.state.engine) as db:
+            stored = verify(latest(db, draft["id"]))["departments"][h.seed["department_id"]]
+            assert stored["generation_defaults"]["scoring"]["wish_debt_cap"] == 2
+            assert stored["generation_defaults"]["mode"] == "fill_gaps"
+            assert stored["display_settings"]["autoschedule_animation"]["mode"] == "fly"
+            event = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.baseline.refresh.apply",
+                                                         m.AuditEvent.target_id == draft["id"]))
+            assert event.reason == "Keep the reviewed defaults" and event.detail["baseline_refresh"]["decisions"] == normalized
+        current = h.get("coordinator", path)
         assert current["baseline"]["id"] != draft["baseline"]["id"]
         assert {row["source"] for row in current["changes"]} == {"score", "auto"}
     finally:

@@ -68,6 +68,23 @@ console.log(JSON.stringify([
     assert mixed == {**unknown, 'count': 2, 'decide': True}
 
 
+def test_review_decisions_follow_the_reported_backing_value_and_saved_history(client_modules):
+    result = node(client_modules, """const {reviewGroups}=await mod('draft_baseline.js');
+const score={source:'score',status:'department',settings_changes:[{baseline_known:true}]};
+const auto={...score,source:'auto',status:'conflict'},link=c=>({...c,decision_group:'generation_defaults'});
+const display={...score,source:'display',settings_changes:[{baseline_known:false}]};
+const decision=rows=>reviewGroups(rows).map(g=>[g.source,g.items.map(c=>c.source),g.required,g.conflict,g.hasDecision]);
+console.log(JSON.stringify([decision([score,auto]),decision([link(auto),link(score),display]),
+  decision([link(score),link({...auto,settings_changes:display.settings_changes})]),
+  decision([{source:'rules',status:'department',safety:true}])]));""")
+    assert result == [
+        [['score', ['score'], False, False, True], ['auto', ['auto'], False, True, True]],
+        [['auto', ['auto', 'score'], False, True, True], ['display', ['display'], True, False, True]],
+        [['score', ['score', 'auto'], True, True, True]],
+        [['rules', ['rules'], True, False, True]],
+    ]
+
+
 # D-068: the owner ruled helper text out of exactly these dialogs; system words never reach them.
 GONE = ['Review the frozen snapshot', 'The preview is read-only until', 'No source groups have changed',
         'Refresh the draft baseline after reviewing', 'frozen snapshot', 'source group', 'department inputs',
@@ -109,7 +126,7 @@ def test_draft_dialogs_use_the_shared_controls():
     assert 'b.disabled=open' in refresh and "aria-describedby',why.id" in refresh and 'UNDECIDED' in refresh
     assert 'note(plan.empty' in refresh and refresh.count('note(') == 1
     # A safety conflict has one outcome: said as text and sent as use_department, never a one-value picker.
-    assert "if(item.safety){fixed[item.source]='use_department';return SAFETY_DECIDED;}" in refresh
+    assert "if(required){fixed[source]='use_department';return SAFETY_DECIDED;}" in refresh
     assert 'disabled:true' not in refresh and 'decisions:{...fixed,' in refresh
     # New rota: the heading says Advanced once; the plural agrees; no recurring-sessions line under Start from.
     assert 'Advanced · Custom scope' not in forms and "plural(n,'group')" in new_rota and "'it depends':'they depend'" in new_rota

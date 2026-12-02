@@ -22,6 +22,26 @@ export const changeLabel=(c:{source?:string;status:string;mandatory?:boolean;rul
 /** The server requires this outcome for binding department changes and uncertain historical severity. */
 export const SAFETY_DECIDED='Use department (required)';
 export const UNDECIDED='Choose an outcome for each conflict';
+export type ComparedValues<T>={baseline:T;department:T;draft:T;baseline_known:boolean};
+export type BaselineChange={source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety:boolean;mandatory:boolean;
+  rule_changes?:(ComparedValues<string[]|null>&{id:string;name:string})[];
+  settings_changes?:(ComparedValues<unknown>&{field:string;label:string})[];
+  decision_group?:'generation_defaults'};
+/** The server marks rows that Apply saves together. Any unavailable setting rules out Keep for that whole decision. */
+export function reviewGroups(changes:BaselineChange[]){
+  const groups=new Map<string,BaselineChange[]>();
+  for(const change of changes){
+    const key=change.decision_group??change.source;
+    const items=groups.get(key);
+    if(items)items.push(change);else groups.set(key,[change]);
+  }
+  return [...groups.values()].map(items=>{
+    const first=items[0],required=items.some(c=>c.safety||c.settings_changes?.some(s=>!s.baseline_known));
+    const conflict=items.some(c=>c.status==='conflict');
+    return {items,source:first.source,name:first.decision_group?'score and auto-schedule defaults':baselineSourceLabel(first.source),
+      required,conflict,hasDecision:required||conflict||!!first.decision_group||items.some(c=>c.settings_changes?.length)};
+  });
+}
 /** A group can have both a confirmed change and missing historical values. Count only the confirmed changes. */
 export function refreshPlan({changes=[],unknown_sources,unknown_omitted_sources=[]}:{changes?:{status:string}[];unknown_sources?:string[];unknown_omitted_sources?:string[]}){
   const count=changes.filter(c=>c.status!=='draft').length,missing=(unknown_sources??unknown_omitted_sources).map(baselineSourceLabel).join(', ');
