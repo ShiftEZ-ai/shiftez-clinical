@@ -119,6 +119,47 @@ def test_current_safety_rule_binds_a_definition_added_after_capture(h, source):
                    for finding in result["findings"])
 
 
+@pytest.mark.parametrize("use", ["cover", "supervision"])
+def test_expired_duty_skill_with_valid_grant_blocks_publication(h, use):
+    from .test_resources_calendars import update
+
+    supervisor, trainee = h.seed["people"][1], h.seed["people"][0]
+    skill = h.configure("capabilities", {"name": "Captured duty skill", "starts_on": "2026-01-01"})["record"]
+    grant = h.command("credentialer", "grant.create", {"person_id": supervisor, "capability_id": skill["id"],
+        "starts_on": "2026-01-01", "evidence": "Synthetic duty qualification"})["record"]
+    start, end = "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"
+    if use == "cover":
+        definition = {"requirements": [{"minimum": 1, "capabilities": [{"capability_id": skill["id"], "minimum": 1}]}]}
+        people = [supervisor]
+        code = "CAPABILITY_GAP"
+    else:
+        definition = {"requirements": [{"minimum": 2}], "supervision": {
+            "capability_id": skill["id"], "trainee_category_ids": [h.seed["trainee_category"]],
+            "trainees_per_supervisor": 1, "require_pairing": True}}
+        people = [{"person_id": supervisor, "start": start, "end": end, "participation": "supervisor"},
+                  {"person_id": trainee, "start": start, "end": end, "participation": "trainee",
+                   "supervisor_person_id": supervisor}]
+        code = "SUPERVISION_GAP"
+    typ = h.configure("assignment_types", {"name": "Synthetic qualified duty", "starts_on": "2026-01-01",
+                                          "definition": definition})["record"]
+    placed = h.shift(h.workspace(), typ=typ["id"], start=start, end=end, people=people)
+    assert placed["validation"]["valid"]
+    submitted = h.lifecycle(placed["workspace"], "submit")["workspace"]
+    approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
+
+    update(h, "capabilities", skill, name="Current duty skill", ends_on="2026-10-04")
+    data = h.snapshot(approved)
+    assert data["capabilities"][skill["id"]]["name"] == skill["name"]
+    assert next(row for row in data["grants"] if row["id"] == grant["id"]) == grant
+    from packages.domain.validation import evaluate
+    refusal = h.lifecycle(approved, "publish", status=422)["error"]
+    assert refusal["code"] == "VALIDATION_FAILED"
+    assert refusal["details"]["stale_approval"]["code"] == "STALE_APPROVAL"
+    for result in (evaluate(data), refusal["details"]):
+        assert any(finding["code"] == code and finding["severity"] == "error" for finding in result["findings"])
+    assert h.detail(approved)["workspace"]["status"] == "approved"
+
+
 @pytest.mark.parametrize(("blocked", "same_id"), [
     pytest.param(False, False, id="current-workload-allows"),
     pytest.param(True, False, id="captured-safety-blocks"),
@@ -675,6 +716,36 @@ def test_display_only_capture_follows_omitted_defaults_and_reports_changes(h):
     assert not h.get("coordinator", path)["changes"]
 
 
+def test_legacy_omitted_defaults_are_unknown_until_refreshed(h):
+    draft = h.command("coordinator", "workspace.create", {
+        "name": "Legacy display baseline", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
+        "baseline": {"mode": "custom", "sources": ["display"]},
+    })["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, draft["id"])
+        captured = latest(db, workspace.id)
+        fields = ("department_id", "workspace_id", "schema_version", "scope_mode", "requested_sources",
+                  "included_sources", "omitted_sources", "dependency_closure", "source_revisions",
+                  "canonical_payload", "payload_hash", "actor_id")
+        provenance = {key: value for key, value in captured.provenance.items() if key != "omitted_default_hashes"}
+        workspace.revision += 1
+        db.add(m.WorkspaceBaseline(**{key: getattr(captured, key) for key in fields},
+                                   workspace_revision=workspace.revision, provenance=provenance))
+
+    assert h.seed["type"] in h.snapshot(draft)["types"]
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    preview = h.get("coordinator", path)
+    assert preview["changes"] == [] and preview["conflicts"] == []
+    assert preview["unknown_omitted_sources"] == preview["baseline"]["omitted_sources"]
+    assert "duties" in preview["unknown_omitted_sources"]
+
+    refreshed = h.refresh_draft_baseline(h.detail(draft)["workspace"])
+    preview = h.get("coordinator", path)
+    assert preview["changes"] == [] and preview["unknown_omitted_sources"] == []
+    h.configure("capabilities", {"name": "New duty qualification", "starts_on": "2026-01-01"})
+    assert_department_drift(h, refreshed, "duties")
+
+
 def test_missing_key_in_older_capture_follows_live(h):
     from apps.api.workspace_baselines import capture_draft_baseline, latest
 
@@ -956,6 +1027,31 @@ def test_calendar_setting_changes_only_drift_the_calendars_group(h):
         current = snapshot_inputs(db, db.get(m.Organisation, h.seed["organisation_id"]))
         _, _, changes = _diff(baseline, workspace, current)
         assert {item["source"] for item in changes} == {"calendars"}
+
+
+@pytest.mark.parametrize("custom", [False, True], ids=["captured", "omitted"])
+def test_calendar_setting_drift_ignores_sibling_department(h, custom):
+    with transaction(h.app.state.engine, write=True) as db:
+        sibling = m.Department(organisation_id=h.seed["organisation_id"], name="Separate synthetic department")
+        db.add(sibling)
+        db.flush()
+        sibling_id = sibling.id
+
+    draft = h.command("coordinator", "workspace.create", {
+        "name": "Scoped calendar comparison", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
+        **({"baseline": {"mode": "custom", "sources": ["display"]}} if custom else {}),
+    })["workspace"]
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, sibling_id).weekend_days = [0, 1]
+        if custom:
+            db.add(m.OperatingCalendar(department_id=sibling_id, name="Separate synthetic opening",
+                starts_on=date(2026, 1, 1), definition={"timezone": "UTC", "week": [], "overrides": []}))
+    assert h.get("coordinator", path)["changes"] == []
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed["department_id"]).weekend_days = [2, 3]
+    assert_department_drift(h, draft, "calendars")
 
 
 def test_rules_change_says_whether_a_mandatory_rule_is_in_it(h):

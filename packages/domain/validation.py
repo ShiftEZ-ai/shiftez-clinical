@@ -233,17 +233,18 @@ def categories_for(data, person_id, a, b):
     return result
 
 
-def capabilities_for(data, person_id, shift, a, b):
+def capabilities_for(data, person_id, shift, a, b, *, for_scope=False):
     cache = data.get('_capabilities_cache')
     department = data['types'][shift['assignment_type_id']]['department_id']
-    key = person_id, department, tuple(shift['service_ids']), a, b
+    key = person_id, department, tuple(shift['service_ids']), a, b, for_scope
     if cache is not None and key in cache:
         return cache[key]
     zone = data["organisation"]["timezone"]
+    definitions = data["capabilities"] if for_scope else data.get("_duty_capabilities", data["capabilities"])
     grants = [r for r in person_rows(data, "grants", person_id) if not r.get("revoked")
-              and r["department_id"] == data["types"][shift["assignment_type_id"]]["department_id"]
-              and valid_dates(r, a, b, zone) and r["capability_id"] in data["capabilities"]
-              and valid_dates(data["capabilities"][r["capability_id"]], a, b, zone)]
+              and r["department_id"] == department
+              and valid_dates(r, a, b, zone) and r["capability_id"] in definitions
+              and valid_dates(definitions[r["capability_id"]], a, b, zone)]
     services = shift["service_ids"] or [None]
     sets = [{r["capability_id"] for r in grants if r["service_id"] is None or r["service_id"] == service} for service in services]
     result = set.intersection(*sets) if sets else set()
@@ -1275,6 +1276,7 @@ def coverage_boundary_inputs(data):
     # boundary once while retaining every membership/authority transition.
     dated_rows = (data["memberships"], data.get("programme_memberships", []), data["policies"],
                   data.get("rotations", []), data["eligibilities"], data["grants"],
+                  data.get("_duty_capabilities", {}).values(),
                   *(source.get(key, {}).values() for source in (data, data.get('_current_safety_scope_inputs') or {})
                     for key in ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')))
     authority_bounds = {local_midnight(date.fromisoformat(value), zone)

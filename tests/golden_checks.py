@@ -203,6 +203,46 @@ def check_skill_seat_order(data, ids, spec):
 
 
 @register_check
+def check_duty_skill_validity(data, ids, spec):
+    from packages.domain.conditions import scope_matches_throughout
+    from packages.domain.time import aware
+
+    expected = spec['expect']
+    effective, expired = ids['effective'], ids['expired']
+    skill, supervisor, trainee = ids['skill'], ids['supervisor'], ids['trainee']
+    assert data['capabilities'][skill]['name'] == expected['captured_skill_name']
+    [grant] = [row for row in data['grants'] if row['id'] == ids['grant']]
+    assert not grant['ends_on'] and not grant['revoked']
+
+    placed = copy.deepcopy(data)
+    for sid in (effective, expired):
+        place(placed, sid, [{'person_id': supervisor, 'participation': 'supervisor'},
+                            {'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': supervisor}])
+    findings = finding_observations(evaluate(placed))
+    gaps = [row for row in findings if row['code'] in expected['validator']]
+    assert {(row['shift_id'], row['code'], row['severity']) for row in gaps} == {
+        (expired, code, 'error') for code in expected['validator']
+    }
+
+    # A captured skill condition retains its original scope even when the skill can no longer authorise cover.
+    captured = expected['captured_scope']
+    duty = shift(data, ids[captured['session']])
+    scope = {'conditions': {'conditions': [{'field': 'capability_ids', 'op': 'any', 'values': [ids[captured['skill']]]}]}}
+    assert scope_matches_throughout(data, scope, ids[captured['person']], duty, aware(duty['start']), aware(duty['end']))
+
+    for seed in expected['seed_robustness']['seeds']:
+        for sid in (effective, expired):
+            single = {**data, 'shifts': [shift(data, sid)], 'focus_ids': [sid]}
+            result = solve(single, seed, feasibility_only=sid == expired)
+            if sid == effective:
+                feasible(single, result)
+            else:
+                assert result['solver_status'] == 'INFEASIBLE', result
+                assert not result['additions'], result
+    return {'assertions': {'validator', 'captured_scope', 'seed_robustness'}, 'bindings': {'duty_type': len(gaps)}}
+
+
+@register_check
 def check_published_eligibility(data, ids, spec):
     from packages.domain.rota_summary import rota_summary
 

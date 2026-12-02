@@ -36,6 +36,7 @@ FIELDS = {
     'services': ('id', 'department_id', 'mode', 'calendar_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'categories': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'capabilities': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
+    '_duty_capabilities': ('id', 'department_id', 'active', 'starts_on', 'ends_on'),
     'location_types': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'types': ('id', 'department_id', 'definition', 'draft_safety', 'tags', 'active', 'starts_on', 'ends_on'),
     'operating_calendars': ('id', 'department_id', 'definition', 'active', 'starts_on', 'ends_on'),
@@ -215,7 +216,7 @@ def manifest(data, *, content_revision=None, include_sources=True):
             scope_inputs['date_sets'] = {ident: project(row, ('id', 'department_id', 'active', 'entries'))
                 for ident, row in current['date_sets'].items() if row.get('department_id') in departments}
         add('mandatory_inputs', 'live_safety_scope', period['department_id'], {'digest': digest(scope_inputs)})
-    for key, row in data.get('_opening_date_sets', data.get('date_sets', {})).items():
+    for key, row in data.get('date_sets', {}).items():
         if row.get('department_id') in departments:
             add('mandatory_inputs', 'date_sets', key, project(row, ('id', 'department_id', 'active', 'entries')), row)
     for key in ('fairness_history', 'fairness_strengths', 'fairness_semantics', 'fairness_history_start', 'score_context'):

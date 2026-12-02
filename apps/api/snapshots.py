@@ -2157,7 +2157,7 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
         calendar_ids.add(department_calendar_id)
     result['operating_calendars'] = {ident: json_value(data['operating_calendars'][ident])
                                      for ident in sorted(calendar_ids) if ident in data['operating_calendars']}
-    result['date_sets'] = {ident: json_value(row) for ident, row in data.get('_opening_date_sets', data['date_sets']).items()
+    result['date_sets'] = {ident: json_value(row) for ident, row in data['date_sets'].items()
                            if row['department_id'] == workspace.department_id}
     from packages.domain.fairness import offered_intervals
     from packages.domain.reports import METRIC_VERSION

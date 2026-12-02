@@ -918,7 +918,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
             return categories_for(data, person_id, a, b)
         if field == 'capability_ids':
             if shift is not None and not shift.get('_date_projection'):
-                return capabilities_for(data, person_id, shift, a, b)
+                return capabilities_for(data, person_id, shift, a, b, for_scope=True)
             return {g['capability_id'] for g in person_rows(data, 'grants', person_id) if not g.get('revoked')
                     and valid_dates(g, a, b, zone) and valid_dates(data['capabilities'].get(g['capability_id'], {'active': False}), a, b, zone)}
         if field == 'programme_ids':

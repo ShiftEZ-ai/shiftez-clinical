@@ -266,7 +266,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         current_mandatory=current_mandatory, current_openings=current_openings)
     defaults = data['department'].get('generation_defaults')
     from .rota_summary import current_check
-    if reuse and (current_check(db, workspace, data['fingerprint']) if workspace.base_publication_id else
+    if reuse and not current_openings and (current_check(db, workspace, data['fingerprint']) if workspace.base_publication_id else
                   complete_check(workspace.validation, data, defaults)):
         result = copy.deepcopy(workspace.validation)
         if own is not None:
@@ -2781,7 +2781,7 @@ def _publication_approval(db, workspace, fp):
 
 
 def review_gate_check(db, workspace, *, reuse=False, current_openings=False):
-    """Use one evaluation and fingerprint for review and publication evidence."""
+    """Keep one review fingerprint while publication also enforces current openings."""
     acquired = []
     result = revalidate(db, workspace, data_out=acquired, include_internal=True, reuse=reuse, store=False,
                         current_mandatory=True, current_openings=current_openings)

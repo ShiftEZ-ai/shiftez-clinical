@@ -260,6 +260,52 @@ def test_resource_recheck_after_approval_and_frozen_history(h):
     assert 'RESOURCE_INACTIVE' in {f['code'] for f in current['evaluation']['findings']}
 
 
+def test_publication_checks_current_pool_calendar_for_the_reserved_interval(h):
+    opened = calendar(h)
+    closed = calendar(h, week=[], name="Synthetic closed opening")
+    resource = pool(h, capacity=2, calendar_id=opened["id"])
+    duty = typ(h, resource, resources=[{"resource_pool_id": resource["id"], "units": 1,
+                                       "from_minute": 60, "to_minute": 120}])
+    draft = h.shift(h.workspace(), typ=duty["id"])["workspace"]
+    submitted = h.lifecycle(draft, "submit")["workspace"]
+    approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
+
+    update(h, "resource_pools", resource, capacity=3, calendar_id=closed["id"])
+    captured = h.snapshot(approved)
+    assert captured["resource_pools"][resource["id"]]["capacity"] == 2
+    assert captured["resource_pools"][resource["id"]]["calendar_id"] == opened["id"]
+    assert evaluate(captured)["valid"]
+
+    refusal = h.lifecycle(approved, "publish", status=422)["error"]
+    assert refusal["code"] == "VALIDATION_FAILED"
+    assert "stale_approval" not in refusal["details"]
+    [finding] = [row for row in refusal["details"]["findings"] if row["code"] == "CALENDAR_CLOSED"]
+    assert finding["detail"] == {"resource_pool_id": resource["id"], "calendar_id": closed["id"]}
+    assert (finding["start"], finding["end"]) == ("2026-10-04T06:00:00+00:00", "2026-10-04T07:00:00+00:00")
+    assert h.detail(approved)["workspace"]["status"] == "approved"
+
+
+def test_unrelated_calendar_before_resubmission_does_not_stale_publication(h):
+    opening = calendar(h)
+    attach(h, opening)
+    draft = h.shift(h.workspace())["workspace"]
+    submitted = h.lifecycle(draft, "submit")["workspace"]
+    approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
+    reopened = h.lifecycle(approved, "reopen")["workspace"]
+    unused = calendar(h, week=[], name="Synthetic unused opening")
+
+    submitted = h.lifecycle(reopened, "submit")["workspace"]
+    approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
+    issued = h.lifecycle(approved, "publish")
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, approved["id"])
+        publication = db.get(m.Publication, issued["publication_id"])
+        assert publication.fingerprint == workspace.submitted_fingerprint
+        assert publication.validation["fingerprint"] == publication.fingerprint
+        assert opening["id"] in publication.snapshot["operating_calendars"]
+        assert unused["id"] not in publication.snapshot["operating_calendars"]
+
+
 def test_segmented_units_overlap_and_exact_end_boundaries(h):
     resource=pool(h,capacity=2)
     t=typ(h,resource,resources=[{'resource_pool_id':resource['id'],'units':2,'from_minute':0,'to_minute':120},
