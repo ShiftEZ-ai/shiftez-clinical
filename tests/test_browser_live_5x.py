@@ -88,7 +88,7 @@ def test_live_52_add_to_calendar_stays_and_toggles_the_subscription(browser, liv
         context.request.get(original)
         add.click()
         add.click()
-        fetched = re.compile(r'^Fetched by a calendar app · last \d{1,2} [A-Z][a-z]{2} \d{4}\.$')
+        fetched = re.compile(r'^Fetched by a calendar app · last \d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}\.$')
         expect(panel.get_by_text(fetched)).to_be_visible()
 
         panel.get_by_role('button', name='More link actions', exact=True).click()

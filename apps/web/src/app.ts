@@ -7131,7 +7131,7 @@ async function subscriptionPanel(){
     const subscribe=state.active?null:button('Subscribe in my calendar',renew,'primary');
     const status=!state.active?''
       :recovered?'Your previous link cannot be shown again. Choose ⋯ › New link to replace it.'
-      :state.last_used_at?`Fetched by a calendar app · last ${formatDate(state.last_used_at,zone())}.`
+      :state.last_used_at?`Fetched by a calendar app · last ${formatDate(state.last_used_at,zone())} ${formatTime(state.last_used_at,zone())}.`
       :'Ready to add · No calendar request yet.';
     box.replaceChildren(el('div',{class:'panel-row'},el('div',{},el('h2',{class:'panel-title'},'Calendar subscription'),
       ...(url?[el('small',{class:'muted'},'Shown once. Your calendar app fetches updates on its own schedule (minutes to a day).'),el('br')]:[]),
