@@ -596,7 +596,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Rule numbers, one style everywhere (approved mockups; `numbersEl` / `rangeParts` in `rule_view.ts`, `.rule-num`):
   plain readable text in the UI font, tabular numerals, weight 500 — no pill, no monospace. min – max → target reads
   "≥ 1", "≤ 5", "1 – 2", "2 – 5 → 4"; the strength is a small labelled badge after them ("Mandatory" accent, "Advisory ·
-  high" outline; one badge when the numbers agree, one per number when they differ; in plain text " · Mandatory"), never
+  high" outline; in the joined notation one badge when the numbers agree, one per number when they differ; in a table
+  with one column per number each number carries its own badge; in plain text " · Mandatory"), never
   a "!" to decode; a number inherited from a broader line is muted with "↰" and its tooltip names
   that line. The Rules list and database, a rule's lines table, the line panel title, Needs
   attention, Which rule applies?, the rule sheet's cards and range bar and the planner's rule list all use it.
