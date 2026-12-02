@@ -6,6 +6,7 @@ from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 from apps.api import commands, models as m
 from apps.api.db import DatabaseWriteTimeout, transaction
 from apps.api.errors import Problem
+from packages.contracts import schemas as s
 from .test_bulk_single_commands import relationship
 
 
@@ -60,8 +61,9 @@ def test_bulk_dispatch_database_failure_keeps_503_and_rolls_back(h, monkeypatch,
     monkeypatch.setattr(commands, "dispatch", broken)
     response = request(h, endpoint, value)
     assert response.status_code == 503, response.text
-    assert response.json()["error"]["code"] == (
-        "DATABASE_UNAVAILABLE" if kind == "unavailable" else "COMMAND_WRITE_TIMEOUT")
+    timeout = s.DATABASE_READ_TIMEOUT if endpoint == "preview" else s.COMMAND_WRITE_TIMEOUT
+    expected = "DATABASE_UNAVAILABLE" if kind == "unavailable" else timeout
+    assert response.json()["error"]["code"] == expected
     expected_seen = [row["id"] for row in before]
     if kind == "unavailable":
         expected_seen *= 3
@@ -176,7 +178,8 @@ def test_bulk_diagnostic_approval_rechecks_preserve_deadlines(h, monkeypatch, en
     monkeypatch.setattr(bulk, "_prepare_approval_context", delayed)
     response = request(h, endpoint, value)
     assert response.status_code == 503, response.text
-    assert response.json()["error"]["code"] == "COMMAND_WRITE_TIMEOUT"
+    timeout = s.DATABASE_READ_TIMEOUT if endpoint == "preview" else s.COMMAND_WRITE_TIMEOUT
+    assert response.json()["error"]["code"] == timeout
     assert calls == 2
     with transaction(h.app.state.engine) as db:
         assert [db.get(m.Membership, row["id"]).revision for row in before] == [row["revision"] for row in before]
