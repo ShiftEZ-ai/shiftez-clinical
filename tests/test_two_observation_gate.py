@@ -287,6 +287,10 @@ class TwoObservationGateTests(unittest.TestCase):
         owner = "tests/test_quick_owner.py"
         timing_violation = "tests/test_unmarked_timing.py"
         timing_guard = "tests/test_cpu_budget.py"
+        linked_doc = "docs/linked.md"
+        nested_helper = "tests/indirect_fixture.py"
+        nested_browser = "tests/test_browser_indirect_owner.py"
+        linked_test = "tests/test_linked_fixture.py"
         owned = "apps/api/quick_fixture.py"
         shared = "apps/api/models.py"
         shared_owner = "tests/test_shared_owner.py"
@@ -299,7 +303,8 @@ class TwoObservationGateTests(unittest.TestCase):
         unrelated = {"tests/test_other.py", "tests/test_browser_other.py", indirect_owner}
         guarded_tests = {fixture, "tests/test_product_helper.py", "tests/test_runner_hook.py",
                          "tests/test_existing_hook.py", "tests/test_legacy_encoding.py"}
-        files = (trusted_ci.PR_SMOKE | {owner, shared_owner, timing_violation, timing_guard}
+        files = (trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS
+                 | {owner, shared_owner, timing_violation, linked_test, nested_browser}
                  | browser_owners | unrelated | guarded_tests)
         weights = {path: 120 + index for index, path in enumerate(sorted(files))}
         durations = {"suites": {suite: {"files": weights} for suite in ("unit", "browser")}}
@@ -311,7 +316,11 @@ class TwoObservationGateTests(unittest.TestCase):
         candidate_settings.write_text(json.dumps(settings), encoding="utf-8")
         sources = dict.fromkeys(files, "def test_a(): pass\n")
         sources.update(dict.fromkeys(browser_owners, "from apps.api.models import value\n"))
-        sources.update({owner: "from apps.api.quick_fixture import value\n", owned: "value = 1\n",
+        sources.update({owner: "from apps.api.quick_fixture import value\n# docs/linked.md\n",
+                        owned: "value = 1\n", linked_doc: "# Linked\n",
+                        linked_test: "value = 1\n",
+                        nested_helper: "from tests.test_linked_fixture import value\n",
+                        nested_browser: "from tests.indirect_fixture import value\n",
                         timing_violation: "from time import perf_counter\n"
                                           "def test_sample():\n"
                                           "    assert perf_counter() - perf_counter() < 1\n",
@@ -331,7 +340,9 @@ class TwoObservationGateTests(unittest.TestCase):
             added = "tests/test_new_product_case.py"
             with patch.object(trusted_ci, "TRUSTED", self.folder):
                 self.assertEqual(trusted_ci.affected_files({shared, added}, files | {added}),
-                                 trusted_ci.PR_SMOKE | {shared_owner, added, timing_guard} | browser_owners)
+                                 trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS | {shared_owner, added} | browser_owners)
+                self.assertEqual(trusted_ci.affected_files({linked_test}, files, exact_base=True),
+                                 trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS | {linked_test, nested_browser})
                 self.assertIsNone(trusted_ci.affected_files({added}, (files | {added}) - {timing_guard}))
             with patch.object(test_cpu_budget, "__file__", str(self.folder / timing_guard)):
                 modules = test_cpu_budget.parsed_test_modules.__wrapped__()
@@ -361,6 +372,9 @@ class TwoObservationGateTests(unittest.TestCase):
             events += [("pull_request", owned, [], "main", False, True, "main"),
                        ("pull_request", shared, [], "main", False, True, "main"),
                        ("pull_request", owned, [], "dev", False, False, "main")]
+            events += [("pull_request", owner, ["exact-base-fixture"], "main", False, True, "main"),
+                       ("pull_request", linked_doc, ["exact-base-fixture"], "main", False, True, "main"),
+                       ("pull_request", unknown_doc, ["exact-base-fixture"], "main", False, False, "main")]
             events += [("pull_request", owned, [], "release/v1.2.3", False, True, "main"),
                        ("pull_request", owned, ["full-ci"], "release/v1.2.3", False, False, "main"),
                        ("merge_group", owned, [], "release/v1.2.3", False, False, "main"),
@@ -397,8 +411,10 @@ class TwoObservationGateTests(unittest.TestCase):
                     if name == "tests/test_legacy_encoding.py":
                         return b"# coding: latin-1\nvalue = '\xe9'\n"
                     return b"x = 1\n"
+                exact_base = "exact-base-fixture" in labels
+                trusted_sha = base if exact_base else head
                 def control_inventory(revision):
-                    self.assertEqual(revision, base if branch.startswith("release/") else head)
+                    self.assertEqual(revision, base if branch.startswith("release/") else trusted_sha)
                     return {"helpers": {"tools/control.py"},
                             "product_imports": {shared, "tests/test_product_helper.py"}}
                 with self.subTest(event=event, path=path, labels=labels, branch=branch, deleted=deleted, case=index,
@@ -409,7 +425,7 @@ class TwoObservationGateTests(unittest.TestCase):
                      patch.object(maker, "at_revision", return_value=self.current) as at_revision, \
                      patch.object(trusted_ci, "TRUSTED", self.folder), \
                      patch.object(trusted_ci.hosted, "git", side_effect=source_git), \
-                     patch.object(trusted_ci.subprocess, "check_output", return_value=head), \
+                     patch.object(trusted_ci.subprocess, "check_output", return_value=trusted_sha), \
                      patch.object(trusted_ci.policy, "git", side_effect=event_git), \
                      patch.object(trusted_ci.policy, "event", return_value=payload), \
                      patch.object(trusted_ci.policy, "read_file", side_effect=file_at), \
@@ -431,12 +447,15 @@ class TwoObservationGateTests(unittest.TestCase):
                     if partial:
                         self.assertEqual(plan["selection"], {"reason": "affected"})
                         if path == shared:
-                            expected = {shared_owner, owner, timing_guard} | browser_owners
+                            expected = {shared_owner, owner} | trusted_ci.TEST_SOURCE_GUARDS | browser_owners
                         elif path in {owner, timing_violation}:
-                            expected = {path, timing_guard}
+                            expected = {path} | trusted_ci.TEST_SOURCE_GUARDS
                         else:
                             expected = {owner}
-                        self.assertEqual(actual, trusted_ci.PR_SMOKE | expected)
+                        expected |= trusted_ci.PR_SMOKE
+                        if exact_base:
+                            expected.remove(trusted_ci.PR_BROWSER_SMOKE)
+                        self.assertEqual(actual, expected)
                         self.assertEqual(trusted_ci.census_files(plan, files), actual)
                     else:
                         self.assertNotIn("selection", plan)
@@ -445,7 +464,10 @@ class TwoObservationGateTests(unittest.TestCase):
                     for suite, row in plan["suites"].items():
                         selected = [p for p in actual if Path(p).name.startswith("test_browser") == (suite == "browser")]
                         expected_shards = min(counts[suite + "_shards"], len(selected))
-                        self.assertEqual(row["shards"], trusted_ci.hosted.balance(selected, weights, expected_shards))
+                        if expected_shards:
+                            self.assertEqual(row["shards"], trusted_ci.hosted.balance(selected, weights, expected_shards))
+                        else:
+                            self.assertEqual(row["shards"], [])
 
     def test_retry_reads_the_quarantine_the_verdict_reads(self):
         import trusted_ci
