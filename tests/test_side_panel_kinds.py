@@ -14,7 +14,7 @@ KINDS = {
     'person', 'request', 'tag', 'rule', 'rule-line', 'session-details', 'session-edit', 'rota-targets', 'fairness-drill',
     'staffing', 'staff-import', 'staff-onboarding', 'other-department-rules', 'pending-rules', 'rule-exceptions',
     'calendar-protection', 'simplify-rules', 'feedback', 'rotation', 'trainee', 'date-set-dates', 'bulk-change',
-    'timeline-item', 'report-duties', 'fix-list',
+    'timeline-item', 'report-duties', 'fix-list', 'close-away',
     # lists and drill-downs moved out of modal dialogs (C26)
     'published-versions', 'archived-rotas', 'new-issues', 'fairness-month', 'fairness-goal', 'duty-people', 'publication-changes',
     'matched-automatically', 'self-approved',
