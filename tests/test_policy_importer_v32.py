@@ -1,6 +1,6 @@
 """Public v3.2 guard, original-root importer and node-census regressions."""
 import copy
-from datetime import date, timedelta
+from datetime import timedelta
 import hashlib
 import json
 import os
@@ -25,6 +25,7 @@ import make_known_failures as maker
 import cut_root_measurements as importer
 import failure_classifications
 import node_census
+from quarantine_registry import utc_today
 
 class PublicV32Cases(unittest.TestCase):
     def setUp(self):
@@ -263,7 +264,7 @@ class PublicV32Cases(unittest.TestCase):
     def test_stop2_root_error_has_own_class_and_replica_metadata(self):
         self.write_reports(error=True)
         runs,measurements=importer.import_runs(self.capture,self.plan,self.reports,self.root,maker)
-        config={"unstable_issue":1,"unstable_expires_on":(date.today()+timedelta(days=30)).isoformat(),"unstable_limit":80,"cleanup_issue":1}
+        config={"unstable_issue":1,"unstable_expires_on":(utc_today()+timedelta(days=30)).isoformat(),"unstable_limit":80,"cleanup_issue":1}
         metadata=json.dumps({'schema':1,'status':'REVIEWED','entries':[{'node':'tests/test_unit.py::test_case','class':'baseline-error','owner':'runtime-owner','reason':'Reviewed original root setup error'}]}).encode()
         raw,listing,skips=importer.build_cut(runs,measurements,self.root,config,maker,set(),"a"*64,set(),{},metadata,self.capture['performance'])
         self.assertEqual(listing["fails"],[{"node":"tests/test_unit.py::test_case","class":"baseline-error","owner":"runtime-owner","reason":"Reviewed original root setup error"}])
@@ -414,7 +415,7 @@ TestReport.__init__ = conceal
                  patch.object(maker,'load_root_evidence',return_value=(None,None)), \
                  patch.object(maker,'require_root_binding'),patch.object(maker,'load_removed_tests',return_value=([],None)), \
                  patch.object(maker,'git',return_value=''):
-                maker.preflight(ctx,smoke=False,limit=80,issue=1,expires_on=(date.today()+timedelta(days=30)).isoformat())
+                maker.preflight(ctx,smoke=False,limit=80,issue=1,expires_on=(utc_today()+timedelta(days=30)).isoformat())
         finally:os.chdir(previous)
         self.assertNotIn('source_sha256',(HERE/'cut_root_measurements.py').read_text())
 

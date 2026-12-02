@@ -1,11 +1,11 @@
 """person.anonymise: a leaver's personal details are removed; rotas, publications and the audit log stay intact."""
 import json
 import re
-from datetime import date, timedelta
+from datetime import timedelta
 import pytest
 from sqlalchemy import select
 from apps.api import models as m
-from apps.api.auth import CATALOGUE_READ_ROLES
+from apps.api.auth import CATALOGUE_READ_ROLES, _local_today
 from apps.api.db import transaction
 from apps.api.services import leavers
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES, INSTALLATION_ADMIN_ROLE, PersonInput, ROLE_NAMES
@@ -118,8 +118,10 @@ def test_anonymising_a_leaver_preserves_the_last_installation_admin(h):
     assert refused["error"]["code"] == "FORBIDDEN"
 
     h.command("operator", "role.revoke", {"reason": "End synthetic access"}, other["id"], other["revision"])
+    with transaction(h.app.state.engine) as db:
+        ends_on = _local_today(db, h.seed["department_id"]) + timedelta(days=30)
     h.command("operator", "role.grant", {**grant, "identity_id": h.seed["identities"]["admin"],
-        "ends_on": (date.today() + timedelta(days=30)).isoformat()})
+        "ends_on": ends_on.isoformat()})
     refused = h.command("admin", "person.anonymise", reason, person_id, person["revision"], status=409)
     assert refused["error"]["code"] == "LAST_INSTALLATION_ADMIN"
     assert h.get("staff", "/api/admin/branding")["can_edit"]

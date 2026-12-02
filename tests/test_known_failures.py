@@ -1,7 +1,7 @@
 """Known failures never hide missing execution, stale entries or new regressions."""
 from copy import deepcopy
 from functools import partial
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ci"))
 import make_known_failures as ratchet
 import quarantine_registry
-from quarantine_registry import QUARANTINE, decode_registry, utc_today
+from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, decode_registry, utc_calendar_date, utc_today
 
 RED = "tests/test_sample.py::test_red"
 GREEN = "tests/test_sample.py::test_green"
@@ -321,7 +321,7 @@ def test_frozen_baseline_is_required_safe_and_hash_bound(tmp_path):
         ratchet.load_frozen_baseline(path)
     with pytest.raises(ValueError, match="Missing frozen baseline"):
         ratchet.preflight({"bootstrap": True, "base": None, "current": None}, smoke=False, limit=80,
-                          issue=123, expires_on=(datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat(),
+                          issue=123, expires_on=(utc_today() + timedelta(days=30)).isoformat(),
                           baseline_path=path)
     raw = json.dumps([RED]).encode()
     path.write_bytes(raw)
@@ -1429,7 +1429,7 @@ def test_bootstrap_class_is_checked_against_the_exported_baseline_file(tmp_path,
     removed.write_text(json.dumps({"schema": 1, "removed": []}))
     ctx = {"bootstrap": True, "base": None, "current": listing([RED]), "base_sha": "a" * 40}
     args = {"smoke": False, "limit": 80, "issue": 123,
-            "expires_on": (datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat(),
+            "expires_on": (utc_today() + timedelta(days=30)).isoformat(),
             "baseline_path": baseline, "removed_path": removed}
     with pytest.raises(ValueError, match="class disagrees with the frozen baseline"):
         ratchet.preflight(ctx, **args)
@@ -1476,11 +1476,12 @@ def test_bootstrap_cli_produces_then_accepts_the_exact_add_only_file(tmp_path):
             receipt.update(sha=plan["sha"], tree=plan["tree"], plan_sha256=ratchet.digest(plan))
             path.write_text(json.dumps(receipt))
 
+    allowance_date = utc_calendar_date()
     env = {**os.environ, "GITHUB_RUN_ID": "fixture", "GITHUB_RUN_ATTEMPT": "1",
-           "GITHUB_EVENT_NAME": "workflow_dispatch"}
+           "GITHUB_EVENT_NAME": "workflow_dispatch", ALLOWANCE_DATE_ENV: allowance_date.isoformat()}
     command = [sys.executable, "ci/make_known_failures.py", "--plan", str(plan_path),
                "--reports", str(evidence), "--unstable-issue", "123", "--cleanup-issue", "456",
-               "--unstable-expires-on", (datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat()]
+               "--unstable-expires-on", (allowance_date + timedelta(days=30)).isoformat()]
 
     def run(*extra):
         done = subprocess.run([*command, "--base-sha", base, *extra], cwd=repo, env=env,
