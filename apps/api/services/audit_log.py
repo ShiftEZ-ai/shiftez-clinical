@@ -99,13 +99,21 @@ def withdrawal_inverse(result):
     reason = payload.get('reason') or ''
     if reverse.get('kind') != 'bulk.apply' or not reason.startswith('Undo: '):
         return None
-    withdrawn = {
-        reply['record'].get('id')
-        for item in result.get('items', []) for reply in item.get('results', [])
-        if (reply.get('record') or {}).get('status') == 'withdrawn'
-        and (reply.get('authorization_command') or {}).get('kind') == 'request.decide'
-        and (reply['authorization_command'].get('payload') or {}).get('decision') == 'withdraw'
-    }
+    withdrawn = set()
+    for item in result.get('items', []):
+        for reply in item.get('results', []):
+            saved = reply.get('record') or {}
+            ident = saved.get('id')
+            if not ident or saved.get('status') != 'withdrawn':
+                continue
+            command = reply.get('authorization_command')
+            if command is None:
+                # Older receipts bind the transition through the item and its matching inverse.
+                before = (item.get('before') or {}).get('status')
+                if item.get('target_id') == ident and before in {None, 'submitted', 'approved'}:
+                    withdrawn.add(ident)
+            elif command.get('kind') == 'request.decide' and (command.get('payload') or {}).get('decision') == 'withdraw':
+                withdrawn.add(ident)
     items = payload.get('items', [])
     if not any(item.get('item_kind') == 'request.undo' and item.get('target_id') and item['target_id'] in withdrawn for item in items):
         return None

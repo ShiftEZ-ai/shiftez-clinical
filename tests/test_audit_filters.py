@@ -174,6 +174,35 @@ def test_legacy_absence_withdrawal_text_is_private_in_request_and_bulk_reads(h):
         assert db.get(m.RequestRecord, request_id).decision_reason == note
 
 
+def _save_old_bulk_withdrawal(h, request, note, *, manifest):
+    request_id = request['id']
+    batch_id = m.uid()
+    actor_id, department_id = h.seed['identities']['staff'], h.seed['department_id']
+    child = {'record': {**request, 'status': 'withdrawn', 'revision': request['revision'] + 1,
+                        'decision_reason': note, 'details': {**request['details'], 'withdrawn_by': actor_id}}}
+    if manifest:
+        child['authorization_command'] = {'kind': 'request.decide', 'payload': {'decision': 'withdraw'}}
+    inverse = {'items': [{'item_kind': 'request.undo', 'target_id': request_id,
+                         'expected_revision': child['record']['revision'], 'payload': {'reason': note}}],
+               'undo_of': batch_id, 'resolutions': {}, 'reason': 'Undo: ' + note}
+    original = {'items': [{'target_id': request_id, 'before': {'status': request['status']},
+                           'after': {'status': 'withdrawn'}, 'record': child['record'], 'results': [child]}],
+                'undo': {'kind': 'bulk.apply', 'payload': inverse}}
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.RequestRecord, request_id)
+        row.status, row.decision_reason, row.decided_at = 'withdrawn', note, m.now()
+        row.revision += 1
+        row.details = child['record']['details']
+        db.add(m.CommandReceipt(id=batch_id, department_id=department_id, actor_id=actor_id,
+            command_kind='bulk.apply', required_roles=['staff'], key=m.uid(), payload_hash='0' * 64,
+            result=original))
+        for action, target_id in [('bulk.apply', None), ('request.decide', request_id)]:
+            db.add(m.AuditEvent(department_id=department_id, actor_id=actor_id, action=action,
+                target_id=target_id, reason=note, correlation_id=batch_id,
+                detail={'receipt_id': batch_id, 'batch_id': batch_id}))
+    return batch_id, original, inverse
+
+
 @pytest.mark.parametrize('legacy', [False, True])
 def test_bulk_withdrawal_reason_stays_private_in_audit_and_request_history(h, legacy):
     from .test_published_changes import issued
@@ -184,28 +213,7 @@ def test_bulk_withdrawal_reason_stays_private_in_audit_and_request_history(h, le
     request_id = request['id']
     note = 'Synthetic withdrawal wording'
     if legacy:
-        batch_id = m.uid()
-        actor_id, department_id = h.seed['identities']['staff'], h.seed['department_id']
-        child = {'record': {**request, 'status': 'withdrawn', 'revision': request['revision'] + 1,
-                            'decision_reason': note, 'details': {**request['details'], 'withdrawn_by': actor_id}},
-                 'authorization_command': {'kind': 'request.decide', 'payload': {'decision': 'withdraw'}}}
-        inverse = {'items': [{'item_kind': 'request.undo', 'target_id': request_id,
-                             'expected_revision': child['record']['revision'], 'payload': {'reason': note}}],
-                   'undo_of': batch_id, 'resolutions': {}, 'reason': 'Undo: ' + note}
-        original = {'items': [{'target_id': request_id, 'record': child['record'], 'results': [child]}],
-                    'undo': {'kind': 'bulk.apply', 'payload': inverse}}
-        with transaction(h.app.state.engine, write=True) as db:
-            row = db.get(m.RequestRecord, request_id)
-            row.status, row.decision_reason, row.decided_at = 'withdrawn', note, m.now()
-            row.revision += 1
-            row.details = child['record']['details']
-            db.add(m.CommandReceipt(id=batch_id, department_id=department_id, actor_id=actor_id,
-                command_kind='bulk.apply', required_roles=['staff'], key=m.uid(), payload_hash='0' * 64,
-                result=original))
-            for action, target_id in [('bulk.apply', None), ('request.decide', request_id)]:
-                db.add(m.AuditEvent(department_id=department_id, actor_id=actor_id, action=action,
-                    target_id=target_id, reason=note, correlation_id=batch_id,
-                    detail={'receipt_id': batch_id, 'batch_id': batch_id}))
+        batch_id, original, inverse = _save_old_bulk_withdrawal(h, request, note, manifest=True)
     else:
         change = {'item_kind': 'request.decide', 'reason': note, 'items': [{'target_id': request_id,
             'expected_revision': request['revision'], 'payload': {'decision': 'withdraw'}}]}
@@ -263,6 +271,28 @@ def test_bulk_withdrawal_reason_stays_private_in_audit_and_request_history(h, le
         assert events(h, 'people=false&q=' + quote_plus(note)) == []
         assert history(q=note)['count'] == 0
         assert note not in export(h).text
+
+
+def test_fresh_undo_of_old_bulk_withdrawal_without_child_manifest(h):
+    from .test_published_changes import issued
+
+    pub, shifts = issued(h)
+    author = h.seed['identities']['staff']
+    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
+    batch, original, inverse = _save_old_bulk_withdrawal(h, request, 'Synthetic withdrawal wording', manifest=False)
+    restored = h.command('staff', 'bulk.apply', inverse)
+    assert restored['items'][0]['record']['status'] == 'submitted'
+    assert 'Synthetic withdrawal wording' not in json.dumps(restored['undo'])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.CommandReceipt, batch).result == original
+        persisted = {event.action: (event.actor_id, event.reason) for event in db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.detail['receipt_id'].as_string() == restored['receipt_id']))}
+    expected = {action: (author, 'Undo: Requests withdrawn') for action in ('bulk.apply', 'request.undo')}
+    assert persisted == expected
+    shown = {event['action']: (event['actor_id'], event['reason']) for event in events(h, 'people=false')
+             if event['detail'].get('receipt_id') == restored['receipt_id']}
+    assert shown == expected
 
 
 def test_filters_by_action_group_person_text_and_dates(h):
