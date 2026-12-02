@@ -340,18 +340,27 @@ def test_publication_checks_a_service_relinked_to_a_new_open_calendar(h):
     assert issued["publication_id"]
 
 
-def test_unused_skill_added_after_approval_keeps_publication_current(h):
-    draft = h.shift(h.workspace("Approval with unused skill"))["workspace"]
+@pytest.mark.parametrize("custom", [False, True], ids=["captured-duties", "omitted-duties"])
+def test_unused_skill_added_after_approval_keeps_publication_current(h, custom):
+    draft = h.command("coordinator", "workspace.create", {
+        "name": "Approval with unused skill", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
+        **({"baseline": {"mode": "custom", "sources": ["display"]}} if custom else {}),
+    })["workspace"]
+    draft = h.shift(draft)["workspace"]
     submitted = h.lifecycle(draft, "submit")["workspace"]
     approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
     unused = h.configure("capabilities", {"name": "Synthetic unused skill", "starts_on": "2026-01-01"})["record"]
+    data = h.snapshot(approved)
+    assert (unused["id"] in data["capabilities"]) is custom
+    assert unused["id"] in data["_duty_capabilities"]
+    sources = data["input_manifest"]["sources"]
+    assert all(f"{kind}:{unused['id']}" not in sources for kind in ("capabilities", "_duty_capabilities"))
     issued = h.lifecycle(approved, "publish")
     with transaction(h.app.state.engine) as db:
         workspace = db.get(m.Workspace, approved["id"])
         publication = db.get(m.Publication, issued["publication_id"])
         assert publication.fingerprint == workspace.submitted_fingerprint
         assert publication.validation["fingerprint"] == publication.fingerprint
-        assert unused["id"] not in publication.snapshot["capabilities"]
 
 
 def test_unrelated_calendar_before_resubmission_does_not_stale_publication(h):

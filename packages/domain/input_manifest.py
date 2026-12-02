@@ -115,13 +115,15 @@ def manifest(data, *, content_revision=None, include_sources=True):
     # Fairness leave accounting can extend the objective horizon for the selected population.
     lo = min([lo, *[aware(r['start']) for r in data.get('rotation_leave_availability', []) if r['person_id'] in people]])
     first = lo.date().isoformat()
-    services = {None, *(service for shift in data['shifts'] for service in shift['service_ids'])}
+    # Both captured selectors and current intrinsic checks obtain skills from grants.
+    skill_ids = {row['capability_id'] for row in data.get('grants', ())
+                 if row['person_id'] in people and row.get('department_id', period['department_id']) in departments
+                 and dated(row) and not row.get('revoked')}
     duty_authority = {
         '_duty_categories': {row['category_id'] for row in data['memberships']
                              if row['person_id'] in people and row['department_id'] in departments and dated(row)},
-        '_duty_capabilities': {row['capability_id'] for row in data['grants']
-                               if row['person_id'] in people and row['department_id'] in departments and dated(row)
-                               and not row.get('revoked') and row.get('service_id') in services},
+        'capabilities': skill_ids,
+        '_duty_capabilities': skill_ids,
     }
     sources, components = {}, {'content': {}, 'mandatory_inputs': {}, 'objective_inputs': {}, 'toolchain': {}}
     def add(group, kind, key, value, source=None):
@@ -225,7 +227,7 @@ def manifest(data, *, content_revision=None, include_sources=True):
                         for kind, rows in current.items() if kind in FIELDS}
         if 'capabilities' in scope_inputs:
             relevant = {ident: row for ident, row in scope_inputs.pop('capabilities').items()
-                        if ident in duty_authority['_duty_capabilities']}
+                        if ident in skill_ids}
             if relevant:
                 scope_inputs['capabilities'] = relevant
         if 'date_sets' in current:
