@@ -74,7 +74,12 @@ def decompress_state(state, *, check=None):
     if 'key' not in checkpoint:
         # Legacy overlays can supply a hint. Proofs require their own preparation binding.
         immutable.update({'strict_conflict', 'score_verified'})
-    return {**restored, **{name: value for name, value in checkpoint.items() if name not in immutable}}
+    merged = {**restored, **{name: value for name, value in checkpoint.items() if name not in immutable}}
+    # Old split checkpoints may replace a monolithic hint without recording verification for the new vector.
+    if (restored.get('score_verified') is True and merged.get('hint') != restored.get('hint')
+            and ('key' not in checkpoint or 'score_verified' not in checkpoint)):
+        merged['score_verified'] = False
+    return merged
 
 
 def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):

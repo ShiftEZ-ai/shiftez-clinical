@@ -906,7 +906,10 @@ def test_recovered_scoped_native_candidate_reaches_apply(budget_h, monkeypatch, 
         return generate(snapshot, 3, deterministic=True, checkpoint=save, _control=control, **kwargs)
 
     monkeypatch.setattr(cp_sat, 'generate', run)
-    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', worker.JOB_LEASE_SECONDS)
+    # Save at the callback boundary above, before the real heartbeat; leave a positive write allowance.
+    heartbeat = (worker.JOB_LEASE_SECONDS - h.settings.db_pool_timeout_seconds) / 2
+    assert heartbeat > 0
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', heartbeat)
     if boundary in {'stop', 'legacy_stop'}:
         assert worker.process_one(engine)
     else:
@@ -919,6 +922,8 @@ def test_recovered_scoped_native_candidate_reaches_apply(budget_h, monkeypatch, 
     if boundary == 'replaced':
         assert all(view['outcome'] == view['result']['status'] == 'needs_more_time' for view in views)
         assert all(view['result'].get('change_count', 0) == 0 for view in views)
+        assert apply(h, workspace, job, status=422)['error']['code'] == 'NO_CANDIDATE'
+        assert not h.detail(workspace)['shifts'][0]['participants']
         return
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)

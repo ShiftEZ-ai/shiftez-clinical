@@ -28,7 +28,7 @@ from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings
 from apps.api.schema import require_current_schema
-from apps.api.serialization import JOB_CANDIDATE_PREPARATION, job_progress_record, job_read_metadata
+from apps.api.serialization import JOB_CANDIDATE_PREPARATION, JOB_RESULT_VISIBILITY, job_progress_record, job_read_metadata
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.services.generation_resume import (RESUMABLE_GENERATION_RESULTS,
@@ -1033,7 +1033,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
         result = {'status': 'refused', 'error': error_detail}
     if feasibility_projection is not None and not error:
         metadata, job.result_summary = feasibility_projection
-        job.read_metadata = {**(job.read_metadata or metadata), 'result': metadata['result']}
+        job.read_metadata = {**(job.read_metadata or metadata), 'result': metadata['result'],
+                             JOB_RESULT_VISIBILITY: True}
     elif generation:
         error = finalize_generation_result(db, job, result, error, days=resume_days(db, claim), expired=cache_expired)
     else:

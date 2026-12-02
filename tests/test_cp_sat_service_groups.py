@@ -397,7 +397,12 @@ def test_pooled_cover_worker_lease_recovery_preserves_current_proof(h, monkeypat
             generate(data, 5, deterministic=True, checkpoint=commit_checkpoint)
         with transaction(engine) as db:
             row = db.get(m.Job, job_id)
-            assert row.result == captured
+            if boundary == 'compact':
+                assert row.result is None and row.result_summary is None
+                assert row.resume_checkpoint['result'] == captured
+                assert captured['additions'] and row.resume_checkpoint['score_verified'] is True
+            else:
+                assert row.result == captured and 'result' not in row.resume_checkpoint
             assert row.resume_state['encoding'] == 'gzip'
             assert row.resume_checkpoint['strict_conflict']['strict_status'] == 'INFEASIBLE'
         retry_write(engine, lambda db: expire(db, job_id))

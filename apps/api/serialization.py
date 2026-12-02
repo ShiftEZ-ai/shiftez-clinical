@@ -3,12 +3,13 @@ from copy import deepcopy
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
-from packages.contracts.schemas import AutoscheduleAnimationSettings, SCHEDULE_DETAIL_FIELDS, WishSettings
+from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS,
+                                      SCHEDULE_DETAIL_FIELDS, WishSettings)
 from packages.domain.time import aware
 from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
 from packages.domain.generation_scope import selected_session_ids
-from packages.domain.generation_outcome import provisional_checkpoint
+from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS, provisional_checkpoint
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope')
@@ -16,6 +17,7 @@ JOB_SUMMARY_FIELDS = ('required_places', 'filled_places', 'open_places_count',
                       'open_extra_cover_places_count', 'open_extra_cover_session_count')
 CANDIDATE_EVIDENCE_REF = 'candidate_evidence_ref'
 CANDIDATE_EVIDENCE_VERSION = 1
+JOB_RESULT_VISIBILITY = '_result_visible'
 JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
                     'generation_scope', 'generation_scope_source', 'run_context', 'currency_hint', 'input_manifest',
                     'quota_policy_limit', 'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
@@ -257,8 +259,39 @@ def candidate_evidence_count(reference):
     return None
 
 
+def public_generation_result(result, *, can_resume=False):
+    if not provisional_checkpoint(result):
+        return result
+    # A historical checkpoint can carry an independent strict proof or stop receipt. Its candidate is private.
+    stop = result.get('search_stop') or {}
+    reason = stop.get('reason')
+    conflict = result.get('conflict') or {}
+    status = result.get('status')
+    terminal_error = status in GENERATION_RUN_ERROR_RESULTS
+    strict = (status == 'requirements_conflict' and conflict.get('strict_status') == 'INFEASIBLE'
+              and conflict.get('implementation_error') is not True)
+    if not (strict or terminal_error) and (
+            reason not in GENERATION_STOP_REASONS or reason in {'optimal', 'model_proven', 'conflict', 'cancelled'}):
+        return None
+    resumable = can_resume and not terminal_error and reason not in {'failed', 'no_search'}
+    value = {'status': status if strict or terminal_error else 'needs_more_time' if resumable else None}
+    if result.get('algorithm_version'):
+        value['algorithm_version'] = result['algorithm_version']
+    if strict:
+        value['conflict'] = {'strict_status': 'INFEASIBLE'}
+    if resumable:
+        value['resume_available'] = True
+    if reason in GENERATION_STOP_REASONS:
+        from .services.generation_resume import search_seconds
+        value['search_stop'] = {'reason': reason, 'search_seconds': search_seconds(stop.get('search_seconds')),
+                                'detail': ''}
+        value['stop_reason'] = result.get('stop_reason') or reason
+    return value
+
+
 def job_result_summary(result):
-    if result is None or provisional_checkpoint(result):
+    result = public_generation_result(result)
+    if result is None:
         return None
     value = {k: v for k, v in result.items()
              if k not in {'candidate_evidence', CANDIDATE_EVIDENCE_REF, 'error', 'error_detail',
@@ -311,7 +344,8 @@ def job_error_detail(result):
 
 def job_result_metadata(result, *, include_error_detail=False):
     """History needs the outcome and counts, never the full proposal or its evidence."""
-    if result is None or provisional_checkpoint(result):
+    result = public_generation_result(result)
+    if result is None:
         return None
     value = {'status': result.get('status')}
     if include_error_detail and (error_detail := job_error_detail(result)) is not None:
@@ -370,11 +404,13 @@ def job_read_metadata(snapshot, result):
             'format', 'token', 'components', 'dirty_hint') if key in snapshot['input_manifest']}
         snapshot.setdefault('currency_hint', snapshot['input_manifest'].get('dirty_hint'))
     result_value = job_result_metadata(result, include_error_detail=True)
-    if snapshot.get('generation_manifest') is not None:
+    if snapshot.get('generation_manifest') is not None and not provisional_checkpoint(result):
         result_value = {**(result_value or {}), 'generation_manifest': deepcopy(snapshot['generation_manifest'])}
     value = {'input_snapshot': {key: snapshot[key] for key in JOB_INPUT_FIELDS if key in snapshot
                                 and (snapshot[key] is not None or key in ('generation_engine', 'run_context'))},
              'result': result_value}
+    if result is not None:
+        value[JOB_RESULT_VISIBILITY] = not provisional_checkpoint(result)
     if snapshot.get('_deferred_generation'):
         # The request token is an internal lease value until the worker freezes the inputs.
         value['input_fingerprint'] = None
@@ -408,7 +444,7 @@ def retain_job_reconciliation(job, receipt, *, result=None, interim=False, appli
 def job_result_with_reconciliation(job, result):
     """Read current application state with the retained receipt and proposal."""
     stored = (getattr(job, '__dict__', {}).get('read_metadata') or {}).get('result') or {}
-    if result is None or not stored:
+    if result is None or not stored or provisional_checkpoint(result):
         return result
     if 'applied_content_revision' in stored and result.get('applied_content_revision') != stored['applied_content_revision']:
         result = {**result, 'applied_content_revision': stored['applied_content_revision']}
@@ -588,6 +624,8 @@ def job_outcome(status, result):
         return 'partial'
     if result.get('status') == 'candidate_feasible' or validation.get('valid') is True:
         return 'complete'
+    if result.get('status') is None and result.get('search_stop'):
+        return 'needs_more_time'
     return 'needs_more_time' if result.get('status') in RESUMABLE_GENERATION_RESULTS else 'failed'
 
 
@@ -628,11 +666,11 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
         value['progress'].pop('solution', None)
     result = (row.result if result_summary is ... else result_summary) if include_result else (
         row.result if result_metadata is ... else result_metadata)
-    result = job_result_with_reconciliation(row, result)
+    if (result_summary if include_result else result_metadata) is ...:
+        result = job_result_with_reconciliation(row, result)
     if row.kind == 'generation':
         from .services.generation_resume import generation_search_receipt
-        if provisional_checkpoint(result):
-            result = None
+        result = public_generation_result(result)
         _, continuation = generation_search_receipt(snapshot, result, (row.search_control or {}).get('spent_seconds'))
         if continuation is not None:
             value['continuation'] = continuation

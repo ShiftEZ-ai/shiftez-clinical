@@ -192,6 +192,19 @@ def test_no_confirmation_budget_means_unknown(clock, wall, deterministic, spent)
     assert len(solver.calls) == 1
 
 
+@pytest.mark.parametrize('grace, expected, calls', [
+    (3, cp_model.UNKNOWN, [True]),
+    (4, cp_model.INFEASIBLE, [True, False]),
+])
+def test_fixed_completion_keeps_only_confirmed_rejection_at_the_reserve(clock, grace, expected, calls):
+    solver = ScriptedSolver(clock, [cp_model.INFEASIBLE, cp_model.INFEASIBLE])
+    control = SolverControl()
+    control.stopped, control.stop_deadline, control.reserve_seconds = True, control.started + grace, 1
+    assert control.solve(solver, None, None) == expected
+    assert [call['cp_model_presolve'] for call in solver.calls] == calls
+    assert control.stop_deadline - clock[0] == 1
+
+
 def test_confirmation_preserves_deadline_and_final_check_reserve(clock):
     solver = ScriptedSolver(clock, [cp_model.INFEASIBLE, cp_model.UNKNOWN])
     control = SolverControl()

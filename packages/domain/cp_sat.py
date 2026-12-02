@@ -128,9 +128,10 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                 report = control.progress
                 control.progress = witness_progress(progress) or report
                 try:
-                    return generate(joint, time_budget_seconds, workers, cancelled=cancelled, deterministic=deterministic,
+                    result = generate(joint, time_budget_seconds, workers, cancelled=cancelled, deterministic=deterministic,
                         diagnostic_proposal=diagnostic_proposal, _diagnostic_continuation=_diagnostic_continuation,
                         _control=control)
+                    return result, control.validated_result
                 finally:
                     control.progress = report
                     # A joint witness is not an applyable actual-only proposal.
@@ -138,7 +139,8 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             result = group_generate(snapshot, solve_joint, control=control)
         else:
             result, final_checkpoint = _generate(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic, _on_model, _on_objectives, resume_state, checkpoint, _diagnostic_continuation, _candidate_evidence)
-        if result['status'] == 'requirements_conflict' and not feasibility_only and 'summary' not in result:
+        if (result['status'] == 'requirements_conflict' and not feasibility_only and 'summary' not in result
+                and result.get('proof_scope') != 'coupled_completion'):
             control.phase('summary')
             control.stage('summarizing')
             from .solver_summary import summarise
@@ -149,7 +151,8 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                         and not snapshot['workspace'].get('base_publication_id')}
             result['summary'] = summarise(current, evaluate(current), result.get('candidate_evidence', []), editable,
                                            diagnostics=result.get('diagnostics', []))
-        if result['status'] not in GENERATION_RUN_ERROR_RESULTS:
+        if (result['status'] not in GENERATION_RUN_ERROR_RESULTS
+                and not (result.get('proof_scope') == 'coupled_completion' and result['status'] == 'requirements_conflict')):
             control.check()
     except ScorePrecisionError as error:
         result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
@@ -2095,8 +2098,14 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 break
             if index % 1000 == 0:
                 control.check()
-            variable.domain.clear()
-            variable.domain.extend([partial[index], partial[index]])
+            value = partial[index]
+            domain = variable.domain
+            if len(domain) == 2 and domain[0] == domain[1] == value:
+                continue
+            if not any(domain[i] <= value <= domain[i + 1] for i in range(0, len(domain), 2)):
+                return None, cp_model.INFEASIBLE, None
+            domain.clear()
+            domain.extend([value, value])
         # control.solve enforces diagnostic_seconds across completions, separately from search minutes.
         budget = options.diagnostic_seconds
         evaluator = new_solver()
@@ -2119,7 +2128,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             except RuntimeError:  # The budget can stop the controller before the native call.
                 pass
             else:
-                if response.status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                if response.status == cp_model.MODEL_INVALID:
+                    completion_status = response.status
+                elif response.status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                     witness = list(response.solution)
         return evaluator, completion_status, witness
 
@@ -2380,6 +2391,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     if completion_status == cp_model.INFEASIBLE:
                         return {**result, 'status': 'translation_error', 'optimality_proven': False,
                                 'message': 'A coverage candidate could not be evaluated by the compiled score.'}
+                    if completion_status == cp_model.MODEL_INVALID:
+                        return {**result, 'status': 'model_invalid', 'candidate_evidence': evidence}
                     if completion_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                         if witness is not None and values is None:
                             values, pairs, overtime_values, lead_values = keep_incumbent(witness)
@@ -2388,14 +2401,15 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                         status = completion_status
                         if values is None:
                             # A saved decision hint can resume; more search cannot replenish completion time.
-                            return {**result, 'status': 'model_invalid' if status == cp_model.MODEL_INVALID else
-                                    'unknown_time_limit' if feasibility_only else 'needs_more_time',
+                            return {**result, 'status': 'unknown_time_limit' if feasibility_only else 'needs_more_time',
                                     'candidate_evidence': evidence}
                     else:
                         solver = evaluator
                     del evaluator  # Do not retain a second solver reference across later trials.
                 if status != cp_model.UNKNOWN or values is not None:
                     break
+            if status == cp_model.MODEL_INVALID:
+                return {**result, 'status': 'model_invalid', 'candidate_evidence': evidence}
             if not compiled_score_complete:
                 outcome[tier] = {'tier': tier, 'name': names[tier], 'value': round(current()),
                                  'proven_optimal': False, 'stopped_without_improvement': control.stalled,

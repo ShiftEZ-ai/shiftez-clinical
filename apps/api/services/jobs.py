@@ -818,6 +818,13 @@ def application_toolchain_error(job, *, snapshot=None, result=None):
         if not (result.get('planning_population') == snapshot.get('planning_population')
                 and result.get('planning_group_version_id') == snapshot.get('planning_group_version_id')):
             return 'This worker does not support group scheduling; request a fresh run'
+        if snapshot.get('lookahead') == 'coupled':
+            completion = result.get('completion') or {}
+            witness = completion.get('witness_hash')
+            if (result.get('proof_scope') != 'coupled_completion'
+                    or completion.get('input_fingerprint') != snapshot.get('fingerprint')
+                    or not isinstance(witness, str) or len(witness) != 64):
+                return 'The joint scheduling witness is unavailable; request a fresh run'
     if snapshot.get('generation_scope') is not None:
         identity = catalogue_proof_identity()
         if not (identity is not None and identity['source_digest'] == snapshot.get('generation_scope_source')

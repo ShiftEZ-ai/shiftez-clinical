@@ -267,6 +267,46 @@ def test_prepared_state_compression_roundtrip_and_legacy_raw_support(monkeypatch
         solver_resume.decompress_state({'encoding': 'unknown'})
 
 
+@pytest.mark.parametrize('compressed', [False, True])
+def test_legacy_overlay_cannot_inherit_verification_for_a_replacement_hint(compressed):
+    state = {'key': 'prepared-input', 'hint': [1, 0], 'score_verified': True}
+    envelope = solver_resume.compress_state(state) if compressed else state
+    for key in ({}, {'key': state['key']}):
+        same = solver_resume.decompress_state({**envelope, 'checkpoint': {**key, 'hint': [1, 0]}})
+        changed = solver_resume.decompress_state({**envelope, 'checkpoint': {**key, 'hint': [0, 1]}})
+        assert same['score_verified'] is True
+        assert changed['hint'] == [0, 1] and changed['score_verified'] is False
+
+
+def test_restored_prefix_cannot_replace_a_fixed_assignment_domain(h, monkeypatch):
+    typ = h.configure('assignment_types', {'name': 'Optional synthetic duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0, 'maximum': 1}]}})['record']['id']
+    person = h.seed['people'][0]
+    data = h.snapshot(h.shift(h.workspace(), typ=typ, people=[person])['workspace'])
+    [shift] = data['shifts']
+    shift['participants'][0]['fixed'] = True
+    saved = []
+    control = cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved))
+    assert control['status'] == 'candidate_feasible' and not control['removals']
+    state = saved[0]
+    model = solver_resume.restore(state, state['key'])
+    index = model['choices'][shift['id'], person].index
+    native_domain = model['model'].proto.variables[index].domain
+    assert list(native_domain) == [1, 1] and state['hint'][index] == 1
+    envelope = solver_resume.compress_state(state)
+    restored = cp_sat.generate(data, 3, deterministic=True, resume_state=envelope)
+    assert restored['preparation_reused'] and restored['validation']['valid'] and not restored['removals']
+
+    hint = list(state['hint'])
+    hint[index] = 0
+    monkeypatch.setattr(SolverControl, 'solve', lambda *args: pytest.fail('An out-of-domain hint reached native search'))
+    refused = cp_sat.generate(data, 3, deterministic=True,
+        resume_state={**envelope, 'checkpoint': {'hint': hint, 'has_solution': True}})
+    assert refused['preparation_reused'] and refused['status'] == 'translation_error'
+    assert refused['additions'] == refused['removals'] == [] and 'validation' not in refused
+    assert refused['generation_outcome']['candidate'] == 'none' and list(native_domain) == [1, 1]
+
+
 @pytest.mark.parametrize('resumed', [False, True])
 def test_serialized_preparation_is_released_before_search_and_later_callbacks_are_small(h, monkeypatch, resumed):
     data, saved, references, fields = snapshot(h), [], [], []
