@@ -1079,9 +1079,12 @@ def snapshot_department_ids(db, organisation_id):
     return cache[organisation_id]
 
 
+SNAPSHOT_WINDOW_PADDING = timedelta(days=32)
+
+
 def snapshot_window(workspace, timezone):
-    return (local_midnight(workspace.starts_on, timezone) - timedelta(days=32),
-            local_midnight(workspace.ends_on, timezone) + timedelta(days=32))
+    return (local_midnight(workspace.starts_on, timezone) - SNAPSHOT_WINDOW_PADDING,
+            local_midnight(workspace.ends_on, timezone) + SNAPSHOT_WINDOW_PADDING)
 
 
 def event_local_date_for_hint(db, workspace, organisation, *, now=None):

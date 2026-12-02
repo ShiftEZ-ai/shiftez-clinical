@@ -315,32 +315,36 @@ def isolated_publication(session, workspace, inputs):
     """Prove that a new publication cannot enter another rota's check inputs."""
     from datetime import timedelta
     from . import models as m
-    from .snapshots import snapshot_department_ids, snapshot_window
+    from .snapshots import SNAPSHOT_WINDOW_PADDING, snapshot_department_ids, snapshot_window
     from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES, entry_kinds
     from packages.contracts.schemas import BLOCK_QUOTA_MAX_DAYS
-    from packages.domain.overlap import overlap_dates
+    from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
 
     if workspace.base_publication_id or workspace.replaces_publication_id or inputs['wishes']:
         return False
+    W = m.Workspace.__table__.c
+    # Later rotas in this department can read the publication or its ledgers as history, regardless of distance.
+    if session.scalar(select(exists().where(W.department_id == workspace.department_id,
+            W.id != workspace.id, W.starts_on >= workspace.starts_on))):
+        return False
     department = session.get(m.Department, workspace.department_id)
     organisation = session.get(m.Organisation, department.organisation_id)
-    W = m.Workspace.__table__.c
-    # Include private and archived rotas whose checks may be read later.
-    readers = session.execute(select(W.department_id, W.starts_on, W.ends_on).where(
-        W.department_id.in_(snapshot_department_ids(session, organisation.id)), W.id != workspace.id)).all()
-    if not readers:
-        return True
-    if any(reader.department_id == workspace.department_id and reader.starts_on >= workspace.starts_on
-           for reader in readers):
-        return False  # Later rotas can read the publication or its ledgers as history.
 
     def reaches_publication(lo, hi):
         first, last = overlap_dates(lo, hi, organisation.timezone)
         return workspace.starts_on < last and first < workspace.ends_on
 
     quota_reach = timedelta(days=BLOCK_QUOTA_MAX_DAYS)
+    # Round the elapsed-time envelope out to dates and allow up to two days for the change in UTC offset.
+    reach = timedelta(days=(SNAPSHOT_WINDOW_PADDING + quota_reach + MAX_DUTY_DURATION).days + 3)
     quota_readers = set()
     try:
+        # The access-filtered workspace view omits private and archived readers.
+        readers = session.execute(select(W.department_id, W.starts_on, W.ends_on).where(
+            W.department_id.in_(snapshot_department_ids(session, organisation.id)), W.id != workspace.id,
+            W.starts_on < workspace.ends_on + reach, W.ends_on > workspace.starts_on - reach)).all()
+        if not readers:
+            return True
         for reader in readers:
             lo, hi = snapshot_window(reader, organisation.timezone)
             if reaches_publication(lo, hi):
@@ -369,13 +373,17 @@ def isolated_publication(session, workspace, inputs):
     def fact_may_set_quota(data):
         return or_(quota_catalogue(data['catalogue_id']), data['overtime_duty_cap'].as_string().is_not(None))
 
-    # Captured definitions and saved proposals can still be checked.
+    # Captured versions are resolved by retained object ID, and saved proposals can still be checked.
+    policies = P.department_id.in_(quota_readers)
+    facts = F.department_id.in_(quota_readers)
+    history = H.department_id.in_(quota_readers)
     return not session.scalar(select(or_(
-        exists().where(P.department_id.in_(quota_readers), rule_may_set_quota(P.definition['rule'])),
-        exists().where(H.department_id.in_(quota_readers), or_(
-            and_(H.kind == 'policy', rule_may_set_quota(H.snapshot['definition']['rule'])),
-            and_(H.kind == 'scheduling_fact', fact_may_set_quota(H.snapshot['data'])))),
-        exists().where(F.department_id.in_(quota_readers), fact_may_set_quota(F.data)))))
+        exists().where(policies, rule_may_set_quota(P.definition['rule'])),
+        exists().where(facts, fact_may_set_quota(F.data)),
+        exists().where(history, H.kind == 'policy', H.object_id.in_(select(P.id).where(policies)),
+                       rule_may_set_quota(H.snapshot['definition']['rule'])),
+        exists().where(history, H.kind == 'scheduling_fact', H.object_id.in_(select(F.id).where(facts)),
+                       fact_may_set_quota(H.snapshot['data'])))))
 
 
 def _event_audience_input_organisations(session, organisation_ids):
