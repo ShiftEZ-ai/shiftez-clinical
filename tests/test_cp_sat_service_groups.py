@@ -112,7 +112,7 @@ def _pooled_receipt_fixture():
 def _catalogue_cover(data, *lines):
     [policy] = data['policies']
     _, where = who_where(policy['definition']['scope'])
-    cover = catalogue('people_per_session', *({**row, 'where': where} for row in lines),
+    cover = catalogue('people_per_session', *({'where': where, **row} for row in lines),
                       settings={'minimum_cover': {'aggregation': 'service_group'}})
     data['policies'] = [{**policy, 'kind': 'catalogue', 'definition': cover['definition']}]
 
@@ -177,6 +177,66 @@ def test_pooled_cover_keeps_the_stricter_person_scope(shared_source):
     data['planning_population']['pooled-b'] = [third]
     probe = generate(data, 5, deterministic=True, feasibility_only=True)
     assert probe['solver_status'] == 'INFEASIBLE', probe
+
+
+def test_pooled_cover_distinct_floor_proofs_survive_checkpoint_rebuild_and_restore(monkeypatch):
+    from apps.worker.main import RESUME_CHECKPOINT_FIELDS
+    from packages.domain import solver_resume
+    from .test_solver_search_budget import store_checkpoints
+
+    data = _pooled_receipt_fixture()
+    services = list(data['services'])[:3]
+    assignments = dict(zip(('pooled-a', 'pooled-b', 'pooled-c'), data['people']))
+    data['shifts'].append({**copy.deepcopy(data['shifts'][0]), 'id': 'pooled-c', 'service_ids': [services[2]]})
+    for shift in data['shifts']:
+        shift['end'] = '2026-10-04T09:00:00+03:00'
+    data['focus_ids'] = data['generation_session_ids'] = list(assignments)
+    data['planning_population'] = {sid: [pid] for sid, pid in assignments.items()}
+    lines = [line(where=who_where({'service_ids': services[:size]})[1],
+                  numbers={'min': {'value': size + 1, 'level': 'mandatory'}}) for size in (2, 3)]
+    _catalogue_cover(data, *lines)
+
+    legacy_states, replacements = [], []
+
+    def save_replacement(state):
+        if 'model' in state:
+            assert state['checkpoint_assignments'] == legacy_states[0]['checkpoint_assignments']
+            assert not state['has_solution'] and not state['hint']
+            replacements.append(solver_resume.compress_state(state))
+
+    # Use the same preparation format and compiler to reproduce the old cover payload and key.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(solver_resume, '_PREPARATION_SEMANTICS', {})
+        legacy.setattr(solver_resume, 'SEMANTIC_PREPARATION_KEYS', solver_resume.SEMANTIC_PREPARATION_KEYS -
+                       {'_advisory_catalogue_slot', '_scoped_cover_key'})
+        fresh = generate(data, 5, deterministic=True, diagnostic_proposal=True,
+                         checkpoint=store_checkpoints(legacy_states))
+    [old] = legacy_states
+    assert old['checkpoint_assignments'] == [[sid, pid] for sid, pid in assignments.items()]
+    legacy_state = solver_resume.compress_state({key: value for key, value in old.items()
+                                                 if key not in RESUME_CHECKPOINT_FIELDS})
+    legacy_state['checkpoint'] = {key: value for key, value in old.items() if key in RESUME_CHECKPOINT_FIELDS}
+    rebuilt = generate(data, 5, deterministic=True, diagnostic_proposal=True,
+                       resume_state=legacy_state, checkpoint=save_replacement)
+    [state] = replacements
+    assert not rebuilt['preparation_reused'] and state['key'] != legacy_state['key']
+
+    resumed = generate(data, 5, deterministic=True, diagnostic_proposal=True, resume_state=state)
+    assert resumed['preparation_reused'], resumed
+    for result in (fresh, rebuilt, resumed):
+        assert result['status'] == 'candidate_with_gaps' and not result['validation']['valid'], result
+        assert {row['shift_id']: row['participant']['person_id'] for row in result['additions']} == assignments
+        assert not result['removals']
+        gaps = [row for row in finding_observations(result['validation']) if row['code'] == 'SCOPED_COVERAGE_GAP']
+        assert {(row['shift_id'], row['rule_id'], row['start'], row['end'], row['severity']) for row in gaps} == {
+            ('pooled-a', 'pooled-policy', '2026-10-04T05:00:00+00:00', '2026-10-04T06:00:00+00:00', 'error')}
+        assert sorted((row['detail']['line'], row['detail']['required'], row['detail']['available'])
+                      for row in gaps) == [(0, 3, 2), (1, 4, 3)]
+        coverage = next(row for row in result['objectives'] if row['name'] == 'coverage')
+        assert coverage['value'] == (2 + 3) * 60 and coverage['proven_optimal'], coverage
+        assert not coverage.get('solver_inconsistency')
+        public = json.dumps(result['validation'])
+        assert all(key not in public for key in ('_scoped_cover_key', '_scoped_cover_policy', '_advisory_catalogue_slot'))
 
 
 def test_greedy_pooled_cover_fills_the_scope_that_reports_the_gap():

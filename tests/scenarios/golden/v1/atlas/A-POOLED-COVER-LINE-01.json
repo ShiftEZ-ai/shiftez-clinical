@@ -6,8 +6,8 @@
   "intent": "Keep required cover and desired cover separate when two duties share staff credit.",
   "pressure": "Two people can meet the pooled floor, but the advisory target asks for three.",
   "covers": {
-    "kind.minimum_cover.aggregation": ["boundary", "validator", "seed_robustness"],
-    "kind.minimum_cover.minimum": ["boundary", "validator", "seed_robustness"]
+    "kind.minimum_cover.aggregation": ["boundary", "validator", "seed_robustness", "resume"],
+    "kind.minimum_cover.minimum": ["boundary", "validator", "seed_robustness", "resume"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
@@ -58,7 +58,8 @@
     "binding_rules": ["cover"],
     "boundary": [3, 2],
     "validator": [2, 1],
-    "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
+    "seed_robustness": {"seeds": [11, 29, 47], "workers": 1},
+    "resume": {"status": "candidate_feasible", "coverage_seat_minutes": 0}
   },
   "inputs": {
     "generation_options": {"mode": "fill_gaps", "shortlist_width": 0}

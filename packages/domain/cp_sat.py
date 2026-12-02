@@ -2032,7 +2032,6 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         # against the freshly prepared model below instead of being discarded.
         if saved_checkpoint.get('checkpoint_assignments'):
             state['checkpoint_assignments'] = saved_checkpoint['checkpoint_assignments']
-            state['has_solution'] = True
         state['search_elapsed_seconds'] = control.search_spent
         if checkpoint is not None:
             checkpoint(state)
@@ -2066,8 +2065,10 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     prepared['data']['_check_budget'] = control.check
     prepared['before_data']['_check_budget'] = control.check
 
+    hint = state.get('hint', [])
+    has_solution = state.get('has_solution', bool(hint))
     hint_repaired = False
-    if not reused and state.get('checkpoint_assignments'):
+    if not has_solution and state.get('checkpoint_assignments'):
         selected_pairs = {tuple(pair) for pair in state['checkpoint_assignments']
                           if isinstance(pair, (list, tuple)) and len(pair) == 2}
         repaired = [0] * prepared['score_variable_start']
@@ -2083,8 +2084,9 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
             if variable.index < len(repaired):
                 repaired[variable.index] = int(pair in selected_pairs)
         if repaired:
-            state['hint'] = repaired
-            state['has_solution'] = True
+            # Only the search can confirm this reconstructed hint for the durable checkpoint.
+            hint = repaired
+            has_solution = True
             hint_repaired = True
 
     last_checkpoint = [None]
@@ -2122,8 +2124,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
 
     control.checkpoint_solution = keep_hint
     result = _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
-                     diagnostic_proposal, deterministic, hint=state.get('hint', []),
-                     has_solution=state.get('has_solution', bool(state.get('hint'))),
+                     diagnostic_proposal, deterministic, hint=hint, has_solution=has_solution,
                      hint_repaired=hint_repaired,
                      strict_probe_seconds=(options.diagnostic_seconds
                                            if options.on_conflict == 'report' and not feasibility_only
