@@ -43,6 +43,9 @@ from .recurrence import inactive, with_series_state, series_candidate_allowed, s
 from .fill_priority import STAGE_ORDER, stage_label
 
 CHECKPOINT_INTERVAL_SECONDS = 60
+_PERMITTED_DIAGNOSTIC_DEFICITS = frozenset({
+    'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM', 'LEAD_GAP',
+})
 
 
 def _coverage_floor_key(row):
@@ -419,6 +422,53 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
         return previous is not None and detail.get('available', -1) >= previous
 
     return in_scope, issues_where, kept_finding
+
+
+def _locked_supervision_keys(locked_staffing):
+    return {citation_finding_key(f) for f in locked_staffing if f['code'] == 'SUPERVISOR_SCOPED_CAPACITY'}
+
+
+def _proposal_has_unexpected_errors(data, observations, kept_finding, locked_supervision_keys, diagnostic_proposal):
+    policies_by_id = {p['id']: p for p in data.get('policies', [])}
+    safety_codes = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION',
+                    'SUPERVISION_GAP', 'SUPERVISION_PAIRING', 'SUPERVISOR_SCOPED_CAPACITY', 'LEAD_GAP'}
+
+    def safety_finding(finding):
+        policy = policies_by_id.get(finding.get('rule_id'))
+        if policy is not None:
+            try:
+                return safety_rule(policy.get('definition') or {})
+            except (KeyError, TypeError, ValueError):
+                return True
+        return finding.get('code') in safety_codes
+
+    return any(f['severity'] == 'error' and not kept_finding(f)
+               and citation_finding_key(f) not in locked_supervision_keys
+               and (not diagnostic_proposal or (f['code'] not in _PERMITTED_DIAGNOSTIC_DEFICITS and safety_finding(f)))
+               for f in observations)
+
+
+def checkpoint_has_unexpected_errors(candidate, validation, preparation, diagnostic_proposal):
+    """Use the frozen translator baseline for a compact proposal with canonical errors."""
+    from .solver_resume import decompress_state, unpack
+
+    try:
+        saved = decompress_state(preparation)['prepared']['mapping']
+        policies = unpack(saved['data']['mapping']['policies'], None)
+        tolerated, gap_before, locked_staffing = (
+            unpack(saved[field], None) for field in ('tolerated', 'gap_before', 'locked_staffing'))
+    except (AttributeError, EOFError, KeyError, OSError, TypeError, ValueError):
+        return None  # Reclaim must defer to the native path if the comparison baseline is unavailable.
+    del saved
+    data = {**candidate, 'policies': policies}
+    _, _, kept_finding = _proposal_checks(data, (), tolerated, gap_before)
+    return _proposal_has_unexpected_errors(data, finding_observations(validation), kept_finding,
+                                           _locked_supervision_keys(locked_staffing), diagnostic_proposal)
+
+
+def rejected_proposal(result):
+    return {**result, 'status': 'translation_error', 'additions': [], 'removals': [],
+            'optimality_proven': False, 'message': 'Solver and validation disagree; no changes can be applied.'}
 
 
 def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None):
@@ -1891,6 +1941,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     control.checkpoint_solution = keep_hint
     result = _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
                      diagnostic_proposal, deterministic, hint=hint, has_solution=has_solution,
+                      score_verified=state.get('score_verified') is True,
                      strict_probe_seconds=(options.diagnostic_seconds
                                            if options.on_conflict == 'report' and not feasibility_only
                                            and not diagnostic_proposal and not _diagnostic_continuation else None),
@@ -1930,7 +1981,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_minima,
-            coverage_floor_rows, strict_probe_seconds=None, _diagnostic_continuation=False, score_program=None):
+            coverage_floor_rows, strict_probe_seconds=None, _diagnostic_continuation=False, score_program=None,
+            score_verified=False):
     from .cp_sat_score import SCORE_SCALE
     from .score import publication_baseline, schedule_score
     if not deterministic:
@@ -2084,7 +2136,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         solver, status = complete_score(hint)
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             values, pairs, overtime_values, lead_values = keep_incumbent()
-        elif status == cp_model.UNKNOWN and control.stopped:
+        elif status == cp_model.UNKNOWN and control.stopped and score_verified:
             values, pairs, overtime_values, lead_values = keep_incumbent(hint, score_verified=False)
             compiled_score_complete = False
         elif status == cp_model.INFEASIBLE:
@@ -2317,11 +2369,6 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                         return {**result, 'status': 'translation_error', 'optimality_proven': False,
                                 'message': 'A coverage candidate could not be evaluated by the compiled score.'}
                     if completion_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-                        if completion_status == cp_model.UNKNOWN and control.stopped:
-                            values, pairs, overtime_values, lead_values = keep_incumbent(
-                                solver.response_proto.solution, score_verified=False)
-                            compiled_score_complete = False
-                            break
                         status = completion_status
                         if values is None:
                             # A saved decision hint can resume; more search cannot replenish completion time.
@@ -2357,13 +2404,6 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                             and compiled_score_complete and not control.stopped and available_search() > 0):
                         bound(tier, objective, current())
                         continue
-                break
-            if not compiled_score_complete:
-                # The kept coverage incumbent has a deficit value even without compiled score values.
-                outcome = {t: row for t, row in outcome.items() if t < tier}
-                outcome[tier] = {'tier': tier, 'name': names[tier], 'value': round(current()),
-                                 'proven_optimal': False, 'stopped_without_improvement': control.stalled,
-                                 'search_status': solver.status_name(status)}
                 break
             values, pairs, overtime_values, lead_values = keep_incumbent()
             best = round(current())
@@ -2518,7 +2558,6 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 '_qualification_cache', '_qualification_evidence_cache', '_qualification_failures_cache',
                 '_participation_cache', '_series_candidate_cache', '_candidate_absence_cache'):
         data.pop(key, None)
-    permitted_deficits = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM', 'LEAD_GAP'}
     scoped_cover_gaps = []
 
     def record_cover_gap(finding, _, key):
@@ -2563,21 +2602,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                            **({'person_id': finding['person_id']} if finding.get('person_id') else {})}
         result['breaks'] = list(breaks.values())
 
-    policies_by_id = {p['id']: p for p in data.get('policies', [])}
-    safety_codes = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION',
-                    'SUPERVISION_GAP', 'SUPERVISION_PAIRING', 'SUPERVISOR_SCOPED_CAPACITY', 'LEAD_GAP'}
-    def safety_finding(finding):
-        policy = policies_by_id.get(finding.get('rule_id'))
-        if policy is not None:
-            try:
-                return safety_rule(policy.get('definition') or {})
-            except (KeyError, TypeError, ValueError):
-                return True
-        return finding.get('code') in safety_codes
-
     locked_staffing_keys = {citation_finding_key(f) for f in locked_staffing}
-    locked_supervision_keys = {citation_finding_key(f) for f in locked_staffing
-                               if f['code'] == 'SUPERVISOR_SCOPED_CAPACITY'}
+    locked_supervision_keys = _locked_supervision_keys(locked_staffing)
     fixed_breaches = [
         {key: finding.get(key) for key in ('code', 'rule_id', 'person_id', 'shift_id', 'start', 'end', 'message')}
         for finding in validation_observations
@@ -2603,12 +2629,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     validation_ok = validation['valid'] or not blocking_validation
     result['optimality_proven'] = (not diagnostic_proposal and not feasibility_only and not locked_staffing
                                    and compiled_score_complete and validation_ok and len(tiers) == len(objectives) and all(t['proven_optimal'] for t in tiers))
-    unexpected = [f for f in validation_observations if f['severity'] == 'error' and not kept_finding(f)
-                  and citation_finding_key(f) not in locked_supervision_keys
-                  and (not diagnostic_proposal or (f['code'] not in permitted_deficits and safety_finding(f)))]
-    if unexpected:
-        return {**result, 'status': 'translation_error', 'additions': [], 'removals': [],
-                'optimality_proven': False, 'message': 'Solver and validation disagree; no changes can be applied.'}
+    if _proposal_has_unexpected_errors(data, validation_observations, kept_finding, locked_supervision_keys,
+                                       diagnostic_proposal):
+        return rejected_proposal(result)
     control.validated_result = {**result,
         **({'warnings': result['warnings'].copy()} if 'warnings' in result else {}),
         'status': 'candidate_with_gaps' if diagnostic_proposal or not validation_ok else 'candidate_feasible',
@@ -2639,7 +2662,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     result['declined_wishes'] = declined_wishes(data, validation, evidence, preferences_applied=not feasibility_only)
     control.validated_result['declined_wishes'] = result['declined_wishes']
     control.check()
-    if not any(f['severity'] == 'error' and f['code'] not in permitted_deficits and not kept_finding(f)
+    if not any(f['severity'] == 'error' and f['code'] not in _PERMITTED_DIAGNOSTIC_DEFICITS and not kept_finding(f)
                and citation_finding_key(f) not in locked_supervision_keys
                for f in validation_observations):
         control.phase('summary')

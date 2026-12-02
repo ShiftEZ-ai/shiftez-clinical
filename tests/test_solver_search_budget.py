@@ -349,6 +349,25 @@ def test_stopped_resume_reports_valid_incumbent_without_completed_score(h, monke
     assert result['score_completed'] is False and result['score'] is None
 
 
+def test_first_coverage_incumbent_stays_a_hint_when_stopped_before_score_verification(h, monkeypatch):
+    data, saved = snapshot(h), []
+    solve = SolverControl.solve
+
+    def stop_during_score_verification(control, solver, model, tier):
+        if tier is None:
+            assert saved[0]['has_solution'] and not saved[0]['score_verified']
+            control.stopped = True
+            control.mark_stop('operator_stop')
+            return cp_model.UNKNOWN
+        return solve(control, solver, model, tier)
+
+    monkeypatch.setattr(SolverControl, 'solve', stop_during_score_verification)
+    result = cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved))
+    assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+    assert result['search_stop']['reason'] == 'operator_stop'
+    assert not result['additions'] and not result['removals'] and not result['optimality_proven']
+
+
 def test_resumed_full_candidate_is_never_narrowed_or_made_worse(h, monkeypatch):
     from tests.scheduler_departments import department
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, severity='advisory')

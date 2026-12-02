@@ -495,6 +495,24 @@ def needs_more_time(job):
             "search_elapsed_seconds": (job.search_control or {}).get('spent_seconds', 0)}
 
 
+def with_generation_continuation(snapshot, result):
+    continuation = snapshot.get('continuation')
+    if not isinstance(result, dict) or not isinstance(continuation, dict):
+        return result
+    previous_seconds = continuation.get('previous_search_seconds', 0)
+    current_seconds = result.get('search_elapsed_seconds', 0)
+    if not isinstance(previous_seconds, (int, float)) or previous_seconds < 0:
+        previous_seconds = 0
+    if not isinstance(current_seconds, (int, float)) or current_seconds < 0:
+        current_seconds = 0
+    return {**result, 'continuation': {
+        'from_job_id': continuation.get('from_job_id'),
+        'previous_search_seconds': previous_seconds,
+        'search_seconds': current_seconds,
+        'total_search_seconds': previous_seconds + current_seconds,
+    }}
+
+
 def matching_proposal(result, fingerprint):
     return bool(result and result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}
                 and result.get('input_fingerprint') == fingerprint
@@ -576,6 +594,17 @@ def saved_generation_candidate(job, *, compact=False):
     removals = list(range(len(result.get('removals') or [])))
     candidate = overlay(snapshot, result, additions, removals)
     validation = evaluate(candidate)
+    if not validation.get('valid') or validation.get('error_count'):
+        from packages.domain.cp_sat import checkpoint_has_unexpected_errors, rejected_proposal
+
+        unexpected = checkpoint_has_unexpected_errors(candidate, validation, job.resume_state, diagnostic)
+        if unexpected is None:
+            return None
+        if unexpected:
+            receipt = rejected_proposal({**needs_more_time(job), **scope})
+            receipt['search_stop'] = {'reason': 'failed', 'search_seconds': receipt['search_elapsed_seconds'],
+                                      'detail': receipt['message']}
+            return retain_checkpoint_strict_conflict(job, with_generation_continuation(snapshot, receipt))
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
@@ -949,10 +978,10 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
         terminal = result or {}
         if result is None or terminal.get('status') in RESUMABLE_GENERATION_RESULTS or terminal.get('checkpointed'):
             recovered = (saved_generation_candidate(job, compact=True)
-                         if can_recover and (job.result or {}).get('checkpointed') else None)
+                         if can_recover and not error and (job.result or {}).get('checkpointed') else None)
             if recovered is not None:
                 result = recovered
-                if not terminal.get('checkpointed'):
+                if recovered.get('checkpointed') and not terminal.get('checkpointed'):
                     result.update({key: terminal[key] for key in ('solver_status', 'stop_reason', 'search_stop')
                                    if key in terminal})
             elif terminal.get('checkpointed'):
@@ -1706,25 +1735,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         '_diagnostic_continuation': diagnostic_continuation,
                                         '_candidate_evidence': candidate_evidence} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
+                result = with_generation_continuation(claim['input'], result)
                 if native_cp_sat and result.get('status') in GENERATION_RUN_ERROR_RESULTS:
                     try:
                         persist_generation_result(engine, claim, result, deadline=lease_deadline)
                     except DatabaseWriteTimeout:
-                        log.warning('generation_error_receipt_write_timeout', extra={'job_id': claim['id']})
-                continuation = claim['input'].get('continuation')
-                if isinstance(result, dict) and isinstance(continuation, dict):
-                    previous_seconds = continuation.get('previous_search_seconds', 0)
-                    current_seconds = result.get('search_elapsed_seconds', 0)
-                    if not isinstance(previous_seconds, (int, float)) or previous_seconds < 0:
-                        previous_seconds = 0
-                    if not isinstance(current_seconds, (int, float)) or current_seconds < 0:
-                        current_seconds = 0
-                    result['continuation'] = {
-                        'from_job_id': continuation.get('from_job_id'),
-                        'previous_search_seconds': previous_seconds,
-                        'search_seconds': current_seconds,
-                        'total_search_seconds': previous_seconds + current_seconds,
-                    }
+                        log.warning('generation_error_receipt_write_timeout', extra={'error_code': 'DatabaseWriteTimeout'})
                 if isinstance(result.get('validation'), dict) and {'findings', 'coverage'} <= result['validation'].keys():
                     presentation_error = result.pop('_fix_list_presentation_error', None)
                     if validated_proposal(result, claim.get('input_fingerprint')):
