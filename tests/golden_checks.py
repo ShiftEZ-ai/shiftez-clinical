@@ -13,7 +13,7 @@ from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, _id
 
 
-def solve(data, seed):
+def solve(data, seed, *, feasibility_only=False):
     """Vary both input order and the actual CP-SAT seed, with one worker."""
     data = copy.deepcopy(data)
     rng = Random(seed)
@@ -31,7 +31,7 @@ def solve(data, seed):
 
     # Test-only injection: the production API does not expose a random-seed setting.
     with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
-        return generate(data, 5, workers=1)
+        return generate(data, 5, workers=1, feasibility_only=feasibility_only)
 
 
 def shift(data, id_):
@@ -54,6 +54,33 @@ def finding(data, code, sid, pid, rule):
 def expected_findings(data, ids, expected, rule):
     return finding(data, expected['code'], ids[expected['session']],
                    ids[expected['person']] if expected['person'] else None, ids[rule])
+
+
+def check_pooled_cover_line(data, ids, spec):
+    from packages.domain.score import schedule_score
+
+    expected = spec['expect']
+    rid = ids['cover']
+
+    def gaps(validation, severity):
+        return [(f['detail']['required'], f['detail']['available'])
+                for f in finding_observations(validation)
+                if f['rule_id'] == rid and f['code'] == 'SCOPED_COVERAGE_GAP' and f['severity'] == severity]
+
+    short = copy.deepcopy(data)
+    place(short, ids['duty'], [ids['p0']])
+    assert gaps(evaluate(short), 'error') == [tuple(expected['validator'])]
+
+    for seed in expected['seed_robustness']['seeds']:
+        result = solve(data, seed)
+        candidate = feasible(data, result)
+        validation = evaluate(candidate)
+        assert gaps(validation, 'warning') == [tuple(expected['boundary'])]
+        options = spec['inputs']['generation_options']
+        score = schedule_score(candidate, validation, options)['components']['rules']['value']
+        assert score < 1
+        assert abs(result['compiled_component_values']['rules'] - score) <= 0.000051
+    return {'assertions': {'boundary', 'validator', 'seed_robustness'}, 'bindings': {'cover': 1}}
 
 
 def disabled(data, rid):
@@ -252,6 +279,37 @@ def check_published_eligibility(data, ids, spec):
     return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
 
 
+def check_split_monthly_quota(data, ids, spec):
+    expected = spec['expect']
+    rule, unadjusted, adjusted = (ids[key] for key in ('quota', 'unadjusted', 'adjusted'))
+    cap = expected['boundary']
+    report = evaluate(data)['quota_report']
+    assert report['complete'], report
+    limits = sorted((row['person_id'], row['amount'], row['comparison'], row['severity']) for row in report['rows']
+                    if row['policy_id'] == rule and row['person_id'] in {unadjusted, adjusted})
+    assert limits == sorted([(unadjusted, cap['base'], 'maximum', 'mandatory'),
+                             (adjusted, cap['adjusted'], 'maximum', 'mandatory')])
+    counterfactual = expected['counterfactual']
+    off_data = disabled(data, rule)
+    bound = set()
+    for seed in expected['seed_robustness']['seeds']:
+        off = solve(off_data, seed, feasibility_only=True)
+        assert off['status'] == counterfactual['rule_off'], off
+        witness = feasible(off_data, off)
+        for name in counterfactual['sessions']:
+            assert [p['person_id'] for p in shift(witness, ids[name])['participants']] == [unadjusted]
+        witness['policies'] = data['policies']
+        findings = [f for f in finding_observations(evaluate(witness)) if f.get('rule_id') == rule]
+        assert [(f['code'], f['severity'], f['person_id']) for f in findings] == [
+            (expected['validator']['code'], 'error', unadjusted)]
+        bound.update(f['person_id'] for f in findings)
+        on = solve(data, seed, feasibility_only=True)
+        assert on['status'] == counterfactual['rule_on'], on
+        assert not on['additions'], on
+    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness'},
+            'bindings': {'quota': len(bound)}}
+
+
 def check_scenario(data, ids, spec):
     if spec['id'] == 'A-LEAD-01':
         from tests.golden_leadership import check_leadership
@@ -260,5 +318,7 @@ def check_scenario(data, ids, spec):
         from tests.golden_preference import check_preference
         return check_preference(data, ids, spec)
     return {'A-REST-01': check_rest, 'A-COVER-01': check_cover,
+            'A-POOLED-COVER-LINE-01': check_pooled_cover_line,
             'I-LOCK-REST-COVER-01': check_interaction,
-            'I-PUBLISHED-ELIGIBILITY-01': check_published_eligibility}[spec['id']](data, ids, spec)
+            'I-PUBLISHED-ELIGIBILITY-01': check_published_eligibility,
+            'I-SPLIT-MONTHLY-QUOTA-01': check_split_monthly_quota}[spec['id']](data, ids, spec)

@@ -904,6 +904,28 @@ def test_diagnostic_proposal_exposes_gaps_without_relaxing_rest_or_quota_maximum
         generate(data, 5, diagnostic_proposal=True, feasibility_only=True)
 
 
+def test_split_monthly_quota_keeps_the_unadjusted_person_maximum(h):
+    from .test_rule_catalogue_api import approve, line, propose
+
+    unadjusted, adjusted = h.seed['people'][:2]
+    binding = line(starts_on='2026-10-04', ends_on='2026-11-01',
+                   numbers={'max': {'value': 1, 'level': 'mandatory'}})
+    policy = approve(h, propose(h, 'duties_per_month', [binding])['record'])
+    rota = h.shift(h.workspace(end='2026-11-01'), people=[])['workspace']
+    rota = h.shift(rota, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])['workspace']
+    rota = h.command('coordinator', 'workspace.rule_adjust', {
+        'policy_id': policy['id'], 'line_id': binding['id'], 'number': 'max', 'person_id': adjusted,
+        'mode': 'set', 'amount': 2, 'reason': 'Allow a second duty for this clinician',
+    }, rota['id'], rota['revision'])['workspace']
+    data = h.snapshot(rota)
+    data['eligibilities'] = [row for row in data['eligibilities'] if row['person_id'] == unadjusted]
+
+    result = generate(data, 5, feasibility_only=True)
+
+    assert result['status'] == 'requirements_conflict', result
+    assert not result['additions']
+
+
 def test_context_check_preserves_direct_shortage_after_conflict_diagnosis(h):
     h.policy({'kind': 'restriction', 'weekdays': [6]})
     w = h.shift(h.workspace(), people=[])['workspace']
