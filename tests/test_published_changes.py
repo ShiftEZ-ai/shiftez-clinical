@@ -757,15 +757,22 @@ def test_bulk_absence_decision_undo_and_receipts_follow_current_leave_display(h,
         assert_denied(read('auditor', key, status=404))
 
     if mode == 'details':
+        legacy_id, legacy_key = str(uuid4()), str(uuid4())
         with transaction(h.app.state.engine, write=True) as db:
             receipt = db.get(m.CommandReceipt, applied['receipt_id'])
             legacy = copy.deepcopy(receipt.result)
+            legacy['receipt_id'] = legacy_id
             raw = db.get(m.RequestRecord, report['id']).details
+            assert raw['note'] == note and raw['document_reference'] == document
             for row in (legacy['items'][0], legacy['rows'][0]):
                 row['record']['details'] = raw
                 row['before']['details'] = raw
                 row['after']['details'] = raw
-            receipt.result = legacy
+            # Seed the old receipt as new evidence because committed receipts are immutable.
+            db.add(m.CommandReceipt(id=legacy_id, department_id=receipt.department_id, actor_id=receipt.actor_id,
+                                    private_owner_id=receipt.private_owner_id, command_kind=receipt.command_kind,
+                                    required_roles=receipt.required_roles, key=legacy_key,
+                                    payload_hash=receipt.payload_hash, result=legacy))
 
     current_mode = 'none' if mode == 'details' else 'details'
     leave_display(h, current_mode)
@@ -773,8 +780,14 @@ def test_bulk_absence_decision_undo_and_receipts_follow_current_leave_display(h,
     assert_wording(read('approver', undo_key)['result'], 'submitted', current_mode)
     assert_wording(h.command('approver', 'bulk.apply', change, key=apply_key), 'approved', current_mode)
     if mode == 'details':
+        recovered = read('approver', legacy_key)['result']
+        retried = h.command('approver', 'bulk.apply', change, key=legacy_key)
+        for result in (recovered, retried):
+            assert result['receipt_id'] == legacy_id
+            assert_wording(result, 'approved', current_mode)
+        assert_denied(read('auditor', legacy_key, status=404))
         with transaction(h.app.state.engine) as db:
-            assert db.get(m.CommandReceipt, applied['receipt_id']).result == legacy
+            assert db.get(m.CommandReceipt, legacy_id).result == legacy
 
 
 @pytest.mark.parametrize(('mode', 'reason', 'expected'), [
