@@ -27231,6 +27231,14 @@
         "minimum": 1,
         "title": "Capacity",
         "type": "integer"
+      },
+      "short_code": {
+        "bulk": true,
+        "default": "",
+        "maxLength": 6,
+        "pattern": "^[A-Z0-9]{0,6}$",
+        "title": "Short Code",
+        "type": "string"
       }
     },
     "required": [
@@ -28783,6 +28791,14 @@
           "pink"
         ],
         "title": "Colour",
+        "type": "string"
+      },
+      "short_code": {
+        "bulk": true,
+        "default": "",
+        "maxLength": 6,
+        "pattern": "^[A-Z0-9]{0,6}$",
+        "title": "Short Code",
         "type": "string"
       }
     },
