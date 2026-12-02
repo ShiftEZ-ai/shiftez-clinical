@@ -1,4 +1,4 @@
-import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,departmentToday,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,departmentToday,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -11,7 +11,7 @@ import {registry} from './bulk.js';
 import {columnHeader,wrapAllColumns,columnGrip,headerReorder,trackWidths,sized,sizeColumn} from './table_menu.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
-import {skeleton,observeSize,delayed,say,unsay} from './loading.js';
+import {skeleton,observeSize,delayed,say,unsay,WAIT_WORDS} from './loading.js';
 import {filteredWords,findReferences,kindLabel,normalSearch,ownKind,recordMatcher,searchCollection,searchWords,serverCapability,type SearchCapability,type SearchEntityKind,type SearchOptions,type SearchScope} from './search.js';
 import {SEARCH_MODES,SEARCH_SCOPES} from './generated.js';
 import {openPicker} from './picker.js';
@@ -362,8 +362,6 @@ export function readTableViewsAhead(){
   const session=sessionKey();
   for(const id of lists)void fetchViews(id).catch(()=>{if(sessionKey()===session)missedViews.add(id);});
 }
-/** What a wait for a list's saved views says (the list's skeleton, the one polite status: the Design Lead's words). */
-const VIEWS_WAIT='Loading saved views…';
 /** A list's saved views once this session's read of them is in (a list drawn after that takes its named view at once). */
 const viewsIn=(key:string)=>{const hit=viewCache.get(key);return hit?.session===sessionKey()?hit.got as Saved[]|undefined:undefined;};
 /** The state a list keeps: a pinned preset's own (`<id>.<preset>`, starting from the preset), else the list's. */
@@ -382,8 +380,8 @@ export async function tableAsOfReady(id:string,pinned?:string):Promise<string>{
   // Views asked for already (in, or on their way from an earlier render) may open a default view: the page waits for them too.
   if(given()||missedViews.has(id)&&!viewsIn(id)||viewCache.get(id)?.session!==sessionKey()&&!awaitsViews(id,v()))return day();
   // While it waits (past SHOW_AFTER), the one polite status says why, over the page's or the list's own skeleton.
-  const read=fetchViews(id),told=viewsIn(id)?null:delayed(()=>say(VIEWS_WAIT));
-  try{await read;}catch{missedViews.add(id);return day();}finally{void told?.end();unsay(VIEWS_WAIT);}
+  const read=fetchViews(id),told=viewsIn(id)?null:delayed(()=>say(WAIT_WORDS.savedViews));
+  try{await read;}catch{missedViews.add(id);return day();}finally{void told?.end();unsay(WAIT_WORDS.savedViews);}
   const open=given()?undefined:opening(id,viewsIn(id)||[],v(),false);
   return open===undefined?day():open?.definition.as_of||'';
 }
@@ -1684,7 +1682,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   // Saved views control; the news is said in the one polite status.
   const savedControl=()=>bar.root.querySelector<HTMLElement>('.dt-saved');
   const viewsMissed=()=>{v.hydrated=true;openedLists.add(spec.id);missedViews.delete(spec.id);  // the answer is taken
-    const n=note('Couldn’t load saved views.','warning');n.append(' ',button('Retry',()=>{const had=n.contains(document.activeElement);
+    const n=note(couldntLoad('saved views'),'warning');n.append(' ',button('Retry',()=>{const had=n.contains(document.activeElement);
       return fetchViews<Definition>(spec.id).then(r=>{saved=r;
       const d=defaultView(spec.id,r),back=d!==undefined?d:r.find(x=>x.id===v.viewId);let next:HTMLElement|null|undefined;
       if(back){const b=note('Saved views are back.','info');next=button('Open '+back.name,()=>{const mine=b.contains(document.activeElement);b.remove();apply(back.definition,back.id);
@@ -1704,7 +1702,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       else if(open){if(!v.q&&!normalSearch(v.search_options)){v.q=open.definition.q||'';v.search_options=normalSearch(open.definition.search_options);}
         if(!givenDay)v.as_of=open.definition.as_of||'';if(bar.search)bar.search.value=v.q;}
       v.hydrated=true;draw();}}
-  else if(waiting){reportedSearch=searchKey();still(true);body.setAttribute('aria-busy','true');body.replaceChildren(skeleton('lines',VIEWS_WAIT));}
+  else if(waiting){reportedSearch=searchKey();still(true);body.setAttribute('aria-busy','true');body.replaceChildren(skeleton('lines',WAIT_WORDS.savedViews));}
   else{if(missed)viewsMissed();draw();}
   // Saved views come from the server; a list with no named view to take works at once and picks them up when they arrive.
   // The rows do not depend on them: only the toolbar updates, unless the remembered view no longer exists (then the

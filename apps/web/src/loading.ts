@@ -17,7 +17,7 @@ export const readTimeout=(path:string)=>SLOW_READS.find(([p])=>p.test(path))?.[1
  *  "Still loading · 0:18"; a live Retry is offered only for an idempotent read the caller can replace, and late answers
  *  are dropped; past READ_TIMEOUT its area says "Didn’t load in 1:00." with
  *  Retry. startup.ts (before any module) keeps the same words, pinned by tests/test_web_loading.py. */
-export const WAIT_WORDS={slow:'Still loading',timedOut:'Didn’t load in'} as const;
+export const WAIT_WORDS={savedViews:'Loading saved views…',slow:'Still loading',timedOut:'Didn’t load in'} as const;
 /** "Didn’t load in 1:00.": the limit is READ_TIMEOUT, formatted, never typed. */
 export const timedOutWords=(limit=READ_TIMEOUT)=>`${WAIT_WORDS.timedOut} ${clock(limit)}.`;
 const now=()=>performance.now();
