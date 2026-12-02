@@ -580,6 +580,56 @@ def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, l
         context.close()
 
 
+@pytest.mark.parametrize('command,motion,wanted', [
+    ('scrollTo', 'no-preference', 40), ('scrollTop', 'no-preference', 40), ('superseded', 'reduce', 70),
+])
+def test_smooth_scroll_after_a_clamp_finishes_and_survives_redraw(browser, live_server, h, command, motion, wanted):
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, reduced_motion=motion)
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_view(page, 'Week')
+        grid = page.locator('.planner-main .wk-scroller')
+        start = grid.evaluate('g => { g.scrollTop = 100; return [g.scrollLeft, g.scrollTop]; }')
+        assert start[1] == 100
+        move_during_fit(grid, start, """(g, command) => {
+          const range = () => g.scrollHeight - g.clientHeight, child = g.firstElementChild;
+          const before = g.scrollTop, full = range();
+          child.style.setProperty('display', 'none');
+          const short = g.scrollTop, shortRange = range();
+          child.style.removeProperty('display');
+          const regrown = range(), from = g.scrollTop;
+          g.addEventListener('scrollend', e => {
+            if (e.isTrusted && e.target === g) window.smoothEnd = {top:g.scrollTop, range:range()};
+          });
+          if (command === 'scrollTop') {
+            g.style.scrollBehavior = 'smooth';
+            g.scrollTop = 40;
+          } else {
+            g.scrollTo({top:40, behavior:'smooth'});
+            if (command === 'superseded') g.scroll({top:70, behavior:'instant'});
+          }
+          return {before, full, short, shortRange, regrown, from};
+        }""", command)
+        search = page.get_by_role('searchbox').first
+        search.fill('Extended')
+        page.wait_for_function('() => window.fitMove')
+        move = page.evaluate('window.fitMove')
+        assert move.get('before') == 100 and move['short'] == move['shortRange'] == move['from'] == 0, move
+        assert move['regrown'] == move['full'] > 100, move
+        page.wait_for_function('at => window.smoothEnd?.top === at && window.smoothEnd.range > 100', arg=wanted)
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, wanted)
+        old = grid.element_handle()
+        search.fill('')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        assert grid.evaluate('g => g.scrollTop') == wanted
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role', ['approver', 'auditor'])
 def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_server, h, role):
     """A phone's 44 px tap area around an issue marker at the end of the last day's cell stays inside the cell: the week

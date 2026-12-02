@@ -861,6 +861,12 @@ export const plannerPutBack={end:()=>{},fit:(measure:()=>void)=>measure()};
 declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
 export const PLANNER_BOX_CHANGE='planner-box-change';
 export const plannerScrollWrites=new WeakMap<HTMLElement,()=>void>();
+function plannerBoxScrolled(box:HTMLElement,behavior='auto'){
+  const moved=plannerScrollWrites.get(box);if(!moved)return;
+  // A queued put-back would abort an accepted smooth move before its first frame.
+  if(behavior==='smooth'||(behavior==='auto'&&getComputedStyle(box).scrollBehavior==='smooth'))plannerPutBack.end();
+  else moved();
+}
 // A custom element reacts inside a style write. Read the actual range before a second write can grow it again.
 if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box')){
   class PlannerScrollBox extends HTMLElement{
@@ -875,13 +881,24 @@ if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box'
     Object.defineProperty(PlannerScrollBox.prototype,axis,{
       configurable:true,enumerable:true,
       get(this:HTMLElement){return Reflect.get(Element.prototype,axis,this);},
-      set(this:HTMLElement,value:number){Reflect.set(Element.prototype,axis,value,this);plannerScrollWrites.get(this)?.();}
+      set(this:HTMLElement,value:number){
+        Reflect.set(Element.prototype,axis,value,this);plannerBoxScrolled(this);
+      }
     });
   }
   for(const name of ['scroll','scrollTo','scrollBy'] as const){
     PlannerScrollBox.prototype[name]=function(this:HTMLElement,...args:unknown[]){
+      const options=args[0];let behavior='auto';
+      if(plannerScrollWrites.has(this)&&args.length===1&&options!==null&&(typeof options==='object'||typeof options==='function')){
+        // Observe the native dictionary read without invoking a getter or its string conversion twice.
+        args[0]=new Proxy({},{get:(_,key)=>{
+          const value=Reflect.get(options,key);
+          if(key==='behavior'&&value!==undefined){behavior=`${value}`;return behavior;}
+          return value;
+        }});
+      }
       const result=Reflect.apply(Element.prototype[name],this,args);
-      plannerScrollWrites.get(this)?.();
+      plannerBoxScrolled(this,behavior);
       return result;
     };
   }

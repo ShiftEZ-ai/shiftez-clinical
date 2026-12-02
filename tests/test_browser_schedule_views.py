@@ -453,12 +453,14 @@ def test_schedule_tools_live_in_the_top_bar_with_or_without_a_draft(browser, liv
         context.close()
 
 
-def restored_week(page, day='2026-12-09', edit='none'):
+def restored_week(page, day='2026-12-09', edit='none', *, live_checked=False):
     """Open a second week on the same layout and retain its active scroll listener for inspection."""
     show(page, f'schedule/week/2026-12-02?edit={edit}')
     old = page.locator('.planner-main .wk-scroller').element_handle()
     show(page, f'schedule/week/{day}?edit={edit}')
     page.wait_for_function('old => !old.isConnected', arg=old)
+    if live_checked:
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
     page.wait_for_function("() => !document.querySelector('#main[data-placing-scroll]')")
     count = retained_grid_scroll_listeners(page)
     assert count(), 'the displayed week has an active scroll restore'
@@ -536,7 +538,7 @@ def test_a_stale_banner_keeps_the_grid_and_its_scroll_listener(browser, live_ser
     publication, _ = october(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        scroll_listeners = restored_week(page, '2026-10-07')
+        scroll_listeners = restored_week(page, '2026-10-07', live_checked=True)
         grid = page.locator('.planner-main .wk-scroller').element_handle()
         path = re.compile(r'/api/publications/' + publication + r'$')
         page.route(path, lambda route: route.fulfill(status=500, json={'detail': 'Publication read failed'}))
