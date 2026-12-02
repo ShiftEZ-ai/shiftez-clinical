@@ -58,7 +58,8 @@ export function keptAttendance(own:Attendance,was:{start:string;end:string},star
   kept[0].start=start;kept[kept.length-1].end=end;
   return {start,end,segments:kept,cut};
 }
-const options=(rows:Row[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
+type ChoiceRow = Pick<Row, 'id'> & Partial<Row>;
+const options=(rows:ChoiceRow[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
 function all(ctx:Context,kind:'people'):PersonRow[];
 function all(ctx:Context,kind:string):Row[];
 function all(ctx:Context,kind:string):Row[]{return ctx.catalogues[kind]||[];}
@@ -93,7 +94,7 @@ export function leadBlock(ctx:Context,typeId:string,personId:string,day:string){
  *  order the People collection groups by), No rank last. The one picker draws a single choice flat with the rank on
  *  the row and a multiple choice in rank sections in that order, so a whole rank can be picked at once (picker.ts).
  *  A person with two current ranks takes the first in that order. */
-export function peopleChoices(ctx:Context,people:Row[]=all(ctx,'people')){
+export function peopleChoices(ctx:Context,people:ChoiceRow[]=all(ctx,'people')){
   const day=today(ctx),ranks=all(ctx,'categories'),place=new Map(ranks.map((r,i)=>[r.id,i])),rank=new Map<string,number>();
   for(const m of all(ctx,'memberships')){const at=place.get(m.category_id);if(activeOn(m,day)&&at!==undefined&&at<(rank.get(m.person_id)??ranks.length))rank.set(m.person_id,at);}
   // Searchable by code, staff number, rota names and tags too.
@@ -102,7 +103,7 @@ export function peopleChoices(ctx:Context,people:Row[]=all(ctx,'people')){
     keywords:[p?.staff_number,...((p?.aliases||[]) as string[]),...((p?.tags||[]) as string[])].filter(Boolean).join(' ')};}).sort(byLabel);
 }
 export function programmePeople(memberships:Row[],known:Row[]){
-  const byId=new Map(known.map(p=>[p.id,p])),people=new Map<string,Row>();
+  const byId=new Map(known.map(p=>[p.id,p])),people=new Map<string,ChoiceRow>();
   for(const m of memberships){
     const person=byId.get(m.person_id);
     if(person||m.person_name)people.set(m.person_id,person||{id:m.person_id,display_name:m.person_name});
@@ -256,7 +257,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     // Records that belong to one person (mentorship, programme membership, rotation) are created for many people at
     // once: pick them all, and one record is saved for each. Editing a saved record keeps its one person.
     let who='';
-    const personField=(value:string,people?:Row[])=>{
+    const personField=(value:string,people?:ChoiceRow[])=>{
       // Full width in both modes so the fields after it always pair up.
       const choices=peopleChoices(ctx,people);
       if(row){const one=select('Person',choices,value);one.wrap.classList.add('span-2');return {wrap:one.wrap,ids:()=>[one.input.value],names:()=>[one.input.selectedOptions[0]?.textContent||''],get:()=>one.input.value};}
