@@ -45,6 +45,7 @@ def test_private_calendar_secret_is_returned_once_without_persisting_in_receipts
     assert 'path' not in repeated and 'path' not in recovered
     assert repeated['created'] is True and recovered['created'] is True
     assert repeated['receipt_id'] == recovered['receipt_id'] == result['receipt_id']
+    assert repeated['id'] == recovered['id'] == result['id'] == h.get('staff', '/api/calendar-feed')['id']
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         assert client.get(result['path']).status_code == 200
     with transaction(h.app.state.engine) as db:

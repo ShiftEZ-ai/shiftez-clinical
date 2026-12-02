@@ -195,6 +195,52 @@ def test_staff_choose_how_much_their_calendar_shows_and_undo_it(browser, live_se
         context.close()
 
 
+def test_calendar_detail_reports_committed_settings_when_status_read_fails(browser, live_server, h):
+    me = h.get('staff', '/api/me')['person_id']
+    h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
+    feed = h.command('staff', 'calendar_feed.create', {})
+    initial = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=feed['revision'])
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        shows = page.get_by_role('radiogroup', name='Shows', exact=True)
+        generic = shows.get_by_role('radio', name='Generic', exact=True)
+        detailed = shows.get_by_role('radio', name='Event and date', exact=True)
+        expect(detailed).to_have_attribute('aria-checked', 'true')
+        status_path = '**/api/calendar-feed'
+        page.route(status_path, lambda route: route.fulfill(status=500, content_type='application/json',
+                   body='{"error":{"code":"READ_FAILED","message":"Cannot load calendar settings."}}'))
+
+        def failed_read(response):
+            return response.url.endswith('/api/calendar-feed') and response.status == 500
+
+        with page.expect_response(failed_read):
+            generic.click()
+        expect(generic).to_have_attribute('aria-checked', 'true')
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['detail'] == 'generic' and saved['revision'] == initial['revision'] + 1
+        with page.expect_response(failed_read):
+            page.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.get_by_text('Undone.', exact=True)).to_be_visible()
+        expect(detailed).to_have_attribute('aria-checked', 'true')
+        restored = h.get('staff', '/api/calendar-feed')
+        assert restored['detail'] == 'event_date' and restored['revision'] == saved['revision'] + 1
+
+        # A later write makes the displayed revision stale and the status endpoint is still unavailable.
+        current = h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, revision=restored['revision'])
+        with page.expect_response(failed_read):
+            generic.click()
+        reload_button = page.get_by_role('button', name='Reload calendar settings')
+        expect(reload_button).to_be_visible()
+        expect(shows).to_have_count(0)
+        page.unroute(status_path)
+        reload_button.click()
+        expect(shows.get_by_role('radio', name='Event', exact=True)).to_have_attribute('aria-checked', 'true')
+        assert h.get('staff', '/api/calendar-feed')['revision'] == current['revision']
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('replace_link', [False, True], ids=['later-privacy-edit', 'replacement-at-same-revision'])
 def test_calendar_detail_undo_refuses_a_superseded_change(browser, live_server, h, replace_link):
     me = h.get('staff', '/api/me')['person_id']

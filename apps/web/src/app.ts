@@ -1453,9 +1453,10 @@ const stepOf=():number|null=>typeof history.state?.step==='number'?history.state
 let shownStep=0;
 /** The calendar link just made (shown once), or the note that it cannot be shown again: it outlives a live redraw of
  *  Exports (one follows calendar_feed.create), not a visit (openPage clears it). */
-let feedShown:{path?:string;recovered:boolean}|null=null;
+let feedShown:{id?:string;path?:string;recovered:boolean}|null=null;
 /** The connected Exports panel's draw: a reply to New link or Subscribe draws there, even if a live redraw replaced the panel that asked. */
-let feedDraw:((next?:typeof feedShown)=>Promise<void>)|null=null;
+let feedConfirmed:Row|null=null;
+let feedDraw:((next?:typeof feedShown,confirmed?:Row)=>Promise<void>)|null=null;
 /** A ?shift= link's session as it is now (Show on schedule from the Issues page, Home, a profile): said in the session's
  *  own words whenever the view moves for it, never a silent jump (Design Lead, f7). */
 const SESSION_MOVED=(day:string)=>`This session moved to ${day}`,SESSION_REMOVED='This session was removed';
@@ -1480,7 +1481,7 @@ function navigate(target:string){
  *  in the background (api.ts keptReads): a changed answer redraws it quietly, as a live update does (never under an
  *  open menu, dialog or field: the redraw is then owed); a failed check marks the page out of date. */
 function openPage():Promise<void>{
-  feedShown=null;
+  feedShown=null;feedConfirmed=null;feedDraw=null;
   const serial=renderSerial+1;
   return keptReads(renderPage,error=>{if(renderSerial!==serial||!me)return;
     if(error){showStale(true,error);return;}
@@ -4965,7 +4966,7 @@ function settingsMoved(e:unknown,slot:HTMLElement,what:string,reload:()=>void){
 let keptAccess:Row|null=null,accessRead:Promise<Row>|null=null;
 // Reads that belong to the signed-in account: a sign-out or account switch (clearSessionState) forgets them, so the next
 // account never sees the last one's Access, leave, checks or counts.
-onSessionReset(()=>{keptAccess=null;accessRead=null;baselineDriftCache.clear();rankCodeClashes=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();
+onSessionReset(()=>{feedShown=null;feedConfirmed=null;feedDraw=null;keptAccess=null;accessRead=null;baselineDriftCache.clear();rankCodeClashes=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();
   pillCounts.clear();leaveRead=null;draftChoice=null;});
 async function settingsSaved(result:Row,access?:Row|null){
   if(result.organisation)me!.organisation=result.organisation;if(result.department)me!.department=result.department;
@@ -7110,9 +7111,10 @@ async function subscriptionPanel(){
   // menu holds it (closePopover), as a redrawn panel never had the menu's own close.
   let items:()=>HTMLElement[]=()=>[];
   menuSource(box,()=>items());
-  const draw=async(next?:typeof feedShown)=>{
-    if(next!==undefined)feedShown=next;
-    const state=await get<Row>('/api/calendar-feed',{fresh:true}),path=state.active?feedShown?.path:undefined,recovered=!!feedShown?.recovered;
+  let generation=0;
+  const render=(state:Row)=>{
+    const shown=state.active&&feedShown?.id===state.id?feedShown:null;
+    const path=shown?.path,recovered=!!shown?.recovered||(!feedShown?.id&&!!feedShown?.recovered);
     // The link is a bearer credential: data-private keeps it out of every feedback picture (CC-01).
     const url=path?location.origin+path:'';
     const link=url?el('input',{type:'text',readonly:true,value:url,class:'feed-url','aria-label':'Your private calendar link','data-private':''}) as HTMLInputElement:null;
@@ -7125,7 +7127,7 @@ async function subscriptionPanel(){
       el('a',{class:'button secondary',href:`https://outlook.office.com/calendar/0/addfromweb?url=${encodeURIComponent(url)}&name=Rota`,target:'_blank',rel:'noopener noreferrer'},'Outlook on the web')):null;
     // Focus follows the change: the new link, or Subscribe once sharing stopped (not dropped to the page).
     const settle=()=>document.querySelector<HTMLElement>('#main .subscription')?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
-    const renew=()=>command<Row>('calendar_feed.create',{}).then(r=>(box.isConnected||!feedDraw?draw:feedDraw)({path:r.path,recovered:!r.path})).then(settle);
+    const renew=()=>command<Row>('calendar_feed.create',{}).then(r=>(box.isConnected||!feedDraw?draw:feedDraw)({id:r.id,path:r.path,recovered:!r.path})).then(settle);
     const more=state.active?opens(el('button',{type:'button',class:'icon-button','aria-label':'More link actions','data-tip':'More link actions'},icon('dots')),'menu'):null;
     // Each item carries its consequence as help, so they are built here (menuItem) and handed to the shared menu.
     items=()=>[
@@ -7135,14 +7137,22 @@ async function subscriptionPanel(){
     const subscribe=state.active?null:button('Subscribe in my calendar',renew,'primary');
     // How much each duty shows in the calendar app: the notification detail levels; the server's default is the least.
     const shows:Record<string,string>={generic:'“Duty” and times',event:'Duty type and times',event_date:'Duty type, place, role and times'};
-    const redraw=()=>(box.isConnected||!feedDraw?draw:feedDraw)();
+    const redraw=(confirmed?:Row)=>(feedDraw||draw)(undefined,confirmed);
     // The shared conflict notice reports stale saves; show other errors here.
     const detailError=(e:unknown)=>{if(!(e instanceof ApiError&&e.code==='STALE_REVISION'))reportError(e);};
-    const setDetail=(link:Row,to:string)=>command<Row>('calendar_feed.settings',{detail:to},link.id,link.revision)
-      .finally(redraw);
+    const setDetail=async(link:Row,to:string)=>{
+      try{
+        const saved=await command<Row>('calendar_feed.settings',{detail:to},link.id,link.revision);
+        void redraw({...state,...saved});
+        return saved;
+      }catch(error){
+        if(!sessionChanged(error)){feedConfirmed=null;void redraw();}
+        throw error;
+      }
+    };
     const detail=state.active?el('div',{class:'subscription-detail'},el('span',{class:'muted',id:'feed-detail'},'Shows'),
       segmented('Shows',DETAILS.map(d=>[d.value,d.label,{tip:shows[d.value]}]),state.detail,
-        v=>{void setDetail(state,v).then(saved=>notify(`Calendar shows: ${DETAILS.find(d=>d.value===v)!.label}.`,'success',
+        v=>{void setDetail(state,v).then(saved=>notify(`Calendar shows: ${DETAILS.find(d=>d.value===saved.detail)!.label}.`,'success',
           {label:'Undo',run:()=>setDetail(saved,state.detail).then(()=>notify('Undone.'),detailError)}),detailError);},
         {labelledBy:'feed-detail',activation:'manual'})):null;
     const status=!state.active?''
@@ -7155,6 +7165,28 @@ async function subscriptionPanel(){
       el('span',{class:'grow'}),...(link?[]:[subscribe||'',more||''])),
       apps||'',link?el('div',{class:'subscription-link'},link,copy!,more!):'',detail||'');
   };
+  async function draw(next?:typeof feedShown,confirmed?:Row):Promise<void>{
+    if(next!==undefined){feedShown=next;feedConfirmed=null;}
+    if(confirmed)feedConfirmed=confirmed;
+    const turn=++generation,known=feedConfirmed;
+    if(known)render(known);
+    try{
+      // A status read already in flight may predate the confirmed write. Start its follow-up after the write.
+      const latest=confirmed?await request<Row>('/api/calendar-feed'):await get<Row>('/api/calendar-feed',{fresh:true});
+      if(turn!==generation||feedDraw!==draw)return;
+      if(feedConfirmed&&latest.id===feedConfirmed.id&&latest.revision<feedConfirmed.revision){render(feedConfirmed);return;}
+      if(feedConfirmed)feedConfirmed=latest.active?latest:null;
+      render(latest);
+    }catch(error){
+      if(sessionChanged(error)||turn!==generation||feedDraw!==draw)return;
+      if(!known||(error instanceof ApiError&&error.status>=400&&error.status<500)){
+        feedConfirmed=null;
+        items=()=>[];
+        box.replaceChildren(el('h2',{class:'panel-title'},'Calendar subscription'),
+          note('Calendar settings could not be confirmed.','warning'),button('Reload calendar settings',()=>draw(),'secondary'));
+      }
+    }
+  }
   feedDraw=draw;await draw();return box;
 }
 

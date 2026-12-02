@@ -50,7 +50,7 @@ def feed_command(db, actor, command):
     db.add(feed)
     db.flush()
     # The secret is shown once; only its hash is stored.
-    return {"created": True, "path": f"/calendar/{token}.ics", "revision": feed.revision,
+    return {"created": True, "id": feed.id, "path": f"/calendar/{token}.ics", "revision": feed.revision,
             "hidden_event_type_ids": feed.hidden_event_type_ids, "detail": feed.detail}
 
 
