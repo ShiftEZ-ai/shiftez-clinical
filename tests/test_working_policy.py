@@ -1325,18 +1325,25 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
     def test_hosted_census_uses_the_same_rename_proof_for_pr_and_queue(self):
         before = b'def test_a():\n    assert check() == 1\n'
         renamed = before.replace(b'test_a', b'test_renamed')
+        changed = renamed.replace(b"==", b">=")
+        profile = verifier.hardening.load()
         for event in ("pull_request", "merge_group"):
             with self.subTest(event=event):
-                self.exercise_verdict_materialization("dev", event=event, census_sources=(before, renamed))
-                with self.assertRaisesRegex(ValueError, "Unlisted disappeared"):
-                    self.exercise_verdict_materialization(
-                        "dev", event=event, census_sources=(before, renamed.replace(b"==", b">=")))
+                with patch.object(verifier.hardening, "load", return_value={**profile, "node_census": True}):
+                    self.exercise_verdict_materialization("dev", event=event, census_sources=(before, renamed))
+                    with self.assertRaisesRegex(ValueError, "Unlisted disappeared"):
+                        self.exercise_verdict_materialization("dev", event=event, census_sources=(before, changed))
+                    with self.assertRaisesRegex(ValueError, "Unlisted disappeared"):
+                        self.exercise_verdict_materialization("dev", event=event, census_sources=(before, renamed),
+                                                              census_external_change=True)
+                with patch.object(verifier.hardening, "load", return_value={**profile, "node_census": False}):
+                    self.exercise_verdict_materialization("dev", event=event, census_sources=(before, changed))
 
     def exercise_verdict_materialization(self, branch, *, real_reader=False, still_fails=False, event="pull_request",
                                          old_base_pr=False, replicas=(1,), renew_expiry=False,
                                          quarantine_rows=(), quarantine_input=b"[]", expired_summary=None,
                                          quarantine_node_disappears=False, recovered=None, default="dev",
-                                         census_sources=None):
+                                         census_sources=None, census_external_change=False):
         base, candidate, trusted, tree = (c * 40 for c in "abcd")
         if event == "workflow_dispatch": base = candidate
         head = "7" * 40
@@ -1393,6 +1400,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             return json.dumps({"origin": revision}).encode()
         def fake_git(*args):
             if args[0] == "ls-tree": return inventory
+            if args == ("diff", "--no-renames", "--name-only", "-z", base, candidate, "--") and census_sources:
+                return b"tests/test_a.py\0" + (b"tests/conftest.py\0" if census_external_change else b"")
             if args[0] == "show": return json.dumps(after if args[1] == candidate+":"+policy.KNOWN else before).encode()
             if args[:4] == ("rev-list", "--parents", "-n", "1"):
                 return (f"{candidate} {target} {head}" if args[4] == candidate else f"{head} {'6' * 40}").encode()
@@ -1497,8 +1506,11 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                             verifier.main()
                 else:
                     verifier.main()
-                if census_sources:
+                census_enabled = verifier.hardening.load()["node_census"]
+                if census_sources and census_enabled:
                     self.assertEqual(emit_census.call_args.args[0]["renamed"], ["tests/test_a.py::test_renamed"])
+                if not census_enabled:
+                    emit_census.assert_not_called()
                 if verifier.hardening.load()["canaries"]:
                     canaries.verify_directory.assert_called_once_with(
                         reports, allow_product_errors=True, partial=False, allow_retry=first_attempt_gate(plan))
@@ -1512,7 +1524,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                 self.assertEqual({revision for revision, name in reads if name == path},
                                  {base} if release else {base, candidate})
             source_reads = [(revision, name) for revision, name in reads if name not in policy.LISTS]
-            self.assertEqual(source_reads, [(base, "tests/test_a.py"), (candidate, "tests/test_a.py")] if census_sources else [])
+            self.assertEqual(source_reads, [(base, "tests/test_a.py"), (candidate, "tests/test_a.py")]
+                             if census_sources and census_enabled else [])
             self.assertTrue(all(revision == base for revision, name in reads
                                 if name in policy.LISTS and name not in quarantine_paths | {policy.KNOWN, 'ci/removed-tests.json'}))
             return fetched.call_args_list
@@ -1634,6 +1647,49 @@ class BootstrapControlTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verifier.bootstrap_verdict({'replicas':replicas}, Path('.'), Path('.'), 'b'*40,
                                                'a'*40, 'a'*40, maker, {'canaries':False,'node_census':False})
+
+    def test_bootstrap_checks_new_removal_rows_against_collected_tests(self):
+        import make_known_failures as maker
+        base, head = "a" * 40, "b" * 40
+        source = "tests/test_a.py"
+        old, renamed, kept = (f"{source}::test_{name}" for name in ("old", "renamed", "kept"))
+        before_code = b"def test_old():\n    assert True\n\ndef test_kept():\n    assert True\n"
+        after_code = before_code.replace(b"test_old", b"test_renamed")
+        old_ledger = b'{"schema":1,"removed":[]}'
+        empty = b'{"schema":2,"removed":[],"removed_nodes":[]}'
+
+        def removal(node):
+            return json.dumps({"schema": 2, "removed": [], "removed_nodes": [
+                {"node": node, "owner": "test-owner", "reason": "Reviewed removal"}]}).encode()
+
+        cases = (
+            ("initial_kept", None, removal(kept), {renamed, kept}, False),
+            ("initial_renamed", None, removal(old), {renamed, kept}, False),
+            ("appended_renamed", empty, removal(old), {renamed, kept}, False),
+            ("initial_removed", None, removal(old), {kept}, True),
+            ("existing_reviewed", removal(old), removal(old), {kept}, True),
+            ("legacy_unchanged", old_ledger, old_ledger, {renamed, kept}, True),
+        )
+        for name, previous, candidate, collected, passed in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+                root = Path(folder)
+                files = {(head, policy.KNOWN): None, (base, source): before_code, (head, source): after_code,
+                         (base, "ci/removed-tests.json"): previous, (head, "ci/removed-tests.json"): candidate}
+                runs = [{node: "passed" for node in collected}] * 2
+                with patch.dict(os.environ, {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}), \
+                     patch.object(policy, "read_file", side_effect=lambda revision, path: files[revision, path]) as read, \
+                     patch.object(verifier, "git", return_value=b"tests/test_a.py\0"), \
+                     patch.object(node_census, "base_nodes", return_value={old, kept}), \
+                     patch.object(maker, "collect_reports", return_value=runs):
+                    args = ({"replicas": [1, 2], "tree": "c" * 40}, root, root / "out", head, base, base,
+                            maker, {"canaries": False, "node_census": True})
+                    if passed:
+                        verifier.bootstrap_verdict(*args)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "only add nodes this PR actually removes"):
+                            verifier.bootstrap_verdict(*args)
+                self.assertIn((base, "ci/removed-tests.json"), [call.args for call in read.call_args_list])
+                self.assertEqual((root / "out/verdict.json").is_file(), passed)
 
 
     def test_findings_request_the_control_label_only_for_tier1_rows(self):

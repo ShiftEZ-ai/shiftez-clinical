@@ -369,9 +369,11 @@ TestReport.__init__ = conceal
         before = {maker.canonical_node(f'{function}[{label}]') for label in ('x', 'y', 'z')}
         after = {maker.canonical_node(f'{function}[{label}]') for label in ('first', 'second', 'z')}
         sources = {(base, path): source, (candidate, path): renamed}
-        with patch.object(policy, 'read_file', side_effect=lambda revision, file: sources[revision, file]) as read:
+        with patch.object(policy, 'read_file', side_effect=lambda revision, file: sources[revision, file]) as read, \
+             patch.object(trusted_verdict, 'git', return_value=b'tests/test_a.py\0') as diff:
             result = trusted_verdict.compare_census(before, after, ledger, ledger, base, candidate, maker)
         self.assertEqual([args.args for args in read.call_args_list], [(base, path), (candidate, path)])
+        diff.assert_called_once_with('diff', '--no-renames', '--name-only', '-z', base, candidate, '--')
         self.assertEqual(result['renamed'], sorted(after - before))
         self.assertEqual(result['removed'], [])
         self.assertEqual(result['added'], [])
@@ -403,6 +405,41 @@ TestReport.__init__ = conceal
                 renames = node_census.source_renames(before, collected, lambda _: (source, head_source), str)
                 with self.assertRaisesRegex(ValueError, 'Unlisted disappeared'):
                     node_census.compare(before, collected, set(), renames=renames)
+
+    def test_census_refuses_renamed_cases_with_imported_values(self):
+        function = 'tests/test_a.py::test_case'
+        head_function = 'tests/test_a.py::test_other'
+        source = ('import pytest\nfrom .values import CHOICE\n'
+                  '@pytest.mark.parametrize("case", [pytest.param(CHOICE, id="old")])\n'
+                  'def test_case(case):\n    assert case\n')
+        for rewritten, candidate in (
+            (source.replace('id="old"', 'id="new"'), function+'[new]'),
+            (source.replace('test_case', 'test_other'), head_function+'[old]'),
+        ):
+            with self.subTest(candidate=candidate):
+                before, after = {function+'[old]'}, {candidate}
+                renames = node_census.source_renames(before, after, lambda _: (source, rewritten), str)
+                with self.assertRaisesRegex(ValueError, 'Unlisted disappeared'):
+                    node_census.compare(before, after, set(), renames=renames)
+
+    def test_census_refuses_label_edits_that_change_effective_postgres_marks(self):
+        function = 'tests/test_a.py::test_case'
+        source = ('import pytest\n@pytest.mark.parametrize("backend", ["pg"], ids=["postgresql-run"])\n'
+                  'def test_case(backend):\n    assert backend\n')
+        renamed = source.replace('postgresql-run', 'postgresql-database')
+        self.assertEqual(
+            node_census.source_renames({function+'[postgresql-run]'}, {function+'[postgresql-database]'},
+                                       lambda _: (source, renamed), str),
+            {function+'[postgresql-run]': function+'[postgresql-database]'})
+        new = source.replace('postgresql-run', 'database')
+        for old_source, head_source, old_id, new_id in (
+            (source, new, 'postgresql-run', 'database'),
+            (new, source, 'database', 'postgresql-run'),
+        ):
+            before, after = {f'{function}[{old_id}]'}, {f'{function}[{new_id}]'}
+            renames = node_census.source_renames(before, after, lambda _: (old_source, head_source), str)
+            with self.assertRaisesRegex(ValueError, 'Unlisted disappeared'):
+                node_census.compare(before, after, set(), renames=renames)
 
     def test_census_refuses_to_pair_a_renamed_function_with_changed_assertions(self):
         old, new = 'tests/test_a.py::test_old', 'tests/test_a.py::test_new'

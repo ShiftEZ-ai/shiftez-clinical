@@ -131,6 +131,12 @@ def compare_census(before, after, ledger, candidate_ledger, census_base, candida
         return policy.read_file(census_base, path), policy.read_file(candidate, path)
 
     renames = node_census.source_renames(before, after, read_sources, maker.canonical_node)
+    if renames:
+        paths = policy.paths(git("diff", "--no-renames", "--name-only", "-z", census_base, candidate, "--"))
+        modules = {node.split("::", 1)[0].encode() for node in renames}
+        # A changed fixture, dependency, or collection hook can change the meaning of the test.
+        if set(paths) - modules - {b"ci/removed-tests.json"}:
+            renames = {}
     allowed = node_census.allowed_removals(
         ledger, candidate_ledger, before, after | renames.keys(), maker.SAFE_NODE.fullmatch)
     return node_census.compare(before, after, allowed, renames=renames)
@@ -150,10 +156,12 @@ def bootstrap_verdict(plan, reports, output, candidate, base, census_base, maker
         expected = {p.decode() for p in raw_files if policy.re.fullmatch(rb"tests/(?:[\w-]+/)*test_[\w-]+\.py", p)}
         before = node_census.base_nodes(plan, reports, census_base, os.environ["GITHUB_RUN_ID"],
             os.environ["GITHUB_RUN_ATTEMPT"], maker.canonical_node, expected)
-        ledger = policy.read_file(candidate, "ci/removed-tests.json")
-        if ledger is None:
+        candidate_ledger = policy.read_file(candidate, "ci/removed-tests.json")
+        if candidate_ledger is None:
             raise ValueError("Bootstrap node-removal ledger is missing")
-        census = compare_census(before, set(runs[0]), ledger, ledger, census_base, candidate, maker)
+        policy.decode(candidate_ledger)
+        ledger = policy.read_file(census_base, "ci/removed-tests.json")
+        census = compare_census(before, set(runs[0]), ledger, candidate_ledger, census_base, candidate, maker)
         node_census.emit(census, output)
     output.mkdir(parents=True, exist_ok=True)
     if evidence.recovered or evidence.unobserved:

@@ -33,13 +33,16 @@ def ledger_additions(before_raw,after_raw):
 
 
 def allowed_removals(before_raw,after_raw,before,after,valid_node):
-    accepted=removed_nodes(before_raw,valid_node)
-    if after_raw==before_raw:return accepted
-    added=ledger_additions(before_raw,after_raw)
+    if before_raw is None:
+        accepted = added = removed_nodes(after_raw, valid_node)
+    else:
+        if after_raw == before_raw:
+            return removed_nodes(before_raw, valid_node)
+        added = ledger_additions(before_raw, after_raw)
+        accepted = removed_nodes(after_raw, valid_node) if added is not None else set()
     if added is None or not added<=set(before)-set(after):
         raise ValueError('Candidate removal ledger may only add nodes this PR actually removes')
-    # Validate exact anonymous identities as well as the structural guard exception.
-    return removed_nodes(after_raw,valid_node)
+    return accepted
 
 
 def removed_nodes(raw, valid_node):
@@ -131,8 +134,8 @@ def explicit_labels(function):
             return None
         if len(row) != arity:
             return None
+        literals = [ast.literal_eval(value) for value in row]
         if label is None:
-            literals = [ast.literal_eval(value) for value in row]
             if any(type(value) not in (str, bool, int, float, complex, type(None)) for value in literals):
                 return None
             label = "-".join(str(value) for value in literals)
@@ -173,9 +176,9 @@ def source_renames(before, after, read_sources, canonical):
                 head_def = declaration(head_module, current)
                 if base_def is None or head_def is None:
                     break
-                if previous != current:
+                if previous != current and old[previous] == {""}:
                     base_def.name = head_def.name
-                    renames.update((previous + case, current + case) for case in old[previous])
+                    renames[previous] = current
                     continue
                 base_labels, head_labels = explicit_labels(base_def), explicit_labels(head_def)
                 if base_labels is None or head_labels is None:
@@ -184,6 +187,16 @@ def source_renames(before, after, read_sources, canonical):
                 head_nodes = [canonical(f"{current}[{label}]") for label in head_labels]
                 if (set(base_nodes) != {previous + case for case in old[previous]}
                         or set(head_nodes) != {current + case for case in new[current]}):
+                    break
+                if previous != current:
+                    if base_labels != head_labels:
+                        break
+                    base_def.name = head_def.name
+                    renames.update(zip(base_nodes, head_nodes))
+                    continue
+                # The collection hook in tests/conftest.py derives marks from this ID token.
+                if any(("postgresql" in left.split("-")) != ("postgresql" in right.split("-"))
+                       for left, right in zip(base_labels, head_labels)):
                     break
                 changed = {left: right for left, right in zip(base_nodes, head_nodes) if left != right}
                 if (changed.keys() != set(base_nodes) - set(head_nodes)

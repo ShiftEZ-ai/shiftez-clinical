@@ -96,7 +96,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `changes what the checks run on` for visibility.
 - The required check compares collected tests at the base and the head. It counts same-file function renames and
   literal parameter display-label changes separately when both collections and Git source prove a one-to-one match.
-  The module must differ only in those names or labels. Inputs, assertions, marks and fixtures must match.
+  The changed test modules must differ only in those names or labels. Inputs and effective marks must match.
+  The proof requires literal case values and unchanged source outside those modules and the removal ledger.
   Give parameter cases stable, descriptive labels before changing their inputs. Other disappearances require a
   node-level removal ledger entry. An undeclared disappearance fails.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
