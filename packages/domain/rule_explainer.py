@@ -10,10 +10,10 @@ from collections import defaultdict
 from datetime import date, timedelta
 from pydantic import ValidationError
 from packages.contracts.schemas import CONDITION_FIELDS, CONDITION_OPERATORS, safety_rule
-from packages.contracts.rule_catalogue import (QUESTION_GROUPS, line_comparison,
+from packages.contracts.rule_catalogue import (PRIMITIVE_CONDITION_FIELDS, QUESTION_GROUPS, line_comparison,
                                                 question_group_entry, question_group_for_effective_kind)
 
-from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, absolute_values,
+from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, TAG_FIELDS, _requirements, absolute_values,
                          active_rules, has_session_lines, scope_applies, scope_tree,
                          scope_has_duty_witness)
 from .input_manifest import digest
@@ -85,6 +85,8 @@ def _scope_values(scope, fields, *, include_conditions=True, positive_only=False
 
 def _label(data, collection, ident):
     row = data.get(collection, {}).get(ident)
+    if row is None and collection == 'people' and data.get('_review_rule_labels'):
+        return 'Unavailable person'
     return (row or {}).get('name') or (row or {}).get('display_name') or (row or {}).get('short_code') or str(ident)
 
 
@@ -277,7 +279,7 @@ _FIELD_NOUNS = {
 _CONDITION_OPERATORS = {operator for operators in CONDITION_OPERATORS.values() for operator in operators}
 
 
-def _condition_leaf_text(data, node):
+def _condition_leaf_text(data, node, *, complete=False):
     field = node.get('field')
     op = node.get('op', 'any')
     values = absolute_values(node)
@@ -317,6 +319,9 @@ def _condition_leaf_text(data, node):
         labels = [str(value) for value in node['entry_names']]
     else:
         labels = _value_labels(data, field, values)
+    if complete and field in TAG_FIELDS | {'tags': ''}:
+        labels = [_label(data, 'tags', value) if value in data.get('tags', {}) else label
+                  for value, label in zip(values, labels, strict=True)]
     noun = _FIELD_NOUNS.get(field, field.replace('_', ' '))
     if op == 'empty':
         return f'{noun} are empty'
@@ -324,6 +329,11 @@ def _condition_leaf_text(data, node):
         return f'{noun} are present'
     if not labels:
         return None
+    if complete and op in {'any', 'is', 'all', 'none', 'is_not'}:
+        wording = {'any': 'include any of', 'is': 'match any of', 'all': 'include all of',
+                   'none': 'include none of', 'is_not': 'match none of'}[op]
+        counting = ' (count separately)' if node.get('count') == 'each' else ''
+        return f'{noun} {wording} {", ".join(labels)}{counting}'
     value_text = (_compact_labels(data, field, values)
                   if field in WHERE_FIELDS | {'eligible_service_ids'}
                   else _rank_group(labels) if field in {'category_ids', 'category_id'}
@@ -345,7 +355,7 @@ def _condition_leaf_text(data, node):
     return None
 
 
-def _condition_text(data, tree, *, restriction_allowed=''):
+def _condition_text(data, tree, *, restriction_allowed='', complete=False):
     """Render non-trivial scope conditions; return a marker when a new operator is unknown."""
     if not tree:
         return ''
@@ -370,17 +380,24 @@ def _condition_text(data, tree, *, restriction_allowed=''):
             if not pieces:
                 return '', True
             joiner = ' and ' if match == 'all' else ' or '
-            return joiner.join(pieces), True
+            expression = joiner.join(pieces)
+            if complete and len(pieces) > 1:
+                expression = f'({expression})'
+            if complete and node.get('count') == 'each':
+                expression += ' (count separately)'
+            return expression, True
         field, op = node.get('field'), node.get('op', 'any')
-        if parent_match == 'all' and field in WHO_FIELDS | WHERE_FIELDS and op in {'any', 'is', 'all'}:
+        if not complete and parent_match == 'all' and field in WHO_FIELDS | WHERE_FIELDS and op in {'any', 'is', 'all'}:
             return '', True
-        rendered = _condition_leaf_text(data, node)
+        rendered = _condition_leaf_text(data, node, complete=complete)
         return (rendered, True) if rendered else ('', False)
 
     expression, _ = visit(tree)
     if unsupported:
         marker = '(conditions apply — see lines)'
         return f'{expression}; {marker}' if expression else marker
+    if complete:
+        return expression
     # Positive all-of conditions are already represented by the who/where fields.
     leaves = []
     def collect(node):
@@ -492,7 +509,7 @@ def _number_with_period(number, period):
     return number
 
 
-def _number_text(rule, data=None, *, exact=False, line_numbers=None):
+def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=False):
     kind = rule.get('kind')
     if kind == 'forbidden_transition':
         from_ids, to_ids = rule.get('from_type_ids') or (), rule.get('to_type_ids') or ()
@@ -522,6 +539,8 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None):
         return ' and '.join(limits) or 'the team-lead requirement applies'
     number = rule_number(rule) or {}
     value = number.get('value')
+    if complete and kind in {'balance_goal', 'allocation_preference'}:
+        value = rule.get('amount' if kind == 'balance_goal' else 'priority')
     if kind == 'block_quota' and value is None:
         value = rule.get('amount')
     if value is None:
@@ -559,19 +578,34 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None):
     return f'{direction} {value:g} {_singular(unit, value)}'
 
 
-def rule_value_summary(policy):
-    """Limits shown alongside a baseline refresh choice, using the same words as rule details."""
-    if policy is None:
-        return None
-    definition = policy.get('definition')
-    if not isinstance(definition, dict) or not isinstance(definition.get('rule'), dict):
-        return ['Rule definition is incompatible']
-
-    def summary(copy):
-        rule = copy['definition']['rule']
-        return _number_with_period(_number_text(rule), _period_words(rule, copy.get('template_line') or {}))
-
-    return list(dict.fromkeys(summary(copy) for copy in active_rules([policy], overrides=False)))
+def rule_value_summary(policies, labels):
+    """Describe each effective value together with the scope and dates that make it apply."""
+    summaries = []
+    for policy in policies:
+        definition = policy['definition']
+        rule = definition.get('rule')
+        if not isinstance(rule, dict):
+            summaries.append('Rule definition is incompatible')
+            continue
+        scope = definition['scope']
+        tree = {'match': 'all', 'conditions': _requirements(scope)}
+        conditions = _condition_text(labels, tree, complete=True)
+        period = _period_words(rule, policy.get('template_line') or {})
+        number = _number_with_period(_number_text(rule, labels, complete=True), period)
+        when = _when_text(policy, None, None, rota=False)
+        level = 'mandatory' if definition.get('severity', 'mandatory') == 'mandatory' else f"advisory ({definition.get('strength') or 'medium'})"
+        details = [number, level, when, conditions]
+        for key, many in PRIMITIVE_CONDITION_FIELDS.get(rule['kind'], {}).items():
+            if rule.get(key):
+                selectors = rule[key] if many else [rule[key]]
+                details.extend(f'{key.replace("_", " ")} {text}' for selector in selectors
+                               if (text := _condition_text(labels, selector, complete=True)))
+        for person_id, amount in sorted((rule.get('person_amounts') or {}).items()):
+            if person_id in labels['people']:
+                name = _label(labels, 'people', person_id)
+                details.append(f'{name}: {_number_text({**rule, "amount": amount}, labels, complete=True)}')
+        summaries.append(' · '.join(part for part in details if part))
+    return sorted(set(summaries)) or None
 
 
 def _short_number(numbers):

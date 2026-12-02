@@ -504,7 +504,7 @@ def test_inactive_date_edit_reaches_an_open_draft_without_refresh_or_baseline_dr
         assert (baseline.id, baseline.payload_hash) == (baseline_id, payload_hash)
         assert verify(baseline)['people'][person_id]['active'] is True
         current = snapshot_inputs(db, db.get(m.Organisation, h.seed['organisation_id']))
-        assert not any(change['source'] == 'people' for change in _diff(baseline, workspace, current)[2])
+        assert not any(change['source'] == 'people' for change in _diff(baseline, workspace, current)[1])
 
 
 @pytest.fixture

@@ -969,29 +969,107 @@ def test_refresh_requires_department_values_for_mandatory_rule_changes(h, custom
     assert any(row["id"] == rule["id"] for row in h.snapshot(refreshed)["policies"])
 
 
+def test_refresh_distinguishes_either_tag_from_both_tags(h):
+    first = h.configure("tags", {"name": "First review tag", "labels": ["people"]})["record"]
+    second = h.configure("tags", {"name": "Second review tag", "labels": ["people"]})["record"]
+
+    def definition(op):
+        return {"rule": {"kind": "restriction"}, "severity": "mandatory", "scope": {"conditions": {
+            "conditions": [{"field": "tags", "op": op, "values": [first["id"], second["id"]]}],
+        }}}
+
+    opening = definition("any")
+    policy = h.policy(opening["rule"], opening["scope"])
+    draft = h.workspace("Review distinct tag scopes")
+    replacement = h.command("coordinator", "policy.create", {
+        "name": policy["name"], "owner": "Rule reviewer", "source": "Synthetic comparison",
+        "starts_on": "2020-01-01", "definition": {**definition("all"), "replaces_id": policy["id"]},
+    })["record"]
+    h.command("approver", "policy.activate", {"reason": "Independent review of both tags"},
+              replacement["id"], replacement["revision"])
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    rules = next(row for row in preview["changes"] if row["source"] == "rules")
+    assert rules["safety"]
+    rows = {row["id"]: row for row in rules["rule_changes"]}
+    assert any("tags include any of First review tag, Second review tag" in text for text in rows[policy["id"]]["baseline"])
+    assert any("tags include all of First review tag, Second review tag" in text
+               for text in rows[replacement["id"]]["department"])
+
+
+def test_refresh_ignores_rules_scoped_to_another_draft(h):
+    draft, other = h.workspace("Reviewed rota"), h.workspace("Separate rota")
+    rule = h.policy({"kind": "max_hours", "hours": 60, "window": "week"}, severity="advisory", workspace_id=other["id"])
+    assert not h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")["changes"]
+    preview = h.get("coordinator", f"/api/workspaces/{other['id']}/baseline/refresh-preview")
+    [change] = preview["changes"]
+    assert change["source"] == "rules"
+    assert [row["id"] for row in change["rule_changes"]] == [rule["id"]]
+
+
+def test_refresh_settings_marks_uncaptured_values_as_unknown_and_draft_as_current(h):
+    draft = h.command("coordinator", "workspace.create", {
+        "name": "Synthetic uncaptured display", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
+        "baseline": {"mode": "custom", "sources": ["duties"]},
+    })["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed["department_id"]).display_settings = {"autoschedule_animation": {"mode": "fly"}}
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    [change] = preview["changes"]
+    assert change["source"] == "display" and change["status"] == "department"
+    assert change["settings_changes"] == [{
+        "field": "display_settings.autoschedule_animation.mode", "label": "Auto-schedule animation mode",
+        "baseline": None, "department": "fly", "draft": "fly", "baseline_known": False,
+    }]
+    refused = apply_preview(h, draft, preview, status=409, decisions={"display": "keep_draft"})
+    assert refused["error"]["code"] == "REFRESH_DECISION_CONFLICT"
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
 def test_refresh_rejects_contradictory_shared_defaults_and_audits_the_reviewed_choice(h):
     old = {"mode": "fill_gaps", "scoring": {"wish_debt_cap": 2}}
     new = {"mode": "rebalance", "scoring": {"wish_debt_cap": 7}}
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Department, h.seed["department_id"]).generation_defaults = old
+        department = db.get(m.Department, h.seed["department_id"])
+        department.generation_defaults = old
+        department.display_settings = {"autoschedule_animation": {"mode": "off"}}
+        sibling = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic comparison sibling")
+        db.add(sibling)
+        db.flush()
+        sibling_id = sibling.id
     draft = h.workspace("Shared score and auto-schedule defaults")
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Department, h.seed["department_id"]).generation_defaults = new
+        department = db.get(m.Department, h.seed["department_id"])
+        department.generation_defaults = new
+        department.display_settings = {"autoschedule_animation": {"mode": "fly"}}
+        db.get(m.Department, sibling_id).generation_defaults = {"scoring": {"wish_debt_cap": 93}}
     path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
     preview = h.get("coordinator", path)
-    assert {row["source"] for row in preview["changes"]} == {"score", "auto"}
+    groups = {row["source"]: row for row in preview["changes"]}
+    assert groups.keys() == {"score", "auto", "display"}
+    assert groups["score"]["decision_group"] == groups["auto"]["decision_group"] == "generation_defaults"
+    assert "decision_group" not in groups["display"]
+    for source, field, label, baseline, current in (
+        ("score", "generation_defaults.scoring.wish_debt_cap", "Preference Debt Cap", 2, 7),
+        ("auto", "generation_defaults.mode", "Scheduling mode", "fill_gaps", "rebalance"),
+        ("display", "display_settings.autoschedule_animation.mode", "Auto-schedule animation mode", "off", "fly"),
+    ):
+        assert groups[source]["settings_changes"] == [{"field": field, "label": label, "baseline": baseline,
+            "department": current, "draft": baseline, "baseline_known": True}]
     refused = apply_preview(h, draft, preview, status=409,
                             decisions={"score": "keep_draft", "auto": "use_department"})
     assert refused["error"]["code"] == "REFRESH_DECISION_CONFLICT"
     assert h.get("coordinator", path) == preview
 
-    choices = {"score": "keep_draft", "auto": "keep_draft"}
+    choices = {"score": "keep_draft", "auto": "keep_draft", "display": "use_department"}
     reason = "Keep both settings after reviewing the department change"
-    applied = apply_preview(h, draft, preview, decisions=choices, reason=" " * 501 + reason + " ")
+    applied = apply_preview(h, draft, preview, decisions={"auto": "keep_draft", "display": "use_department"},
+                            reason=" " * 501 + reason + " ")
+    assert applied["decisions"] == choices
     with transaction(h.app.state.engine) as db:
         row = latest(db, draft["id"])
-        saved = verify(row)["departments"][h.seed["department_id"]]["generation_defaults"]
-        assert saved == old
+        saved = verify(row)["departments"][h.seed["department_id"]]
+        assert saved["generation_defaults"] == old
+        assert saved["display_settings"]["autoschedule_animation"]["mode"] == "fly"
         event = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.baseline.refresh.apply",
                                                      m.AuditEvent.target_id == draft["id"]))
         assert event.reason == reason
@@ -999,7 +1077,8 @@ def test_refresh_rejects_contradictory_shared_defaults_and_audits_the_reviewed_c
             "snapshot_hash": row.payload_hash, "conflicts": [], "decisions": choices}
     after = h.get("coordinator", path)
     assert applied["revision"] == after["revision"] and applied["baseline"] == after["baseline"]
-    assert after["changes"] and after["current_hash"] != applied["snapshot_hash"]
+    assert {change["source"] for change in after["changes"]} == {"score", "auto"}
+    assert after["current_hash"] != applied["snapshot_hash"]
 
 
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
@@ -1366,7 +1445,7 @@ def test_calendar_setting_changes_only_drift_the_calendars_group(h):
         workspace = db.get(m.Workspace, draft["id"])
         baseline = latest(db, workspace.id)
         current = snapshot_inputs(db, db.get(m.Organisation, h.seed["organisation_id"]))
-        _, _, changes, _, _ = _diff(baseline, workspace, current)
+        _, changes, _, _ = _diff(baseline, workspace, current)
         assert {item["source"] for item in changes} == {"calendars"}
 
 
@@ -1413,7 +1492,7 @@ def test_rules_change_says_whether_a_mandatory_rule_is_in_it(h):
             db.flush()
             workspace = db.get(m.Workspace, draft["id"])
             current = snapshot_inputs(db, db.get(m.Organisation, h.seed["organisation_id"]))
-            _, _, changes, _, _ = _diff(latest(db, workspace.id), workspace, current)
+            _, changes, _, _ = _diff(latest(db, workspace.id), workspace, current)
         return next(item for item in changes if item["source"] == "rules")
 
     assert change(advisory["id"])["mandatory"] is False

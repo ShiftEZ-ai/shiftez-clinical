@@ -21,20 +21,14 @@ def convert(h):
               change['id'], change['revision'])
 
 
-def test_current_fairness_reads_updated_person_target_and_keeps_publication_aim(h):
-    person = h.seed['people'][0]
-    source = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'period': 'rota',
-                       'amount': 10, 'person_amounts': {person: 7}}, severity='advisory')
-    workspace = h.shift(h.workspace(), people=[person])['workspace']
-    publication = h.publish(workspace)['publication_id']
-    convert(h)
+def revise_person_target(h, person, amount):
     with transaction(h.app.state.engine) as db:
         fact = record(db.scalar(select(m.SchedulingFact).where(m.SchedulingFact.kind == 'target',
                       m.SchedulingFact.person_id == person, m.SchedulingFact.status == 'active')))
     assert fact['data']['goal_ref']['line_id'] is None
     data = fact['data']
     line = copy.deepcopy(data['line'])
-    line['numbers']['target']['value'] = 9
+    line['numbers']['target']['value'] = amount
     waiting = h.command('coordinator', 'person.workload.propose', {
         'kind': 'target', 'person_id': person, 'catalogue_id': data['catalogue_id'],
         'catalogue_version': data['catalogue_version'], 'line': line, 'goal_ref': data['goal_ref'],
@@ -42,6 +36,16 @@ def test_current_fairness_reads_updated_person_target_and_keeps_publication_aim(
         'reason': 'Reviewed new personal amount'})['fact']
     h.command('approver', 'person.workload.activate', {'reason': 'Independent personal target review'},
               waiting['id'], waiting['revision'])
+
+
+def test_current_fairness_reads_updated_person_target_and_keeps_publication_aim(h):
+    person = h.seed['people'][0]
+    source = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'period': 'rota',
+                       'amount': 10, 'person_amounts': {person: 7}}, severity='advisory')
+    workspace = h.shift(h.workspace(), people=[person])['workspace']
+    publication = h.publish(workspace)['publication_id']
+    convert(h)
+    revise_person_target(h, person, 9)
     for suffix in ('', '?workspace_id=' + workspace['id']):
         goals = h.get('coordinator', '/api/fairness/goals' + suffix)['goals']
         [goal] = [value for value in goals if value['policy_id'] == source['id']]
@@ -55,6 +59,43 @@ def test_current_fairness_reads_updated_person_target_and_keeps_publication_aim(
         historical = domain_snapshot(db, db.get(m.Workspace, workspace['id']))
     [goal] = [value for value in f.goal_reports(historical) if value['policy_id'] == source['id']]
     assert next(value for value in goal['people'] if value['person_id'] == person)['expected'] == 7
+
+
+def test_refresh_review_of_paused_converted_goal_uses_current_personal_target(h):
+    person = h.seed['people'][0]
+    source = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'period': 'rota',
+                       'amount': 10, 'person_amounts': {person: 7}}, severity='advisory')
+    convert(h)
+    draft = h.workspace('Captured converted Fair share')
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    draft = h.command('coordinator', 'workspace.rule_adjust', {
+        'policy_id': source['id'], 'mode': 'off', 'reason': 'Review the paused synthetic goal',
+    }, draft['id'], draft['revision'])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).display_settings = {'autoschedule_animation': {'mode': 'off'}}
+    original = h.get('coordinator', path)
+    revise_person_target(h, person, 9)
+    stale = h.command('coordinator', 'workspace.baseline.refresh.apply', {
+        'expected_baseline_hash': original['baseline']['snapshot_hash'],
+        'expected_comparison_hash': original['comparison_hash'],
+        'reason': 'Review the original synthetic settings',
+    }, draft['id'], original['revision'], status=409)
+    assert stale['error']['code'] == 'STALE_BASELINE'
+
+    preview = h.get('coordinator', path)
+    changes = {change['source']: change for change in preview['changes']}
+    assert changes['display']['status'] == 'department' and changes['rules']['status'] == 'draft'
+    assert changes['rules']['department_hash'] == next(
+        change['department_hash'] for change in original['changes'] if change['source'] == 'rules')
+    [goal] = [rule for rule in changes['rules']['rule_changes'] if rule['id'] == source['id']]
+    assert goal['baseline_known']
+    assert any('aim for 7 duties' in value for value in goal['baseline'])
+    assert any('aim for 9 duties' in value for value in goal['department'])
+    assert goal['draft'] is None
+    department_goals = h.get('coordinator', '/api/fairness/goals')['goals']
+    [current] = [row for row in department_goals if row['policy_id'] == source['id']]
+    assert next(row for row in current['people'] if row['person_id'] == person)['expected'] == 9
+    assert all(row['id'] != source['id'] for row in active_rules(h.snapshot(draft)))
 
 
 def test_bound_replacement_preview_reassembles_once_and_blocks_missing_publication_context(h):
