@@ -99,7 +99,8 @@ def test_retention_deadline_commits_nothing(retention, monkeypatch, phase):
     assert (selected, optimal, status) == ([], False, 'UNKNOWN')
 
 
-def test_slow_baseline_leaves_time_for_a_verified_subset(h, monkeypatch):
+@pytest.mark.parametrize(('baseline_seconds', 'subset_allowance'), [(4.875, 4.125), (5, 4)])
+def test_slow_baseline_leaves_time_for_a_verified_subset(h, monkeypatch, baseline_seconds, subset_allowance):
     workspace = h.shift(h.workspace(), people=[])['workspace']
     workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
                         people=[])['workspace']
@@ -124,7 +125,7 @@ def test_slow_baseline_leaves_time_for_a_verified_subset(h, monkeypatch):
         allowance = solver.parameters.max_time_in_seconds
         allowances.append(allowance)
         if len(allowances) == 1:
-            wall += allowance - 0.125
+            wall += baseline_seconds
         elif allowance < 4:
             return cp_model.UNKNOWN
         else:
@@ -134,14 +135,14 @@ def test_slow_baseline_leaves_time_for_a_verified_subset(h, monkeypatch):
     monkeypatch.setattr(cp_model.CpSolver, 'solve', solve)
     plan = reconcile(current, current, proposal, [0, 1], [], subset_search_percent=40)
 
-    assert allowances == [5, 4.125]
+    assert allowances == [5, subset_allowance]
     assert plan['status'] == 'partial'
     assert plan['solver_status'] == 'OPTIMAL'
     assert plan['addition_indexes'] == [1]
     assert comparison(evaluate(before), evaluate(plan['data']))['no_new_problems']
     assert not plan['reconciliation_allowance_exhausted']
     assert plan['retention_phase_timings'] == {
-        'preparation_seconds': 0, 'baseline_seconds': 4.875, 'subset_search_seconds': 0.25}
+        'preparation_seconds': 0, 'baseline_seconds': baseline_seconds, 'subset_search_seconds': 0.25}
     assert current == before
 
 

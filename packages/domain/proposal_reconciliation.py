@@ -255,6 +255,7 @@ def _retain_bundles(current, result, bundles, control, options, deadline):
     baseline_solver, status = solve(baseline)
     if status != cp_model.OPTIMAL:
         return [], False, baseline_solver.status_name(status)
+    control.deadline = deadline - control.reserve_seconds
     control.phase('preparation')
     for index in domains:
         control.check()
@@ -263,7 +264,6 @@ def _retain_bundles(current, result, bundles, control, options, deadline):
     model.maximize(sum(flag * (len(bundles[key]['addition_indexes']) + len(bundles[key]['removal_indexes']))
                        for key, flag in flags.items()))
     control.check()
-    control.deadline = deadline - control.reserve_seconds
     control.phase('subset_search')
     solver, status = solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
