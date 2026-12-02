@@ -504,6 +504,17 @@ def _source_row(db, actor, item, value, checked=None):
         require(not cls or not other or cls is other or cls is m.Person and action in child_creates
                 or action == "tag.members" and any(_tag_change(change, payload) for change in changes),
                 "NOT_FOUND", "Record not found", 404)
+        if target and cls is m.RequestRecord:
+            if action == "request.decide_many":
+                members = part.get("items") or []
+            elif action == "request.undo" and part.get("batch_id"):
+                from .request_batches import undo_source
+                members = undo_source(db, actor, part["batch_id"]).result["records"]
+            else:
+                continue
+            require(isinstance(members, list) and any(isinstance(member, dict) and member.get("source", "request") == "request"
+                        and member.get("id") == target for member in members),
+                    "BULK_TARGET_MISMATCH", "Choose a source that belongs to this request batch", 409)
     row = _target(db, actor, cls, target, kind, payload) if cls and target else None
     if source := _workspace_source(item):
         from . import planning
@@ -2327,9 +2338,17 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
     return rows
 
 
+def read_reply(db, actor, result):
+    """Project executed results before adding labels to server-produced findings."""
+    from .availability import project_absence_receipt
+    from .leave_disclosure import bulk_overlap_labels
+
+    project_absence_receipt(db, actor, 'bulk.apply', result)
+    return bulk_overlap_labels(db, actor, result)
+
+
 def preview(db, actor, command, settings):
     from apps.api.commands import command_roles
-    from .leave_disclosure import overlap_labels
     require_role(actor, *command_roles(command))
     from .bulk_staged import authorize_payload, project_result
     payload = authorize_payload(db, actor, command.payload) if command.payload.get("staged_id") else command.payload
@@ -2351,7 +2370,7 @@ def preview(db, actor, command, settings):
                 "fingerprint": fingerprint, "expected_fingerprint": fingerprint,
                 "items": rows, "rows": rows, "counts": counts, "groups": groups, "count": len(rows),
                 "warnings": warnings, "impacts": impacts, "undo": None, **undo})
-        return overlap_labels(db, actor, result)
+        return read_reply(db, actor, result)
     finally:
         savepoint.rollback()
 

@@ -768,9 +768,10 @@ def test_bulk_absence_decision_undo_and_receipts_follow_current_leave_display(h,
                 row['record']['details'] = raw
                 row['before']['details'] = raw
                 row['after']['details'] = raw
-            # This old mirror kept a delta without the record that would bind it to the result.
-            legacy['rows'][0]['record'] = {}
-            legacy['rows'][0]['results'] = []
+            # This old mirror kept report fields but lost their request binding.
+            unbound = {'kind': 'absence_report', 'details': raw, 'private_reason': note}
+            legacy['rows'][0]['record'] = unbound
+            legacy['rows'][0]['results'] = [{'record': unbound}]
             # Seed the old receipt as new evidence because committed receipts are immutable.
             db.add(m.CommandReceipt(id=legacy_id, department_id=receipt.department_id, actor_id=receipt.actor_id,
                                     private_owner_id=receipt.private_owner_id, command_kind=receipt.command_kind,
@@ -778,8 +779,10 @@ def test_bulk_absence_decision_undo_and_receipts_follow_current_leave_display(h,
                                     payload_hash=receipt.payload_hash, result=legacy))
         result = read('approver', legacy_key)['result']
         assert_wording(result, 'approved', 'details')
-        for name in ('before', 'after'):
-            assert private_fields.isdisjoint(result['rows'][0][name]['details'])
+        mirror = result['rows'][0]
+        for node in (mirror['record'], mirror['results'][0]['record'], mirror['before'], mirror['after']):
+            assert private_fields.isdisjoint(node['details'])
+            assert 'private_reason' not in node
 
     current_mode = 'none' if mode == 'details' else 'details'
     leave_display(h, current_mode)
@@ -800,6 +803,7 @@ def test_bulk_absence_decision_undo_and_receipts_follow_current_leave_display(h,
 def test_partial_absence_receipt_keeps_report_wording_within_current_request_scope(h):
     from datetime import date
     from .governance_support import second_department
+    from .test_bulk import preview
     from packages.domain.time import aware
 
     pub, shifts = issued(h)
@@ -826,14 +830,23 @@ def test_partial_absence_receipt_keeps_report_wording_within_current_request_sco
     note, document = 'Own receipt wording', 'Own receipt reference'
     own = create('staff', shifts[0], note, document)
     other = create('staff_two', shifts[1], 'Other report wording', 'Other report reference')
+    other = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm the reported absence'},
+                      other['id'], other['revision'])['record']
+    with transaction(h.app.state.engine) as db:
+        absence = db.scalar(select(m.Availability).where(m.Availability.request_id == other['id']))
+        submitted = {'code': 'UNAVAILABLE', 'availability_id': absence.id, 'person_id': absence.person_id,
+                     'start': aware(absence.start).isoformat(), 'end': aware(absence.end).isoformat()}
     controls = [other['id'], outside_id]
     change = {'item_kind': 'request.decide', 'reason': 'Synthetic withdrawal', 'only': [0],
-        'items': [{'target_id': ident, 'expected_revision': revision, 'payload': {'decision': 'withdraw'}}
+        'items': [{'target_id': ident, 'expected_revision': revision, 'payload': {'decision': 'withdraw',
+                    **(submitted if ident == other['id'] else {})}}
                   for ident, revision in [(own['id'], own['revision']), (other['id'], other['revision']),
                                           (outside_id, outside_revision)]]}
     key = str(uuid4())
     applied = h.command('staff', 'bulk.apply', change, key=key)
     assert applied['count'] == 1 and applied['staged_count'] == 2
+    assert applied['staged']['payload']['items'][0]['payload'] == change['items'][1]['payload']
+    assert 'Other report wording' not in str(applied)
     receipt_id = applied['receipt_id']
     with transaction(h.app.state.engine) as db:
         saved = copy.deepcopy(db.get(m.CommandReceipt, receipt_id).result)
@@ -844,6 +857,7 @@ def test_partial_absence_receipt_keeps_report_wording_within_current_request_sco
         for result in (recovered, replayed):
             assert result['receipt_id'] == receipt_id
             assert [item['target_id'] for item in result['staged']['payload']['items']] == controls
+            assert result['staged']['payload']['items'][0]['payload'] == change['items'][1]['payload']
             child = result['items'][0]['results'][0]['record']
             assert child['id'] == own['id']
             assert (child['details'].get('note'), child['details'].get('document_reference')) == (
@@ -861,8 +875,42 @@ def test_partial_absence_receipt_keeps_report_wording_within_current_request_sco
         db.get(m.Identity, staff_identity).person_id = h.seed['people'][2]
     h.get('staff', '/api/requests/all?id=' + own['id'], status=404)
     check_reads(visible=False)
+    inverse = applied['undo']['payload']
+    before_undo = preview(h, 'staff', inverse)
+    assert before_undo['counts']['ready'] == 1, before_undo
+    restored = h.command('staff', 'bulk.apply', inverse)
+    assert restored['items'][0]['results'][0]['record']['status'] == 'submitted'
+    for reply in (before_undo, restored):
+        assert all(text not in str(reply) for text in (note, document, 'Other report wording'))
     with transaction(h.app.state.engine) as db:
         assert db.get(m.CommandReceipt, receipt_id).result == saved
+
+
+def test_bulk_request_batch_source_must_be_an_executed_request(h):
+    from .test_bulk import preview
+
+    pub, shifts = issued(h)
+    leave_display(h, 'details')
+    notes = ['Synthetic selected report wording', 'Synthetic unrelated report wording']
+    selected, unrelated = [h.command(role, 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shift['participants'][0]['id'], 'category': 'sick', 'note': note,
+        'reason': 'Synthetic absence report'})['record']
+        for role, shift, note in zip(('staff', 'staff_two'), shifts[:2], notes, strict=True)]
+    child = {'decision': 'approve', 'items': [{'id': selected['id'], 'expected_revision': selected['revision']}]}
+
+    def change(source):
+        return {'item_kind': 'request.decide_many', 'reason': 'Confirm the reported absence',
+                'items': [{'target_id': source['id'], 'expected_revision': source['revision'], 'payload': child}]}
+
+    rejected = preview(h, 'approver', change(unrelated))
+    assert rejected['items'][0]['issues'][0]['code'] == 'BULK_TARGET_MISMATCH'
+    assert notes[1] not in str(rejected)
+    h.command('approver', 'bulk.apply', change(unrelated), status=409)
+    for reply in (preview(h, 'approver', change(selected)), h.command('approver', 'bulk.apply', change(selected))):
+        rows = reply['items'][0]['results'][0]['records']
+        assert [(row['id'], row['status'], row['details']['note']) for row in rows] == [
+            (selected['id'], 'approved', notes[0])]
+        assert notes[1] not in str(reply)
 
 
 @pytest.mark.parametrize(('mode', 'reason', 'expected'), [

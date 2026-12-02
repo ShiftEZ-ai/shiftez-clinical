@@ -1393,11 +1393,13 @@ def _absence_report_details(department, actor, report, details):
             **{key: wording[key] for key in fields if key in wording}}
 
 
+def _is_receipt_report(record):
+    return isinstance(record, dict) and record.get('kind') == 'absence_report'
+
+
 def _receipt_report_id(record):
-    if (isinstance(record, dict) and record.get('kind') == 'absence_report'
-            and isinstance(record.get('id'), str)):
-        return record['id']
-    return None
+    if _is_receipt_report(record) and isinstance(ident := record.get('id'), str):
+        return ident or None
 
 
 def _request_receipt_records(kind, reply):
@@ -1413,7 +1415,8 @@ def _bulk_absence_targets(result):
     # but supplies no authority of its own. Deltas need a matching report and row target.
     items = result.get('items', [])
     kinds = result.get('item_kinds')
-    request_deltas_possible = not kinds or bool({'request.decide', 'request.decide_many', 'request.undo'} & set(kinds))
+    request_deltas_possible = (not result.get('preview') if not kinds else
+        bool({'request.decide', 'request.decide_many', 'request.undo'} & set(kinds)))
 
     def key(item):
         return item.get('index'), item.get('target_id')
@@ -1433,25 +1436,27 @@ def _bulk_absence_targets(result):
             kind = (reply.get('authorization_command') or {}).get('kind')
             records = {id(record) for record in _request_receipt_records(kind, reply)}
             for node in [reply.get('record'), *reply.get('records', [])]:
-                if ident := _receipt_report_id(node):
+                if _is_receipt_report(node):
+                    ident = _receipt_report_id(node)
                     yield ident if ident in bound and id(node) in records else None, node
 
         record = item.get('record')
         ident = _receipt_report_id(record)
         target = ident if ident in bound and ident == item.get('target_id') else None
-        if ident:
+        if _is_receipt_report(record):
             yield target, record
         for delta in (item.get('before'), item.get('after')):
             if isinstance(delta, dict) and isinstance(details := delta.get('details'), dict):
-                if ident or {'absence_reason', 'reporter_category'} & details.keys() or request_deltas_possible and not record:
+                if (_is_receipt_report(record) or {'absence_reason', 'reporter_category'} & details.keys()
+                        or request_deltas_possible and not record):
                     yield target, delta
 
 
 def project_absence_receipt(db, actor, kind, result):
-    """Reapply current request visibility and absence disclosure to saved results and deltas."""
+    """Apply current request visibility and absence disclosure to results and deltas."""
     targets = list(_bulk_absence_targets(result)) if kind == 'bulk.apply' else [
-        (ident, record) for record in _request_receipt_records(kind, result)
-        if (ident := _receipt_report_id(record))]
+        (_receipt_report_id(record), record) for record in _request_receipt_records(kind, result)
+        if _is_receipt_report(record)]
     if not targets:
         return
     ids = {ident for ident, _ in targets if ident}

@@ -98,11 +98,16 @@ def decide(db, actor, command):
     return _run(db, actor, value.items, value.reason, value.decision, db.info.get("receipt_id"))
 
 
-def undo(db, actor, value):
-    receipt = db.get(m.CommandReceipt, value.batch_id)
+def undo_source(db, actor, batch_id):
+    receipt = db.get(m.CommandReceipt, batch_id)
     require(receipt is not None and receipt.department_id == actor.department_id
             and receipt.command_kind == "request.decide_many", "NOT_FOUND", "Decision batch not found", 404)
     require(receipt.actor_id == actor.identity_id, "FORBIDDEN", "Only the person who decided this batch can undo it", 403)
+    return receipt
+
+
+def undo(db, actor, value):
+    receipt = undo_source(db, actor, value.batch_id)
     items = [s.RequestDecisionItem(id=row["id"], source=row["source"], expected_revision=row["revision"])
              for row in receipt.result["records"]]
     return {**_run(db, actor, items, value.reason, batch_id=value.batch_id),

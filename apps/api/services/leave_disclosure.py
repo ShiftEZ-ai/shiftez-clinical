@@ -49,7 +49,7 @@ def with_leave(item, value):
     return item
 
 
-def sanitize_leave_details(body, mode, can_disclose):
+def sanitize_leave_details(body, mode, can_disclose, *, opaque_fields=()):
     """Apply the leave disclosure shape to leave-bearing nodes and their details."""
     fields = {'type', 'starts_on', 'ends_on'} | ({'note'} if mode == 'details' else set())
 
@@ -66,18 +66,20 @@ def sanitize_leave_details(body, mode, can_disclose):
                 else:
                     with_leave(node, {key: shown[key] for key in fields if key in shown} or None)
             for key, child in node.items():
-                walk(child, leave_node and key == 'detail')
+                if key not in opaque_fields:
+                    walk(child, leave_node and key == 'detail')
 
     walk(body)
     return body
 
 
-def disclose_leave(db, actor, body):
+def disclose_leave(db, actor, body, *, opaque_fields=()):
     """Adds `leave` to every UNAVAILABLE item in `body` (in place; returns it). An item's person and time come from
     itself or the nearest enclosing object (a Why row's person, an open place's session)."""
     department = current_request_parent(db, m.Department, actor.department_id)
     mode = department.leave_reason_display if department else 'none'
-    sanitize_leave_details(body, mode, bool(actor.permits(*PLANNING_ROLES) and mode != 'none'))
+    sanitize_leave_details(body, mode, bool(actor.permits(*PLANNING_ROLES) and mode != 'none'),
+                           opaque_fields=opaque_fields)
     if not actor.permits(*PLANNING_ROLES):
         return body
     items = []
@@ -94,8 +96,8 @@ def disclose_leave(db, actor, body):
             items.append((node, person, aware(start), aware(end)))
             if 'other_shift_id' in node:
                 return  # Clash metadata and cancel commands contain no nested findings.
-        for child in node.values():
-            if isinstance(child, (dict, list)):
+        for key, child in node.items():
+            if key not in opaque_fields and isinstance(child, (dict, list)):
                 walk(child, person, start, end)
     walk(body, None, None, None)
     if not items:
@@ -159,7 +161,7 @@ def staff_overlap_labels(body):
     return result
 
 
-def overlap_labels(db, actor, body, *, disclose=True):
+def overlap_labels(db, actor, body, *, disclose=True, opaque_fields=()):
     """Label every time-away clash without mutating stored evidence or a narrower reader's source."""
     department = current_request_parent(db, m.Department, actor.department_id)
     mode = department.leave_reason_display if department else 'none'
@@ -173,25 +175,52 @@ def overlap_labels(db, actor, body, *, disclose=True):
             return node
         if 'availability_id' in node and node.get('code') in {'TIME_OVERLAP', 'UNAVAILABLE', 'EXTERNAL_ROTATION'}:
             if node['code'] == 'TIME_OVERLAP':
-                return {key: project(value) if isinstance(value, (dict, list)) else value
+                return {key: project(value) if key not in opaque_fields and isinstance(value, (dict, list)) else value
                         for key, value in node.items()}
-            result = {key: project(value) if isinstance(value, (dict, list)) else value
+            result = {key: project(value) if key not in opaque_fields and isinstance(value, (dict, list)) else value
                       for key, value in node.items() if key != 'leave'}
             result['label'] = 'Unavailable'
             flags.append(result)
             return result
-        return {key: project(value) if isinstance(value, (dict, list)) else value
+        return {key: project(value) if key not in opaque_fields and isinstance(value, (dict, list)) else value
                 for key, value in node.items()}
 
     result = project(body)
-    sanitize_leave_details(result, mode, can_disclose)
+    sanitize_leave_details(result, mode, can_disclose, opaque_fields=opaque_fields)
     if flags and disclose:
-        disclose_leave(db, actor, flags)
+        disclose_leave(db, actor, flags, opaque_fields=opaque_fields)
     for flag in flags:
         leave = flag.get('leave')
         if leave:
             flag['label'] = leave['type'] + (f": {leave['note']}" if leave.get('note') else '')
     return result
+
+
+def bulk_overlap_labels(db, actor, body):
+    """Only these output positions can supply findings to the live leave lookup."""
+    fields = ('warnings', 'impacts', 'conflicts', 'overlap_conflicts', 'validation',
+              'health', 'delta', 'fix_list', 'fix_list_delta', 'double_booking_conflicts')
+    slots = []
+
+    def collect(output, keys=fields):
+        slots.extend((output, key) for key in keys if key in output)
+        if isinstance(workspace := output.get('workspace'), dict):
+            slots.extend((workspace, key) for key in ('validation', 'health') if key in workspace)
+        for shift in output.get('shifts') or ():
+            if isinstance(shift, dict) and 'double_booking_conflicts' in shift:
+                slots.append((shift, 'double_booking_conflicts'))
+
+    collect(body)
+    for row in [*body.get('items', ()), *body.get('rows', ())]:
+        collect(row, ('issues',))
+        for reply in row.get('results', ()):
+            collect(reply)
+    if slots:
+        labelled = overlap_labels(db, actor, [output[key] for output, key in slots],
+            opaque_fields={'payload', 'undo', 'resolutions', 'operations', 'changes', 'staged', 'reviews'})
+        for (output, key), value in zip(slots, labelled, strict=True):
+            output[key] = value
+    return body
 
 
 def leave_wording(department, actor, row, name=None, *, own=None):

@@ -5,6 +5,7 @@ import logging
 import pickle
 import re
 import time
+from copy import deepcopy
 from sqlalchemy import select, text
 from types import SimpleNamespace
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -787,9 +788,13 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None):
               bulk_staged.receipt_result(result))
     if db is not None:
         from .services.leave_disclosure import overlap_labels
-        if kind in {"bulk.apply", "request.decide_many"} or kind == "request.undo" and "batch_id" in result:
-            availability.project_absence_receipt(db, actor, kind, result)
-        result = overlap_labels(db, actor, result)
+        if kind == "bulk.apply":
+            from .services.bulk import read_reply
+            result = read_reply(db, actor, result)
+        elif not kind.startswith("bulk."):
+            if kind == "request.decide_many" or kind == "request.undo" and "batch_id" in result:
+                availability.project_absence_receipt(db, actor, kind, result)
+            result = overlap_labels(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind in {'notification.ack', 'notification.acknowledge'}:
@@ -1295,8 +1300,12 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         authorization_url = db.info.pop('email_authorization_url', None)
         if authorization_url:
             result = {**result, 'authorization_url': authorization_url}
-        from .services.leave_disclosure import overlap_labels
-        result = overlap_labels(db, actor, result)
+        if command.kind == "bulk.apply":
+            from .services.bulk import read_reply
+            result = read_reply(db, actor, deepcopy(result))
+        elif not command.kind.startswith("bulk."):
+            from .services.leave_disclosure import overlap_labels
+            result = overlap_labels(db, actor, result)
         if command.kind.startswith(('person.contact.', 'catalogue.', 'bulk.', 'staff_import.')):
             from .services.contacts import redact_reply
             result = redact_reply(db, actor, result)
