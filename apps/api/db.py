@@ -31,7 +31,7 @@ log = logging.getLogger("rota.db")
 class RequestDatabase:
     after_response: Callable[..., None]
     ms: float = 0.0
-    writing: bool = False
+    write_intent: bool | None = None
 
 
 # The HTTP middleware and its SQL hooks share request state across sync handlers.
@@ -871,6 +871,18 @@ def allow_long_idle(db, minutes: int):
 
 
 @contextmanager
+def sqlite_no_busy_wait(connection):
+    """Skip contended side writes and restore the pooled connection's timeout."""
+    with closing(connection.connection.driver_connection.cursor()) as cursor:
+        timeout = cursor.execute('PRAGMA busy_timeout').fetchone()[0]
+        cursor.execute('PRAGMA busy_timeout=0')
+        try:
+            yield
+        finally:
+            cursor.execute(f'PRAGMA busy_timeout={timeout}')
+
+
+@contextmanager
 def _write_phase(state, phase):
     state["phase"], state["phase_started"] = phase, time.monotonic()
     fields = {**state["context"], "phase": phase, "pid": os.getpid(), "native_thread_id": get_native_id()}
@@ -900,9 +912,9 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
     request_db = request_database.get()
     if request_db is not None:
         session.info['_request_workspace_criteria'] = {}
-        # A rate-limit counter does not turn a query into a user write.
-        if write and 'rate_limit_scope' not in state["context"]:
-            request_db.writing = True
+        # Preserve declared request intent across rate counters and trial writes.
+        if request_db.write_intent is None and write and 'rate_limit_scope' not in state["context"]:
+            request_db.write_intent = True
     if deadline is not None:
         session.info['_check_budget'] = lambda: _remaining(deadline)
     try:

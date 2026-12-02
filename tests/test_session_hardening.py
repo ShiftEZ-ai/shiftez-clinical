@@ -450,6 +450,26 @@ def test_a_read_refused_as_signed_out_never_renews_the_session(h, monkeypatch):
     assert near(expiry(h, key), m.now() + timedelta(minutes=480))
 
 
+def test_activity_finishing_at_idle_expiry_does_not_renew_the_session(h, monkeypatch):
+    from apps.api.auth import authenticate, keep_alive
+
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    client = h.client('staff')
+    token = client.cookies['rota_session']
+    clock[0] = start + timedelta(minutes=4)
+
+    def authorize(db):
+        authenticate(db, token, settings=h.settings)
+        clock[0] = start + timedelta(minutes=5)
+
+    keep_alive(h.app.state.engine, token, h.settings, authorize=authorize)
+    assert clock[0] == start + timedelta(minutes=5)
+    assert expiry(h, digest(token)) == clock[0]
+    assert client.get('/api/pulse').status_code == 401
+
+
 def test_unlimited_flags_are_explicit_and_retained_numbers_stay_validated():
     from pydantic import ValidationError
     from packages.contracts.schemas import SessionSettingsInput

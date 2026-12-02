@@ -10,7 +10,7 @@ from threading import BoundedSemaphore
 from zoneinfo import ZoneInfo
 from argon2.exceptions import VerificationError, InvalidHashError
 from sqlalchemy import and_, delete, inspect, null, or_, select, text, update
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import Session as DatabaseSession, aliased
 from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Department, Identity, Membership,
                      Organisation, Person, RateLimit, RoleBinding, Session, now)
 from .errors import Problem, require
@@ -19,7 +19,7 @@ from packages.domain.time import aware
 from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_NAMES
 
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
-from .db import current_request_parent, liveness_write, log_row_lock_diagnostic
+from .db import current_request_parent, liveness_write, log_row_lock_diagnostic, sqlite_no_busy_wait
 # Bound concurrent 64 MiB verification/rehash work within the API's 1 GiB memory budget.
 PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
 LOGIN_ACCOUNT_BUCKET_COUNT = 1 << 16
@@ -412,7 +412,7 @@ def prepare_session_reads(db):
     db.connection().execute(_session_activity_lookup("")).close()
 
 
-def keep_alive(engine, token: str | None, settings, *, moment: datetime | None = None) -> None:
+def keep_alive(engine, token: str | None, settings, *, moment: datetime | None = None, authorize=None) -> None:
     """Record foreground activity at most once a minute. Never revive ended sessions or overwrite a policy change."""
     if not token:
         return
@@ -426,7 +426,8 @@ def keep_alive(engine, token: str | None, settings, *, moment: datetime | None =
             if row.last_active_at is not None and aware(row.last_active_at) > moment:
                 return
             idle, hours = session_limits(row, settings)
-            if not session_active(row, moment, (idle, hours)):
+            limits = idle, hours
+            if not session_active(row, max(moment, now()), limits):
                 return
             slid = aware(row.expires_at) if row.remember_me else session_expiry(aware(row.created_at), moment, idle, hours)
             changed = (slid is None) != row.expiry_unlimited or (slid is not None and
@@ -435,12 +436,31 @@ def keep_alive(engine, token: str | None, settings, *, moment: datetime | None =
                     or moment - aware(row.last_active_at) >= timedelta(minutes=1):
                 same_policy = select(Department.id).where(Department.id == row.department_id,
                                                          Department.revision == row.department_revision).exists()
-                conn.execute(update(Session).where(
-                    Session.id == row.id, live_session_clause(moment), same_policy, Session.revision == row.revision,
+                if authorize is not None:
+                    # Check the same identity, CSRF and role rules as the endpoint without a second checkout.
+                    with DatabaseSession(bind=conn) as db:
+                        authorize(db)
+                    if conn.dialect.name == 'postgresql':
+                        lockable = select(Session.id).where(Session.id == row.id).with_for_update(skip_locked=True)
+                        if conn.scalar(lockable) is None:
+                            return
+                current = max(moment, now())
+                if not session_active(row, current, limits):
+                    return
+                statement = update(Session).where(
+                    Session.id == row.id, live_session_clause(current), same_policy, Session.revision == row.revision,
                     Session.expiry_unlimited == row.expiry_unlimited, Session.expires_at == row.expires_at,
                     Session.last_active_at.is_(None) if row.last_active_at is None else Session.last_active_at == row.last_active_at
                 ).values(expires_at=slid if slid is not None else row.expires_at,
-                         expiry_unlimited=slid is None, last_active_at=moment))
+                         expiry_unlimited=slid is None, last_active_at=moment)
+                if authorize is not None and conn.dialect.name == 'sqlite':
+                    with sqlite_no_busy_wait(conn):
+                        conn.execute(statement)
+                else:
+                    conn.execute(statement)
+    except Problem:
+        # The endpoint reports any sign-in refusal from its own authentication check.
+        return
     except Exception as exc:
         log.warning('session_liveness_write_skipped', extra={'error_code': type(exc).__name__})
 

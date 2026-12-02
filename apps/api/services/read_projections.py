@@ -1,12 +1,11 @@
 """Durable read work, stored best-effort; authoritative command checks never consume it."""
 import logging
-from contextlib import closing
 from copy import deepcopy
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
-from apps.api.db import request_database
+from apps.api.db import request_database, sqlite_no_busy_wait
 from apps.api.settings import Settings, quota_policy_limit
 from apps.api.workspace_baselines import workspace_generation_defaults
 from packages.domain.input_manifest import digest, toolchain
@@ -77,16 +76,10 @@ def _store(db, audience, kind, values, stamps, seen):
             # Releasing an outermost SAVEPOINT would commit the cache before the caller commits.
             if not raw.in_transaction:
                 connection.exec_driver_sql('BEGIN')
-            with closing(raw.cursor()) as cursor:
-                timeout = cursor.execute('PRAGMA busy_timeout').fetchone()[0]
-                cursor.execute('PRAGMA busy_timeout=0')
-                try:
-                    with connection.begin_nested():
-                        connection.execute(statement.on_conflict_do_update(
-                            index_elements=['workspace_id', 'audience', 'kind'],
-                            set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp}))
-                finally:
-                    cursor.execute(f'PRAGMA busy_timeout={timeout}')
+            with sqlite_no_busy_wait(connection), connection.begin_nested():
+                connection.execute(statement.on_conflict_do_update(
+                    index_elements=['workspace_id', 'audience', 'kind'],
+                    set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp}))
         except OperationalError as exc:
             # The low byte is the primary result code, including for SQLITE_BUSY_SNAPSHOT.
             if (getattr(exc.orig, 'sqlite_errorcode', 0) & 0xff) not in {SQLITE_BUSY, SQLITE_LOCKED}:

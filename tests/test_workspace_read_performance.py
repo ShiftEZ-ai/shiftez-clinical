@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import delete, event, select
 from sqlalchemy.orm import defer
+from starlette.concurrency import run_in_threadpool
 
 from apps.api import main, models as m, snapshots
 from apps.api.auth import digest
@@ -207,11 +208,12 @@ def test_cached_requests_check_out_one_connection_at_a_time_and_record_activity(
         department.session_idle_unlimited = department.session_max_unlimited = False
     staff = pg.client('staff')
     token_hash = digest(staff.cookies['rota_session'])
-    arrived = start + timedelta(minutes=2)
+    arrived = start + timedelta(minutes=4, seconds=50)
     clock[0] = arrived
 
     active = peak = bodies = 0
     writes, builds = [], []
+    ready, finish = Event(), Event()
     list_all = availability.list_all
 
     def checkout(*_args):
@@ -235,8 +237,12 @@ def test_cached_requests_check_out_one_connection_at_a_time_and_record_activity(
     async def observe_response(scope, receive, send):
         async def record_body(message):
             nonlocal bodies
+            final = message['type'] == 'http.response.body' and not message.get('more_body')
+            if final and not bodies:
+                ready.set()
+                assert await run_in_threadpool(finish.wait, 10)
             await send(message)
-            if message['type'] == 'http.response.body' and not message.get('more_body'):
+            if final:
                 bodies += 1
                 clock[0] = arrived + timedelta(seconds=10)
         await pg.app(scope, receive, record_body)
@@ -248,7 +254,16 @@ def test_cached_requests_check_out_one_connection_at_a_time_and_record_activity(
     client = TestClient(observe_response, base_url=pg.settings.public_origin)
     client.cookies.update(staff.cookies)
     try:
-        miss = client.get('/api/requests/all')
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(client.get, '/api/requests/all')
+            try:
+                assert ready.wait(10)
+                assert not pending.done()
+                clock[0] = start + timedelta(minutes=5)
+                pulse = staff.get('/api/pulse')
+            finally:
+                finish.set()
+            miss = pending.result(timeout=10)
         hit = client.get('/api/requests/all')
     finally:
         client.close()
@@ -257,10 +272,11 @@ def test_cached_requests_check_out_one_connection_at_a_time_and_record_activity(
         event.remove(engine, 'checkout', checkout)
 
     assert miss.status_code == hit.status_code == 200
+    assert pulse.status_code == 200, pulse.text  # the old idle deadline has passed before the first read finishes
     assert miss.json() == hit.json()
     assert builds == [1]
     assert (active, peak, bodies) == (0, 1, 2)
-    assert writes == [('activity', 1), ('cache', 1)]
+    assert writes == [('activity', 0), ('cache', 1)]
     with transaction(engine) as db:
         session = db.scalar(select(m.Session).where(m.Session.token_hash == token_hash))
         assert session.last_active_at == arrived

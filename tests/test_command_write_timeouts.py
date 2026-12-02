@@ -13,7 +13,7 @@ import uuid
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 
 from apps.api import db
 from apps.api.main import create_app
@@ -58,6 +58,41 @@ def test_session_table_lock_reports_the_request_kind(pg, bounded):
             assert reply["correlation_id"] == response.headers["x-correlation-id"]
     finally:
         client.close()
+
+
+@pytest.mark.parametrize(('path', 'statement_prefix', 'code'), [
+    ('account/password', 'SELECT sessions.identity_id', s.COMMAND_WRITE_TIMEOUT),
+    ('account/password', 'INSERT INTO rate_limits', s.COMMAND_WRITE_TIMEOUT),
+    ('planner/issues/replace-preview', 'BEGIN IMMEDIATE', s.DATABASE_READ_TIMEOUT),
+    ('commands/preview', 'INSERT INTO rate_limits', s.DATABASE_READ_TIMEOUT),
+    ('catalogue/preview', 'SAVEPOINT', s.DATABASE_READ_TIMEOUT),
+])
+def test_timeout_reply_follows_operation_through_its_database_phases(h, path, statement_prefix, code):
+    client = h.client('admin')
+    engine = h.app.state.engine
+    payloads = {
+        'account/password': {'current_password': TEST_PASSWORD, 'new_password': 'New synthetic passphrase'},
+        'planner/issues/replace-preview': {'workspace_id': str(uuid.uuid4()), 'expected_revision': 1, 'keys': ['issue']},
+        'commands/preview': {'kind': 'bulk.apply'},
+        'catalogue/preview': {'kind': 'catalogue.create', 'payload': {'catalogue': 'resource_pools',
+            'value': {'name': 'Trial capacity', 'starts_on': '2026-10-04', 'capacity': 1}, 'reason': 'Check capacity'}},
+    }
+    reached = []
+
+    def timeout(_connection, _cursor, statement, *_args):
+        if statement.startswith(statement_prefix):
+            reached.append(statement_prefix)
+            raise PoolTimeout('Synthetic database timeout')
+
+    event.listen(engine, 'before_cursor_execute', timeout)
+    try:
+        response = client.post(f'/api/{path}', json=payloads[path])
+    finally:
+        event.remove(engine, 'before_cursor_execute', timeout)
+    assert reached == [statement_prefix]
+    assert response.status_code == 503, response.text
+    assert response.json()['error'] == {'code': code, 'message': s.DATABASE_TIMEOUT_MESSAGES[code], 'details': None}
+    assert response.json()['correlation_id'] == response.headers['x-correlation-id']
 
 
 @pytest.fixture

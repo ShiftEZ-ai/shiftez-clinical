@@ -268,44 +268,40 @@ def create_app(settings: Settings | None = None, engine=None):
         limiter = current_default_thread_limiter()
         # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
         path = next((route.path for route in app.routes if route.matches(request.scope)[0] == Match.FULL), "unmatched")
-        # These commands can time out in a read-only preflight before they enter the writer.
-        db_work.writing = request.method == "POST" and path in {
-            '/api/commands', '/api/account-onboarding/apply', '/api/admin/branding/images', '/api/feedback',
+        safe_method = request.method in {"GET", "HEAD", "OPTIONS"}
+        # Pin intent for commands with read preflights and reads with write transactions.
+        if safe_method or path in {'/api/planner/issues/replace-preview', '/api/catalogue/preview', '/api/commands/preview'}:
+            db_work.write_intent = False
+        elif request.method == "POST" and path in {
+            '/api/commands', '/api/account/password', '/api/account-onboarding/apply', '/api/admin/branding/images', '/api/feedback',
             '/api/score-imports', '/api/score-imports/{import_id}/sources', '/api/system/monitor-events',
             '/api/bulk/staged/{staged_id}/reopen',
-        }
+        }:
+            db_work.write_intent = True
         log.info("http_request_started", extra={"method": request.method, "path": path, "correlation_id": correlation,
                  **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
                  "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
         client_aborted = False
         token = request.cookies.get(cookie_name)
-        foreground = request.url.path.startswith("/api/") and request.url.path not in {"/api/events", "/api/pulse"}
+        foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
         # Read-only previews must not write session activity or renew cookies.
         foreground = foreground and path not in {
             '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
         monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and not monitor_webhook and request.headers.get("origin") != settings.public_origin:
+        if not safe_method and not monitor_webhook and request.headers.get("origin") != settings.public_origin:
             request.state.error_code = "ORIGIN_REJECTED"
             # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
             response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
                                                "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
         else:
             try:
-                # Idle timeout: API requests count as activity; background checks (live stream, pulse) do not.
                 if token and foreground:
-                    def mark_activity(moment=None, refused=lambda: False):
-                        # Best effort: a failed mark never replaces the request's own result or skips later tasks.
-                        if refused():
-                            return
-                        try:
-                            keep_alive(engine, token, settings, moment=moment)
-                        except Exception as exc:
-                            log.warning('session_liveness_write_skipped', extra={'error_code': type(exc).__name__})
-                    if db_work.writing:
-                        await run_in_threadpool(mark_activity)
-                    else:
-                        # Judged at arrival on the sign-in clock; a request refused as signed out never renews it.
-                        after_response.add_task(mark_activity, auth_clock.now(), lambda: response.status_code == 401)
+                    # Commit accepted activity before dispatch. The short transaction releases its connection
+                    # before the endpoint reads, and other workers see the mark independently of response delivery.
+                    def authorize_activity(db):
+                        authenticate(db, token, request.headers.get("x-csrf-token"), not safe_method, settings=settings)
+                    await run_in_threadpool(keep_alive, engine, token, settings, moment=auth_clock.now(),
+                                            authorize=authorize_activity)
                 response = await call_next(request)
             except ClientDisconnect:
                 client_aborted = True
@@ -367,8 +363,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.exception_handler(Problem)
     async def problem_handler(request, exc):
-        # A GET or HEAD never asks for a change, even when it refreshes stored state on the way.
-        if isinstance(exc, DatabaseWriteTimeout) and (request.method in {"GET", "HEAD"} or not request.state.database.writing):
+        if isinstance(exc, DatabaseWriteTimeout) and not request.state.database.write_intent:
             exc = DatabaseReadTimeout()
         request.state.error_code = exc.code
         if exc.status >= 500:
