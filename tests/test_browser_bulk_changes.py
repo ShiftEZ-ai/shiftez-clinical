@@ -16,9 +16,23 @@ pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
 
 
+def watch_people_renders(page):
+    """Count loaded People toolbars after reload, since the browser clock does not record performance measures."""
+    page.add_init_script("""
+        const drawn = new Set();
+        new MutationObserver(records => {
+            for (const {target} of records) {
+                if (!target.matches('#main[data-loaded-view="people"]')) continue;
+                const toolbar = target.querySelector('.dt-toolbar');
+                if (toolbar) drawn.add(toolbar);
+            }
+        }).observe(document, {subtree: true, attributes: true, attributeFilter: ['data-loaded-view']});
+        window.peopleRenderCount = () => drawn.size;
+    """)
+
+
 def people_renders(page):
-    """People pages drawn since this document loaded: app.ts renderPage measures each one ('render:people')."""
-    return page.evaluate("() => performance.getEntriesByType('measure').filter(e => e.name === 'render:people').length")
+    return page.evaluate("() => window.peopleRenderCount()")
 
 
 def remembered_dated_view(h, page):
@@ -990,6 +1004,7 @@ def test_a_saved_view_keeps_its_as_of_day_after_a_reload(browser, live_server, h
     """Review #18: a saved view stores its As of day and brings it back when the list is opened again."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
+        watch_people_renders(page)
         navigate(page, 'people')
         main = page.locator('#main')
         pop = toolbar(main, 'Filter')
@@ -1068,6 +1083,7 @@ def test_a_default_view_unlike_the_remembered_one_draws_people_once(browser, liv
                                                               'definition': {}})['view']
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
+        watch_people_renders(page)
         remembered_dated_view(h, page)
         expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
         h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
@@ -1086,18 +1102,30 @@ def test_where_is_everyone_with_a_dated_view_draws_after_a_reload(browser, live_
     """Issue 2414: on a phone People is the pinned Where is everyone, with its own state. Remembering a dated named view,
     it stayed on its loading skeleton after a reload (the page compared the desktop list's day and drew nothing); the
     page now reads the pinned list's day and draws once."""
-    # phone_notice: the phone scope on (without it the harness continues every page as on a desktop).
+    # The phone pins its timeline and has no Saved views picker. Use its personal default through the API.
+    dated = h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'On 1 January 2021',
+                      'definition': {'layout': 'timeline', 'as_of': '2021-01-01', 'timeline': {'one_line': True}}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
+              'screen': 'phone', 'view_id': dated['id']})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE, phone_notice=True)
     try:
-        remembered_dated_view(h, page)
+        watch_people_renders(page)
+        navigate(page, 'people')
         expect_loaded(page, 'people')
-        assert page.evaluate("""() => Object.keys(localStorage).some(k => k.endsWith('people.where-is-everyone')
-            && JSON.parse(localStorage.getItem(k)).viewId)"""), 'the pinned Where is everyone does not remember the view'
+        main = page.locator('#main')
+        dated_filter = main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))
+        expect(dated_filter).to_be_visible()
+        assert page.evaluate("""id => Object.keys(localStorage).some(k => k.endsWith('people.where-is-everyone')
+            && JSON.parse(localStorage.getItem(k)).viewId === id)""", dated['id']), (
+            'the pinned Where is everyone does not remember the view'
+        )
         page.reload()
         expect_loaded(page, 'people')
-        body = page.locator('#main .dt-body')
+        body = main.locator('.dt-body')
         expect(body).to_have_attribute('aria-busy', 'false')
         expect(body).not_to_be_empty()
+        expect(main.get_by_role('region', name='People timeline')).to_be_visible()
+        expect(dated_filter).to_be_visible()
         assert people_renders(page) == 1, 'People drew more than once after the reload'
     finally:
         context.close()
@@ -1109,6 +1137,7 @@ def test_saved_views_that_do_not_load_cost_people_one_wait(browser, live_server,
     pulse until then), the order that cost a second read and wait when start-up forgot the failure."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
+        watch_people_renders(page)
         remembered_dated_view(h, page)
         expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
         views, pulse, asked = re.compile(r'/api/table-views\?table=people'), re.compile(r'/api/pulse'), []
@@ -1180,6 +1209,7 @@ def test_saved_views_that_do_not_load_draw_today_with_retry_and_a_retry_redraws_
     today, drawn once, until the person picks a view."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
+        watch_people_renders(page)
         name = remembered_dated_view(h, page)
         expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
         views, failing = re.compile(r'/api/table-views\?table=people'), {'on': True}
@@ -1213,6 +1243,7 @@ def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, li
     "Saved views are back." is said in the polite status."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
+        watch_people_renders(page)
         name = remembered_dated_view(h, page)
         main = page.locator('#main')
         dated_filter = main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))
@@ -1247,7 +1278,7 @@ def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, li
         back.get_by_role('button', name='Open ' + name, exact=True).click()
         expect(dated_filter).to_be_visible()
         expect(back).to_have_count(0)
-        draws = page.evaluate("() => performance.getEntriesByType('measure').filter(e => e.name.startsWith('render:people')).length")
+        draws = people_renders(page)
         assert draws == 2, f'Open {name} drew People {draws - 1} times'
     finally:
         context.close()
@@ -1261,8 +1292,11 @@ def test_a_dated_default_view_seen_once_makes_the_next_first_open_wait_and_draw_
                                                            'definition': {'as_of': '2021-01-01'}})['view']
     h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
                                                         'view_id': dated['id'], 'clear': False})
+    tag_name = 'Example tag'
+    h.configure('tags', {'name': tag_name, 'labels': ['people']})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
+        watch_people_renders(page)
         navigate(page, 'people')
         main = page.locator('#main')
         dated_filter = main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))
@@ -1275,17 +1309,18 @@ def test_a_dated_default_view_seen_once_makes_the_next_first_open_wait_and_draw_
         assert page.evaluate("""() => Object.keys(localStorage).filter(k => k.endsWith('.people'))
             .every(k => !JSON.parse(localStorage.getItem(k)).viewId)"""), 'People still remembers a named view'
         navigate(page, 'home')
-        people, services = re.compile(r'/api/table-views\?table=people'), re.compile(r'/api/table-views\?table=catalogue-services')
+        people = re.compile(r'/api/table-views\?table=people$')
+        tags = re.compile(r'/api/table-views\?table=catalogue-tags$')
         with holding(page) as held:
             held.hold(people)
-            held.hold(services)
+            held.hold(tags)
             page.reload()
             expect_loaded(page, 'home')
             wait_held(page, held[people])  # asked at start-up: the hint says People's default has a day
-            # Services has no hint: it draws at once while its views are on their way.
-            navigate(page, 'configuration/services')
-            wait_held(page, held[services])
-            expect(main.locator('.dt-body tr[data-row]').first).to_be_visible()
+            # Tags has no hint: it draws at once while its views are on their way.
+            navigate(page, 'configuration/tags')
+            wait_held(page, held[tags])
+            expect(main.locator('.dt-body tr[data-row]', has_text=tag_name)).to_be_visible()
             expect(main.locator('button.dt-saved')).to_be_enabled()
             page.evaluate("location.hash = '#people'")
             expect(main.locator('.loading.page-sk[aria-busy="true"]')).to_be_attached()
