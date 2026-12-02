@@ -13,7 +13,7 @@ from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, _id
 
 
-def solve(data, seed):
+def solve(data, seed, *, feasibility_only=False):
     """Vary both input order and the actual CP-SAT seed, with one worker."""
     data = copy.deepcopy(data)
     rng = Random(seed)
@@ -31,7 +31,7 @@ def solve(data, seed):
 
     # Test-only injection: the production API does not expose a random-seed setting.
     with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
-        return generate(data, 5, workers=1)
+        return generate(data, 5, workers=1, feasibility_only=feasibility_only)
 
 
 def shift(data, id_):
@@ -279,6 +279,37 @@ def check_published_eligibility(data, ids, spec):
     return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
 
 
+def check_split_monthly_quota(data, ids, spec):
+    expected = spec['expect']
+    rule, unadjusted, adjusted = (ids[key] for key in ('quota', 'unadjusted', 'adjusted'))
+    cap = expected['boundary']
+    report = evaluate(data)['quota_report']
+    assert report['complete'], report
+    limits = sorted((row['person_id'], row['amount'], row['comparison'], row['severity']) for row in report['rows']
+                    if row['policy_id'] == rule and row['person_id'] in {unadjusted, adjusted})
+    assert limits == sorted([(unadjusted, cap['base'], 'maximum', 'mandatory'),
+                             (adjusted, cap['adjusted'], 'maximum', 'mandatory')])
+    counterfactual = expected['counterfactual']
+    off_data = disabled(data, rule)
+    bound = set()
+    for seed in expected['seed_robustness']['seeds']:
+        off = solve(off_data, seed, feasibility_only=True)
+        assert off['status'] == counterfactual['rule_off'], off
+        witness = feasible(off_data, off)
+        for name in counterfactual['sessions']:
+            assert [p['person_id'] for p in shift(witness, ids[name])['participants']] == [unadjusted]
+        witness['policies'] = data['policies']
+        findings = [f for f in finding_observations(evaluate(witness)) if f.get('rule_id') == rule]
+        assert [(f['code'], f['severity'], f['person_id']) for f in findings] == [
+            (expected['validator']['code'], 'error', unadjusted)]
+        bound.update(f['person_id'] for f in findings)
+        on = solve(data, seed, feasibility_only=True)
+        assert on['status'] == counterfactual['rule_on'], on
+        assert not on['additions'], on
+    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness'},
+            'bindings': {'quota': len(bound)}}
+
+
 def check_scenario(data, ids, spec):
     if spec['id'] == 'A-LEAD-01':
         from tests.golden_leadership import check_leadership
@@ -289,4 +320,5 @@ def check_scenario(data, ids, spec):
     return {'A-REST-01': check_rest, 'A-COVER-01': check_cover,
             'A-POOLED-COVER-LINE-01': check_pooled_cover_line,
             'I-LOCK-REST-COVER-01': check_interaction,
-            'I-PUBLISHED-ELIGIBILITY-01': check_published_eligibility}[spec['id']](data, ids, spec)
+            'I-PUBLISHED-ELIGIBILITY-01': check_published_eligibility,
+            'I-SPLIT-MONTHLY-QUOTA-01': check_split_monthly_quota}[spec['id']](data, ids, spec)
