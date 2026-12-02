@@ -4434,7 +4434,7 @@ type Span={start:number;end:number};
 let leaveRead:{at:number;who:string;rows:Promise<Span[]>}|null=null;
 function myLeave():Promise<Span[]>{
   // Kept for one account only: another sign-in in this tab reads its own.
-  if(!leaveRead||leaveRead.who!==me!.identity_id||Date.now()-leaveRead.at>60000)leaveRead={at:Date.now(),who:me!.identity_id,rows:get<{availability:Row[]}>('/api/availability').then(r=>r.availability.filter(a=>!a.retracted).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end)})))};
+  if(!leaveRead||leaveRead.who!==me!.identity_id||Date.now()-leaveRead.at>60000)leaveRead={at:Date.now(),who:me!.identity_id,rows:get<{availability:Row[]}>('/api/availability').then(r=>r.availability.filter(a=>!a.retracted&&a.counts_as_unavailable).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end)})))};
   return leaveRead.rows;
 }
 /** The Schedule's scroll (the planner column and the view's own scroller, the week or month grid), read before a redraw;

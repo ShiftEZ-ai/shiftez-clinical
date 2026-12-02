@@ -12,7 +12,7 @@ from apps.api.db import transaction
 
 from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, wait_held, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import flag
-from .test_leave_types import selected
+from .test_leave_types import absence, request_leave, selected
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
@@ -241,16 +241,38 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h, theme):
-    w = h.shift(h.workspace('Published with leave'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+@pytest.mark.parametrize('viewport,theme', [(PHONE, 'light'), (PHONE, 'dark'), DESKTOP[0]], ids=['light', 'dark', 'desktop'])
+def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h, viewport, theme):
+    w = h.workspace('Published with leave')
+    shifts = []
+    for day in (5, 6, 7):
+        duty = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')
+        shifts.append(duty['shift_id'])
+        w = duty['workspace']
     h.publish(w)
-    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-05T00:00:00+03:00',
-                                                     'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Approved leave'})
-    context, page = themed(browser, live_server, 'staff', PHONE, theme)
+    absence(h, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+    permitted = h.configure('leave_types', {'name': 'Assignable study', 'short_code': 'ASSTDY', 'counts_as_unavailable': False})['record']
+    absence(h, permitted, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')
+    request = request_leave(h, start='2026-10-07T08:00:00+03:00', end='2026-10-07T12:00:00+03:00')['record']
+    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve leave'}, request['id'], request['revision'])['record']
+    h.command('approver', 'request.undo', {'reason': 'Withdraw the approval'}, approved['id'], approved['revision'])
+    context, page = themed(browser, live_server, 'staff', viewport, theme)
     try:
         navigate(page, 'schedule/week/2026-10-05')
-        expect(page.locator('.ag-item.mine').first).to_contain_text('Leave approved · cover being arranged', timeout=15000)
+        for shift, blocking in zip(shifts, (True, False, False)):
+            if viewport == PHONE:
+                duty = page.locator(f'.ag-item.mine[data-session="{shift}"]')
+                expect(duty).to_be_visible()
+                expect(duty.locator('.ag-leave')).to_have_count(int(blocking))
+                if blocking:
+                    expect(duty).to_contain_text('Leave approved · cover being arranged', timeout=15000)
+            else:
+                duty = page.locator(f'.pchip[data-shift="{shift}"][data-person="{h.seed["people"][0]}"]').first
+                expect(duty).to_be_visible()
+                if blocking:
+                    expect(duty).to_have_class(re.compile(r'\babsent\b'))
+                else:
+                    expect(duty).not_to_have_class(re.compile(r'\babsent\b'))
     finally:
         context.close()
 
