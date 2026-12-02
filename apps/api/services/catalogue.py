@@ -305,6 +305,30 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         expand(value.definition, value.starts_on, value.ends_on)
 
 
+def reserved_person_short_codes(db, organisation_id, short_codes, *, excluding_id=None):
+    """Return only the requested codes reserved in this organisation, including by inactive people."""
+    codes = set(short_codes) - {""}
+    if not codes:
+        return set()
+    deleted = set(db.deleted)
+    pending = {row for row in set(db.new) | set(db.dirty) if isinstance(row, m.Person)} if db.info.get('bulk') else set()
+    excluded_ids = {row.id for row in pending | deleted if isinstance(row, m.Person) and row.id is not None}
+    if excluding_id is not None:
+        excluded_ids.add(excluding_id)
+    query = select(m.Person.short_code).where(m.Person.organisation_id == organisation_id,
+                                            m.Person.short_code != "", m.Person.short_code.in_(codes)).distinct()
+    if excluded_ids:
+        query = query.where(m.Person.id.not_in(excluded_ids))
+    stored = set(db.scalars(query))
+    # A bulk item can claim or release a code before its changes are flushed.
+    return stored | {row.short_code for row in pending - deleted if row.organisation_id == organisation_id
+                     and row.short_code in codes and (excluding_id is None or row.id != excluding_id)}
+
+
+def person_short_code_taken(short_code):
+    return Problem(409, "SHORT_CODE_TAKEN", f"Short code {short_code} is already used by another person")
+
+
 def write_catalogue(db, actor, command, update=False, *, preview_only=False, resolved_occurrence=None,
                     series_context=None, permission=None):
     payload = CatalogueWrite.model_validate(command.payload)
@@ -431,13 +455,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                 if rank_code(record(other)) == code), None)
             require(clash is None, 'RANK_CODE_TAKEN', f'Rank short code {code} is already used in this department', 422)
     if kind == "people" and value.short_code and (not row or 'short_code' in supplied):
-        candidates = list(db.scalars(select(m.Person).where(m.Person.organisation_id == actor.organisation_id,
-            m.Person.short_code == value.short_code, m.Person.id != (row.id if row else ""))))
-        if db.info.get('bulk'):
-            candidates.extend(person for person in set(db.new) | set(db.dirty) if isinstance(person, m.Person))
-        clash = next((person for person in candidates if person not in db.deleted and person is not row
-                      and person.organisation_id == actor.organisation_id and person.short_code == value.short_code), None)
-        require(clash is None, "SHORT_CODE_TAKEN", f"Short code {value.short_code} is already used by another person", 409)
+        if reserved_person_short_codes(db, actor.organisation_id, {value.short_code}, excluding_id=row.id if row else None):
+            raise person_short_code_taken(value.short_code)
     if kind == "assignment_types" and value.short_code and value.active and \
             (db.get(m.Department, actor.department_id).display_settings or {}).get("avoid_duplicate_codes", True):
         candidates = list(db.scalars(select(m.AssignmentType).where(

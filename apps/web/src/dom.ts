@@ -1027,6 +1027,12 @@ export function notYet<T extends HTMLElement>(n:T,why:string):T{
 export function disabledWhy<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
   b.disabled=!!why;return because(b,why,more,at);
 }
+/** An action a role can never take, decided here for every screen (DESIGN.md › Interaction contract): a reader who may
+ *  take it gets it; one with a stake in the record (owner, co-editor or assignee) sees it disabled with `why` in words;
+ *  anyone else does not see it. */
+export function roleAction<T extends HTMLButtonElement>(b:T,may:boolean,stake:boolean,why:string):T|null{
+  return may?b:stake?disabledWhy(b,why):null;
+}
 /** One menu item as data (menu() builds it with menuItem); `armed`: the same-button confirm. An element built by
  *  menuItem() may stand in for one when the caller updates it after opening (a count arriving later). */
 export type MenuItem={label:string;icon:IconName;run:()=>unknown;hint?:string;danger?:boolean;armed?:boolean;disabled?:boolean};
