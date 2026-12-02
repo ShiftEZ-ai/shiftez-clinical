@@ -92,6 +92,11 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
     full = ref_index['fast']
     saved = evaluate(full, explain_findings=False)
     baseline = {'_plain_findings': True, 'findings': [f for f in finding_observations(saved) if not is_quota(f)]}
+    has_balance_goals = any(p['definition']['rule']['kind'] == 'balance_goal'
+                            and p['definition']['rule']['metric'] != 'workload' for p in full['policies'])
+
+    def standalone_goal(finding):
+        return finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and not is_quota(finding)
 
     def quota_key(finding):
         from packages.domain.quotas import quota_deviation_direction
@@ -126,7 +131,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
 
     def reason(finding):
         row = {key: finding.get(key) for key in ('code', 'severity', 'rule_id', 'message', 'detail', 'start', 'end')}
-        if finding.get('person_id') is None or is_quota(finding):
+        if finding.get('person_id') is None or is_quota(finding) or standalone_goal(finding):
             row.update(person_id=finding.get('person_id'), shift_id=finding.get('shift_id'))
         return {**row, 'kind': REASON_KIND.get(finding['code'], 'RULE')}
 
@@ -180,6 +185,12 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
                         'shifts': [proposal if row['id'] == shift['id'] else row for row in full['shifts']]}
         trial = evaluate({**reduced, 'shifts': [proposal if row['id'] == shift['id'] else row for row in keep]},
                          quota_source=quota_source, explain_findings=False)
+        if has_balance_goals:
+            exact = evaluate({**full, 'shifts': quota_source['shifts']}, explain_findings=False)
+            trial = {**trial, '_plain_findings': True, 'findings': [
+                *(f for f in finding_observations(trial) if not standalone_goal(f)),
+                *(f for f in finding_observations(exact) if standalone_goal(f)
+                  and (f.get('person_id') is None or f['person_id'] in subjects))]}
         unresolved = {quota_key(f): f for check in (trial, base_quota)
                       if not (check.get('quota_report') or {}).get('complete', True)
                       for f in finding_observations(check)

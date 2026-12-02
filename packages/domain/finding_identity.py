@@ -24,6 +24,8 @@ def finding_substance(value):
             substance['detail'] = {k: v for k, v in substance['detail'].items()
                                    if k not in {'classification', 'leave_shift_ids'}} or None
         if isinstance(substance.get('detail'), dict):
+            if substance['detail'].get('quota_bound'):
+                ignored.add('live_zero')  # The bound keeps its effective span; this marker cites the live source.
             substance['detail'] = {k: v for k, v in substance['detail'].items() if k not in ignored}
         return substance
     if isinstance(value, list):

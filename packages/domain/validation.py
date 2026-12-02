@@ -37,7 +37,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 55: invalidate checks without the counted population of supervision capacity findings.
 # 56: invalidate quota checks that could omit truncated catalogues or distinct overlaid bounds.
 # 57: invalidate scoped checks that could discard an unresolved global quota finding.
-ENGINE_VERSION = "manual-core-57"
+# 58: retain the counting scope of ordinary quotas in stored findings.
+ENGINE_VERSION = "manual-core-58"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -1862,7 +1863,7 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 
 
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
-             trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False) -> dict:
+             trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -1873,7 +1874,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     `trial_cache` reuses personal rule checks and quota attribution for unchanged duties. Rebuild it after any fact,
     rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
     `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison.
-    Staffing can supply the full quota source for a reduced trial and include target findings in its quota baseline."""
+    Staffing can supply full quota and standalone goal inputs for a reduced trial, and collect their baseline together."""
     from .generation import allocation_overtime_allowed
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
@@ -2110,9 +2111,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         # Quota-only rule admission consumes the complete quota report, never a full-rota validity claim.
         from .quotas import evaluate_quotas
         quota_report = evaluate_quotas(data, add, ancestor_ids, exception_for, explain=causes.quota if causes else None, contribution_cache=contribution_cache)
-        if quota_goals and quota_report is not None:
+        if quota_goals and (quota_report is not None or '_staffing_goal_subjects' in data):
             from .fairness import evaluate_goals
-            evaluate_goals(data, add, quota_report=quota_report, quota_only=True)
+            evaluate_goals(data, add, quota_report=quota_report or {}, quota_only='_staffing_goal_subjects' not in data)
         return {'scope': 'quotas', 'findings': grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
                 'quota_report': quota_report}
 
@@ -2885,7 +2886,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     check()
 
     from .fairness import evaluate_goals
-    goals = (evaluate_goals(data, add, quota_report=quota_report)
+    goals = (evaluate_goals(data if goal_source is None else {**data, **goal_source}, add, quota_report=quota_report or {})
              if data.get("workspace") and not data.get('_skip_staffing_quota') else [])
     check()
 

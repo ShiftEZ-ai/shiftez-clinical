@@ -112,6 +112,42 @@ def test_runner_up_keeps_the_paired_trainees_named_supervisor(h):
     assert h.detail(w)['shifts'][0]['participants'] == shift['participants']
 
 
+@pytest.mark.parametrize('blocker', [None, 'maximum', 'rest'])
+def test_runner_up_keeps_the_only_alternative_when_its_minimum_improves(h, blocker):
+    from packages.domain.validation import evaluate
+
+    incumbent, alternative, busy = h.seed['people']
+    scope = {'person_id': alternative}
+    block = {'kind': 'block_quota', 'metric': 'duties', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    minimum = h.policy({**block, 'comparison': 'minimum', 'amount': 3}, scope)
+    if blocker == 'maximum':
+        h.policy({**block, 'comparison': 'maximum', 'amount': 1}, scope)
+    if blocker == 'rest':
+        h.policy({'kind': 'min_rest', 'hours': 12}, scope)
+    w = h.shift(h.workspace(), people=[alternative])['workspace']
+    start, end = (('2026-10-04T17:00:00+03:00', '2026-10-04T21:00:00+03:00') if blocker == 'rest'
+                  else ('2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'))
+    w = h.shift(w, start, end, location=1, people=[busy])['workspace']
+    selected = h.shift(w, start, end, people=[incumbent])
+    w, duty_id = selected['workspace'], selected['shift_id']
+    source = h.snapshot(w)
+    before = evaluate(source)
+    duty = next(row for row in source['shifts'] if row['id'] == duty_id)
+    duty['participants'][0]['person_id'] = alternative
+    after = evaluate(source)
+    for check, actual in ((before, 1), (after, 2)):
+        [finding] = [f for f in check['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM' and f['rule_id'] == minimum['id']]
+        assert (finding['severity'], finding['detail']['amount'], finding['detail']['actual']) == ('error', 3, actual)
+    if blocker:
+        code = 'QUOTA_ABOVE_MAXIMUM' if blocker == 'maximum' else 'MIN_REST'
+        assert not any(f['code'] == code for f in before['findings'])
+        assert any(f['code'] == code and f['severity'] == 'error' for f in after['findings'])
+    session = why(h, w, [duty_id], person_id=incumbent, runner_up=True)['sessions'][0]
+    assert session['score_status'] == 'complete'
+    runner_up = session['runner_up']
+    assert (runner_up['person_id'] if runner_up else None) == (alternative if blocker is None else None)
+
+
 def test_runner_up_cannot_inherit_a_lead_role_without_its_qualification(h):
     selected, alternative, unqualified = h.seed['people']
     rank = h.configure('categories', {'name': 'Synthetic lead qualification', 'starts_on': '2020-01-01'})['record']['id']

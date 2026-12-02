@@ -16,11 +16,12 @@ import json
 import math
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, TypeDefinition,
-                                        WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT)
+                                        WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, _canonical_tree)
 from .patterns import presence_weekends
 from .recurrence import inactive
 from .participation import presence_intervals
-from .conditions import (active_rules, bind_level_window, conditions_match, scope_tree, counting_key, counting_views,
+from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
+                         has_session_lines, scope_tree, counting_key, counting_views,
                          quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import aware, local_midnight, local_stamp, overlaps, union_hours, duration_hours
@@ -112,6 +113,56 @@ def quota_identity(row):
     """The exact expanded bound: source lines, slots and inherited levels may share a policy id."""
     return tuple(row.get(k) for k in ('policy_id', 'starts_on', 'ends_on', 'line_id', 'line', 'slot',
                                      'comparison', 'severity', 'strength')) + (counting_key(row),)
+
+
+def _counting_conditions(tree, person):
+    """Bind immutable person predicates while leaving dated and counting-bucket predicates in the scope."""
+    if 'conditions' not in tree:
+        if (person is not None and tree['field'] == 'person_ids' and tree.get('count') != 'each'
+                and absolute_values(tree) is not None):
+            return matches_conditions(tree, lambda _: {person})
+        return tree
+    if tree.get('count') == 'each':
+        return tree
+    children = [_counting_conditions(child, person) for child in tree['conditions']]
+    if not children:
+        return False
+    all_of = tree.get('match', 'all') == 'all'
+    if (not all_of) in children:
+        return not all_of
+    remaining = [child for child in children if child is not all_of]
+    if not remaining:
+        return all_of
+    return remaining[0] if len(remaining) == 1 else {**tree, 'conditions': remaining}
+
+
+def quota_bound(policy, person=None):
+    """Identify an expanded quota's counting obligation independently of its citation and measured load."""
+    rule = policy['definition']['rule']
+    scope = policy.get('_count_scope', policy['definition']['scope'])
+    # A finding already binds its person. A broad and a named line can count exactly the same duties for them.
+    flat_scope = {key: sorted(value) if isinstance(value, list) else value
+                  for key, value in scope.items() if key not in {'conditions', 'person_id', 'person_ids'}}
+    if flat_scope.get('tags'):
+        flat_scope['tags'] = sorted(tag.lower() for tag in flat_scope['tags'])
+    first, last = rule['starts_on'], rule['ends_on']
+    clips = rule['comparison'] != 'maximum' or policy.get('_live_zero')
+    span = (max(first, policy.get('starts_on') or first), min(last, policy.get('ends_on') or last)) if clips else (first, last)
+    tree = scope.get('conditions')
+    if tree is not None:
+        tree = _counting_conditions(tree, person)
+        if isinstance(tree, dict) and 'conditions' not in tree:
+            tree = {'conditions': [tree]}
+        if tree is True:
+            tree = None
+    return digest([flat_scope, False if tree is False else _canonical_tree(tree), span,
+                   sorted(rule['assignment_type_ids']), sorted(rule['participation']), rule['overtime'],
+                   (rule.get('weekend_start', WEEKEND_START_DEFAULT), rule.get('weekend_days', WEEKEND_DAYS_DEFAULT))
+                   if rule['metric'] == 'weekends' else None,
+                   (policy.get('_quota_full_window') or (first, last),
+                    rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS),
+                    (rule['reference_days'], rule['rounding']) if rule.get('prorate_department_days') else None)
+                   if rule['comparison'] != 'maximum' else None])
 
 
 def applicable_policies(data):
@@ -728,8 +779,6 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                               if data['types'][shift['assignment_type_id']]['department_id'] == dept
                               for p in shift['participants'] if p['person_id'] == pid]
     from .validation import category_scope_ids, named_people, scope_intervals
-    overlay_sources = {p['_source_policy_id'] for p in policies
-                       if p.get('_source_policy_id') and (p.get('_live_zero') or p.get('_live_mandatory_recheck'))}
     for policy in sorted(policies, key=lambda p: p["id"]):
         data.get('_check_budget', lambda: None)()
         policy_id = policy["id"]
@@ -782,17 +831,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             report["empty_policy_ids"].append(policy_id)
             continue
         rule_fingerprint = policy.get('_target_rule_fingerprint')
-        source_id = policy.get('_source_policy_id', policy['id'])
-        # Captured and current bounds can share one public rule citation. Key their actual obligations so
-        # identical copies remain one observation and differently scoped copies survive grouping.
-        # Line IDs are citations. The effective scope and bound carry the actual obligation.
+        person_predicate = has_session_lines(policy.get('_count_scope', scope).get('conditions'), {'person_ids'})
         bound = None
-        if source_id in overlay_sources:
-            clips = rule['comparison'] != 'maximum' or policy.get('_live_zero')
-            span = (max(rule['starts_on'], policy.get('starts_on') or rule['starts_on']),
-                    min(rule['ends_on'], policy.get('ends_on') or rule['ends_on'])) if clips else (
-                        rule['starts_on'], rule['ends_on'])
-            bound = digest([rule, scope, span, policy.get('_quota_full_window')])
         for pid in sorted(subjects):
             data.get('_check_budget', lambda: None)()
             # Assignment-only trial cache: targets, exceptions, bounds and report completeness stay fresh below.
@@ -895,6 +935,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             if calculation is not None:
                 row['target_calculation'] = calculation
             if state not in {"met", "unresolved"}:
+                if bound is None or person_predicate:
+                    bound = quota_bound(policy, pid if person_predicate else None)
                 code = "RULE_EXCEPTION" if exc else QUOTA_DEVIATION_CODES[state]
                 severity = "warning" if exc or comparison == "target" or row["severity"] == "advisory" else "error"
                 add(code, "Approved full-block quota exception applies" if exc else policy["name"],
@@ -903,7 +945,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         "comparison": comparison, "difference": row["difference"], "exception_id": row["exception_id"],
                         'display': row['display'], **({'proration': proration} if proration else {}),
                         'rule_severity': row['severity'], 'rule_strength': row['strength'],
-                        **({'quota_bound': bound} if bound is not None else {}),
+                        'quota_bound': bound,
                         **({'slot': row['slot']} if row['slot'] is not None else {}),
                         **({'count_bucket': row['count_bucket']} if 'count_bucket' in row else {}),
                         # Keep each line's observation when the validator groups the visible issue.

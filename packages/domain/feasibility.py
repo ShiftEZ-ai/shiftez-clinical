@@ -114,11 +114,15 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
     if direction is not None and {'amount', 'actual'} <= detail.keys():
         if add_measure(detail, 'amount', 'actual', direction):
             detail.pop('difference', None)
-    if code == 'BALANCE_GOAL' and {'expected', 'actual', 'status'} <= detail.keys():
+    if code == 'BALANCE_GOAL' and detail.get('status') in {'below', 'above'}:
         from .fairness import parse_quota_goal_id
-        if parse_quota_goal_id(detail.get('goal_id')):
-            if add_measure(detail, 'expected', 'actual', 1 if detail['status'] == 'below' else -1):
-                for field in ('planned', 'low', 'high'):  # These repeat the quota's actual or exact target.
+        below = detail['status'] == 'below'
+        quota = parse_quota_goal_id(detail.get('goal_id')) is not None
+        bound = 'expected' if quota else 'low' if below else 'high'
+        if {bound, 'actual'} <= detail.keys() and add_measure(detail, bound, 'actual', 1 if below else -1):
+            detail.pop('planned', None)
+            if quota:
+                for field in ('low', 'high'):  # These repeat the exact quota target.
                     detail.pop(field, None)
     for values in (semantic, detail):
         for required, available, direction in (('required', 'available', 1), ('required', 'available_upper_bound', 1),
@@ -204,6 +208,9 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
                 if previous:
                     matches.append(measures)
                     continue
+                if len(matches) > 1 and len(measures) == 1 and (finding.get('detail') or {}).get('quota_bound'):
+                    # Equivalent counting scopes share the attendance measure; use the nearest sufficient bound.
+                    matches.sort()
                 match = next((i for i, old in enumerate(matches) if len(old) == len(measures)
                               and all(r <= old_r and a >= old_a for (r, a), (old_r, old_a) in zip(measures, old))), None)
                 if match is not None:

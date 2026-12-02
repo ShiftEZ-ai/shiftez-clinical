@@ -185,6 +185,15 @@ def test_optional_absence_explanations_do_not_change_the_obligation():
     assert finding_key(plain) == finding_key(decorated)
 
 
+def test_equivalent_quota_scope_matches_each_numeric_bound_in_either_order():
+    rows = [finding(code='QUOTA_ABOVE_MAXIMUM', detail={
+        'quota_bound': 'same-counting-scope', 'amount': limit, 'actual': 3, 'difference': 3 - limit})
+        for limit in (1, 2)]
+    for ordered in (rows, rows[::-1]):
+        recited = [{**row, 'rule_id': 'new-citation'} for row in ordered[::-1]]
+        assert observed_effect({'findings': ordered}, {'findings': recited})['mandatory'] == {'adds': 0, 'clears': 0}
+
+
 def test_line_id_only_change_is_a_recitation(monkeypatch):
     before = finding(detail={'line_id': 'old-line'})
     after = finding(detail={'line_id': 'new-line'})

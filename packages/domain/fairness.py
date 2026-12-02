@@ -1632,6 +1632,7 @@ def quota_goal_reports(data, report=None):
 def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
     """Validator findings: one advisory finding per person (or pair) outside the goal's band. Returns the reports."""
     reports = []
+    subjects = data.get('_staffing_goal_subjects')
     names = lambda pid: data['people'].get(pid, {}).get('display_name', 'Someone')
     balance = [] if quota_only else balance_goals(data)
     policies = {policy['id']: policy for policy in data['policies'] + balance}
@@ -1650,7 +1651,7 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
         if report.get('workload_spread'):
             continue  # Workload spread keeps the former built-in's scoring-only behavior.
         for r in report['people']:
-            if r['status'] != 'within':
+            if r['status'] != 'within' and (subjects is None or r['person_id'] in subjects):
                 aim = 'less than 1' if 0 < r['expected'] < 1 else f"about {r['expected']:g}"
                 add('BALANCE_GOAL', f"{policy['name']}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, aim {aim}",
                     person=r['person_id'], severity='warning', rule=None if policy.get('builtin') else policy['id'],
@@ -1659,7 +1660,7 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
                            **({'count_bucket': report['count_bucket']} if 'count_bucket' in report else {})})
         short = defaultdict(list)
         for r in report['pairs']:
-            if r['status'] != 'within':
+            if r['status'] != 'within' and (subjects is None or r['person_id'] in subjects):
                 short[r['person_id']].append(r)
         for pid, rows in short.items():  # one finding per person, not one per pair
             add('BALANCE_PAIR', f"{policy['name']}: {names(pid)} is below {rows[0]['expected']:g} with {len(rows)} partner"

@@ -18,7 +18,8 @@ from packages.contracts import schemas as s
 from .common import scoped
 from .fairness import READERS, sees_everyone, viewer
 from .person_record import require_person
-from .staffing import MAX_SCOPE_SHIFTS, _new_candidate_findings, candidate_status, check_people, people_index
+from .staffing import (MAX_SCOPE_SHIFTS, _new_candidate_findings, _quota_finding, _with_unresolved_quotas,
+                       candidate_status, check_people, people_index)
 from apps.api.services.common import neutral_rota_name
 
 
@@ -166,7 +167,8 @@ def _record(db, actor, person, workspace, publication, limit, offset):
                 baseline = schedule_score(data, baseline_check, options, limit=0)
                 cover_before = {_gap_key(row): row for row in coverage_findings(baseline_check)}
                 mandatory_before = {citation_finding_key(row) for row in finding_observations(baseline_check)
-                                    if row['severity'] == 'error' and row['code'] not in COVERAGE_CODES}
+                                    if row['severity'] == 'error' and row['code'] not in COVERAGE_CODES
+                                    and not _quota_finding(row)}
                 opportunity_score = baseline['score']
             lead = candidates[0]['can_lead'] and any(row['code'] == 'LEAD_GAP' and row.get('shift_id') == shift['id']
                 and (row.get('detail') or {}).get('required', 0) > (row.get('detail') or {}).get('available', 0)
@@ -178,8 +180,10 @@ def _record(db, actor, person, workspace, publication, limit, offset):
                                        if row['id'] == shift['id'] else row for row in data['shifts']]}
             # Each trial copies only its changed session; reuse the other sessions' checks.
             after_check = evaluate(trial, session_cache=session_cache)
-            new_findings = _new_candidate_findings(baseline_check, after_check)
+            new_findings = _with_unresolved_quotas(_new_candidate_findings(baseline_check, after_check),
+                                                  baseline_check, after_check)
             unsafe_trial = (any(row['severity'] == 'error' and row['code'] not in COVERAGE_CODES
+                                and not _quota_finding(row)
                                 and citation_finding_key(row) not in mandatory_before for row in finding_observations(after_check))
                             or any(row['severity'] == 'error' and (_gap_key(row) not in cover_before
                                    or _worsened(cover_before[_gap_key(row)], row)) for row in coverage_findings(after_check)))

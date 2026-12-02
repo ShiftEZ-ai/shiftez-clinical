@@ -114,6 +114,144 @@ def test_fill_options_keep_eligible_candidates_with_existing_quota_targets(h, se
     assert next(shift for shift in h.detail(w)['shifts'] if shift['id'] == shift_id)['participants'] == []
 
 
+def test_fill_options_keep_the_hard_maximum_visible_after_twelve_quota_warnings(h):
+    from apps.worker.main import process_one
+    from tests.test_assignment_override_reason import payload
+    from tests.test_fill_options_async import enqueue
+
+    candidate, incumbent = h.seed['people'][:2]
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+              'amount': 1, 'window_days': 14, 'starts_on': '2026-10-01', 'ends_on': '2026-11-08'},
+             {'person_id': candidate}, severity='advisory')
+    typ = h.configure('assignment_types', {'name': 'Single seat', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
+    w = h.workspace(start='2026-10-04', end='2026-10-25')
+    for day in (16, 17):
+        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00',
+                    people=[candidate])['workspace']
+    added = h.shift(w, '2026-10-18T08:00:00+03:00', '2026-10-18T12:00:00+03:00', people=[incumbent], typ=typ)
+    w, target = added['workspace'], added['shift_id']
+    result = options(h, w, target)
+    source = h.snapshot(w)
+    before = evaluate(source)
+    shift = next(shift for shift in source['shifts'] if shift['id'] == target)
+    shift['participants'].append({**result['slot'], 'id': 'trial', 'shift_id': target, 'person_id': candidate})
+    delta = staffing._new_candidate_findings(before, evaluate(source))
+    assert sum(f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['severity'] == 'warning'
+               and f['detail']['actual'] == 3 for f in delta) >= 12
+    assert any(f['code'] == 'MAXIMUM_PARTICIPANTS' and f['severity'] == 'error' for f in delta)
+
+    job_id = enqueue(h, w, target)['job']['id']
+    assert process_one(h.app.state.engine)
+    job = h.get('coordinator', f'/api/jobs/{job_id}')['job']
+    assert job['status'] == 'succeeded'
+    for payload in (result, job['result']):
+        row = next(row for row in payload['candidates'] if row['person_id'] == candidate)
+        assert (row['status'], row['fills'], row['override_allowed']) == ('blocked', False, False)
+        assert len(row['findings']) == 12
+        assert any(f['code'] == 'MAXIMUM_PARTICIPANTS' and f['severity'] == 'error' for f in row['findings'])
+    edit = payload(h, w, shift, start=shift['start'], end=shift['end'], people=[incumbent, candidate],
+                   assignment_type_id=typ, override_reason='Synthetic check of the fixed headcount limit')
+    refused = h.command('coordinator', 'shift.update', edit, revision=w['revision'], status=422)['error']
+    assert refused['code'] == 'EDIT_INVALID'
+    assert any(f['code'] == 'MAXIMUM_PARTICIPANTS' for f in refused['details']['findings'])
+
+
+@pytest.mark.parametrize('counted_type', [False, True], ids=['unchanged', 'worsens'])
+def test_fill_and_ranked_replacement_compare_standalone_fair_share(h, counted_type):
+    from tests.test_replace_ranking import reference_check_people
+
+    candidate, incumbent = h.seed['people'][:2]
+    typ = h.seed['type']
+    other_type = h.configure('assignment_types', {'name': 'Separate duty type', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'amount': 0, 'period': 'rota',
+                     'tolerance_percent': 0, 'tolerance_units': 0, 'assignment_type_ids': [typ]},
+                    {'person_id': candidate}, severity='advisory')
+    quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 3,
+                      'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'assignment_type_ids': [typ]},
+                     {'person_id': candidate}, severity='advisory')
+    w = h.shift(h.workspace(), people=[candidate])['workspace']
+    added = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00',
+                    people=[incumbent], typ=typ if counted_type else other_type)
+    w, shift_id = added['workspace'], added['shift_id']
+    source = h.snapshot(w)
+    shift = next(shift for shift in source['shifts'] if shift['id'] == shift_id)
+    [seat] = shift['participants']
+    canonical = evaluate(source)
+    assert any(f['code'] == 'BALANCE_GOAL' and f['rule_id'] == quota['id'] for f in finding_observations(canonical))
+    trial = {**source, 'shifts': [dict(s, participants=[dict(seat, person_id=candidate)])
+                                if s['id'] == shift_id else s for s in source['shifts']]}
+    for checked, actual in ((canonical, 1), (evaluate(trial), 2 if counted_type else 1)):
+        [finding] = [f for f in finding_observations(checked) if f['code'] == 'BALANCE_GOAL' and f['rule_id'] == goal['id']]
+        assert (finding['detail']['actual'], finding['detail']['status']) == (actual, 'above')
+    result = options(h, w, shift_id, replace_assignment_id=seat['id'])
+    picked = next(row for row in result['candidates'] if row['person_id'] == candidate)
+    assert picked['status'] == ('warn' if counted_type else 'ok')
+    assert [(f['code'], f['rule_id']) for f in picked['findings']] == (
+        [('BALANCE_GOAL', goal['id'])] if counted_type else [])
+    actual, _ = staffing.check_people(source, shift, seat, {candidate}, best=True)
+    expected, _ = reference_check_people(source, shift, seat, {candidate}, best=True)
+    assert actual == expected
+    assert [(row['person_id'], row['status']) for row in actual] == [(candidate, picked['status'])]
+
+
+@pytest.mark.parametrize('reverse_sources', [False, True])
+def test_ordinary_service_quotas_keep_distinct_bounds_when_counts_converge(h, reverse_sources):
+    from apps.api.services.rule_effects import effect_projection
+    from packages.domain.finding_identity import finding_index
+    from packages.domain.rule_effects import observed_effect
+    from tests.test_rule_map import rule, U
+
+    candidate, incumbent = h.seed['people'][:2]
+    w = h.workspace()
+    for day, service in ((4, 0), (5, 0), (6, 1), (7, 1), (8, 1)):
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00',
+                    people=[candidate], service=service)['workspace']
+    placed = h.shift(w, '2026-10-09T08:00:00+03:00', '2026-10-09T12:00:00+03:00', people=[incumbent])
+    source = h.snapshot(placed['workspace'])
+    maximum = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+               'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'participation': ['staff', 'trainee']}
+    a, b = [rule(source, f'Service quota {n}', maximum, {'person_id': candidate, 'service_id': service})
+            for n, service in enumerate(h.seed['services'][:2])]
+    a['id'], b['id'] = sorted((a['id'], b['id']), reverse=reverse_sources)
+    source['policies'] = [a, b]
+    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
+                               'end': '2026-10-11T00:00:00+03:00', 'publications': []}
+    before = evaluate(source, explain_findings=False)
+    session = next(row for row in source['shifts'] if row['id'] == placed['shift_id'])
+    [pick], _ = staffing.check_people(source, session, session['participants'][0], {candidate})
+    trial = copy.deepcopy(source)
+    next(row for row in trial['shifts'] if row['id'] == session['id'])['participants'][0]['person_id'] = candidate
+    after = evaluate(trial, explain_findings=False)
+
+    def maxima(checked):
+        return {f['rule_id']: (f['severity'], f['detail']['actual']) for f in finding_observations(checked)
+                if f['code'] == 'QUOTA_ABOVE_MAXIMUM'}
+
+    assert maxima(before) == {a['id']: ('error', 2), b['id']: ('error', 3)}
+    assert maxima(after) == {a['id']: ('error', 3), b['id']: ('error', 3)}
+    assert pick['status'] == 'blocked' and maxima(pick) == {a['id']: ('error', 3)}
+    assert observed_effect(before, after)['mandatory'] == {'adds': 1, 'clears': 0}
+    assert observed_effect(after, before)['mandatory'] == {'adds': 0, 'clears': 0}
+    assert effect_projection(source, before, trial, after)['new_must_checks'] == 1
+    assert effect_projection(trial, after, source, before)['new_must_checks'] == 0
+
+    def recite(policy, name, participation):
+        return {**policy, 'id': U(name), 'definition': {**policy['definition'],
+            'rule': {**policy['definition']['rule'], 'participation': participation}}}
+
+    recited = evaluate({**trial, 'policies': [
+        recite(b, 'Recited B', ['staff', 'trainee']), recite(a, 'Recited A', ['staff', 'trainee']),
+        recite(a, 'Equivalent A', ['trainee', 'staff'])]}, explain_findings=False)
+    assert len(maxima(recited)) == 3
+    assert len([f for f in finding_index(recited).values() if f['code'] == 'QUOTA_ABOVE_MAXIMUM']) == 2
+    for old, new in ((after, recited), (recited, after)):
+        effect = observed_effect(old, new)
+        assert effect['mandatory'] == {'adds': 0, 'clears': 0}
+        assert len([f for f in effect['recited'] if f['code'] == 'QUOTA_ABOVE_MAXIMUM']) == 2
+
+
 @pytest.mark.parametrize(('comparison', 'severity', 'code', 'status'), [
     ('minimum', 'mandatory', 'QUOTA_BELOW_MINIMUM', 'blocked'),
     ('target', 'advisory', 'QUOTA_BELOW_TARGET', 'warn'),

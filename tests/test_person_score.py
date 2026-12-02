@@ -234,6 +234,40 @@ def test_person_score_offers_partial_fill_when_a_duty_needs_two_people(h):
     assert h.detail(workspace)['shifts'][0]['participants'] == []
 
 
+@pytest.mark.parametrize('blocker', [None, 'maximum', 'rest'])
+def test_fresh_person_score_gap_accepts_an_improving_quota_only_if_safe(h, blocker):
+    person = h.seed['people'][0]
+    scope = {'person_id': person}
+    block = {'kind': 'block_quota', 'metric': 'duties', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    minimum = h.policy({**block, 'comparison': 'minimum', 'amount': 3}, scope)
+    if blocker == 'maximum':
+        h.policy({**block, 'comparison': 'maximum', 'amount': 1}, scope)
+    if blocker == 'rest':
+        h.policy({'kind': 'min_rest', 'hours': 12}, scope)
+    w = h.shift(h.workspace(), people=[person])['workspace']
+    start, end = (('2026-10-04T17:00:00+03:00', '2026-10-04T21:00:00+03:00') if blocker == 'rest'
+                  else ('2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'))
+    result = h.shift(w, start, end, people=[])
+    w, gap = result['workspace'], result['shift_id']
+    before = result['validation']
+    assert any(row['shift_id'] == gap and row['status'] == 'gap' for row in before['coverage'])
+    source = h.snapshot(w)
+    duty = next(row for row in source['shifts'] if row['id'] == gap)
+    duty['participants'].append({'id': 'trial', 'person_id': person, 'shift_id': gap,
+                                 'start': start, 'end': end, 'participation': 'staff', 'overtime': False})
+    after = evaluate(source)
+    for check, actual in ((before, 1), (after, 2)):
+        [finding] = [f for f in check['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM' and f['rule_id'] == minimum['id']]
+        assert (finding['severity'], finding['detail']['amount'], finding['detail']['actual']) == ('error', 3, actual)
+    if blocker:
+        code = 'QUOTA_ABOVE_MAXIMUM' if blocker == 'maximum' else 'MIN_REST'
+        assert not any(f['code'] == code for f in before['findings'])
+        assert any(f['code'] == code and f['severity'] == 'error' for f in after['findings'])
+    read = h.get('coordinator', f'/api/people/{person}/score?open_limit=20')['draft']
+    assert read['fresh'] and read['open_places_total'] == 1
+    assert [(row['shift_id'], row['status']) for row in read['open_places']] == ([(gap, 'ok')] if blocker is None else [])
+
+
 def test_person_score_marks_session_advisory_warning_on_complete_trial(h):
     pid, peer = h.seed['people'][:2]
     # Safety kinds are always mandatory. A person's advisory workload limit still warns on placement.

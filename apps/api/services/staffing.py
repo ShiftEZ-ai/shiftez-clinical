@@ -23,6 +23,7 @@ from .planner_tools import PLANNER_ROLES, assignment_stamp
 MAX_SCOPE_SHIFTS = 1000
 MAX_DIRECTORY_MATCHES = 10000
 MAX_FINDINGS = 100
+MAX_CANDIDATE_REASONS = 12
 FILL_OPTIONS_JOB_KIND = 'fill_options'
 
 
@@ -40,6 +41,11 @@ def _quota_balance_finding(finding):
 def _quota_finding(finding):
     return (finding['code'].startswith('QUOTA_') or finding['code'] == 'TARGET_OVERRIDE_STALE'
             or quota_deviation_direction(finding) is not None or _quota_balance_finding(finding))
+
+
+def _balance_deviation(finding):
+    detail = finding.get('detail') or {}
+    return finding['code'] == 'BALANCE_GOAL' and detail.get('status') in {'below', 'above'}
 
 
 def _with_unresolved_quotas(findings, *checks):
@@ -63,7 +69,7 @@ def _candidate_finding_key(finding):
     if (direction := quota_deviation_direction(finding)) is not None:
         # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound.
         detail_identity.update(amount=detail.get('amount'), direction=direction)
-    if _quota_balance_finding(finding):
+    if _balance_deviation(finding):
         detail_identity.pop('planned', None)
     # Window and duty-pair findings cite a focused duty; their window or explicit pair identifies the obligation.
     cited = (finding.get('code') in {'MAX_DUTIES', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
@@ -102,31 +108,32 @@ def _new_candidate_findings(before, after):
         {'status': 'candidate_feasible', 'findings': coverage_after, 'diagnostics': [], 'candidate_evidence': []},
         protect_intervals=True)
     remaining = {}
-    quota_remaining = defaultdict(list)
+    measured_remaining = defaultdict(list)
     for row in before_rows:
         severity = row.get('severity')
         if coverage(row) or severity not in {'error', 'warning'}:
             continue
         key = _candidate_finding_key(row), severity
-        if _quota_finding(row):
-            quota_remaining[key].append(row)
+        if _quota_finding(row) or _balance_deviation(row):
+            measured_remaining[key].append(row)
         else:
             remaining[key] = row
 
-    def quota_deficit(row):
+    def deficit(row):
         detail = row.get('detail') or {}
         if isinstance(difference := detail.get('difference'), (int, float)):
             return abs(difference)
-        if _quota_balance_finding(row):
-            expected, actual = detail.get('expected'), detail.get('actual')
+        if _balance_deviation(row):
+            expected = detail.get('low' if detail['status'] == 'below' else 'high')
+            actual = detail.get('actual')
             if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
                 return abs(expected - actual)
         return 0
 
     # Match the closest sufficient baseline observation first, even when the observations arrive out of order.
-    for observations in quota_remaining.values():
+    for observations in measured_remaining.values():
         if len(observations) > 1:
-            observations.sort(key=quota_deficit)
+            observations.sort(key=deficit)
 
     def worsens(old, finding, key):
         return compare_findings(
@@ -141,8 +148,8 @@ def _new_candidate_findings(before, after):
         if coverage(finding):
             continue
         key = (_candidate_finding_key(finding), finding.get('severity'))
-        if _quota_finding(finding):
-            matches = quota_remaining.get(key, [])
+        if _quota_finding(finding) or _balance_deviation(finding):
+            matches = measured_remaining.get(key, [])
             match = next((i for i, previous in enumerate(matches) if not worsens(previous, finding, key)), None)
             if match is None:
                 new.append(finding)
@@ -384,9 +391,6 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     # A publication's change list takes no override (publication.change has no reason for one); a draft's reasoned
     # assign (planning.write_shift) accepts one for anything but eligibility, so its fill panel offers it (RUL-E04).
     change_list = db.scalar(select(m.PublicationChangeList.id).where(m.PublicationChangeList.workspace_id == workspace.id)) is not None
-    # SW3-A-15: a double booking or a safety rule's breach is never assigned over, even with a reason;
-    # the check would only block it again as a Safety must-fix.
-    hard = {'TIME_OVERLAP', 'UNAVAILABLE', 'EXTERNAL_ROTATION'} if change_list else {'TIME_OVERLAP'}
     from packages.domain.conditions import active_rules
     # Per expanded line and number, as the Fix list reads it (rota_summary.fix_list_context): a mixed rule's safety
     # number blocks, its other numbers keep the reasoned override.
@@ -407,18 +411,31 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
                      'Best fit first: no new issues, then fewest hours this week. Nothing is saved until you assign.'}
     finalized = 0
 
+    from packages.domain.finding_causes import EDIT_NON_REFUSING_CODES
+
+    def prohibits_override(person_id, finding):
+        if finding['severity'] != 'error' or finding['code'] in EDIT_NON_REFUSING_CODES:
+            return False
+        if finding['kind'] == 'NOT ELIGIBLE' or finding['code'] == 'TIME_OVERLAP':
+            return True
+        detail = finding.get('detail') or {}
+        if (finding.get('rule_id'), detail.get('line'), detail.get('slot')) in safety:
+            return True
+        return not assignment_override_allowed(source, {'person_id': person_id, **finding,
+            'start': finding.get('start') or base['slot']['start'],
+            'end': finding.get('end') or base['slot']['end']}, change_list=change_list)
+
     def ready_rows(rows):
         nonlocal finalized
-        from packages.domain.finding_causes import EDIT_NON_REFUSING_CODES
         for row in rows[finalized:]:
-            row['override_allowed'] = not any(f['severity'] == 'error' and f['code'] not in EDIT_NON_REFUSING_CODES and ((f['code'] in hard and f['code'] not in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}) or f['kind'] == 'NOT ELIGIBLE'
-                or not assignment_override_allowed(source, {
-                    'person_id': row['person_id'],
-                    **f, 'start': f.get('start') or base['slot']['start'],
-                    'end': f.get('end') or base['slot']['end']}, change_list=change_list)
-                or (f.get('rule_id') is not None and
-                    (f['rule_id'], (f.get('detail') or {}).get('line'), (f.get('detail') or {}).get('slot')) in safety))
-                for f in row['findings'])
+            reasons = row['findings']
+            refusal = next((i for i, f in enumerate(reasons)
+                            if prohibits_override(row['person_id'], f)), None)
+            row['override_allowed'] = refusal is None
+            visible = reasons[:MAX_CANDIDATE_REASONS]
+            if refusal is not None and refusal >= MAX_CANDIDATE_REASONS:
+                visible[-1] = reasons[refusal]
+            row['findings'] = visible
         finalized = len(rows)
         # Every page uses the final row facts and the same best-fit ordering.
         return sorted(rows, key=lambda r: (order[r['status']], any(f['kind'] == 'NOT ELIGIBLE' for f in r['findings']),
@@ -503,6 +520,8 @@ def people_index(source):
     # not when a rule overrides another: fairness goals read the rules before overrides, which copies already apply.
     quotas = applicable_policies(source) if source.get('workspace') else []
     fast['_quota_policies'] = quotas
+    balance_goals = any(p['definition']['rule']['kind'] == 'balance_goal'
+                        and p['definition']['rule']['metric'] != 'workload' for p in rules)
     bounded = len({p['id'] for p in quotas}) <= source.get('quota_policy_limit', MAX_POLICIES) and len(quotas) <= MAX_ROWS
     own = {'block_quota'} if bounded else set()
     personal = None if overrides else [(rule, named_people(rule['definition']['scope'])
@@ -511,7 +530,7 @@ def people_index(source):
     return {'live': live, 'order': {row['id']: i for i, row in enumerate(live)},
             'times': {row['id']: (aware(row['start']), aware(row['end'])) for row in live},
             'duties': duties, 'rows_of': rows_of, 'personal': personal, 'loads': {}, 'dates': {},
-            'fast': fast}
+            'fast': fast, 'balance_goals': balance_goals}
 
 
 def move_seat(index, shift, seat, person_id, supervisor_person_id=None):
@@ -646,7 +665,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
         # Both sides use the same expanded catalogue and dates. Truncation always produces an incomplete report.
         base_quota = {'findings': []}
     else:
-        base_quota = check_quota_baseline(quota_scope['quota_subjects'])
+        base_quota, _ = split_quotas(check_quota_baseline(quota_scope['quota_subjects']))
     trial_quota, non_quota = split_quotas(result)
     changes = _with_unresolved_quotas(_new_candidate_findings(base_quota, trial_quota), trial_quota, base_quota)
     changes += compare_findings(baseline, non_quota, severities=('error', 'warning'))['new_or_worse_findings']
@@ -674,7 +693,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
         info['resolves'] = None if required else _resolves_target(result, resolution_keys)
     return {**info, 'status': status, 'fills': status != 'blocked' and not required and not remaining and
             not any(r['status'] == 'gap' for r in result['coverage'] if r['shift_id'] == shift['id']),
-            'findings': reasons[:12], 'supervision': {'choices': choices, 'choice_required': required,
+            'findings': reasons, 'supervision': {'choices': choices, 'choice_required': required,
                 'proposal': proposal(candidate) if retain else chosen['proposal'] if chosen else None}}
 
 
@@ -757,6 +776,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         data = {**index['fast'], 'quota_subjects': subjects, 'quota_dates': quota_dates,
                 '_quota_cache': quota_cache, '_reuse_supervision_commitments': True,
                 '_staffing_baseline': 'quota_baseline'}
+        if index['balance_goals']:
+            data.update(_staffing_goal_subjects=subjects, person_rule_subjects=subjects)
         return evaluate(data, quota_only=True, quota_goals=True, explain_findings=False, trial_cache=trial_cache)
 
     def quota_findings(subjects):
@@ -796,7 +817,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                                   explain_findings=False, session_cache=baseline_session_cache, trial_cache=trial_cache)
                           if own else {'findings': []})
         findings = {(_candidate_finding_key(f), f['severity']): f
-                    for f in (*finding_observations(checked), *finding_observations(cache[key]))}
+                    for f in (*finding_observations(checked), *finding_observations(cache[key]))
+                    if f['code'] not in {'BALANCE_GOAL', 'BALANCE_PAIR'}}
         return {**checked, 'findings': [*findings.values(), *quota]}
 
     def safety_baseline():
@@ -957,7 +979,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         from packages.domain.fix_list_facts import candidate_reason_short
         def explained(row, report=None):
             if not include_reason_short:
-                return row
+                return ({**row, 'findings': row['findings'][:MAX_CANDIDATE_REASONS]} if 'findings' in row else row)
             return {**row, 'reason_short': candidate_reason_short(row, (report or {}).get('rows', []),
                 timezone=source['organisation']['timezone'], types=source.get('types'))}
         def reason(finding):
@@ -965,9 +987,9 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                    'severity': finding['severity'], 'rule_id': finding['rule_id'],
                    'message': finding['message'], 'detail': finding.get('detail'),
                    'start': finding['start'], 'end': finding['end']}
-            # Keep session-only identity and bind displaced-person quota findings to their own seat.
+            # Keep session-only identity and bind displaced-person workload findings to their owner.
             subject = finding.get('person_id')
-            if subject is None or _quota_finding(finding):
+            if subject is None or _quota_finding(finding) or finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'}:
                 row.update(person_id=subject, shift_id=finding.get('shift_id'))
             return row
         person = source['people'][pid]
@@ -1058,14 +1080,19 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
 
             quota_source = {**quota_facts, '_quota_person_shifts': quota_person_shifts,
                             '_quota_participant_count': quota_facts['_quota_participant_count'] + int(replaced is None)}
-        trial = evaluate(trial_data, quota_source=quota_source,
+        goal_source = None
+        if index['balance_goals']:
+            # A placement changes attendance in the same complete goal window and eligible population.
+            goal_source = {**index['fast'], '_staffing_goal_subjects': subjects, 'person_rule_subjects': subjects,
+                           'shifts': [target if row['id'] == shift['id'] else row for row in index['fast']['shifts']],
+                           '_supervision_commitments': _trial_supervision_commitments(index['fast'], shift, candidate_participants)}
+        trial = evaluate(trial_data, quota_source=quota_source, goal_source=goal_source,
                          explain_findings=False, session_cache=session_cache_for(reduced['policies']),
                          trial_cache=trial_cache)
         new = _new_candidate_findings(baseline, trial)
         if not strict_session_safety:
             new = [finding for finding in new if finding.get('person_id') is not None]
         new = _with_unresolved_quotas(new, trial, base_quota)
-        reasons = [reason(f) for f in new]
         status = candidate_status(new)
         fills = False
         supervision = definition.get('supervision') or {}
@@ -1093,14 +1120,14 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 if key not in seen:
                     new.append(covered_finding)
                     seen.add(key)
-            reasons = [reason(f) for f in new]
             status = candidate_status(new)
             # A role-only gap is not an open seat; a candidate who is blocked never "fills" (as in the other fill path).
             fills = status != 'blocked' and not any(r.get('places_open', 0) > 0 for r in covered['coverage'])
             if resolution_keys is not None:
                 # Compare every line/bucket over the session: a deficit moving to another subinterval still remains.
                 info['resolves'] = _resolves_target(covered, resolution_keys)
-        return explained({**info, 'status': status, 'fills': fills, 'findings': reasons[:12]}, trial.get('quota_report'))
+        return explained({**info, 'status': status, 'fills': fills,
+                          'findings': [reason(f) for f in new]}, trial.get('quota_report'))
 
     def load(pid):
         """(their duties in time order, hours this week, hours in the rota), kept per person and week until they move."""
@@ -1168,7 +1195,15 @@ def why_runner_up(source, shift, selected, checked, validation, options, selecte
     from packages.domain.score import schedule_score
     from packages.domain.time import aware
     from packages.domain.validation import supervision_commitments
-    existing = {citation_finding_key(f) for f in finding_observations(validation) if f['severity'] == 'error'}
+    existing, quota_errors = set(), []
+    for finding in finding_observations(validation):
+        if finding['severity'] != 'error':
+            continue
+        if _quota_finding(finding):
+            quota_errors.append(finding)
+        else:
+            existing.add(citation_finding_key(finding))
+    quota_before = {'_plain_findings': True, 'findings': quota_errors}
     upper = ('required', 'scheduled', 'trainees', 'maximum')
     lower = ('available', 'qualified_supervisors')
 
@@ -1187,7 +1222,7 @@ def why_runner_up(source, shift, selected, checked, validation, options, selecte
         intervals.sort(key=lambda interval: (interval[0], interval[1]))
 
     def new_error(f):
-        if f['severity'] != 'error' or citation_finding_key(f) in existing:
+        if f['severity'] != 'error' or _quota_finding(f) or citation_finding_key(f) in existing:
             return False
         if f['code'] not in COVERAGE_CODES:
             return True
@@ -1218,6 +1253,11 @@ def why_runner_up(source, shift, selected, checked, validation, options, selecte
         trial['_supervision_commitments'] = supervision_commitments(trial)
         result = evaluate(trial, session_cache=session_cache, trial_cache=trial_cache, explain_findings=False)
         if any(new_error(f) for f in finding_observations(result)):
+            continue
+        quota_after = {'_plain_findings': True, 'findings': [f for f in finding_observations(result)
+                       if f['severity'] == 'error' and _quota_finding(f)]}
+        changes = _new_candidate_findings(quota_before, quota_after) if quota_after['findings'] else []
+        if _with_unresolved_quotas(changes, validation, result):
             continue
         score = schedule_score(trial, result, options, limit=0)
         rank = (-score['score'], -score['uncapped_score'], row['person_id'])

@@ -91,12 +91,15 @@ def check_quota_proration(data, ids, spec):
 
     comparison = expected['quota_comparison']
     [expanded] = [p for p in applicable_policies(data) if p['id'] == rule]
-    maximum = {**expanded['definition']['rule'], 'comparison': 'maximum', 'amount': comparison['maximum']}
+    maximum = {**expanded['definition']['rule'], 'comparison': 'maximum', 'amount': comparison['maximum'],
+               'participation': ['staff', 'trainee']}
     captured = {**expanded, 'definition': {**expanded['definition'], 'rule': maximum}}
     revised = {**captured, 'id': 'revised-bound', '_source_policy_id': rule, '_live_mandatory_recheck': True,
                'definition': {**captured['definition'], 'scope': {**captured['definition']['scope'],
                                                                   'weekdays': [comparison['weekday']]}}}
-    duplicate = {**captured, 'id': 'equivalent-bound', '_source_policy_id': rule, '_live_mandatory_recheck': True}
+    duplicate = {**captured, 'id': 'equivalent-bound', '_source_policy_id': rule, '_live_mandatory_recheck': True,
+                 'definition': {**captured['definition'],
+                                'rule': {**maximum, 'participation': ['trainee', 'staff']}}}
     work = {**copy.deepcopy(data), 'policies': [captured, revised, duplicate]}
     place(work, sessions[0], [person])
 
@@ -139,6 +142,7 @@ def check_quota_proration(data, ids, spec):
     assert maximums({'findings': _new_candidate_findings(before, after)}) == [('error', comparison['maximum'], equal)]
     effect = observed_effect(before, after)
     assert effect['status'] == 'ready' and effect['mandatory']['adds'] == 1
+    assert observed_effect(after, before)['mandatory']['adds'] == 0
     assert effect_projection(converging, before, proposed, after)['new_must_checks'] == 1
 
     # Only the citation changes. Both checked bounds retain their obligation identities.
