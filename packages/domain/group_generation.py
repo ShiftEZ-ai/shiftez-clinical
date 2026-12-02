@@ -75,7 +75,7 @@ def generate(snapshot, solve, *, control=None):
                             ('candidate_feasible' if checked['valid'] else 'candidate_with_gaps') if feasible else result['status']))
     check()
     if control is not None:
-        control.validated_result = {**proposed, **meta, 'summary': {}}
+        control.validated_result = {**proposed, **meta, 'summary': {}, 'score_completed': False}
     # Display only actual placements/counts, including when no joint witness was established.
     summary = summarise(actual, checked, [], set(selected_session_ids(snapshot)))
     scoring = snapshot.get('generation_defaults', snapshot.get('generation_options'))

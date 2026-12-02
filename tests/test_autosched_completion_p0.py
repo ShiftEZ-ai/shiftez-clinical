@@ -207,36 +207,28 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
                              cancelled=lambda: update.get('cancel', False))
     expected = {
         'completed': ('candidate_feasible', 'FEASIBLE', True),
-        'capped': ('candidate_feasible', 'FEASIBLE', False),
+        'capped': ('needs_more_time', 'UNKNOWN', False),
         'no_incumbent': ('needs_more_time', 'UNKNOWN', False),
         'cancelled': ('cancelled', 'UNKNOWN', False),
     }
     assert (result['status'], result['solver_status'], result['score_completed']) == expected[case]
     control = controls[0]
-    if case in {'completed', 'capped'}:
+    if case == 'completed':
         assert result['validation']['valid'] and result['additions']
         assert progress[-1]['stage'] == 'ready' and progress[-1]['shared_validation_passed']
         assert not result['optimality_proven']
         assert completions == [None]
         assert 0 < control.completion_spent <= control.completion_budget == 1
-        if case == 'completed':
-            assert result['compiled_component_values'] and result['score'] is not None
-            after = deepcopy(data)
-            for addition in result['additions']:
-                next(s for s in after['shifts'] if s['id'] == addition['shift_id'])['participants'].append(addition['participant'])
-            assert result['score'] == score.schedule_score(after, evaluate(after))['score']
-        else:
-            assert control.completion_spent == control.completion_budget
-            assert progress[-1]['best_score'] is None
-            assert result['message'] == 'complete; score optimisation unfinished'
-            assert result['score'] is None and result['compiled_component_values'] == {}
-            assert 'objective_components' in result
-            assert 'declined_wishes' in result and 'allocation_diagnostics' in result
-            assert result['summary']['score_before']['score'] is not None
-            assert result['summary']['score_saved']['score'] is not None
-            assert result['summary']['score_saved']['score_completed'] is False
+        assert result['compiled_component_values'] and result['score'] is not None
+        after = deepcopy(data)
+        for addition in result['additions']:
+            next(s for s in after['shifts'] if s['id'] == addition['shift_id'])['participants'].append(addition['participant'])
+        assert result['score'] == score.schedule_score(after, evaluate(after))['score']
     else:
-        assert not completions and control.completion_spent == 0
+        if case == 'capped':
+            assert completions == [None] and control.completion_spent == control.completion_budget == 1
+        else:
+            assert not completions and control.completion_spent == 0
         assert result['additions'] == result['removals'] == []
         assert result['score'] is None and 'validation' not in result
     assert data == before
@@ -273,8 +265,15 @@ def slow_default_completion(h, clock, monkeypatch):
 
 
 def test_slow_default_completion_preserves_stopped_incumbent(slow_default_completion):
+    from packages.domain.solver_resume import compress_state
+    from tests.test_generation_stop_grace import store_checkpoints
+
     data, control = slow_default_completion
-    result = cp_sat.generate(data, 3, _control=control)
+    saved = []
+    initial = cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved))
+    assert initial['validation']['valid'] and saved[0]['provisional'] is False
+    control.search_control = lambda: {'stop': True}
+    result = cp_sat.generate(data, 3, _control=control, resume_state=compress_state(saved[0]))
     assert (result['status'], result['solver_status'], result['score_completed']) == ('candidate_feasible', 'FEASIBLE', False)
     assert result['validation']['valid'] and result['additions']
     assert control.completion_spent == 8
@@ -283,7 +282,6 @@ def test_slow_default_completion_preserves_stopped_incumbent(slow_default_comple
 def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_default_completion, clock, monkeypatch):
     from packages.contracts.schemas import PlanningSettingsDefinition
     from packages.domain import group_generation
-    from packages.domain.generation_outcome import SCORE_OPTIMISATION_UNFINISHED
     from tests.test_generation_population import scope
 
     data, control = slow_default_completion
@@ -298,12 +296,12 @@ def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_defaul
     monkeypatch.setattr(group_generation, 'evaluate', timed_evaluate)
     result = cp_sat.generate(data, 3, _control=control)
     status = result['status'], result['solver_status'], result['score_completed']
-    assert status == ('candidate_feasible', 'FEASIBLE', False), f"{len(result['additions'])} additions"
+    assert status == ('candidate_feasible', 'FEASIBLE', True), f"{len(result['additions'])} additions"
     assert result['validation']['valid'] and result['additions']
     assert result['proof_scope'] == 'coupled_completion'
     assert control.stopped and control.stop_deadline == 110
     assert control.completion_spent == 0 and clock[0] == 103
-    assert result['message'].count(SCORE_OPTIMISATION_UNFINISHED) == 1
+    assert result['score'] is not None
 
 
 def test_summary_trials_skip_decoration_without_changing_public_reasons(h, monkeypatch):

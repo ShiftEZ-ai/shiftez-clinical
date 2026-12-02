@@ -1,11 +1,12 @@
 """Read projections leave immutable job inputs and detailed solver evidence in storage."""
-from sqlalchemy import Integer, JSON, case, cast, column, func, literal, select, true, type_coerce
+from sqlalchemy import Integer, JSON, and_, case, cast, column, func, literal, select, true, type_coerce
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, candidate_evidence_count, effective_input_fingerprint,
                                     job_read_metadata, job_result_projection)
+from packages.domain.generation_outcome import unvalidated_checkpoint
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation
 
 
@@ -17,20 +18,34 @@ def job_stamp(db, *, department_id=None, workspace_id=None):
         func.max(m.Job.revision), func.max(m.Job.created_at)).where(scope)).one())
 
 
-def metadata(job, *, load_legacy=True):
+def unvalidated_checkpoint_column(db):
+    # Older projections omit the flag. Treat only a JSON boolean on the source receipt as validation.
+    if db.get_bind().dialect.name == 'sqlite':
+        valid = func.json_type(m.Job.result, '$.validation.valid').in_(('true', 'false'))
+    else:
+        valid = func.json_typeof(m.Job.result['validation', 'valid']) == 'boolean'
+    return and_(m.Job.kind == 'generation', m.Job.result['checkpointed'].as_boolean().is_(True), valid.is_not(True))
+
+
+def metadata(job, *, load_legacy=True, unvalidated=False):
     projection = job.read_metadata
     if projection is None:
         projection = job_read_metadata(job.input_snapshot, job_result_with_reconciliation(job, job.result)) if load_legacy else {'input_snapshot': {}, 'result': None}
     # Missing retained context is unknown, not a request to reload the frozen input blob.
-    return {**projection, 'input_snapshot': {'run_context': None, **projection['input_snapshot']}}
+    result = projection['result']
+    if unvalidated:
+        manifest = (result or {}).get('generation_manifest')
+        result = {'generation_manifest': manifest} if manifest else None
+    return {**projection, 'input_snapshot': {'run_context': None, **projection['input_snapshot']}, 'result': result}
 
 
 def status_metadata(db, job_id):
     """Select status facts only; retained reconciliation checks and manifests can be arbitrarily large."""
     from apps.api.serialization import JOB_INPUT_FIELDS, JOB_SUMMARY_FIELDS, job_result_metadata
-    inputs = [key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest'}]
+    inputs = [key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest', 'generation_manifest'}]
     paths = [('generation_outcome',), ('status',), ('algorithm_version',), ('diagnostic_proposal',), ('change_count',),
-             ('solver_status',), ('score',), ('search_stop',), ('stop_reason',), ('continuation',), ('on_conflict',),
+             ('solver_status',), ('score',), ('score_completed',), ('search_elapsed_seconds',), ('search_stop',),
+             ('stop_reason',), ('continuation',), ('on_conflict',), ('resume_available',),
              ('planning_group_version_id',), ('planning_context',), ('lookahead',), ('proof_scope',), ('completion',),
              ('error_detail',), ('generation_scope',), ('generation_scope_source',),
              *[('validation', key) for key in ('valid', 'error_count', 'warning_count')],
@@ -41,7 +56,7 @@ def status_metadata(db, job_id):
     values = db.execute(select(*[m.Job.read_metadata['input_snapshot', key] for key in inputs],
         *[m.Job.read_metadata[('result', *path)] for path in paths], engine_type,
         m.Job.read_metadata['input_fingerprint'].as_string(), m.Job.input_fingerprint,
-        m.Job.read_metadata.is_(None)).where(m.Job.id == job_id)).one()
+        m.Job.read_metadata.is_(None), unvalidated_checkpoint_column(db)).where(m.Job.id == job_id)).one()
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
     engine_index = len(inputs) + len(paths)
     if values[engine_index] == 'null':
@@ -50,13 +65,13 @@ def status_metadata(db, job_id):
     metadata_offset = len(inputs) + len(paths) + 1
     for path, value in zip(paths, values[len(inputs):metadata_offset]):
         if value is not None:
-            if path == ('validation', 'valid'):
+            if path in {('validation', 'valid'), ('score_completed',)}:
                 value = bool(value)
             if len(path) == 1:
                 result[path[0]] = value
             else:
                 result.setdefault(path[0], {})[path[1]] = value
-    metadata_fingerprint, column_fingerprint, metadata_missing = values[metadata_offset:]
+    metadata_fingerprint, column_fingerprint, metadata_missing, unvalidated = values[metadata_offset:]
     if metadata_missing or snapshot.get('_deferred_generation'):
         fingerprint = None
     elif metadata_fingerprint is not None:
@@ -64,7 +79,8 @@ def status_metadata(db, job_id):
     else:
         # Legacy retained projections have the frozen value only on the row.
         fingerprint = column_fingerprint if snapshot else None
-    return {'input_snapshot': snapshot, 'result': job_result_metadata(result, include_error_detail=True) if result else None,
+    return {'input_snapshot': snapshot,
+            'result': job_result_metadata(result, include_error_detail=True) if result and not unvalidated else None,
             # A null projection has no safe fingerprint.  In particular, never expose
             # the deferred request token stored in jobs.input_fingerprint.
             'input_fingerprint': fingerprint}
@@ -167,21 +183,21 @@ def proposals(db, actor, workspaces):
             m.Job.department_id == actor.department_id, m.Job.workspace_id.in_(drafts),
             m.Job.kind == 'generation', m.Job.status == 'succeeded').subquery()
     from .jobs import superseded_flag
-    rows = db.execute(select(m.Job, superseded_flag(db, m.Job)).join(ranked, ranked.c.id == m.Job.id)
+    rows = db.execute(select(m.Job, superseded_flag(db, m.Job), unvalidated_checkpoint_column(db))
+                      .join(ranked, ranked.c.id == m.Job.id)
                       .where(ranked.c.position == 1).options(
                           load_only(m.Job.id, m.Job.workspace_id, m.Job.input_fingerprint,
                                     m.Job.read_metadata, m.Job.created_at))).all()
-    superseded = {job.id for job, flag in rows if flag}
     found = {}
-    for job, _ in rows:
-        projection = metadata(job, load_legacy=False)
+    for job, superseded, unvalidated in rows:
+        projection = metadata(job, load_legacy=False, unvalidated=unvalidated)
         result = projection['result'] or {}
         outcome = job_outcome('succeeded', result)
         if outcome in {'complete', 'partial'} and not result.get('applied'):
             found[job.workspace_id] = {'job_id': job.id, 'outcome': outcome, 'created_at': job.created_at,
                                        'summary': result.get('summary') or {},
                                        'currency': generation_currency(job, projection, stale=None,
-                                                                        superseded=job.id in superseded),
+                                                                        superseded=superseded),
                                        'reconciliation': result.get('reconciliation')}
     return found
 
@@ -210,6 +226,8 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
     stats_path = [*group, *(['shifts', shift_id] if shift_id else ['all'])]
     top_level = job.kind == 'generation' and phase is None and diagnostic_index is None
     raw = (job.result or {}) if job.read_metadata is None else None
+    if top_level and unvalidated_checkpoint(raw):
+        raw = {}
     if raw is not None and not (top_level and CANDIDATE_EVIDENCE_REF in raw):
         # Legacy null projections page the same loaded payload their counts came from, without a second read.
         source = (job_result_projection(job.kind, raw) or {}).get('evidence', {})
@@ -233,7 +251,8 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
     # The same statement picks the format and reads its rows, including during worker completion.
     reference = m.Job.result[CANDIDATE_EVIDENCE_REF] if top_level else literal(None, JSON)
     summary = select(stats.label('stats'), fallback.label('evidence_shift'), count.label('diagnostic_count'),
-                     reference.label('reference')).where(m.Job.id == job.id).cte('metadata')
+                     reference.label('reference'), unvalidated_checkpoint_column(db).label('unvalidated'))
+    summary = summary.where(m.Job.id == job.id).cte('metadata')
     result = func.coalesce(completed_feasibility_payload(), m.Job.result) if phase else m.Job.result
     sqlite = db.bind.dialect.name == 'sqlite'
     if sqlite:
@@ -276,9 +295,11 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         first_row = select(evidence.ordinal).where(evidence.job_id == job.id, evidence.ordinal == 0).exists()
         artifact_present = case((external, first_row), else_=artifact_present)
     # Counts, diagnostic context and candidate rows share one PostgreSQL READ COMMITTED statement snapshot.
-    stats, count, reference, candidates, artifact_present = db.execute(select(
+    stats, count, reference, candidates, artifact_present, unvalidated = db.execute(select(
         summary.c.stats, summary.c.diagnostic_count, summary.c.reference,
-        type_coerce(candidates, JSON), artifact_present)).one()
+        type_coerce(candidates, JSON), artifact_present, summary.c.unvalidated)).one()
+    if unvalidated:
+        return {'total': 0, 'eligible': 0, 'reasons': {}, 'candidates': [], 'diagnostic_count': 0}
     stats = stats or {'total': 0, 'eligible': 0, 'reasons': {}}
     if reference is not None:
         row_count = candidate_evidence_count(reference)

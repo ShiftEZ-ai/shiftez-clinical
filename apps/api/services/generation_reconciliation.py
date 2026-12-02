@@ -7,6 +7,7 @@ from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from packages.contracts import schemas as s
 from packages.domain.proposal_reconciliation import reconcile
+from packages.domain.generation_outcome import unvalidated_checkpoint
 from packages.domain.generation_scope import selected_session_ids
 from apps.api import models as m
 from apps.api.errors import require
@@ -76,7 +77,8 @@ def prepare(db, actor, command):
             'JOB_STATE', 'Select a completed proposal for this rota', 409)
     result = job.result or {}
     from .jobs import require_application_toolchain, require_latest_run
-    require(result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'},
+    require(not unvalidated_checkpoint(result)
+            and result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'},
             'NO_CANDIDATE', 'This job did not produce an applicable proposal')
     promotions = require_application_toolchain(job)
     require_latest_run(db, job)

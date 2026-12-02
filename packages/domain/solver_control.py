@@ -49,6 +49,7 @@ class SolverControl:
         self.checkpoint_solution = checkpoint_solution
         self.flush_checkpoint_solution = None
         self.checkpoint_provisional = False
+        self.full_model_witness = False
         self.search_budget = None
         self.search_spent = float((self.search_control() or {}).get('spent_seconds', 0))
         if not isfinite(self.search_spent) or self.search_spent < 0:
@@ -268,7 +269,7 @@ class SolverControl:
         initial_budget = self.search_budget
         started = self.search_spent if strict_probe_end is not None else time.monotonic()
         status = self._solve_once(solver, model, tier)
-        if status != cp_model.INFEASIBLE:
+        if status != cp_model.INFEASIBLE or tier is None and self.stopped:
             return status
         # OR-Tools 9.15 may falsely reject even an assumption model with default probing.
         # Deterministic confirmation uses work units; wall-clock calls retain their slice and 10-second cap.
@@ -287,13 +288,19 @@ class SolverControl:
             remaining = min(remaining, max(0, self.completion_budget - self.completion_spent))
         deterministic_remaining = deterministic_limit - self.last_solve_deterministic_time
         if remaining <= 0 or deterministic_remaining <= 0:
-            return cp_model.UNKNOWN
+            return status if tier is None else cp_model.UNKNOWN
         presolve = parameters.cp_model_presolve
         try:
             parameters.cp_model_presolve = False
             parameters.max_time_in_seconds = remaining
             parameters.max_deterministic_time = deterministic_remaining
-            return self._solve_once(solver, model, tier, extend_slice=False)
+            try:
+                confirmed = self._solve_once(solver, model, tier, extend_slice=False)
+            except StopGraceExpired:
+                if tier is None:
+                    return status
+                raise
+            return status if tier is None and confirmed == cp_model.UNKNOWN else confirmed
         finally:
             parameters.cp_model_presolve = presolve
             parameters.max_time_in_seconds = wall_limit
@@ -358,6 +365,8 @@ class SolverControl:
                     if control.cancelled() or control.stopped and tier is not None:
                         self.stop_search()
                     return
+                if not control.checkpoint_provisional:
+                    control.full_model_witness = True
                 if not first_incumbent:
                     first_incumbent.append(time.monotonic() - solve_started)
                 if control.first_solution_seconds is None:
@@ -478,13 +487,10 @@ class SolverControl:
         try:
             self.check()
         except StopGraceExpired:
-            if status == cp_model.MODEL_INVALID:
+            if tier is None or status == cp_model.MODEL_INVALID or (
+                    searching and not self.checkpoint_provisional and status in (cp_model.FEASIBLE, cp_model.OPTIMAL)):
                 return status
-            if tier is None:
-                return cp_model.UNKNOWN
             raise
-        if status != cp_model.MODEL_INVALID and completion_grace_remaining() <= 0:
-            return cp_model.UNKNOWN
         if searching and self.fairness_plateau:
             ended = time.monotonic()
             def last_gain(rows):

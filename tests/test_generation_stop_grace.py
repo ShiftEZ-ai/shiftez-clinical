@@ -240,7 +240,7 @@ def test_stop_grace_expiry_in_canonical_validation_is_resumable_not_applyable(h,
     monkeypatch.setattr(cp_sat, 'evaluate', expire)
     result = cp_sat.generate(data, 5, progress=progress, search_control=lambda: update,
                              checkpoint=store_checkpoints(saved))
-    assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+    assert result['status'] == 'needs_more_time' and result['solver_status'] == 'FEASIBLE'
     assert result['additions'] == result['removals'] == []
     assert 'validation' not in result and not result['optimality_proven']
     assert result['score'] is None and result['score_completed'] is False

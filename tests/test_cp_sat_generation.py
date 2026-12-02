@@ -727,7 +727,7 @@ def test_generation_api_balances_selected_supervision_despite_skewing_preference
 
 
 @pytest.mark.parametrize('selected_supervision_case', ['empty', 'pairs_only'], indirect=True)
-@pytest.mark.parametrize('ending', ['stop', 'lease'])
+@pytest.mark.parametrize('ending', ['stop_provisional', 'stop_confirmed', 'lease'])
 def test_recovered_native_incumbent_applies_balanced_supervisor_pairs(selected_supervision_case, monkeypatch, ending):
     from threading import Event
     from apps.api.services import jobs
@@ -766,23 +766,39 @@ def test_recovered_native_incumbent_applies_balanced_supervisor_pairs(selected_s
             if result.get('checkpointed'):
                 incumbents.append(copy.deepcopy(result))
             checkpoint(state)
-            if ending == 'lease' and result.get('checkpointed') and state.get('provisional') is False:
+            if (ending == 'lease' and kwargs.get('resume_state') is None
+                    and result.get('checkpointed') and state.get('provisional') is False):
                 assert flushed.wait(5)
                 raise SystemExit('Interrupted after checkpoint heartbeat')
 
         return generate(snapshot, 3, deterministic=True, checkpoint=capture, **kwargs)
 
-    def stop_before_translation(control, solver, model, tier):
-        if not isinstance(tier, int):
-            return solve(control, solver, model, tier)
+    first_pairs = ('s0', 's0', 's1', 's2')
+    second_pairs = ('s1', 's0', 's0', 's2')
+
+    def stop_before_translation(snapshot, budget, workers, control, *args, **prepared):
+        model = prepared['model']
         names = {var.name: index for index, var in enumerate(model.proto.variables)}
-        for assignment in (('s0', 's0', 's1', 's2'), ('s1', 's0', 's0', 's2')):
+
+        def search_pairs(assignment, *, provisional):
             pinned = model.clone()
+            if provisional:
+                for index in range(prepared['score_constraint_start'], prepared['score_constraint_end']):
+                    row = pinned.proto.constraints[index]
+                    row.copy_from(type(row)())
             for trainee, supervisor in zip(trainees, assignment, strict=True):
                 variable = pinned.get_bool_var_from_proto_index(names[f"pair:{ids['duty']}:{trainee}:{ids[supervisor]}"])
                 pinned.add(variable == 1)
-            assert solve(control, solver, pinned, tier) in (cp_model.FEASIBLE, cp_model.OPTIMAL)
+            solver = cp_model.CpSolver()
+            solver.parameters.num_workers = 1
+            control.checkpoint_provisional = provisional
+            assert solve(control, solver, pinned, 0) in (cp_model.FEASIBLE, cp_model.OPTIMAL)
+
+        search_pairs(first_pairs, provisional=False)
+        search_pairs(second_pairs, provisional=True)
         assert len(incumbents) == 1  # Both native solutions arrived inside one periodic checkpoint interval.
+        if ending == 'stop_confirmed':
+            search_pairs(second_pairs, provisional=False)
         control.stopped = True
         control.mark_stop('operator_stop')
         raise StopGraceExpired()
@@ -796,16 +812,25 @@ def test_recovered_native_incumbent_applies_balanced_supervisor_pairs(selected_s
         monkeypatch.setattr(worker, 'checkpoint_job', track_checkpoint)
         with pytest.raises(SystemExit, match='checkpoint heartbeat'):
             h.process_jobs(solver_workers=1)
+        h.command('coordinator', 'job.stop_keep_best', {'reason': 'Keep the confirmed schedule'}, job['id'])
         retry_write(engine, lambda db: expire(db, job['id']))
-        assert worker.claim_pending(engine, kinds=('generation',)) is None
+
+        def stop_before_callback(control, solver, model, tier):
+            assert tier is None and control.stopped
+            raise StopGraceExpired()
+
+        monkeypatch.setattr(SolverControl, 'solve', stop_before_callback)
+        assert h.process_jobs(solver_workers=1)
     else:
         monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', 60)
-        monkeypatch.setattr(SolverControl, 'solve', stop_before_translation)
+        monkeypatch.setattr(cp_sat, '_search', stop_before_translation)
         assert h.process_jobs(solver_workers=1)
         assert len(incumbents) == 2 and incumbents[0]['checkpoint_assignments'] == incumbents[1]['checkpoint_assignments']
         assert incumbents[0]['additions'] != incumbents[1]['additions']
     for view in generation_views(h, workspace['id'], job['id']):
-        assert view['status'] == 'succeeded' and view['solver_status'] == 'UNKNOWN'
+        assert view['status'] == 'succeeded'
+        assert view['solver_status'] == ('UNKNOWN' if ending == 'lease' else 'FEASIBLE')
+        assert view['result']['score_completed'] is False and view['result'].get('score') is None
         assert view['currency'] == 'current' and view['result_stale'] is False
         assert 'checkpoint_assignments' not in view['result']
     h.get('approver', f"/api/jobs/{job['id']}/status", status=403)
@@ -815,8 +840,7 @@ def test_recovered_native_incumbent_applies_balanced_supervisor_pairs(selected_s
     result = finished['result']
     assert result['status'] == 'candidate_feasible' and result['validation']['valid']
     assert result['checkpointed'] and not result['optimality_proven'] and not result['score_completed']
-    if ending == 'stop':
-        assert result['stop_reason'] == 'operator_stop'
+    assert result['stop_reason'] == 'operator_stop'
     assert 'checkpoint_assignments' not in result
     after = overlay(before, result, range(len(result['additions'])), range(len(result['removals'])), transient=True)
     proposed = next(shift['participants'] for shift in after['shifts'] if shift['id'] == ids['duty'])
@@ -824,8 +848,9 @@ def test_recovered_native_incumbent_applies_balanced_supervisor_pairs(selected_s
     assert len(pairs) == 4 and set(pairs) == supervisors
     assert sorted(pairs.count(pid) for pid in supervisors) == [1, 1, 2]
     named = {p['person_id']: p['supervisor_person_id'] for p in proposed if p['participation'] == 'trainee'}
-    if ending == 'stop':
-        assert named == dict(zip(trainees, (ids['s1'], ids['s0'], ids['s0'], ids['s2']), strict=True))
+    if ending != 'lease':
+        expected_pairs = second_pairs if ending == 'stop_confirmed' else first_pairs
+        assert named == dict(zip(trainees, (ids[s] for s in expected_pairs), strict=True))
     if original:
         assert {p['person_id'] for p in proposed} == {p['person_id'] for p in original}
         assert {r['person_id'] for r in result['removals']} == {

@@ -1204,7 +1204,8 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
                 "requester": requester_id or getattr(job, "requested_by", None), "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
                 "started_at": started_at.isoformat() if hasattr(started_at, "isoformat") else started_at,
                 "completed_at": completed_at.isoformat() if hasattr(completed_at, "isoformat") else completed_at,
-                "status": status},
+                "status": status,
+                **({"from_job_id": snapshot["continuation"]["from_job_id"]} if (snapshot.get("continuation") or {}).get("from_job_id") else {})},
         "result": {"status": result.get("status"), "hash": result_hash, "candidate_hash": candidate_hash,
                    "rollback": result.get("reconciliation") or result.get("rollback"),
                    **({CANDIDATE_EVIDENCE_REF: result[CANDIDATE_EVIDENCE_REF]}

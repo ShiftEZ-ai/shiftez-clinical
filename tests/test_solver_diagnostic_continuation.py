@@ -209,7 +209,8 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
                        'generation_options': {'on_conflict': 'continue_flagged'}},
                        revision=workspace['revision'])['job']['id']
     engine = h.app.state.engine
-    generate, solve = cp_sat.generate, SolverControl.solve
+    generate, solve, evaluate = cp_sat.generate, SolverControl.solve, cp_sat.evaluate
+    controls = []
     expired = ending.endswith('_expiry') or ending == 'proof_lease'
     no_candidate = ending in {'proof_only', 'proof_lease', 'proof_exception'}
     rejected_proof = ending in {'mismatched_proof', 'implementation_error'}
@@ -245,7 +246,8 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
             if state.get('diagnostic_proposal') and state.get('has_solution') is False:
                 assert not saved and not state.get('hint')
                 proof.append(copy.deepcopy(state['strict_conflict']))
-            if state.get('diagnostic_proposal') and saved.get('checkpointed') and saved.get('additions'):
+            if (state.get('diagnostic_proposal') and state.get('provisional') is False
+                    and saved.get('checkpointed') and saved.get('additions')):
                 assert 'validation' not in saved
                 if not incumbent and ending in {'pending_expiry', 'renewed_expiry'}:
                     age_job()
@@ -257,18 +259,21 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
             if 'validation' in saved:
                 assert saved['solver_status'] and saved['search_stop'] and saved['generation_outcome']
             checkpoint(state)
-            if wait_for_heartbeat and len(incumbent) == 1 and saved.get('checkpointed') and saved.get('additions'):
+            if (wait_for_heartbeat and len(incumbent) == 1 and state.get('provisional') is False
+                    and saved.get('checkpointed') and saved.get('additions')):
                 assert heartbeat_write.wait(5), 'The worker heartbeat did not consume the pending incumbent'
                 if ending == 'pruned_expiry':
                     age_job()
                     assert worker.prune_generation_state(engine.execution_options(), settings=h.settings) == 0
                 with transaction(engine, write=True) as db:
                     job = db.get(m.Job, job_id)
-                    assert job.resume_checkpoint['strict_conflict'] == proof[0] and job.result['checkpointed']
+                    assert job.resume_checkpoint['strict_conflict'] == proof[0] and job.result is None
+                    assert job.resume_checkpoint['result']['checkpointed']
 
         return generate(snapshot, 3, deterministic=True, checkpoint=save, **kwargs)
 
     def stop_at_checkpoint(control, *args, **kwargs):
+        controls[:] = [control]
         if proof and no_candidate:
             if ending == 'proof_exception':
                 raise RuntimeError('Diagnostic search interrupted after the strict proof')
@@ -279,38 +284,45 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
                     job.heartbeat_at = m.now() - timedelta(seconds=worker.JOB_LEASE_SECONDS + 1)
                     job.attempts = 3
                 assert worker.claim_pending(engine) is None
-        else:
-            status = solve(control, *args, **kwargs)
-            if not incumbent:
-                return status
+            control.stopped = True
+            control.mark_stop('operator_stop')
+            raise StopGraceExpired()
+        return solve(control, *args, **kwargs)
+
+    def expire_before_canonical_validation(data, **kwargs):
+        if incumbent and controls[0]._stage == 'validating':
             if ending == 'pending_expiry':
                 with transaction(engine) as db:
                     job = db.get(m.Job, job_id)
                     assert job.resume_checkpoint['has_solution'] is False and job.result is None
-        control.stopped = True
-        control.mark_stop('operator_stop')
-        raise StopGraceExpired()
+            controls[0].stopped = True
+            controls[0].mark_stop('operator_stop')
+            raise StopGraceExpired()
+        return evaluate(data, **kwargs)
 
     monkeypatch.setattr(cp_sat, 'generate', run)
     if ending != 'completed':
         monkeypatch.setattr(cp_sat, 'CHECKPOINT_INTERVAL_SECONDS', 0)
         monkeypatch.setattr(SolverControl, 'solve', stop_at_checkpoint)
+        monkeypatch.setattr(cp_sat, 'evaluate', expire_before_canonical_validation)
     assert worker.process_one(engine)
+    monkeypatch.setattr(cp_sat, 'evaluate', evaluate)
     if wait_for_heartbeat:
         assert renewals and all(renewals)
     assert proof[0]['strict_status'] == 'INFEASIBLE' and proof[0]['proven']
-    if ending == 'proof_exception':
+    if ending in {'proof_exception', 'proof_lease'}:
+        error = 'RuntimeError' if ending == 'proof_exception' else 'WORKER_LEASE_EXPIRED'
         assert not incumbent
         with transaction(engine) as db:
             job = db.get(m.Job, job_id)
-            assert job.status == 'failed' and job.error_code == 'RuntimeError'
+            assert job.status == 'failed' and job.error_code == error
             assert job.resume_state is None and job.resume_checkpoint is None
             assert job.result['conflict'] == proof[0] and job.result['diagnostics'] == proof
             assert not job.result['additions'] and not job.result['removals']
         for view in generation_views(h, workspace['id'], job_id):
             JobResult.model_validate(view['result'])
             assert view['status'] == view['outcome'] == view['result']['status'] == 'failed'
-            assert view['error_code'] == 'RuntimeError'
+            assert view['error_code'] == error
             assert view['solver_status'] == view['result']['solver_status'] == 'UNKNOWN'
             assert view['result']['generation_outcome'] == {
                 'status': 'INFEASIBLE', 'strict_status': 'INFEASIBLE', 'candidate': 'none',
@@ -343,8 +355,8 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
     for view in generation_views(h, workspace['id'], job_id):
         assert view['status'] == 'succeeded'
         assert view['outcome'] == ('needs_more_time' if no_candidate else 'partial')
-        assert view['solver_status'] == view['result']['solver_status'] == 'UNKNOWN'
-        assert view.get('stop_reason') == (None if ending == 'proof_lease' else 'operator_stop')
+        assert view['solver_status'] == view['result']['solver_status'] == ('UNKNOWN' if no_candidate else 'FEASIBLE')
+        assert view.get('stop_reason') == 'operator_stop'
         assert 'checkpoint_assignments' not in view['result']
         assert view['result']['generation_outcome'] == {
             'status': 'UNKNOWN' if rejected_proof else 'INFEASIBLE',

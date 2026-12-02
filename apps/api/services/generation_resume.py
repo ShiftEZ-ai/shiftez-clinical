@@ -1,5 +1,6 @@
 """Keep only the current generation's private, disposable preparation and hint."""
 from datetime import timedelta
+from math import isfinite
 
 from sqlalchemy import and_, exists, func, not_, null, or_, select, update
 from sqlalchemy.orm import aliased, load_only
@@ -28,6 +29,27 @@ def has_generation_checkpoint(job):
                 and (result.get('checkpointed') or checkpoint.get('checkpoint_assignments')
                      or checkpoint.get('has_solution') or checkpoint.get('hint')
                      or checkpoint.get('strict_conflict')))
+
+
+def search_seconds(value):
+    return value if (type(value) is int or type(value) is float and isfinite(value)) and value >= 0 else 0
+
+
+def generation_search_receipt(snapshot, result, spent_seconds):
+    """The frozen link carries earlier runs' time; the row carries this run's time across leases."""
+    result = result or {}
+    current = max(search_seconds(spent_seconds), search_seconds(result.get('search_elapsed_seconds')))
+    link = snapshot.get('continuation')
+    if not isinstance(link, dict) or not link.get('from_job_id'):
+        return current, None
+    predecessor = link['from_job_id']
+    previous = search_seconds(link.get('previous_search_seconds', link.get('total_search_seconds')))
+    saved = result.get('continuation')
+    if isinstance(saved, dict) and saved.get('from_job_id') == predecessor:
+        current = max(current, search_seconds(saved.get('search_seconds')),
+                      search_seconds(saved.get('total_search_seconds')) - previous)
+    return current, {'from_job_id': predecessor, 'previous_search_seconds': previous,
+                     'search_seconds': current, 'total_search_seconds': previous + current}
 
 
 def may_run(db, identity, job):
@@ -117,6 +139,10 @@ def prune_generation_resume(db, *, days, limit=None):
         m.Job.result['checkpointed'].as_boolean().is_(True),
         func.coalesce(m.Job.result['status'].as_string(), '').in_(('candidate_feasible', 'candidate_with_gaps'))))
     checkpoint_candidate = or_(checkpoint_candidate,
+        and_(or_(m.Job.status == 'cancelled', m.Job.error_code == 'WORKER_LEASE_EXPIRED'),
+             m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None),
+             or_(m.Job.resume_checkpoint['has_solution'].as_boolean().is_(True),
+                 m.Job.resume_checkpoint['hint'].is_not(None))),
         and_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None),
              m.Job.resume_checkpoint['strict_conflict']['strict_status'].as_string() == 'INFEASIBLE'))
     terminal = and_(m.Job.status.not_in(['queued', 'running']), not_(checkpoint_candidate),
