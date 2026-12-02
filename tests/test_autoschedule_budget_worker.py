@@ -505,8 +505,15 @@ def test_finish_keeps_new_result_when_prior_result_is_not_checkpointed(h):
         assert row.result == new
 
 
-@pytest.mark.parametrize('checkpoint', ['empty', 'invalid', 'valid'])
-def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(budget_h, checkpoint):
+@pytest.mark.parametrize('checkpoint,solver_status', [
+    pytest.param('empty', 'FEASIBLE', id='empty'),
+    pytest.param('invalid', 'FEASIBLE', id='invalid'),
+    pytest.param('valid', 'FEASIBLE', id='valid'),
+    pytest.param('valid', 'OPTIMAL', id='valid-terminal-optimal'),
+    pytest.param('valid', 'INFEASIBLE', id='valid-terminal-infeasible'),
+    pytest.param('valid', None, id='valid-no-terminal-status'),
+])
+def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(budget_h, checkpoint, solver_status):
     h = budget_h
     duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
@@ -526,12 +533,14 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
         'person_id': person, 'start': duty['start'], 'end': end,
     }}] if checkpoint != 'empty' else []
     saved = {'status': 'candidate_with_gaps', 'checkpointed': True,
+             'algorithm_version': claim['input']['compiler_version'],
              'input_fingerprint': claim['input_fingerprint'], 'additions': additions, 'removals': []}
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {
         'key': 'prepared', 'model': 'synthetic model', 'hint': [1], 'has_solution': True, 'result': saved,
     }))
-    error = {'status': 'translation_error', 'solver_status': 'FEASIBLE', 'optimality_proven': False,
-             'additions': [], 'removals': []}
+    error = {'status': 'translation_error', 'optimality_proven': False, 'additions': [], 'removals': []}
+    if solver_status is not None:
+        error['solver_status'] = solver_status
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, error, None))
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -545,6 +554,27 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
         else:
             assert result == error
             assert row.resume_state is None and row.resume_checkpoint is None
+
+    path = f'/api/jobs/{job_id}'
+    detail = h.get('coordinator', path)['job']
+    status = h.get('coordinator', path + '/status')['job']
+    for view in (detail, status):
+        assert view['status'] == 'succeeded'
+        assert view.get('solver_status') == view['result'].get('solver_status') == solver_status
+        if solver_status is None:
+            assert 'solver_status' not in view and 'solver_status' not in view['result']
+        if checkpoint == 'valid':
+            assert view['outcome'] == 'partial'
+            assert view['result']['generation_outcome'] == {
+                'status': 'UNKNOWN', 'candidate': 'with_gaps', 'strict_status': None, 'optimality_proven': False,
+            }
+        else:
+            assert view['outcome'] == 'failed' and view['result']['status'] == 'translation_error'
+    if checkpoint == 'valid':
+        assert detail['result']['checkpointed'] and detail['result']['optimality_proven'] is False
+        assert detail['result']['resume_available']
+    else:
+        assert not detail['result'].get('resume_available')
 
 
 def test_generation_result_metadata_retains_immutable_manifest(h):

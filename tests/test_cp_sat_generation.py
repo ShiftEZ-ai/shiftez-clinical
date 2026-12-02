@@ -514,13 +514,25 @@ def test_named_supervision_respects_scoped_supervisor_limits(h):
 
 
 @pytest.fixture
-def selected_supervision_case(budget_h):
+def selected_supervision_case(budget_h, request):
     from apps.worker.main import process_one
     from scripts.golden_scenarios import compile_scenario, load_pack
     from tests.test_staff_wishes import department_settings
 
     h = budget_h
     spec = next(spec for spec in load_pack() if spec['id'] == 'A-SUPERVISION-SPREAD-01')
+    if getattr(request, 'param', None) == 'zero_gap':
+        spec['id'] += '-CURRENCY'
+        commands = {row['key']: row['payload'] for row in spec['commands']}
+        commands['spread']['definition']['rule']['maximum_gap'] = 0
+        duty = commands['duty']
+        span = {'start': duty['start'], 'end': duty['end']}
+        duty['participants'] = [
+            {'person_id': pid, 'participation': 'supervisor', **span} for pid in ('$s0', '$s1', '$s2')
+        ] + [
+            {'person_id': f'$t{i}', 'participation': 'trainee', 'supervisor_person_id': supervisor, **span}
+            for i, supervisor in enumerate(('$s0', '$s0', '$s1', '$s2'))
+        ]
     compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed,
                                 work=lambda: process_one(h.app.state.engine, solver_workers=1))
     me = h.get('admin', '/api/me')
@@ -611,6 +623,80 @@ def test_compiled_supervision_spread_checks_selected_pairs_and_capacity_variants
             assert any(ref.get('rule_id') == rule_id for ref in result['conflict']['requirements']), result
         else:
             assert result['validation']['valid'], result
+
+
+@pytest.mark.parametrize('selected_supervision_case', ['zero_gap'], indirect=True)
+@pytest.mark.parametrize('action,role,status,code', [
+    ('submit', 'coordinator', 422, 'VALIDATION_FAILED'),
+    ('approve', 'approver', 409, 'STALE_INPUTS'),
+])
+def test_unchanged_rota_cannot_reuse_a_warning_only_mandatory_spread_check(
+        selected_supervision_case, monkeypatch, action, role, status, code):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.api.services import planning
+    from apps.api.snapshots import domain_snapshot
+    from packages.domain import solver_rules, validation
+
+    h, workspace, ids = selected_supervision_case
+
+    def spread_finding(checked):
+        [finding] = [row for row in finding_observations(checked)
+                     if row['rule_id'] == ids['spread'] and row['code'] == 'SUPERVISION_LEVEL']
+        return finding
+
+    def legacy_evaluate(data, **kwargs):
+        # Before the fix an unavoidable gap produced the same warning as the advisory path.
+        policies = [{**p, 'definition': {**p['definition'], 'severity': 'advisory'}} if p['id'] == ids['spread'] else p
+                    for p in data['policies']]
+        return evaluate({**data, 'policies': policies}, **kwargs)
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(validation, 'ENGINE_VERSION', 'manual-core-55')
+        legacy.setattr(solver_rules, 'COMPILER_VERSION', 'cp-sat-44')
+        legacy.setattr(planning, 'evaluate', legacy_evaluate)
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.Workspace, workspace['id'])
+            planning.revalidate(db, row, current_mandatory=True)
+        if action == 'approve':
+            workspace = h.lifecycle(workspace, 'submit')['workspace']
+        with transaction(h.app.state.engine) as db:
+            row = db.get(m.Workspace, workspace['id'])
+            old_inputs = domain_snapshot(db, row, current_mandatory=True)
+            old = row.validation
+            assert planning.complete_check(old, old_inputs, old_inputs['department']['generation_defaults'])
+            if action == 'approve':
+                assert row.submitted_fingerprint == old['fingerprint']
+        assert old['valid'] and old['error_count'] == 0
+        warning = spread_finding(old)
+        assert warning['severity'] == 'warning' and warning['detail']['reason'] == 'unavoidable_gap'
+        assert sorted(warning['detail']['actual'].values()) == [1, 1, 2]
+
+    with transaction(h.app.state.engine) as db:
+        current = domain_snapshot(db, db.get(m.Workspace, workspace['id']), current_mandatory=True)
+    before = old['input_manifest']['components']
+    after = current['input_manifest']['components']
+    assert {key for key in before if before[key] != after[key]} == {'toolchain'}
+    assert old['fingerprint'] != current['fingerprint']
+    checks = []
+
+    def record_evaluation(data, **kwargs):
+        checked = evaluate(data, **kwargs)
+        checks.append(checked)
+        return checked
+
+    monkeypatch.setattr(planning, 'evaluate', record_evaluation)
+    refused = h.lifecycle(workspace, action, role, status=status)
+    assert refused['error']['code'] == code
+    [fresh] = checks
+    assert fresh['engine_version'] != old['engine_version']
+    assert not fresh['valid'] and spread_finding(fresh)['severity'] == 'error'
+    if action == 'submit':
+        assert spread_finding(refused['error']['details'])['severity'] == 'error'
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        assert row.status == ('draft' if action == 'submit' else 'submitted')
+        assert row.validation == old
 
 
 def test_generation_api_balances_selected_supervision_despite_skewing_preferences(selected_supervision_case):

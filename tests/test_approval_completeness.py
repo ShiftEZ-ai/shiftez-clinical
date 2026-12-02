@@ -96,6 +96,28 @@ def test_reviewed_rota_edit_requires_a_fresh_receipt_before_activation(approval_
     assert activated['context_check_evidence'][0]['check_job_id'] == fresh['id']
 
 
+def test_previous_compiler_receipt_is_rejected_on_unchanged_inputs(approval_receipt):
+    h, workspace, policy, job = approval_receipt
+    path = f"/api/policies/{policy['id']}/review"
+    before = h.get('approver', path)
+    effect, = before['effect']
+    assert before['ready'] and effect['status'] == 'ready' and effect['job_id'] == job['id']
+    with transaction(h.app.state.engine, write=True) as db:
+        current = db.get(m.Workspace, workspace['id'])
+        receipt = db.get(m.Job, job['id'])
+        assert receipt.input_fingerprint == feasibility_fingerprints(db, [current])[current.id]
+        # Keep workspace currency and policy bindings current to isolate the compiler guard.
+        receipt.result = {**full_job_result(db, receipt), 'compiler_version': 'cp-sat-44'}
+
+    review = h.get('approver', path)
+    effect, = review['effect']
+    assert not review['ready'] and effect['status'] == 'not_checked'
+    refused = h.command('approver', 'policy.activate', {
+        'reason': 'Independent review of a stale compiler receipt', 'check_job_ids': [job['id']],
+    }, policy['id'], policy['revision'], status=409)
+    assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
+
+
 def test_temporary_binding_is_rejected_by_review_and_activation(approval_receipt):
     h, _, policy, job = approval_receipt
     with transaction(h.app.state.engine, write=True) as db:

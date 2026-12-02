@@ -958,7 +958,11 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 recovered = recover_checkpoint_candidate(job.input_snapshot, checkpoint_result)
                 if not translation_failed or (validated_proposal(recovered, job.input_fingerprint)
                         and recovered['validation'].get('valid') and not recovered['validation'].get('error_count')):
-                    result = recovered
+                    # The terminal model status carries no proof for the recovered incumbent.
+                    terminal = result or {}
+                    result = {**recovered, 'optimality_proven': False}
+                    if 'solver_status' in terminal:
+                        result['solver_status'] = terminal['solver_status']
         if result is None and validated_proposal(job.result, job.input_fingerprint):
             result = job.result
     job.status = "failed" if error else "succeeded"
