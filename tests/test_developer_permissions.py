@@ -1,5 +1,5 @@
 """Developer is an explicit binding; capability decisions share the contract map."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -153,6 +153,38 @@ def test_developer_cannot_manage_ordinary_department_roles(h):
     h.command("operator", "role.grant", payload, status=403)
     row = h.command("admin", "role.grant", payload)["record"]
     h.command("operator", "role.revoke", {"reason": "Attempt to remove an admin"}, row["id"], row["revision"], status=403)
+
+
+def test_access_projects_role_targets_and_keeps_admin_account_details(h, tmp_path):
+    with_users_file(h, tmp_path)
+    invited = invite(h)
+    target = invited["record"]["id"]
+    last_sign_in = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, target).last_sign_in_at = last_sign_in
+
+    admin = h.get("admin", "/api/access")
+    operator = h.get("operator", "/api/access")
+    fields = ("id", "display_name", "disabled")
+    assert set(operator) == {"bindings", "identities"}
+    assert {row["id"]: row for row in operator["identities"]} == {
+        row["id"]: {field: row[field] for field in fields} for row in admin["identities"]}
+    assert {row["id"]: row for row in operator["bindings"]} == {row["id"]: row for row in admin["bindings"]}
+
+    account = invited["account"]
+    for access in (admin, h.get(developer(h), "/api/access")):
+        row = next(row for row in access["identities"] if row["id"] == target)
+        assert row["subject"] == invited["record"]["subject"]
+        assert row["last_sign_in_at"] == last_sign_in.isoformat()
+        assert "password_hash" not in row
+        assert access["accounts"][target]["username"] == account["username"]
+        assert access["accounts"][target]["email"] == account["email"]
+        assert access["accounts_enabled"] and access["sessions"]
+
+    h.command("operator", "identity.disable", {"reason": "Synthetic denied sign-in change"},
+              target, invited["record"]["revision"], status=403)
+    row = next(row for row in h.get("operator", "/api/access")["identities"] if row["id"] == target)
+    assert not row["disabled"]
 
 
 @pytest.mark.parametrize("role", ["staff", *sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE})])

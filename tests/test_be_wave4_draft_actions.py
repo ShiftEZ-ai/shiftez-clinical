@@ -364,6 +364,36 @@ def test_existing_supervision_gap_does_not_block_unrelated_move(h):
     assert moved['participants'][0]['person_id'] == h.seed['people'][2]
 
 
+def test_move_rolls_back_when_whole_rota_evidence_has_an_empty_measure(h, monkeypatch):
+    from apps.api.services import planning
+
+    w, source, target = pair(h)
+    before = state(h, w)
+    finding = {'code': 'MIN_REST', 'severity': 'error', 'person_id': h.seed['people'][0],
+               'shift_id': source['id'], 'message': 'Minimum rest could not be measured',
+               'detail': {'required_hours': 24, 'actual_hours': None}}
+    evaluate, changed = planning.command_evaluate, planning.changed
+
+    def with_empty_measure(check):
+        return {**check, 'findings': [*check['findings'], finding]}
+
+    def baseline(*args, **kwargs):
+        return with_empty_measure(evaluate(*args, **kwargs))
+
+    def saved_check(db, actor, workspace, *args, **kwargs):
+        result = changed(db, actor, workspace, *args, **kwargs)
+        workspace.validation = with_empty_measure(workspace.validation)
+        return result
+
+    monkeypatch.setattr(planning, 'command_evaluate', baseline)
+    monkeypatch.setattr(planning, 'changed', saved_check)
+    reply = post(h, command(w, source, target), status=422)
+
+    assert reply['error']['code'] == 'MOVE_INVALID'
+    assert any(row['code'] == 'MIN_REST' for row in reply['error']['details']['findings'])
+    assert state(h, w) == before
+
+
 @pytest.mark.parametrize('aggregation', ['assignment', 'service_group'])
 def test_move_uses_policy_headcount_even_when_type_has_no_minimum(h, aggregation):
     typ = h.configure('assignment_types', {'name': 'Policy staffed duty', 'starts_on': '2020-01-01',

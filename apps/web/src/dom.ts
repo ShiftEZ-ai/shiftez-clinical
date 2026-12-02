@@ -1,6 +1,7 @@
 import {TERMS} from './terms.js';
 import {openPicker,LONG_LIST} from './picker.js';
 import type {NotPerson,Catalogues} from './types.js';
+import type {TableViewDefaults} from './generated.js';
 import {ApiError,get,sessionChanged,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay} from './date_picker.js';
 import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
@@ -630,6 +631,9 @@ let phoneList:MediaQueryList|null=null;
 const phoneMedia=()=>phoneList||=typeof matchMedia==='function'?matchMedia('(max-width: 720px)'):null;
 export const phoneQuery={get matches(){return !!phoneMedia()?.matches;},addEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.addEventListener(type,listener),
   removeEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.removeEventListener(type,listener)};
+/** The viewer's own default for the screen size in use: a person keeps one for a desktop and one for a phone.
+ *  Here, not in table_view.ts, so print_presets.ts reads it without importing the lists (an import cycle). */
+export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
 export const empty = (title: string, description: string, action?: Node|null, glyph: IconName = 'plus') => el('div', {class:'empty-state'}, el('span',{class:'empty-icon','aria-hidden':'true'},icon(glyph)), el('div',{class:'empty-text'},el('h2',{},title),description?el('p',{},description):null),action);
 /** "Best on a desktop" for a page made for a computer, on a phone: one line naming the page, then
  *  the page's way on (Back to Home, Continue anyway) when it has one. The only builder of this notice. */
@@ -1028,6 +1032,12 @@ export function releaseHold(n:HTMLButtonElement,tip:string){
 /** A disabled button's reason is visible beside it and referenced by aria-describedby. */
 export function disabledWhy<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
   b.disabled=!!why;return because(b,why,more,at);
+}
+/** An action a role can never take, decided here for every screen (DESIGN.md › Interaction contract): a reader who may
+ *  take it gets it; one with a stake in the record (owner, co-editor or assignee) sees it disabled with `why` in words;
+ *  anyone else does not see it. */
+export function roleAction<T extends HTMLButtonElement>(b:T,may:boolean,stake:boolean,why:string):T|null{
+  return may?b:stake?disabledWhy(b,why):null;
 }
 /** One menu item as data (menu() builds it with menuItem); `armed`: the same-button confirm. An element built by
  *  menuItem() may stand in for one when the caller updates it after opening (a count arriving later). */

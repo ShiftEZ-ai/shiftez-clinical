@@ -9,7 +9,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
-from apps.api.snapshots import domain_snapshot, snapshot_hash
+from apps.api.snapshots import context_draft_hint, domain_snapshot, snapshot_hash
 from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
@@ -100,6 +100,18 @@ def _new_candidate_findings(before, after):
 def candidate_status(findings):
     """Use one status vocabulary for every candidate trial consumer."""
     return 'blocked' if any(finding['severity'] == 'error' for finding in findings) else 'warn' if findings else 'ok'
+
+
+def _resolves_target(check, resolution_keys):
+    from packages.domain.feasibility import _comparison_parts
+
+    for finding in finding_observations(check):
+        key, _, _, missing_measure = _comparison_parts(finding)
+        if key in resolution_keys:
+            return False
+        if missing_measure and finding['severity'] == 'error':
+            return None
+    return True
 
 
 def _current_validation(workspace, source, options):
@@ -573,9 +585,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
                 'kind': REASON_KIND.get(f['code'], 'RULE')} for f in [*errors, *warnings]]
     status = 'blocked' if errors else 'warn' if warnings else 'ok'
     if resolution_keys is not None:
-        from packages.domain.feasibility import _comparison_parts
-        info['resolves'] = None if required else not any(_comparison_parts(f)[0] in resolution_keys
-                                                       for f in finding_observations(result))
+        info['resolves'] = None if required else _resolves_target(result, resolution_keys)
     return {**info, 'status': status, 'fills': status != 'blocked' and not required and not remaining and
             not any(r['status'] == 'gap' for r in result['coverage'] if r['shift_id'] == shift['id']),
             'findings': reasons[:12], 'supervision': {'choices': choices, 'choice_required': required,
@@ -633,7 +643,9 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 p['id'] == finding['rule_id'] and p['definition']['rule'].get('selection_order')
                 for p in index['fast']['policies']):
             # Ordered populations inspect unassigned people's facts too, which this reduced trial omits.
-            resolution_keys = {_comparison_parts(f)[0] for f in observations}
+            evidence = [_comparison_parts(f) for f in observations]
+            if not any(missing_measure for _, _, _, missing_measure in evidence):
+                resolution_keys = {key for key, _, _, _ in evidence}
 
     named = sorted(set(candidates) - assigned, key=lambda pid: (source['people'][pid]['display_name'].casefold(), pid))
     # Assignment-only evidence is keyed by each person's current duty signature;
@@ -959,8 +971,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             fills = status != 'blocked' and not any(r.get('places_open', 0) > 0 for r in covered['coverage'])
             if resolution_keys is not None:
                 # Compare every line/bucket over the session: a deficit moving to another subinterval still remains.
-                info['resolves'] = not any(_comparison_parts(f)[0] in resolution_keys
-                                          for f in finding_observations(covered))
+                info['resolves'] = _resolves_target(covered, resolution_keys)
         return explained({**info, 'status': status, 'fills': fills, 'findings': reasons[:12]}, trial.get('quota_report'))
 
     def load(pid):
@@ -1100,7 +1111,8 @@ def prepare_why(db, actor, value: s.WhyInput):
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
     source_key = (workspace.id, workspace.revision, workspace.content_revision, organisation.revision,
-                  organisation.input_revision, organisation.availability_revision, department.revision, department.catalogue_revision)
+                  organisation.input_revision, organisation.availability_revision, department.revision,
+                  department.catalogue_revision, snapshot_hash(context_draft_hint(db, workspace)))
     source = copy.deepcopy(_WHY_SOURCE_CACHE.get(source_key)) if source_key in _WHY_SOURCE_CACHE else None
     if source is None:
         source = domain_snapshot(db, workspace)
