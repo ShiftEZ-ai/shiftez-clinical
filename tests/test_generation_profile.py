@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,10 @@ import pytest
 from apps.api import main as api, models as m
 from apps.api.db import make_engine, transaction
 from apps.api.settings import Settings
+from apps.api.snapshots import snapshot_hash
 from apps.worker import main as worker
 from packages.domain import cp_sat
+from packages.domain.time import pin_clock
 from tests.test_planning_groups_drafts import group
 from tests.test_scheduler_performance import seed_department_preparation
 
@@ -118,9 +121,12 @@ def profile_worker(job_id):
         with transaction(engine) as db:
             job = db.get(m.Job, job_id)
             assert job.status == 'succeeded', job.error_code
+            # An expired job can replace the solver result with an older heartbeat.
+            assert timedelta(0) <= job.completed_at - job.created_at < timedelta(days=settings.generation_resume_days)
             assert phases.keys() == {'request_preparation_seconds', 'worker_setup_seconds', 'solver_wall_seconds',
                                      'result_preparation_seconds', 'result_persistence_seconds'}
             return {'wall_seconds': wall_seconds, 'cpu_seconds': cpu_seconds, 'peak_rss_kib': peak_rss_kib,
+                    'input_snapshot_sha256': snapshot_hash(job.input_snapshot),
                     'worker_phases': phases,
                     'outside_worker_phases_seconds': wall_seconds - sum(phases.values()),
                     'model_preparation_seconds': sum(row['wall_seconds'] for row in builds), 'builds': builds,
@@ -168,7 +174,8 @@ def test_generation_profile_at_department_scale(pg, request, tmp_path):
 
     env = {**os.environ, 'TEST_POSTGRES_URL': harness.settings.database_url}
     worker_report = tmp_path / 'worker.json'
-    subprocess.run([sys.executable, '-m', 'tests.test_generation_profile', job['id'], str(worker_report)],
+    subprocess.run([sys.executable, '-m', 'tests.test_generation_profile', job['id'], str(worker_report),
+                    m.now().isoformat()],
                    check=True, env=env)
     measurement = {'people': len(data['people']), 'sessions': len(data['shifts']),
                    'rule_versions': rule_versions, 'snapshot_rule_versions': len(data['policies']),
@@ -177,5 +184,6 @@ def test_generation_profile_at_department_scale(pg, request, tmp_path):
 
 
 if __name__ == '__main__':
-    job_id, output = sys.argv[1:]
+    job_id, output, fixture_now = sys.argv[1:]
+    pin_clock(fixture_now)
     Path(output).write_text(json.dumps(profile_worker(job_id)), encoding='utf-8')
