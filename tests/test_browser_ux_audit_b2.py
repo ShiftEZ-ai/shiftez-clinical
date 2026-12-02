@@ -243,36 +243,63 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
 
 @pytest.mark.parametrize('viewport,theme', [(PHONE, 'light'), (PHONE, 'dark'), DESKTOP[0]], ids=['light', 'dark', 'desktop'])
 def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h, viewport, theme):
+    def interval(day, start, end):
+        return {'start': f'2026-10-{day:02}T{start}:00+03:00', 'end': f'2026-10-{day:02}T{end}:00+03:00'}
+
     w = h.workspace('Published with leave')
-    shifts = []
-    for day in (5, 6, 7):
-        duty = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')
-        shifts.append(duty['shift_id'])
+    viewer, relief = h.seed['people'][0], h.seed['people'][2]
+    shifts = {}
+    for day in (5, 6, 7, 8):
+        session = interval(day, '08:00', '14:00')
+        own = {'person_id': viewer, **interval(day, '09:00', '12:00')}
+        if day == 7:
+            own['segments'] = [interval(day, '09:00', '10:00'), interval(day, '10:30', '12:00')]
+        duty = h.shift(w, **session, people=[own, {'person_id': relief, **session}])
+        shifts[day] = duty['shift_id']
         w = duty['workspace']
     h.publish(w)
-    absence(h, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+    absence(h, **interval(5, '11:00', '11:30'))
     permitted = h.configure('leave_types', {'name': 'Assignable study', 'short_code': 'ASSTDY', 'counts_as_unavailable': False})['record']
-    absence(h, permitted, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')
-    request = request_leave(h, start='2026-10-07T08:00:00+03:00', end='2026-10-07T12:00:00+03:00')['record']
+    absence(h, permitted, **interval(6, '09:00', '12:00'))
+    absence(h, **interval(6, '08:00', '09:00'))
+    absence(h, **interval(6, '12:00', '14:00'))
+    # The off-cover gap is still part of the viewer's reservation for unavailability.
+    request = request_leave(h, **interval(7, '10:00', '10:30'))['record']
     approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve leave'}, request['id'], request['revision'])['record']
-    h.command('approver', 'request.undo', {'reason': 'Withdraw the approval'}, approved['id'], approved['revision'])
+    absence(h, kind='actual_absence', **interval(8, '09:00', '12:00'))
     context, page = themed(browser, live_server, 'staff', viewport, theme)
-    try:
-        navigate(page, 'schedule/week/2026-10-05')
-        for shift, blocking in zip(shifts, (True, False, False)):
-            if viewport == PHONE:
-                duty = page.locator(f'.ag-item.mine[data-session="{shift}"]')
-                expect(duty).to_be_visible()
-                expect(duty.locator('.ag-leave')).to_have_count(int(blocking))
-                if blocking:
-                    expect(duty).to_contain_text('Leave approved · cover being arranged', timeout=15000)
+
+    def expect_duty(day, *, cover, absent):
+        shift = shifts[day]
+        if viewport == PHONE:
+            duty = page.locator(f'.ag-item.mine[data-session="{shift}"][data-person~="{viewer}"]')
+            if cover:
+                mark = duty.locator('.ag-leave')
+                expect(mark).to_have_text('Leave approved · cover being arranged', timeout=15000)
+                expect(mark).to_be_visible()
             else:
-                duty = page.locator(f'.pchip[data-shift="{shift}"][data-person="{h.seed["people"][0]}"]').first
-                expect(duty).to_be_visible()
-                if blocking:
-                    expect(duty).to_have_class(re.compile(r'\babsent\b'))
-                else:
-                    expect(duty).not_to_have_class(re.compile(r'\babsent\b'))
+                duty = duty.filter(has_not=page.locator('.ag-leave'))
+        else:
+            state = '.absent' if absent else ':not(.absent)'
+            duty = page.locator(f'.pchip{state}[data-shift="{shift}"][data-person="{viewer}"]').first
+        expect(duty).to_be_visible(timeout=15000)
+
+    try:
+        # Keep the leave cache warm even on a slow runner. Timers and the live refresh still run.
+        page.clock.set_fixed_time(page.evaluate('new Date().toISOString()'))
+        navigate(page, 'schedule/week/2026-10-05')
+        expect_duty(5, cover=True, absent=True)
+        expect_duty(6, cover=False, absent=False)
+        expect_duty(8, cover=False, absent=True)
+        expect_duty(7, cover=True, absent=True)
+        h.command('approver', 'request.undo', {'reason': 'Withdraw the approval'}, approved['id'], approved['revision'])
+        reconnect(page)
+        expect_duty(7, cover=False, absent=False)
+        expect_duty(5, cover=True, absent=True)
+        absence(h, **interval(6, '11:00', '11:30'))
+        reconnect(page)
+        expect_duty(6, cover=True, absent=True)
+        expect_duty(7, cover=False, absent=False)
     finally:
         context.close()
 

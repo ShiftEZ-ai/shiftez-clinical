@@ -2887,12 +2887,12 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   weekView.matchPeople=schedView==='people'?[]:about.length?about:byText?rows('people').filter(p=>byText(fullNameOf(p))).map(p=>String(p.id)):[];
   // An empty view tells the filters hiding everything (Show all) from a period with nothing in it (S-01).
   weekHooks.unfiltered=unfiltered;weekHooks.rota=rota;weekHooks.checking=autoChecking&&draft&&!fresh&&!checkStalled();
-  // Staff: a published duty inside their own recorded or approved leave says so ("Leave approved · cover being
-  // arranged"); the publication itself is never changed by leave, so "Your duty" alone would contradict the approval.
+  // The live conflict identifies the person's reserved assignment. Its availability record identifies the kind of absence.
   if(!draftData&&me!.person_id&&!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)){
-    const away=await myLeave().catch(()=>[] as Span[]);
+    const person=me!.person_id,leave=await myLeaveIds().catch(()=>null);
     if(mySerial!==renderSerial)return;
-    visibleData.shifts=visibleData.shifts.map(s=>s.participants.some(p=>p.person_id===me!.person_id)&&away.some(a=>a.start<Date.parse(s.end)&&a.end>Date.parse(s.start))?{...s,leave_pending:true}:s);
+    if(leave?.size)visibleData.shifts=visibleData.shifts.map(s=>s.double_booking_conflicts?.some(c=>
+      c.person_id===person&&c.code==='UNAVAILABLE'&&c.availability_id!=null&&leave.has(c.availability_id))?{...s,leave_pending:true}:s);
   }
   if(sideBySide&&draftData){
     viewPanel.append(nav);
@@ -4429,13 +4429,15 @@ async function setLocked(data:WorkspaceData,shifts:Row[],on:boolean){
   notify(on?`${what} locked: auto-schedule keeps ${shifts.length===1?'it':'them'} as ${shifts.length===1?'it is':'they are'}.`:`${what} unlocked.`);
   await refresh();
 }
-/** The signed-in staff member's own absences (recorded or approved leave), read once per minute at most. */
-type Span={start:number;end:number};
-let leaveRead:{at:number;who:string;rows:Promise<Span[]>}|null=null;
-function myLeave():Promise<Span[]>{
-  // Kept for one account only: another sign-in in this tab reads its own.
-  if(!leaveRead||leaveRead.who!==me!.identity_id||Date.now()-leaveRead.at>60000)leaveRead={at:Date.now(),who:me!.identity_id,rows:get<{availability:Row[]}>('/api/availability').then(r=>r.availability.filter(a=>!a.retracted&&a.counts_as_unavailable).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end)})))};
-  return leaveRead.rows;
+let leaveRead:{key:string;at:number;ids:Promise<Set<string>>}|null=null;
+function myLeaveIds():Promise<Set<string>>{
+  const key=[me!.identity_id,me!.department.id,me!.organisation.availability_revision].join('|');
+  if(leaveRead?.key!==key||Date.now()-leaveRead.at>60000){
+    const ids=get<{availability:Row[]}>('/api/availability').then(r=>new Set(r.availability
+      .filter(a=>!a.retracted&&a.counts_as_unavailable&&(a.kind==='recorded_leave'||a.kind==='approved_leave')).map(a=>a.id)));
+    leaveRead={key,at:Date.now(),ids};
+  }
+  return leaveRead.ids;
 }
 /** The Schedule's scroll (the planner column and the view's own scroller, the week or month grid), read before a redraw;
  *  the result puts it back when the redrawn view is the same one (rota, saved view, layout and layer: its viewKey),
