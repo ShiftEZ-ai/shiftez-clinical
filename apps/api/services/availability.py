@@ -15,7 +15,7 @@ from apps.api.serialization import json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
 from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
 from . import independence, scheduling_facts, leave_types, overtime_availability
-from .leave_disclosure import leave_wording
+from .leave_disclosure import leave_display_mode, leave_wording
 from . import collection_filters
 from apps.api.services.common import neutral_rota_name
 from .conditional_reads import revision_etag
@@ -368,11 +368,13 @@ def list_for_window(db, actor, start, end):
     if not actor.permits("coordinator", "approver"):
         query = query.where(a.person_id == actor.person_id)
     rows = list(db.scalars(query.order_by(a.start.desc(), a.id.desc()).limit(AVAILABILITY_LIST_LIMIT + 1)))
-    return {
-        "availability": leave_types.names(db, actor.department_id,
-            [record(row, exclude=("private_reason",)) for row in rows[:AVAILABILITY_LIST_LIMIT]]),
-        "availability_partial": len(rows) > AVAILABILITY_LIST_LIMIT,
-    }
+    department = current_request_parent(db, m.Department, actor.department_id)
+    items = leave_types.names(db, actor.department_id,
+        [record(row, exclude=("private_reason",)) for row in rows[:AVAILABILITY_LIST_LIMIT]])
+    for item in items:
+        if leave_display_mode(department, actor, item['person_id']) == 'none':
+            item.update(leave_type_id=None, leave_type='', leave_type_name='')
+    return {"availability": items, "availability_partial": len(rows) > AVAILABILITY_LIST_LIMIT}
 
 
 def undo_created(db, actor, command):

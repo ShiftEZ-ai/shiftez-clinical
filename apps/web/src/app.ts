@@ -3140,9 +3140,15 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   if(!draftData&&me!.person_id&&!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)){
     const own=new Set(visibleData.shifts.filter(s=>s.participants.some(p=>p.person_id===me!.person_id)));
     if(own.size){
-      const away=await myLeave(own,zoneNow).catch(()=>[]);
-      if(mySerial!==renderSerial)return;
-      visibleData.shifts=visibleData.shifts.map(s=>own.has(s)&&away.some(a=>a.start<Date.parse(s.end)&&a.end>Date.parse(s.start))?{...s,leave_pending:true}:s);
+      try{
+        const {away,partial}=await myLeave(own,zoneNow);
+        if(mySerial!==renderSerial)return;
+        visibleData.shifts=visibleData.shifts.map(s=>own.has(s)&&away.some(a=>a.start<Date.parse(s.end)&&a.end>Date.parse(s.start))?{...s,leave_pending:true}:s);
+        if(partial)viewPanel.append(note(TERMS.leaveIncomplete,'warning'));
+      }catch(e){
+        if(mySerial!==renderSerial||sessionChanged(e))return;
+        viewPanel.append(readFailed('leave',e,()=>void redraw(),'leave'));
+      }
     }
   }
   if(sideBySide&&draftData){
@@ -4797,7 +4803,8 @@ async function myLeave(duties:Set<PlannerSession>,z:string){
   const start=toLocal(new Date(first).toISOString(),z).slice(0,10);
   const end=addDays(toLocal(new Date(last).toISOString(),z).slice(0,10),1);
   const r=await scheduleLeave(me!,start,end).p;
-  return r.availability.filter(a=>!a.retracted).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end)}));
+  const away=r.availability.filter(a=>!a.retracted&&a.counts_as_unavailable).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end)}));
+  return {away,partial:r.availability_partial};
 }
 /** The Schedule's scroll (the planner column and the view's own scroller, the week or month grid), read as a redraw
  *  swaps the view in (not when it starts: a scroll made while it loads is the one kept); the result puts it back when

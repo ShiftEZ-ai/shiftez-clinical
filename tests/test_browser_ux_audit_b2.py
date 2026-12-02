@@ -2,13 +2,16 @@
 search, one way to record leave, the auto-schedule review counts its cards, plain words. Desktop at 1440 and 1024, light
 and dark; the employee views on a phone."""
 import re
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import insert
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services.availability import AVAILABILITY_LIST_LIMIT
+from packages.domain.time import aware, local_midnight
 
 from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, wait_held, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import flag
@@ -248,14 +251,65 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h, theme):
-    w = h.shift(h.workspace('Published with leave'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.workspace('Published with leave')
+    for day in (5, 6):
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')['workspace']
     h.publish(w)
+    typ = h.configure('leave_types', {'name': 'Assignable study', 'short_code': 'ASSTDY', 'counts_as_unavailable': False})['record']
+    nonblocking = h.command('coordinator', 'availability.record', {
+        'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'leave_type_id': typ['id'],
+        'start': '2026-10-06T08:00:00+03:00', 'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'Study',
+    })['record']
+    assert not nonblocking['counts_as_unavailable']
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-05T00:00:00+03:00',
                                                      'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Approved leave'})
     context, page = themed(browser, live_server, 'staff', PHONE, theme)
     try:
         navigate(page, 'schedule/week/2026-10-05')
         expect(page.locator('.ag-item.mine').first).to_contain_text('Leave approved · cover being arranged', timeout=15000)
+        duties = page.locator('.ag-item.mine')
+        expect(duties).to_have_count(2)
+        expect(duties.nth(1)).not_to_contain_text('cover being arranged')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
+def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browser, live_server, h, viewport):
+    person = h.seed['people'][0]
+    early, late = date(2026, 10, 5), date(2026, 10, 6)
+    w = h.workspace('Published with partial leave')
+    for day in (early, late):
+        w = h.shift(w, start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00', people=[person])['workspace']
+    h.publish(w)
+    zone = h.get('staff', '/api/me')['organisation']['timezone']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Availability), [
+            {'department_id': h.seed['department_id'], 'person_id': person, 'kind': 'recorded_leave',
+             'start': local_midnight(day, zone), 'end': local_midnight(day + timedelta(days=1), zone),
+             'counts_as_unavailable': True, 'recorded_by': h.seed['identities']['coordinator']}
+            for day in [early] + [late] * AVAILABILITY_LIST_LIMIT])
+    page_data = h.get('staff', f'/api/availability?start={early}&end={late + timedelta(days=1)}')
+    assert page_data['availability_partial']
+    assert len(page_data['availability']) == AVAILABILITY_LIST_LIMIT
+    assert {aware(r['start']) for r in page_data['availability']} == {local_midnight(late, zone)}
+    context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
+    route = re.compile(r'/api/availability\?')
+    try:
+        page.route(route, lambda r: r.fulfill(status=503, json={'error': {'code': 'SERVER_BUSY', 'message': 'Busy'}}))
+        navigate(page, f'schedule/week/{early}', alert=True)
+        view = page.locator('#schedule-view')
+        retry = view.get_by_role('button', name='Retry loading leave', exact=True)
+        expect(retry).to_be_visible()
+        page.unroute(route)
+        retry.click()
+        expect(view.get_by_text('Leave may be incomplete for these days', exact=True)).to_be_visible()
+        expect(retry).to_have_count(0)
+        if viewport == PHONE:
+            duties = view.locator('.ag-item.mine')
+            expect(duties).to_have_count(2)
+            expect(duties.first).not_to_contain_text('cover being arranged')
+            expect(duties.last).to_contain_text('Leave approved · cover being arranged')
     finally:
         context.close()
 

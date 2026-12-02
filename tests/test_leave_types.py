@@ -204,6 +204,12 @@ def test_person_work_uses_catalogue_names_and_captured_defaults_with_disclosure(
         rows = [next(r for r in data['availability'] if r['id'] == recorded['id']),
                 next(r for r in data['requests'] if r['id'] == requested['id'])]
         visible = role == 'staff' or mode != 'none'
+        page = h.get(role, '/api/availability?start=2026-10-04&end=2026-10-05')
+        entry = next(r for r in page['availability'] if r['id'] == recorded['id'])
+        assert entry['leave_type_id'] == (typ['id'] if visible else None)
+        assert entry['leave_type_name'] == ('Renamed study' if visible else '')
+        assert entry['leave_type'] == ('Original leave text' if visible else '')
+        assert entry['counts_as_unavailable'] is False and 'private_reason' not in entry and 'note' not in entry
         assert all(r['label'] == ('Renamed study' if visible else 'On leave or away') for r in rows)
         assert all(r['leave_type_name'] == ('Renamed study' if visible else None) for r in rows)
         assert all(r['leave_type_id'] == (typ['id'] if visible else None) for r in rows)
