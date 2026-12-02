@@ -3035,9 +3035,16 @@ def create_app(settings: Settings | None = None, engine=None):
                                                  availability.visible_record_clause())
             if not actor.permits("coordinator", "approver"):
                 query = query.where(m.Availability.person_id == actor.person_id)
+            from .db import current_request_parent
+            from .services.leave_disclosure import leave_display_mode
             from .services.leave_types import names
-            return {"availability": names(db, actor.department_id,
-                [record(r, exclude=("private_reason",)) for r in db.scalars(query.order_by(m.Availability.start.desc()).limit(500))])}
+            department = current_request_parent(db, m.Department, actor.department_id)
+            items = names(db, actor.department_id,
+                [record(r, exclude=("private_reason",)) for r in db.scalars(query.order_by(m.Availability.start.desc()).limit(500))])
+            for item in items:
+                if leave_display_mode(department, actor, item["person_id"]) == "none":
+                    item.update(leave_type_id=None, leave_type="", leave_type_name="")
+            return {"availability": items}
 
     @app.get("/api/fairness/goals")
     def fairness_goals(request: Request, response: Response, workspace_id: str | None = None, who: str | None = Query(None, max_length=20000),
