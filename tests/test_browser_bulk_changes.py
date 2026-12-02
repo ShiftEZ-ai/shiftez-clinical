@@ -1098,6 +1098,41 @@ def test_a_default_view_unlike_the_remembered_one_draws_people_once(browser, liv
         context.close()
 
 
+def test_a_late_people_default_keeps_the_day_chosen_in_filter(browser, live_server, h):
+    """A first People visit stays usable while its undated default loads, and the date chosen there takes precedence."""
+    person = h.configure('people', {'display_name': 'Example Person With Dated Eligibility'})['record']
+    clinic = h.configure('services', {'name': 'Mid-November clinic', 'starts_on': '2020-01-01'})['record']
+    h.command('credentialer', 'eligibility.create', {'person_id': person['id'], 'service_id': clinic['id'],
+              'starts_on': '2026-11-10', 'ends_on': '2026-12-01'})
+    default = h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'Everyone today',
+                                                             'definition': {}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
+                                                        'view_id': default['id']})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        views = re.compile(r'/api/table-views\?table=people$')
+        main = page.locator('#main')
+        row = main.locator('tbody tr[data-row]', has_text=person['display_name'])
+        eligibility = row.get_by_text(clinic['name'], exact=True)
+        with holding(page) as held:
+            held.hold(views)
+            navigate(page, 'people')
+            wait_held(page, held[views])
+            expect(row.get_by_text('No current eligibility', exact=True)).to_be_visible()
+            toolbar(main, 'Filter').get_by_label('As of', exact=True).fill('15/11/2026')
+            page.keyboard.press('Tab')
+            close_popover(page)
+            expect(eligibility).to_be_visible()
+            held.release(views)
+        menu = toolbar(main, 'Saved views')
+        expect(menu.get_by_role('menuitemradio', name=re.compile('^Everyone today'))).to_have_attribute('aria-checked', 'false')
+        close_popover(page)
+        expect(toolbar(main, 'Filter').get_by_label('As of', exact=True)).to_have_value(re.compile('15 Nov 2026'))
+        expect(eligibility).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_where_is_everyone_with_a_dated_view_draws_after_a_reload(browser, live_server, h):
     """Issue 2414: on a phone People is the pinned Where is everyone, with its own state. Remembering a dated named view,
     it stayed on its loading skeleton after a reload (the page compared the desktop list's day and drew nothing); the
@@ -1127,6 +1162,17 @@ def test_where_is_everyone_with_a_dated_view_draws_after_a_reload(browser, live_
         expect(main.get_by_role('region', name='People timeline')).to_be_visible()
         expect(dated_filter).to_be_visible()
         assert people_renders(page) == 1, 'People drew more than once after the reload'
+
+        table_view = h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'On 1 April 2022',
+                               'definition': {'layout': 'table', 'as_of': '2022-04-01'}})['view']
+        h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
+                  'screen': 'phone', 'view_id': table_view['id']})
+        page.reload()
+        expect_loaded(page, 'people')
+        expect(body).to_have_attribute('aria-busy', 'false')
+        expect(main.get_by_role('region', name='People timeline')).to_be_visible()
+        expect(toolbar(main, 'Filter').get_by_label('As of', exact=True)).to_have_value(re.compile('1 Apr 2022'))
+        assert people_renders(page) == 1, 'People drew more than once when the table default replaced the remembered view'
     finally:
         context.close()
 
@@ -2465,11 +2511,12 @@ def test_a_late_saved_view_never_overwrites_a_newer_as_of_day(browser, live_serv
             wait_held(page, held[views])
             day = toolbar(main, 'Filter').get_by_label('As of', exact=True)
             expect(day).to_have_value(re.compile('1 Nov 2026'))
-            expect(row).to_have_count(0)
+            expect(row.get_by_role('cell', name='Future', exact=True)).to_be_visible()
             day.fill('15/11/2026')
             page.keyboard.press('Tab')
             close_popover(page)
             expect(row).to_be_visible()
+            expect(row.get_by_role('cell', name='Current', exact=True)).to_be_visible()
             expect(toolbar(main, 'Filter').get_by_label('As of', exact=True)).to_have_value(re.compile('15 Nov 2026'))
             close_popover(page)
             held.release(views)
@@ -2478,6 +2525,7 @@ def test_a_late_saved_view_never_overwrites_a_newer_as_of_day(browser, live_serv
         close_popover(page)
         expect(toolbar(main, 'Filter').get_by_label('As of', exact=True)).to_have_value(re.compile('15 Nov 2026'))
         expect(row).to_be_visible()
+        expect(row.get_by_role('cell', name='Current', exact=True)).to_be_visible()
     finally:
         context.close()
 
