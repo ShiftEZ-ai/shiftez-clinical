@@ -3142,10 +3142,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     const own=visibleData.shifts.filter(s=>s.participants.some(p=>p.person_id===person));
     if(own.length){
       try{
-        const {approved,partial}=await myLeave(own,zoneNow);
+        const {returned,partial}=await myLeave(own,zoneNow);
         if(mySerial!==renderSerial)return;
-        visibleData.shifts=visibleData.shifts.map(s=>s.double_booking_conflicts?.some(c=>
-          c.person_id===person&&c.code==='UNAVAILABLE'&&c.availability_id!=null&&approved.has(c.availability_id))
+        visibleData.shifts=visibleData.shifts.map(s=>s.own_approved_leave_ids?.some(id=>returned.has(id))
           ?{...s,approvedLeaveFor:person}:s);
         if(partial)viewPanel.append(note(TERMS.leaveIncomplete,'warning'));
       }catch(e){
@@ -3516,23 +3515,32 @@ async function academicBand(days:string[]):Promise<HTMLElement[]>{
 }
 // Published days in view (planners): the stored check first, then the live coverage against today's availability.
 let publishedLive:{key:string;evaluation:Evaluation}|null=null;
-const liveKey=(layer:ScheduleWindow|null)=>layer?[...layer.sources.map(s=>s.id),layer.starts_on,layer.ends_on,me?.organisation.availability_revision,me?.organisation.input_revision].join('|'):'';
+const checkVersion=(layer:ScheduleWindow)=>[me?.identity_id,Math.max(me?.organisation.input_revision??0,layer.current_input_revision??0),
+  Math.max(me?.organisation.availability_revision??0,layer.current_availability_revision??0)].join('|');
+const liveKey=(layer:ScheduleWindow|null)=>layer?[...layer.sources.map(s=>s.id),layer.starts_on,layer.ends_on,checkVersion(layer)].join('|'):'';
 // One live check per publication (and account, rules and availability), whichever days are in view: moving between
 // Week and Month filters it again instead of asking again. Only the current check of the publications in view is held:
 // each is a whole publication's evaluation (megabytes for a published year) and every change elsewhere outdates it.
 const liveChecks=new Map<string,{key:string;read:Promise<{evaluation:Evaluation}>}>();
-function liveOf(p:Row){
-  const key=[me?.identity_id,me?.organisation.availability_revision,me?.organisation.input_revision].join('|');
-  let held=liveChecks.get(p.id);
-  if(held?.key!==key){const read=get<{evaluation:Evaluation}>('/api/publications/'+p.id+'/coverage'),mine={key,read};held=mine;liveChecks.set(p.id,mine);
-    read.catch(()=>{if(liveChecks.get(p.id)===mine)liveChecks.delete(p.id);});}
-  return held.read;
+function liveOf(p:Row,key:string){
+  const held=liveChecks.get(p.id);
+  if(held?.key===key)return held.read;
+  // A newer duty window can beat the pulse. Revalidate after any older in-flight GET to the same URL.
+  const read=Promise.resolve(held?.read).catch(()=>{}).then(()=>{
+    if(liveChecks.get(p.id)?.key!==key)throw new ApiError('PAGE_LEFT','',0);
+    return get<{evaluation:Evaluation}>('/api/publications/'+p.id+'/coverage',{fresh:true});
+  });
+  const mine={key,read};liveChecks.set(p.id,mine);
+  read.catch(()=>{if(liveChecks.get(p.id)===mine)liveChecks.delete(p.id);});
+  return read;
 }
 function loadLiveCoverage(layer:ScheduleWindow){
   const key=liveKey(layer);if(publishedLive?.key===key||!layer.sources.length)return;
   for(const id of [...liveChecks.keys()])if(!layer.sources.some(s=>s.id===id))liveChecks.delete(id);
   const ids=new Set(layer.shifts.map(s=>s.id));
-  void Promise.all(layer.sources.map(liveOf)).then(results=>{
+  const version=checkVersion(layer);
+  void Promise.all(layer.sources.map(p=>liveOf(p,version))).then(results=>{
+    if(layer.sources.some(p=>liveChecks.get(p.id)?.key!==version))return;
     const findings=results.flatMap(r=>r.evaluation.findings.filter(f=>!f.shift_id||ids.has(f.shift_id))),coverage=results.flatMap(r=>r.evaluation.coverage.filter((c:Row)=>ids.has(c.shift_id)));
     publishedLive={key,evaluation:{valid:!findings.some(f=>f.severity==='error'),error_count:findings.filter(f=>f.severity==='error').length,warning_count:findings.filter(f=>f.severity!=='error').length,findings,coverage}};
     if(view==='schedule'&&!workspaceId)void redraw();
@@ -4810,10 +4818,8 @@ async function myLeave(duties:PlannerSession[],z:string){
   const start=toLocal(new Date(first).toISOString(),z).slice(0,10);
   const end=addDays(toLocal(new Date(last).toISOString(),z).slice(0,10),1);
   const account=me!,r=await scheduleLeave(account,start,end).p;
-  // A rotation-routed approval keeps the original recorded_leave kind and names its approved request.
-  const approved=new Set(r.availability.filter(a=>a.person_id===account.person_id&&!a.retracted&&a.counts_as_unavailable&&
-    (a.kind==='approved_leave'||(a.kind==='recorded_leave'&&a.request_id!=null))).map(a=>a.id));
-  return {approved,partial:r.availability_partial};
+  const returned=new Set(r.availability.filter(a=>a.person_id===account.person_id&&!a.retracted&&a.counts_as_unavailable).map(a=>a.id));
+  return {returned,partial:r.availability_partial};
 }
 /** The Schedule's scroll (the planner column and the view's own scroller, the week or month grid), read as a redraw
  *  swaps the view in (not when it starts: a scroll made while it loads is the one kept); the result puts it back when

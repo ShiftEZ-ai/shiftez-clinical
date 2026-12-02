@@ -10,6 +10,8 @@ from apps.api.db import transaction
 from packages.contracts.schemas import ParticipantInput, ROLE_NAMES
 from packages.domain.time import pin_clock, now, aware
 from .governance_support import identity
+from .test_general_requests import approve_meeting, meeting_request
+from .test_rotation_leave_policy import record_away, resident
 
 
 def issue(h, days=(4, 5, 6)):
@@ -38,6 +40,66 @@ def absence(h, kind, start='2026-10-06T09:00:00+03:00', end='2026-10-06T10:00:00
     else:
         h.command('coordinator', 'availability.record', {'person_id': pid, 'kind': 'actual_absence',
             'start': start, 'end': end, 'private_reason': 'Private recorded explanation'})
+
+
+def approved_leave_and_reclassified_meeting(h):
+    _, pub, duties = issue(h, days=(4, 5, 6))
+    meeting = approve_meeting(h, meeting_request(h))
+    window = '/api/availability?start=2026-10-04&end=2026-10-07'
+    protected, = h.get('staff', window)['availability']
+    away = h.command('coordinator', 'availability.update', {'kind': 'recorded_leave', 'reason': 'Reclassify the entry'},
+                     protected['id'], protected['revision'])['record']
+    assert away['id'] == protected['id'] and away['request_id'] == meeting['id'] and meeting['kind'] == 'meeting'
+    absence(h, 'leave', '2026-10-05T09:00:00+03:00', '2026-10-05T10:00:00+03:00')
+    _, rotation, _ = resident(h, 'needs_approval', create=False)
+    h.configure('rotations', {**rotation, 'starts_on': '2026-10-06', 'ends_on': '2026-10-07'})
+    routed = record_away(h, start='2026-10-06T09:00:00+03:00', end='2026-10-06T10:00:00+03:00')
+    assert routed['approval_required']
+    request = routed['record']
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Reviewed rotation leave'},
+              request['id'], request['revision'])
+    approved = sorted((r for r in h.get('staff', window)['availability'] if r['id'] != away['id']),
+                      key=lambda r: r['start'])
+    assert [r['kind'] for r in approved] == ['approved_leave', 'recorded_leave']
+    return pub, duties, away, approved
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_published_approval_follows_the_viewers_current_leave_decision(request, database):
+    h = request.getfixturevalue(database)
+    pub, (meeting, edited, unchanged), away, (leave, positive) = approved_leave_and_reclassified_meeting(h)
+    for role, grants, person in (('own-lead', ['programme_lead', 'staff'], 0),
+                                 ('peer-lead', ['programme_lead', 'staff'], 1),
+                                 ('lead-only', ['programme_lead'], 0),
+                                 ('linked-coordinator', ['coordinator', 'staff'], 0)):
+        identity(h, role, grants, h.seed['people'][person])
+
+    def projected(role):
+        shifts = h.get(role, '/api/schedule/sessions?start=2026-10-04&end=2026-10-07')['shifts']
+        return {s['id']: s.get('own_approved_leave_ids', []) for s in shifts}
+
+    initial = {meeting: [], edited: [leave['id']], unchanged: [positive['id']]}
+    assert projected('staff') == projected('own-lead') == initial
+    for role in ('peer-lead', 'lead-only', 'linked-coordinator'):
+        assert projected(role) == dict.fromkeys(initial, [])
+    issued = h.get('coordinator', f'/api/publications/{pub}')['original_validation']
+    changes = [{'end': '2026-10-05T11:00:00+03:00'},
+               {'end': leave['end'], 'leave_type_id': h.configure('leave_types', {
+                   'name': 'Synthetic second leave type', 'short_code': 'SCND'})['record']['id']},
+               {'kind': 'external_commitment'}]
+    revision = leave['revision']
+    for change in changes:
+        row = h.command('coordinator', 'availability.update', {**change, 'reason': 'Update the blocking record'},
+                        leave['id'], revision)['record']
+        assert row['id'] == leave['id'] and row['request_id'] == leave['request_id'] and row['counts_as_unavailable']
+        revision = row['revision']
+        assert projected('staff') == {meeting: [], edited: [], unchanged: [positive['id']]}
+    snapshot = h.get('staff', f'/api/publications/{pub}')['snapshot']
+    for sid, blocking in ((meeting, away), (edited, leave), (unchanged, positive)):
+        duty = next(s for s in snapshot['shifts'] if s['id'] == sid)
+        assert [c['availability_id'] for c in duty['double_booking_conflicts'] if c['code'] == 'UNAVAILABLE'] == [blocking['id']]
+        assert duty.get('own_approved_leave_ids', []) == ([positive['id']] if sid == unchanged else [])
+    assert h.get('coordinator', f'/api/publications/{pub}')['original_validation'] == issued
 
 
 def frozen(h, pub):

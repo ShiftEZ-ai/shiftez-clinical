@@ -93,10 +93,12 @@ export const unavailableOnDuty=(s:Row)=>{
   const people=new Set<string>();
   for(const c of (s.double_booking_conflicts||[]) as Row[])if(ABSENCE_CODES.includes(String(c.code)))people.add(String(c.person_id));
   return people;};
-/** The grid and List also mark checked absences and submitted absence reports. */
-export const absentFrom=(s:Row,findings:readonly object[])=>{
+/** Published attendance follows current duty conflicts and reports. A draft also uses its checked findings. */
+export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
   const out=unavailableOnDuty(s);
-  for(const f of findings as Row[])if(f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code)))out.add(String(f.person_id));
+  if(status!=='published'&&!s.context){
+    for(const f of findings as Row[])if(f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code)))out.add(String(f.person_id));
+  }
   for(const r of (s.absence_reports||[]) as Row[])out.add(String(r.person_id));
   return out;};
 /** Why a session is closed, in words ("Closed: every usual assignee is away · Dr A (on leave)"); '' when open. */

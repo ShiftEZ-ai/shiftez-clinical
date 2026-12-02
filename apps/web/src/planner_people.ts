@@ -47,7 +47,7 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
   const mayRead=on&&!!days.length&&ctx.permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
   type DatedLeave={row:AvailabilityListItem;first:string;last:string};
   const leaveOf=new Map<string,DatedLeave[]>();
-  const cells=new Map<string,HTMLElement>();
+  const cells:{cell:HTMLElement;pid:string;day:string}[]=[];
   // The day's leave: a blocking entry first; leave whose type does not block duties is shown apart, never as blocking.
   const awayOn=(away:DatedLeave[],d:string)=>{const on=away.filter(a=>a.first<=d&&d<=a.last);
     return (on.find(a=>a.row.counts_as_unavailable)||on[0])?.row;};
@@ -60,7 +60,9 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
     // The cell is the drawn mark (its pattern), stamped as its key entry (dom.ts legend `mark`).
     if(block)key.mark(cell,'leave',el('span',{class:'pg-leave-key','aria-hidden':'true'}),'Leave or away');else key.mark(cell,'leave-soft',el('span',{class:'pg-leave-key soft','aria-hidden':'true'}),'Leave that does not block duties');
     const chips=cell.querySelectorAll('.pg-chip');chips.forEach(c=>c.setAttribute('aria-label',c.getAttribute('aria-label')+' · '+(block?'on leave'+(name?' ('+name+')':''):words)));
-    if(!chips.length)cell.prepend(el('span',{class:'sr-only'},words));};
+    const label=cell.getAttribute('aria-label');
+    if(label)cell.setAttribute('aria-label',label+' · '+words);
+    else if(!chips.length)cell.prepend(el('span',{class:'sr-only'},words));};
   // A failed read says so beside the grid with Retry (unmarked cells would read as available); it is never cached. A
   // session change or a page left stays silent.
   const status=el('div',{class:'pg-leave-status','data-export-skip':''});
@@ -69,7 +71,7 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
       let away=leaveOf.get(row.person_id);if(!away)leaveOf.set(row.person_id,away=[]);
       away.push({row,first:toLocal(row.start,zone).slice(0,10),last:toLocal(new Date(Date.parse(row.end)-1).toISOString(),zone).slice(0,10)});}
     if(r.availability_partial)status.replaceChildren(note(TERMS.leaveIncomplete,'warning'));
-    for(const [id,cell] of cells){const [pid,d]=id.split('|'),away=leaveOf.get(pid),a=away&&awayOn(away,d);if(a)markLeave(cell,a);}};
+    for(const {cell,pid,day} of cells){const away=leaveOf.get(pid),a=away&&awayOn(away,day);if(a)markLeave(cell,a);}};
   const read=async():Promise<boolean>=>{
     status.replaceChildren();
     try{
@@ -88,7 +90,7 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
   return {
     /** Where incomplete or failed leave reads are said, beside the grid. */
     status,
-    clear:()=>cells.clear(),
+    clear:()=>{cells.length=0;},
     /** A staff wish on this day: a small corner mark (kept by auto-schedule when it can; hover for what was asked). */
     wish(cell:HTMLElement,pid:string,d:string){
       const wished=(wishesOf.get(pid)||[]).filter(x=>x.first_day<=d&&d<=x.last_day);if(!wished.length)return;
@@ -97,8 +99,9 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
       // One corner mark stands for every wish of the day: stamped as each tone's entry.
       for(const x of wished)key.mark(mark,'wish:'+WISH_TONE(x.kind),el('span',{class:'pg-wish-key '+x.kind,'aria-hidden':'true'}),WISH_TONE(x.kind)==='on'?'Wish to work':'Wish for time off',1);
       cell.append(mark);},
-    /** The person's leave on this day, now and when leave arrives (`id`: the cell's key, person and day first). */
-    leave(cell:HTMLElement,pid:string,d:string,id=pid+'|'+d){if(!on)return;cells.set(id,cell);const away=leaveOf.get(pid),a=away&&awayOn(away,d);if(a)markLeave(cell,a);},
+    /** The same person and day can appear in several expanded groups. */
+    leave(cell:HTMLElement,pid:string,day:string){if(!on)return;cells.push({cell,pid,day});
+      const away=leaveOf.get(pid),a=away&&awayOn(away,day);if(a)markLeave(cell,a);},
   };
 }
 
@@ -313,7 +316,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             if(held.length){m.append(issueMarker(held,{title:fullNameOf(person),inside:true,key})!);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+issueLabel(held));}
             cell.append(key.mark(m,'more',el('b',{class:'pg-more lg-mark','aria-hidden':'true'},'+1'),'More duties',3));
           }
-          layer.leave(cell,person.id,d,person.id+'|'+d+'|'+name);
+          layer.leave(cell,person.id,d);
           placed.draw(cell,person.id,d);
           row.append(cell);
         }

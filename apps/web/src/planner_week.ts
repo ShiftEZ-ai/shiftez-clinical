@@ -368,7 +368,7 @@ export function coverOf(data:WorkspaceData){
   // grid, so they fill no place either: never more places filled than the people on the session who are not absent.
   // A check that already knew of the absence counted it, and the smaller of the two counts it once.
   for(const s of data.shifts||[]){const c=out.get(s.id);if(!c)continue;
-    const away=absentFrom(s,[]),present=s.participants.filter(p=>!away.has(p.person_id)).length;
+    const away=absentFrom(s,data.workspace.status),present=s.participants.filter(p=>!away.has(p.person_id)).length;
     if(present>=c.available)continue;
     c.available=present;const open=Math.max(0,c.required-present);
     if(open>c.open){c.open=open;c.gap=true;}c.basic=Math.max(c.basic,open);}
@@ -1278,7 +1278,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         :[grey('No one',`${sessionWords(s)}, published, nobody assigned`)];
     }
     const removed=new Set((hooks.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
-    const absent=absentFrom(s,byKey.get(s.id)||[]);
+    const absent=absentFrom(s,cur.workspace.status,byKey.get(s.id)||[]);
     const notice=ownDutyNotice(s,ctx.me.person_id,cur.workspace.status==='published');
     if(hooks.editable&&!isClosed(s)){
       const box=el('input',{type:'checkbox',class:'wk-check','data-shift':s.id,'aria-label':`Select ${sessionWords(s)}`}) as HTMLInputElement;

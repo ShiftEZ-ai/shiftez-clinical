@@ -17,7 +17,7 @@ from .governance_support import identity
 from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, restart_app, wait_held, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import selected
-from .test_published_operational import absence, issue
+from .test_published_operational import absence, approved_leave_and_reclassified_meeting, issue
 from .test_rotation_leave_policy import record_away, resident
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
@@ -277,10 +277,24 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
         context.close()
 
 
-@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
-def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, live_server, h, viewport):
-    _, _, (cleared, weekly, approved, other) = issue(h, days=(5, 6, 7, 8))
+def pin_schedule_changes(page, pulse):
+    page.add_init_script('window.EventSource = undefined')
+    page.route('**/api/pulse', lambda route: route.fulfill(json=pulse))
+    restart_app(page)
+
+
+@pytest.mark.parametrize('viewport,role', [(PHONE, 'staff'), (DESKTOP[0][0], 'staff'),
+                                          (PHONE, 'linked-coordinator'), (DESKTOP[0][0], 'linked-coordinator')],
+                         ids=['phone', 'desktop', 'coordinator-phone', 'coordinator-desktop'])
+def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, live_server, h, viewport, role):
+    _, pub, (cleared, weekly, approved, other, reported) = issue(h, days=(5, 6, 7, 8, 9))
     person = h.seed['people'][0]
+    if role != 'staff':
+        identity(h, role, ['coordinator', 'staff'], person)
+    shifts = h.get('staff', f'/api/publications/{pub}')['snapshot']['shifts']
+    assignment, = next(s for s in shifts if s['id'] == reported)['participants']
+    report = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': assignment['id'], 'reason': 'Synthetic private report'})['record']
     resident(h, 'needs_approval')
     routed = record_away(h, start='2026-10-05T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')
     assert routed['approval_required']
@@ -290,12 +304,13 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
     absence(h, 'pattern')  # Tuesday's pattern survives Undo of the overlapping approval.
     absence(h, 'leave', '2026-10-07T09:00:00+03:00', '2026-10-07T10:00:00+03:00')
     absence(h, 'actual_absence', '2026-10-08T09:00:00+03:00', '2026-10-08T10:00:00+03:00')
-    context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
+    context, page = sign_in(browser, live_server, role, viewport=viewport)
     view = page.locator('#schedule-view')
     generic = 'Your duty overlaps unavailability'
+    approved_words = 'Leave approved' if role == 'staff' else generic
 
-    def check(shift, words):
-        if viewport == PHONE:
+    def check(shift, words, grid=False):
+        if viewport == PHONE and not grid:
             duty = view.locator(f'.ag-item.mine[data-session="{shift}"]')
             mark = duty.locator('.ag-leave')
         else:
@@ -316,43 +331,110 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
 
     try:
         # Delay change delivery. Both duty windows, the live check and the shared leave reply come from the server.
-        pulse = h.get('staff', '/api/pulse')
-        page.add_init_script('window.EventSource = undefined')
-        page.route('**/api/pulse', lambda route: route.fulfill(json=pulse))
-        restart_app(page)
-        leave_reads = []
-        page.on('request', lambda req: leave_reads.append(req.url) if '/api/availability?' in req.url else None)
-        navigate(page, 'schedule/month/2026-10-05')
-        check(cleared, 'Leave approved')
-        check(weekly, 'Leave approved')
-        assert leave_reads and all(url.endswith('start=2026-10-05&end=2026-10-09') for url in leave_reads)
+        pin_schedule_changes(page, h.get(role, '/api/pulse'))
+        reads = []
+        page.on('request', lambda req: reads.append(req.url))
+        coverage = f'/api/publications/{pub}/coverage'
+        with page.expect_response(lambda r: r.url.endswith(coverage) and r.ok) as checked:
+            navigate(page, 'schedule/month/2026-10-05?edit=none')
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
+        findings = checked.value.json()['evaluation']['findings']
+        assert any(f.get('shift_id') == cleared and f.get('person_id') == person and f['code'] == 'UNAVAILABLE'
+                   for f in findings) == (role != 'staff')
+        check(cleared, approved_words)
+        check(weekly, approved_words)
+        if viewport == PHONE:
+            switch = page.get_by_role('radiogroup', name='Calendar layout')
+            switch.get_by_role('radio', name='Grid', exact=True).click()
+            check(cleared, approved_words, grid=True)
+            switch.get_by_role('radio', name='Agenda', exact=True).click()
+            check(cleared, approved_words)
+        leave_reads = [url for url in reads if '/api/availability?' in url]
+        assert bool(leave_reads) == (role == 'staff')
+        assert all(url.endswith('start=2026-10-05&end=2026-10-10') for url in leave_reads)
         warmed = len(leave_reads)
         h.command('approver', 'request.undo', {'reason': 'Withdraw approval'}, decision['id'], decision['revision'])
         anchor = date(2026, 10, 5)
         start = anchor - timedelta(days=(anchor.weekday() - h.get('staff', '/api/me')['organisation']['week_start']) % 7)
         window = f'/api/schedule/sessions?start={start}&end={start + timedelta(days=7)}'
-        with page.expect_response(lambda r: r.url.endswith(window) and r.ok) as fresh:
-            navigate(page, 'schedule/week/2026-10-05')
+        with page.expect_response(lambda r: r.url.endswith(coverage) and r.ok) as rechecked:
+            with page.expect_response(lambda r: r.url.endswith(window) and r.ok) as fresh:
+                navigate(page, 'schedule/week/2026-10-05')
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
+        assert not any(f.get('shift_id') == cleared and f['code'] == 'UNAVAILABLE'
+                       for f in rechecked.value.json()['evaluation']['findings'])
         conflicts = {s['id']: [c for c in s.get('double_booking_conflicts', []) if c['person_id'] == person]
                      for s in fresh.value.json()['shifts']}
-        assert conflicts[cleared] == [] and all(conflicts[s] for s in (weekly, approved, other))
+        assert conflicts[cleared] == conflicts[reported] == [] and all(conflicts[s] for s in (weekly, approved, other))
+        reported_duty = next(s for s in fresh.value.json()['shifts'] if s['id'] == reported)
+        assert [(r['request_id'], r['status']) for r in reported_duty['absence_reports']] == [(report['id'], 'submitted')]
         check(cleared, '')
         check(weekly, generic)
-        check(approved, 'Leave approved')
+        check(approved, approved_words)
         check(other, generic)
-        assert len(leave_reads) == warmed, 'the staff tab must reuse its pre-Undo leave reply for the new duty window'
+        if viewport == PHONE:
+            switch.get_by_role('radio', name='Grid', exact=True).click()
+            check(cleared, '', grid=True)
+            check(weekly, generic, grid=True)
+            check(approved, approved_words, grid=True)
+        expect(view.locator(f'.pchip[data-shift="{reported}"][data-person="{person}"]')).to_have_class(re.compile(r'\babsent\b'))
+        navigate(page, 'schedule/list/2026-10-05?range=week')
+        clear_row = view.locator(f'tbody tr[data-session="{cleared}"]')
+        expect(clear_row).to_be_visible()
+        expect(clear_row).not_to_contain_text('Absent · needs cover')
+        expect(clear_row).not_to_contain_text('(absent)')
+        for sid in (weekly, approved, other, reported):
+            expect(view.locator(f'tbody tr[data-session="{sid}"]')).to_contain_text('Absent · needs cover')
+        assert sum('/api/availability?' in url for url in reads) == warmed
         if viewport != PHONE:
-            navigate(page, 'schedule/list/2026-10-05?range=week')
-            clear_row = view.locator(f'tbody tr[data-session="{cleared}"]')
-            expect(clear_row).to_be_visible()
-            expect(clear_row).not_to_contain_text('Absent · needs cover')
-            expect(view.locator(f'tbody tr[data-session="{weekly}"]')).to_contain_text('Absent · needs cover')
             navigate(page, 'schedule/day/2026-10-07')
             bar = view.locator('button.sd-bar')
-            expect(bar.get_by_text('Leave approved', exact=True)).to_be_visible()
-            expect(bar).to_have_accessible_name(re.compile('Leave approved'))
+            expect(bar.get_by_text(approved_words, exact=True)).to_be_visible()
+            expect(bar).to_have_accessible_name(re.compile(approved_words))
             bar.hover()
-            expect(page.locator('.hovercard').get_by_text('Leave approved', exact=True)).to_be_visible()
+            expect(page.locator('.hovercard').get_by_text(approved_words, exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
+def test_staff_approval_words_follow_current_decision_after_reclassification(browser, live_server, h, viewport):
+    _, (meeting, edited, genuine), _, (original, _) = approved_leave_and_reclassified_meeting(h)
+    context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
+    view = page.locator('#schedule-view')
+    generic = 'Your duty overlaps unavailability'
+
+    def notice(sid, words):
+        if viewport == PHONE:
+            mark = view.locator(f'.ag-item.mine[data-session="{sid}"] .ag-leave')
+        else:
+            cell = view.locator(f'.wk-cell[data-session~="{sid}"]')
+            expect(cell.locator('.pchip.absent')).to_have_accessible_name(re.compile(words))
+            mark = cell.get_by_text(words, exact=True)
+        expect(mark).to_be_visible()
+        expect(mark).to_have_text(words)
+
+    try:
+        pin_schedule_changes(page, h.get('staff', '/api/pulse'))
+        reads = []
+        page.on('request', lambda req: reads.append(req.url) if '/api/availability?' in req.url else None)
+        navigate(page, 'schedule/month/2026-10-05')
+        notice(meeting, generic)
+        notice(edited, 'Leave approved')
+        notice(genuine, 'Leave approved')
+        assert reads
+        warmed = len(reads)
+        changed = h.command('coordinator', 'availability.update', {'kind': 'external_commitment',
+            'reason': 'Record the current commitment'}, original['id'], original['revision'])['record']
+        assert changed['id'] == original['id'] and changed['request_id'] == original['request_id']
+        with page.expect_response(lambda r: '/api/schedule/sessions?' in r.url and r.ok) as fresh:
+            navigate(page, 'schedule/week/2026-10-05')
+        duty = next(s for s in fresh.value.json()['shifts'] if s['id'] == edited)
+        assert [c['availability_id'] for c in duty['double_booking_conflicts']] == [original['id']]
+        notice(edited, generic)
+        notice(meeting, generic)
+        notice(genuine, 'Leave approved')
+        assert len(reads) == warmed
     finally:
         context.close()
 

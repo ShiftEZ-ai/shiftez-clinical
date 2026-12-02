@@ -452,12 +452,31 @@ def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browse
         context.close()
 
 
-@pytest.mark.parametrize('width,image,partial', [(1440, True, False), (390, False, False),
-                                               (1440, False, True), (390, True, True)],
-                         ids=['desktop-image', 'phone-print', 'desktop-print-partial', 'phone-image-partial'])
-def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, live_server, h, width, image, partial):
+@pytest.mark.parametrize('width,image,partial,cells', [
+    (1440, True, False, 'cards'), (390, False, False, 'cards'),
+    (1440, False, True, 'cards'), (390, True, True, 'cards'),
+    (1440, True, False, 'codes'), (390, False, False, 'codes'),
+    (390, True, False, 'counts'), (1440, False, False, 'counts'),
+], ids=['desktop-image', 'phone-print', 'desktop-print-partial', 'phone-image-partial',
+        'clinic-codes-image', 'clinic-codes-print', 'tag-counts-image', 'tag-counts-print'])
+def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, live_server, h, width, image, partial, cells):
     person = h.seed['people'][0]
-    h.publish(h.shift(h.workspace(), '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace'])
+    rota = h.shift(h.workspace(), '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace']
+    if cells == 'codes':
+        rota = h.shift(rota, '2026-10-06T13:00:00+03:00', '2026-10-06T15:00:00+03:00', service=1)['workspace']
+    h.publish(rota)
+    saved = 'Grouped leave ' + cells
+    if cells == 'counts':
+        for name in ('Synthetic group one', 'Synthetic group two'):
+            tag = h.configure('tags', {'name': name, 'labels': ['people']})['record']
+            h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': person}],
+                      'reason': 'Group the published duties'}, tag['id'], tag['revision'])
+    if cells != 'cards':
+        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': saved, 'definition': {'planner': {
+            'mode': 'person' if cells == 'counts' else 'timeline', 'range': 'week', 'rows': 'person', 'columns': 'day',
+            'cells': cells, 'group_by': 'tag' if cells == 'counts' else 'service',
+            'properties': [{'key': 'leave', 'on': True, 'form': 'text'}],
+        }}})
     zone = h.get('coordinator', '/api/me')['organisation']['timezone']
     first, last = date(2026, 10, 5), date(2026, 10, 6)
     private = 'Synthetic note excluded from paper'
@@ -474,14 +493,28 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
     warning = 'Leave may be incomplete for these days'
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
     try:
-        navigate(page, 'schedule/people/2026-09-14?edit=none&range=week')
-        view_settings(page.locator('.planner-toolbar'), 'Layers').get_by_label('Leave and wishes', exact=True).check()
-        close_popover(page)
+        if cells == 'cards':
+            navigate(page, 'schedule/people/2026-09-14?edit=none&range=week')
+            view_settings(page.locator('.planner-toolbar'), 'Layers').get_by_label('Leave and wishes', exact=True).check()
+            close_popover(page)
+        else:
+            navigate(page, 'schedule/week/2026-10-06?edit=none')
+            pick_view(page, saved)
+            grid = page.locator('#schedule-view .sg-grid')
+            if cells == 'counts':
+                expect(grid).to_have_class(re.compile(r'\bct-grid\b'))
+            else:
+                expect(grid.locator('.pg-chip[data-session]').first).to_be_visible()
+            rows = grid.locator(f'[data-row-person="{person}"]')
+            expect(rows).to_have_count(2)
+            groups = sorted(rows.evaluate_all('rows => rows.map(r => r.dataset.group)'))
+            assert groups[0] and groups[0] != groups[1]
         settled(page)
         dialog, preview = open_export(page)
         if image:
             dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=re.compile('^Image')).click()
-            expect(dialog.get_by_role('radio', name='This view', exact=True)).to_be_checked()
+            if cells != 'codes':
+                expect(dialog.get_by_role('radio', name='This view', exact=True)).to_be_checked()
         else:
             dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=re.compile('^(Print / PDF|PDF)$')).click()
         dialog.get_by_label('Range', exact=True).select_option('dates')
@@ -499,7 +532,8 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
         end = dialog.get_by_role('group', name='Dates', exact=True).get_by_label('Last day', exact=True)
         end.fill('2026-10-07')
         end.press('Tab')
-        expect(preview.locator('.pg-cell[data-day="2026-10-07"]').first).to_be_visible()
+        attr = 'data-day' if cells == 'cards' else 'data-col'
+        expect(preview.locator(f'.pg-cell[{attr}="2026-10-07"]').first).to_be_visible()
         with holding(page) as held:
             held.hold(bound)
             end.fill(last.isoformat())
@@ -509,10 +543,15 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
             expect(preview).to_contain_text('Drawing…')
             held.release(bound)
 
-        cell = f'[data-row-person="{person}"] .pg-cell.leave[data-day="{first}"]'
+        cell = f'[data-row-person="{person}"] .pg-cell.leave[{attr}="{first}"]'
         expect(preview.locator('.export-page')).to_have_count(1)
-        expect(preview.locator(cell)).to_have_count(1)
-        expect(preview.locator('.pg-cell[data-day="2026-10-07"]')).to_have_count(0)
+        marked = preview.locator(cell)
+        expect(marked).to_have_count(1 if cells == 'cards' else 2)
+        if cells != 'cards':
+            assert sorted(marked.evaluate_all("cells => cells.map(c => c.closest('[data-group]').dataset.group)")) == groups
+            for mark in marked.all():
+                expect(mark).to_have_attribute('aria-label', re.compile('On leave or away'))
+        expect(preview.locator(f'.pg-cell[{attr}="2026-10-07"]')).to_have_count(0)
         expect(preview.locator('.export-foot').first.get_by_text(warning, exact=True)).to_have_count(int(partial))
         if partial:
             expect(dialog.get_by_role('status')).to_contain_text(warning)
@@ -520,10 +559,10 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
             expect(dialog.get_by_role('status')).not_to_contain_text(warning)
 
         # Capture the actual print document or the page given to the PNG renderer, after preview.
-        page.evaluate("""([cell, warning, privateNote]) => {
+        page.evaluate("""([cell, attr, warning, privateNote]) => {
           const record = root => { window.savedLeave = {
-            marked: root.querySelectorAll(cell).length,
-            days: [...new Set([...root.querySelectorAll('.pg-cell[data-day]')].map(n => n.dataset.day))].sort(),
+            groups: [...root.querySelectorAll(cell)].map(c => c.closest('[data-row-person]').getAttribute('data-group')).sort(),
+            days: [...new Set([...root.querySelectorAll('.pg-cell[' + attr + ']')].map(n => n.getAttribute(attr)))].sort(),
             incomplete: [...root.querySelectorAll('.export-foot')].every(n => n.textContent.includes(warning)),
             disclosed: root.outerHTML.includes(privateNote)
           }; };
@@ -532,7 +571,7 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
             if (n instanceof HTMLElement && n.isConnected && n.matches('.export-offscreen.export-png') && n.querySelector('.export-doc'))
               record(n);
           }).observe(document.body, {childList: true});
-        }""", [cell, warning, private])
+        }""", [cell, attr, warning, private])
         if image:
             with page.expect_download() as download:
                 action.click()
@@ -540,7 +579,8 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
         else:
             action.click()
         assert page.evaluate('window.savedLeave') == {
-            'marked': 1, 'days': [first.isoformat(), last.isoformat()], 'incomplete': partial, 'disclosed': False,
+            'groups': [None] if cells == 'cards' else groups, 'days': [first.isoformat(), last.isoformat()],
+            'incomplete': partial, 'disclosed': False,
         }
     finally:
         context.close()

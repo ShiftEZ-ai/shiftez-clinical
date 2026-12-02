@@ -6602,6 +6602,7 @@ class ScheduleSession(InstantInterval):
     usual_assignee_unavailability: list[dict[str, Any]] = Field(default_factory=list)
     double_booking_conflicts: list[SeriesOverlapConflict] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport] = Field(default_factory=list)
+    own_approved_leave_ids: list[ID] = Field(default_factory=list)
 
 
 class SeriesOccurrenceCancel(Schema):

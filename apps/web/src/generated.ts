@@ -5068,6 +5068,7 @@ export type ScheduleSession = {
   "usual_assignee_unavailability"?: Array<Record<string, unknown>>;
   "double_booking_conflicts"?: Array<SeriesOverlapConflict>;
   "absence_reports"?: Array<PublishedAbsenceReport>;
+  "own_approved_leave_ids"?: Array<string>;
 };
 
 export type SchedulingFactApproval = {

@@ -101,6 +101,8 @@ export function scheduleLeave(me:Me,start:string,end:string,revision=me.organisa
 export function joinWindows(parts:ScheduleWindow[]):ScheduleWindow{
   const once=<T,>(rows:T[],key:(r:T)=>string)=>[...new Map(rows.map(r=>[key(r),r] as const)).values()],json=(r:Row)=>JSON.stringify(r);
   return {starts_on:parts[0].starts_on,ends_on:parts.at(-1)!.ends_on,
+    current_input_revision:Math.max(...parts.map(p=>p.current_input_revision??0)),
+    current_availability_revision:Math.max(...parts.map(p=>p.current_availability_revision??0)),
     sources:once(parts.flatMap(p=>p.sources),r=>String(r.id)),shifts:once(parts.flatMap(p=>p.shifts),r=>String(r.id)),
     coverage:once(parts.flatMap(p=>p.coverage),json),findings:once(parts.flatMap(p=>p.findings),json),
     people:Object.assign({},...parts.map(p=>p.people)),colleague_people:Object.assign({},...parts.map(p=>p.colleague_people)),locations:Object.assign({},...parts.map(p=>p.locations)),
@@ -166,7 +168,7 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
 }
 
 /** Published sessions of a window (GET /api/schedule/sessions). */
-export type ScheduleWindow={summary?:PublishedScheduleSummary;starts_on:string;ends_on:string;sources:Row[];shifts:PlannerSession[];coverage:Row[];findings:Row[];people:Record<string,Row>;locations:Record<string,Row>;services:Record<string,Row>;
+export type ScheduleWindow={current_input_revision?:number;current_availability_revision?:number;summary?:PublishedScheduleSummary;starts_on:string;ends_on:string;sources:Row[];shifts:PlannerSession[];coverage:Row[];findings:Row[];people:Record<string,Row>;locations:Record<string,Row>;services:Record<string,Row>;
   /** Additional person labels for the duty panel. */colleague_people?:Record<string,Row>;
   /** Named department dates by day (holidays and dates off). */date_set_markers?:Record<string,DateSetMarker[]>};
 /** One data set for every renderer. With a draft: its sessions, plus published ones as read-only context (`context`) on
