@@ -417,6 +417,13 @@ def test_the_grid_keeps_the_latest_scroll_around_a_redraw(browser, live_server, 
         context.close()
 
 
+def give_week_grid_two_scroll_axes(grid):
+    # Give every replacement horizontal and vertical travel, independent of its chosen column widths.
+    grid.evaluate("""() => { const sheet = new CSSStyleSheet();
+      sheet.replaceSync('.wk-scroller > .wk-grid {width:2400px;min-width:2400px} .page-planner .wk-scroller {height:144px;max-height:144px;overflow-x:scroll}');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }""")
+
+
 @pytest.mark.parametrize('action', ['focus below', 'scroll up', 'scroll to top'])
 def test_grid_focus_during_fitting_keeps_its_axis_while_the_other_clamps(browser, live_server, h, action):
     w = busy_draft(h)
@@ -426,10 +433,7 @@ def test_grid_focus_during_fitting_keeps_its_axis_while_the_other_clamps(browser
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
-        # Give both instances of the real Week grid horizontal travel, independent of the chosen column widths.
-        grid.evaluate("""g => { const sheet = new CSSStyleSheet();
-          sheet.replaceSync('.wk-scroller > .wk-grid {width:2400px;min-width:2400px} .page-planner .wk-scroller {height:144px;max-height:144px;overflow-x:scroll}');
-          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }""")
+        give_week_grid_two_scroll_axes(grid)
         page.wait_for_function(PUT_BACK_DONE)
         start = grid.evaluate("""(g, action) => {
           g.scrollLeft = Math.floor((g.scrollWidth - g.clientWidth) / 2);
@@ -576,6 +580,71 @@ def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, l
         page.wait_for_function('old => !old.isConnected', arg=old)
         page.wait_for_function(PUT_BACK_DONE)
         put_back(page, 40)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('start,write,expected', [
+    ([0, 100], "g.scrollTo({left:40, top:0, behavior:'instant'})", [40, 0]),
+    ([0, 100], "g.scrollTo({left:40, behavior:'instant'})", [40, 100]),
+    ([100, 0], """let reads = 0, conversions = 0;
+      const options = {top:40, behavior:'instant', get left() {
+        if (this !== options) throw Error('wrong getter receiver');
+        reads++; return {valueOf() { conversions++; return 0; }};
+      }};
+      g.scroll(options);
+      if (reads !== 1 || conversions !== 1) throw Error('expected one getter and one conversion');""", [0, 40]),
+    ([100, 0], "g.scroll({left:undefined, top:40, behavior:'instant'})", [100, 40]),
+    ([100, 100], "g.scrollTop = 0", [100, 0]),
+    ([100, 100], "g.scrollLeft = 0", [0, 100]),
+    ([0, 100], "g.scrollBy({left:40, top:0, behavior:'instant'})", [40, 100]),
+    ([0, 100], "g.scrollTo('40', null)", [40, 0]),
+    ([100, 100], """const error = Error('coordinate conversion'), bad = {valueOf() { throw error; }};
+      const fails = async call => {
+        try { await call(); } catch (e) { if (e === error) return; throw e; }
+        throw Error('native scroll accepted the invalid coordinate');
+      };
+      await Promise.all([fails(() => g.scrollTo(bad, 0)), fails(() => g.scrollTo(0, bad)),
+        fails(() => g.scroll({left:0, get top() { throw error; }})),
+        fails(() => g.scrollTo({left:0, top:bad, behavior:'smooth'}))]);""",
+     [100, 100]),
+], ids=['explicit-top', 'omitted-top', 'explicit-left', 'undefined-left', 'scrollTop', 'scrollLeft',
+        'relative-zero', 'numeric-overload', 'failed-conversion'])
+def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_server, h, start, write, expected):
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_view(page, 'Week')
+        grid = page.locator('.planner-main .wk-scroller')
+        give_week_grid_two_scroll_axes(grid)
+        page.wait_for_function(PUT_BACK_DONE)
+        grid.evaluate("(g, [left, top]) => g.scrollTo({left, top, behavior:'instant'})", start)
+        move_during_fit(grid, start, """async g => {
+          const offset = () => [g.scrollLeft, g.scrollTop], range = () => [g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight];
+          const child = g.firstElementChild, before = offset(), full = range();
+          child.style.setProperty('display', 'none');
+          const short = offset(), shortRange = range();
+          child.style.removeProperty('display');
+          const from = offset(), regrown = range();
+          """ + write + """;
+          return {before, full, short, shortRange, from, regrown};
+        }""")
+        search = page.get_by_role('searchbox').first
+        search.fill('Extended')
+        page.wait_for_function('() => window.fitMove')
+        move = page.evaluate('window.fitMove')
+        assert move.get('before') == start and move['full'] == move['regrown'] and min(move['full']) > 100, move
+        assert move['short'] == move['shortRange'] == move['from'] == [0, 0], move
+        placement = 'g => [g.scrollLeft, g.scrollTop, Math.min(g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight) > 100]'
+        page.wait_for_function(PUT_BACK_DONE)
+        assert grid.evaluate(placement) == [*expected, True]
+        old = grid.element_handle()
+        search.fill('')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        assert grid.evaluate(placement) == [*expected, True]
     finally:
         context.close()
 

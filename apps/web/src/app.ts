@@ -148,7 +148,7 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
 import {couldntLoad,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
-import {PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
+import {type AbsoluteScrollAxes,PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
 
 applyTheme();
 const root=document.querySelector('#app')!;
@@ -4840,11 +4840,14 @@ function plannerScroll(){
     };
     const stops=nodes.map((node,i)=>{
       const top={wanted:kept[i][0],seen:node.scrollTop},left={wanted:kept[i][1],seen:node.scrollLeft};
-      const read=()=>{
+      const read=(absolute?:AbsoluteScrollAxes)=>{
         if(!node.isConnected)return false;
         const y=node.scrollTop,x=node.scrollLeft;
-        if(y!==top.seen)rememberScroll(top,y,node.scrollHeight-node.clientHeight);
-        if(x!==left.seen)rememberScroll(left,x,node.scrollWidth-node.clientWidth);
+        // An absolute write can deliberately choose the offset already visible after a clamp.
+        if(absolute?.top)top.wanted=top.seen=y;
+        else if(y!==top.seen)rememberScroll(top,y,node.scrollHeight-node.clientHeight);
+        if(absolute?.left)left.wanted=left.seen=x;
+        else if(x!==left.seen)rememberScroll(left,x,node.scrollWidth-node.clientWidth);
         return top.seen!==top.wanted||left.seen!==left.wanted;
       };
       function put(afterMeasure=false){
@@ -4859,9 +4862,9 @@ function plannerScroll(){
       }
       positions.set(node,{capture:()=>{read();return [top.wanted,left.wanted];},read,put});
       put();
-      const moved=()=>{if(!measuring)read();};
+      const moved=(absolute?:AbsoluteScrollAxes)=>{if(!measuring)read(absolute);};
       const local=new AbortController();
-      node.addEventListener('focusin',moved,{capture:true,signal:local.signal});
+      node.addEventListener('focusin',()=>moved(),{capture:true,signal:local.signal});
       node.addEventListener('scroll',()=>put(),{passive:true,signal:local.signal});
       for(const e of ['wheel','pointerdown','keydown','touchstart'])node.addEventListener(e,end,{passive:true,signal});
       const boxes=[node,...node.children];

@@ -860,12 +860,13 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
 export const plannerPutBack={end:()=>{},fit:(measure:()=>void)=>measure()};
 declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
 export const PLANNER_BOX_CHANGE='planner-box-change';
-export const plannerScrollWrites=new WeakMap<HTMLElement,{moved:()=>void;release:()=>void}>();
-function plannerBoxScrolled(box:HTMLElement,behavior='auto'){
+export type AbsoluteScrollAxes={top?:boolean;left?:boolean};
+export const plannerScrollWrites=new WeakMap<HTMLElement,{moved:(absolute?:AbsoluteScrollAxes)=>void;release:()=>void}>();
+function plannerBoxScrolled(box:HTMLElement,behavior:string,absolute?:AbsoluteScrollAxes){
   const watch=plannerScrollWrites.get(box);if(!watch)return;
   // A queued put-back would abort an accepted smooth move before its first frame.
   if(behavior==='smooth'||(behavior==='auto'&&getComputedStyle(box).scrollBehavior==='smooth'))watch.release();
-  else watch.moved();
+  else watch.moved(absolute);
 }
 // A custom element reacts inside a style write. Read the actual range before a second write can grow it again.
 if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box')){
@@ -882,23 +883,38 @@ if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box'
       configurable:true,enumerable:true,
       get(this:HTMLElement){return Reflect.get(Element.prototype,axis,this);},
       set(this:HTMLElement,value:number){
-        Reflect.set(Element.prototype,axis,value,this);plannerBoxScrolled(this);
+        Reflect.set(Element.prototype,axis,value,this);
+        plannerBoxScrolled(this,'auto',axis==='scrollTop'?{top:true}:{left:true});
       }
     });
   }
   for(const name of ['scroll','scrollTo','scrollBy'] as const){
     PlannerScrollBox.prototype[name]=function(this:HTMLElement,...args:unknown[]){
-      const options=args[0];let behavior='auto';
-      if(plannerScrollWrites.has(this)&&args.length===1&&options!==null&&(typeof options==='object'||typeof options==='function')){
-        // Observe the native dictionary read without invoking a getter or its string conversion twice.
+      const native=Element.prototype[name];
+      if(!plannerScrollWrites.has(this))return Reflect.apply(native,this,args);
+      const options=args[0],absolute:AbsoluteScrollAxes={};let behavior='auto';
+      // Set absolute.top only once the last Web IDL coordinate converts. Failures can return a rejected promise.
+      const convertTop=(value:unknown)=>{const y=+(value as number);absolute.top=true;return y;};
+      if(args.length>=2){
+        absolute.left=true;
+        const y=args[1];
+        if(typeof options==='number'&&typeof y==='number')absolute.top=true;
+        else args[1]={valueOf:()=>convertTop(y)};
+      }else if(options==null)absolute.top=false;
+      else if(typeof options==='object'||typeof options==='function'){
         args[0]=new Proxy({},{get:(_,key)=>{
           const value=Reflect.get(options,key);
           if(key==='behavior'&&value!==undefined){behavior=`${value}`;return behavior;}
+          if(key==='left')absolute.left=value!==undefined;
+          if(key==='top'){
+            if(value!==undefined)return convertTop(value);
+            absolute.top=false;
+          }
           return value;
         }});
       }
-      const result=Reflect.apply(Element.prototype[name],this,args);
-      plannerBoxScrolled(this,behavior);
+      const result=Reflect.apply(native,this,args);
+      if(absolute.top!==undefined)plannerBoxScrolled(this,behavior,name==='scrollBy'?undefined:absolute);
       return result;
     };
   }
