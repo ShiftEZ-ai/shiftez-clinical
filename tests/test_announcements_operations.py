@@ -40,6 +40,36 @@ def test_announcement_reaches_only_its_rank_and_named_people(h):
     assert not any(n["title"].endswith("Staff only") for n in inbox(h, "admin"))
 
 
+@pytest.mark.postgres
+def test_inbox_page_and_unread_count_agree_when_home_marks_a_notice_read(pg):
+    from sqlalchemy import event
+
+    engine = pg.app.state.engine
+    announce(pg, {"everyone": True})
+    process_one(engine)
+    [notice] = inbox(pg, "staff")
+    assert notice["read_at"] is None
+
+    def mark_read_after_count(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.startswith("SELECT count(") and "FROM notifications JOIN outbox" in statement:
+            with transaction(engine, write=True) as db:
+                row = db.get(m.Notification, notice["id"])
+                if row.read_at is None:
+                    row.read_at = m.now()
+
+    event.listen(engine, "after_cursor_execute", mark_read_after_count)
+    try:
+        page = pg.get("staff", "/api/notifications")
+    finally:
+        event.remove(engine, "after_cursor_execute", mark_read_after_count)
+
+    [row] = page["notifications"]
+    assert page["unread_total"] == 1 and row["read_at"] is None
+    latest = pg.get("staff", "/api/notifications")
+    [row] = latest["notifications"]
+    assert latest["unread_total"] == 0 and row["read_at"] is not None
+
+
 def test_future_and_switched_off_announcements_are_not_sent_early(h):
     announce(h, {"everyone": True}, starts_on="2099-01-01", name="Next year")
     announce(h, {"everyone": True}, active=False, name="Draft notice")

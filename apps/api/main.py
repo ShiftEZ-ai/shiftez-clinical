@@ -3424,7 +3424,12 @@ def create_app(settings: Settings | None = None, engine=None):
                       kind: str | None = Query(None, max_length=40), search: str = Query('', max_length=200),
                       search_options: s.SearchOptions | None = Depends(parse_search_options)):
         from .services import notifications as notification_service
-        with transaction(engine) as db:
+        # Home can mark a notice read while the inbox loads. Count and page must see the same state.
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
+        with transaction(reader) as db:
+            if not postgres:
+                db.execute(text('BEGIN'))
             return notification_service.list_all(db, actor_for(request, db), limit=limit, offset=offset,
                                                  unread=unread, kind=kind, search=search, search_options=search_options)
 
