@@ -7,8 +7,9 @@ from playwright.sync_api import expect
 
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, navigate, fill_sign_in  # noqa: F401
-from .test_browser import whole_list
+from .test_browser import reconnect, whole_list
 from .test_browser_requests import PHONE, day, leave, published, new_request, rows
+from .test_identity_person_link import link as link_person
 
 pytestmark = pytest.mark.browser
 
@@ -103,6 +104,127 @@ def test_live_52_add_to_calendar_stays_and_toggles_the_subscription(browser, liv
         add.click()
         add.click()
         expect(ready).to_be_visible()
+    finally:
+        context.close()
+
+
+def hold_calendar_reply(page, path, click):
+    """Hold a real server response before the product resumes its read or command."""
+    page.evaluate("""path => {
+        const fetchNow = window.fetch;
+        window.fetch = async (...args) => {
+            const response = await fetchNow(...args);
+            if (args[0] === path && (path !== '/api/commands' || JSON.parse(args[1].body).kind === 'calendar_feed.create')) {
+                window.fetch = fetchNow;
+                await new Promise(resolve => { window.releaseHomeFeed = resolve; });
+            }
+            return response;
+        };
+    }""", path)
+    click()
+    page.wait_for_function("typeof window.releaseHomeFeed === 'function'")
+
+
+def redraw_home(page, add):
+    add.evaluate("button => { window.previousCalendarButton = button; }")
+    reconnect(page)
+    page.wait_for_function("!window.previousCalendarButton.isConnected")
+    expect(add).to_be_visible()
+
+
+@pytest.fixture
+def private_feed_browser(browser, monkeypatch):
+    # These tests create a bearer link. Keep its DOM and command response out of retained diagnostics.
+    monkeypatch.setattr(browser, 'trace_folder', None)
+    monkeypatch.setattr(browser, 'screenshot_folder', None)
+    return browser
+
+
+def test_home_calendar_survives_refresh_before_and_after_the_read(private_feed_browser, live_server, h):
+    published(h)
+    context, page = sign_in(private_feed_browser, live_server, 'staff', PHONE, phone_notice=True, color_scheme='dark')
+    creates = []
+    page.on('request', lambda r: creates.append(1) if r.method == 'POST' and r.url.endswith('/api/commands')
+            and r.post_data_json.get('kind') == 'calendar_feed.create' else None)
+    try:
+        add = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
+        hold_calendar_reply(page, '/api/calendar-feed', add.click)
+        redraw_home(page, add)
+        page.evaluate("window.releaseHomeFeed()")
+        panel = page.locator('#main .subscription')
+        create = panel.get_by_role('button', name='Subscribe in my calendar', exact=True)
+        expect(create).to_be_visible()
+        expect(add).to_have_attribute('aria-expanded', 'true')
+        create.focus()
+        redraw_home(page, add)
+        expect(panel).to_have_count(1)
+        expect(create).to_be_focused()
+        assert h.get('staff', '/api/calendar-feed')['active'] is False
+        create.click()
+        # Only a boolean leaves the page. Locator diagnostics can serialize an input's value.
+        page.wait_for_function("!!document.querySelector('#main .subscription input[data-private]')?.value")
+        assert len(creates) == 1
+        assert h.get('staff', '/api/calendar-feed')['active'] is True
+        add.click()
+        assert panel.count() == 0
+        assert add.get_attribute('aria-expanded') == 'false'
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('boundary', ['navigation', 'person binding'])
+def test_home_calendar_discards_a_late_reply_from_a_previous_visit(browser, live_server, h, boundary):
+    published(h)
+    context, page = sign_in(browser, live_server, 'staff', PHONE, phone_notice=True)
+    try:
+        add = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
+        hold_calendar_reply(page, '/api/calendar-feed', add.click)
+        if boundary == 'navigation':
+            navigate(page, 'requests')
+            navigate(page, 'home')
+        else:
+            account = h.seed['identities']['staff']
+            link_person(h, account, None)
+            reconnect(page)
+            expect(page.locator('#main .home-unlinked')).to_be_visible()
+            expect(add).to_have_count(0)
+            link_person(h, account, h.seed['people'][0])
+            reconnect(page)
+        expect(add).to_be_visible()
+        page.evaluate("async () => { window.releaseHomeFeed(); await new Promise(requestAnimationFrame); }")
+        expect(page.locator('#main .subscription')).to_have_count(0)
+        expect(add).to_have_attribute('aria-expanded', 'false')
+        add.click()
+        expect(page.get_by_role('button', name='Subscribe in my calendar', exact=True)).to_be_visible()
+        assert h.get('staff', '/api/calendar-feed')['active'] is False
+    finally:
+        context.close()
+
+
+def test_home_calendar_does_not_show_a_previous_visits_create_reply(private_feed_browser, live_server, h):
+    published(h)
+    context, page = sign_in(private_feed_browser, live_server, 'staff', PHONE, phone_notice=True)
+    try:
+        add = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
+        add.click()
+        hold_calendar_reply(page, '/api/commands', page.get_by_role('button', name='Subscribe in my calendar').click)
+        navigate(page, 'requests')
+        navigate(page, 'home')
+        add.click()
+        more = page.get_by_role('button', name='More link actions', exact=True)
+        expect(more).to_be_visible()  # the server committed, but the previous visit still holds the one-time reply
+        page.evaluate("""() => {
+            addEventListener('rota-saved', e => {
+                if (e.detail.kind === 'calendar_feed.create') requestAnimationFrame(() => { window.feedSaved = true; });
+            });
+            window.releaseHomeFeed();
+        }""")
+        page.wait_for_function('window.feedSaved === true')
+        add.click()
+        add.click()
+        expect(more).to_be_visible()
+        assert page.evaluate("!document.querySelector('#main .subscription input[data-private]')")
+        assert h.get('staff', '/api/calendar-feed')['active'] is True
     finally:
         context.close()
 
