@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+from urllib.request import url2pathname
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from alembic import command
 from alembic.config import Config
@@ -115,6 +116,35 @@ def check_duplicate_prechecks(db, pending, fresh):
                 raise SystemExit(f'Refusing migration {step.revision}: duplicate rows found by pre-check')
 
 
+def _sqlite_migration_inspection_url(url):
+    # Use the same filename and URI flag coercion as the SQLite driver.
+    (filename,), options = url.get_dialect()().create_connect_args(url)
+    if filename == ':memory:':
+        return url
+    if options.get('uri') and filename.startswith('file:'):
+        location = filename[5:].partition('?')[0].partition('#')[0]
+        mode = url.query.get('mode', 'rwc')
+        if mode == 'memory' or location == ':memory:':
+            return url
+        if mode not in {'ro', 'rw', 'rwc'}:
+            raise ValueError('Unsupported SQLite database open mode')
+        readonly = url.update_query_dict({'mode': 'ro'})
+        local_path = not location.startswith('//') or location.startswith(('///', '//localhost/'))
+        if mode != 'rwc' or 'vfs' in url.query or not local_path or not location:
+            return readonly
+        path = Path(url2pathname(location))
+    else:
+        path = Path(filename).absolute()
+        driver_options = {key: value for key, value in url.query.items() if key in options}
+        readonly = url.set(database=path.as_uri(), query={**driver_options, 'mode': 'ro', 'uri': 'true'})
+    try:
+        path.stat()
+    except FileNotFoundError:
+        # Inspect an empty store only when the requested target can be created by the upgrade.
+        return 'sqlite://'
+    return readonly
+
+
 def check_migrations(url, confirmed=()):
     """Read-only deploy gate, run before any backup, writer stop or upgrade.
 
@@ -126,19 +156,7 @@ def check_migrations(url, confirmed=()):
     script = ScriptDirectory.from_config(alembic_config(url))
     parsed = make_url(url)
     if parsed.get_backend_name() == 'sqlite':
-        inspection_url = 'sqlite://'
-        if parsed.database not in (None, '', ':memory:') and parsed.query.get('uri') in {'true', '1'}:
-            in_memory = parsed.database == 'file::memory:' or parsed.query.get('mode') == 'memory'
-            inspection_url = parsed if in_memory else parsed.update_query_dict({'mode': 'ro'})
-        elif parsed.database not in (None, '', ':memory:'):
-            path = Path(parsed.database)
-            try:
-                path.stat()
-            except FileNotFoundError:
-                pass  # A missing database is fresh, without creating it to inspect it.
-            else:
-                inspection_url = parsed.set(database=path.resolve().as_uri()).update_query_dict({'mode': 'ro', 'uri': 'true'})
-        engine = create_engine(inspection_url, hide_parameters=True)
+        engine = create_engine(_sqlite_migration_inspection_url(parsed), hide_parameters=True)
     else:
         engine = make_engine(url)
     try:

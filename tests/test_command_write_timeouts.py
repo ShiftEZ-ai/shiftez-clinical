@@ -1,5 +1,5 @@
 """Contention aborts whole writes within a bound, with a safe error and usable reads."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 
-from apps.api import db, models as m
+from apps.api import db, models as m, session_activity
 from apps.api.main import create_app
 from apps.api.settings import Settings
 from packages.contracts import schemas as s
@@ -119,6 +119,39 @@ def test_timeout_reply_follows_operation_through_its_database_phases(h, method, 
     assert response.status_code == 503, response.text
     assert response.json()['error'] == {'code': code, 'message': s.DATABASE_TIMEOUT_MESSAGES[code], 'details': None}
     assert response.json()['correlation_id'] == response.headers['x-correlation-id']
+
+
+def test_sqlite_idle_probe_stays_nonwaiting_as_the_writer_budget_shrinks(h, monkeypatch):
+    engine = h.app.state.engine
+    settings = engine.get_execution_options()['rota_write_settings']
+    clock = [1.0]
+    deadline = 2.0
+    monkeypatch.setattr(db, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    seen = []
+
+    def capture(connection, cursor, statement, *_args):
+        if statement.startswith('UPDATE activity_store.session_activity '):
+            with closing(cursor.connection.execute('PRAGMA busy_timeout')) as setting:
+                seen.append((setting.fetchone()[0], connection.info['rota_write']['statement_deadline']))
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        with db.transaction(engine, write=True, deadline=deadline) as session:
+            connection = session.connection()
+            assert connection.scalar(text('PRAGMA busy_timeout')) == 1000
+            raw = connection.connection.driver_connection
+            clock[0] = 1.75
+            session_activity.lock_idle_check(connection, h.seed['department_id'], 'synthetic-session')
+            with closing(raw.execute('PRAGMA busy_timeout')) as setting:
+                assert setting.fetchone()[0] == 1000
+            assert connection.scalar(text('PRAGMA busy_timeout')) == 250
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+
+    assert seen == [(0, deadline)]
+    with engine.connect() as connection:
+        assert connection.scalar(text('PRAGMA busy_timeout')) == settings.command_lock_timeout_ms
+        assert 'rota_write' not in connection.info
 
 
 @pytest.mark.parametrize('committed', [False, True])

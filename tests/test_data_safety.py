@@ -1770,9 +1770,10 @@ def test_gate_passes_current_and_fresh_databases(tmp_path, migrated, capsys):
     assert 'pending: 0' in capsys.readouterr().out
 
 
-def test_pending_activity_migration_preflight_keeps_storage_untouched(tmp_path, monkeypatch):
-    path = tmp_path / 'gate.db'
-    url = 'sqlite:///' + str(path)
+@pytest.mark.parametrize('uri_flag', [None, 'True'])
+def test_pending_activity_migration_preflight_keeps_storage_untouched(tmp_path, monkeypatch, uri_flag):
+    path = tmp_path / 'gate # fixture.db'
+    url = 'sqlite:///' + (str(path) if uri_flag is None else f'{path.as_uri()}?mode=rwc&uri={uri_flag}')
     with closing(sqlite3.connect(path)) as db, db:
         db.execute('CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)')
         db.execute('INSERT INTO alembic_version VALUES (?)', ('0163_service_location_codes',))
@@ -1787,6 +1788,23 @@ def test_pending_activity_migration_preflight_keeps_storage_untouched(tmp_path, 
     assert manage.check_migrations(url, confirmed)[0] == revision
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize('mode', [None, 'rwc', 'rw', 'ro'])
+def test_missing_sqlite_uri_inspects_empty_schema_only_when_creation_is_allowed(tmp_path, mode, capsys):
+    path = tmp_path / 'fresh # fixture.db'
+    url = 'sqlite:///' + path.as_uri() + '?uri=True'
+    if mode is not None:
+        url += '&mode=' + mode
+    if mode in {'ro', 'rw'}:
+        with pytest.raises(DBAPIError):
+            manage.check_migrations(url)
+        assert 'fresh database' not in capsys.readouterr().out
+    else:
+        pending = manage.check_migrations(url)
+        assert pending[0] == '0001_core' and pending[-1] == supported_revision()
+        assert 'fresh database' in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize('version_table', [False, True])

@@ -666,6 +666,8 @@ def _write_timeouts(connection, cursor, state):
     else:
         remaining = _remaining(state["deadline"]) if state["deadline"] is not None else settings.command_statement_timeout_ms
         limits = (min(settings.command_lock_timeout_ms, remaining), min(settings.command_statement_timeout_ms, remaining))
+    if state.get("sqlite_no_busy_wait"):
+        limits = (0, limits[1])
     if state.get("limits") == limits:
         return
     if connection.dialect.name == "postgresql":
@@ -882,12 +884,21 @@ def allow_long_idle(db, minutes: int):
 @contextmanager
 def sqlite_no_busy_wait(connection):
     """Skip contended side writes and restore the pooled connection's timeout."""
+    state = connection.info.get("rota_write")
+    already_no_wait = state is not None and state.get("sqlite_no_busy_wait", False)
     with closing(connection.connection.driver_connection.cursor()) as cursor:
         timeout = cursor.execute('PRAGMA busy_timeout').fetchone()[0]
         cursor.execute('PRAGMA busy_timeout=0')
+        if state is not None:
+            state["sqlite_no_busy_wait"] = True
         try:
             yield
         finally:
+            if state is not None:
+                if not already_no_wait:
+                    state.pop("sqlite_no_busy_wait")
+                # The cached writer limits no longer describe the restored connection.
+                state.pop("limits", None)
             cursor.execute(f'PRAGMA busy_timeout={timeout}')
 
 
