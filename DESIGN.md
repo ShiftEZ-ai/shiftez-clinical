@@ -596,7 +596,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Rule numbers, one style everywhere (approved mockups; `numbersEl` / `rangeParts` in `rule_view.ts`, `.rule-num`):
   plain readable text in the UI font, tabular numerals, weight 500 — no pill, no monospace. min – max → target reads
   "≥ 1", "≤ 5", "1 – 2", "2 – 5 → 4"; the strength is a small labelled badge after them ("Mandatory" accent, "Advisory ·
-  high" outline; one badge when the numbers agree, one per number when they differ; in plain text " · Mandatory"), never
+  high" outline; in the joined notation one badge when the numbers agree, one per number when they differ; in a table
+  with one column per number each number carries its own badge; in plain text " · Mandatory"), never
   a "!" to decode; a number inherited from a broader line is muted with "↰" and its tooltip names
   that line. The Rules list and database, a rule's lines table, the line panel title, Needs
   attention, Which rule applies?, the rule sheet's cards and range bar and the planner's rule list all use it.
@@ -1115,7 +1116,8 @@ and a desktop window narrowed below it gets the same rule at once.
   `00 Contents.csv` first, accounting for every day asked; at most 24 sets.
 - *Images for › Each group* (team readers, images only) adds groups to the sets: saved Schedule views and *Everyone
   else*, each a People image of the published schedule rebuilt from an allow-list (members' names, codes and duties; a
-  duty outside the group's filter dashed; leave as Away alone, never its type); a group with no one is skipped and named.
+  trainee's supervisor line only where the People image draws it, never worked out by the group; a duty outside the
+  group's filter dashed; leave as Away alone, never its type); a group with no one is skipped and named.
 - A saved Schedule view keeps the settings last printed from it; Print from that view starts with them, before the
   session's settings and the personal and department presets.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,

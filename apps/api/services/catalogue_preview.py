@@ -13,6 +13,7 @@ from apps.api.serialization import json_value, record
 from apps.api.snapshots import domain_snapshot, prepared_event_currency_matches, snapshot_hash, snapshot_inputs, tag_data
 from apps.api.workspace_baselines import baseline_rows, verified_baseline_keys
 from packages.contracts.schemas import CATALOGUE_SCHEMAS, PERMISSIONS, PersonInput
+from packages.domain.feasibility import matching_supervision_sources
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate
 from packages.domain.finding_causes import COVERAGE_CODES
@@ -401,7 +402,9 @@ def evaluate_preview(prepared):
         previous = evaluate(w["before"], explain_findings=False, workload_hours_cache=hours)
         proposed = evaluate(w["after"], explain_findings=False, workload_hours_cache=hours)
         old, new = finding_index(previous), finding_index(proposed)
-        introduced, resolved = new.keys() - old.keys(), old.keys() - new.keys()
+        equivalent = matching_supervision_sources(old, new)
+        introduced = new.keys() - old.keys() - equivalent.keys()
+        resolved = old.keys() - new.keys() - matching_supervision_sources(new, old).keys()
         visible = not own_only or (person_id is not None and w['status'] == 'published')
         if at is not None and visible:
             target = published if w['status'] == 'published' else drafts
@@ -418,7 +421,7 @@ def evaluate_preview(prepared):
             "before_warning_count": previous["warning_count"], "after_warning_count": proposed["warning_count"],
             "introduced": [f for key, f in new_findings.items() if key in introduced],
             "resolved": [f for key, f in old_findings.items() if key in resolved],
-            "recited": recited_findings(old, new),
+            "recited": [*recited_findings(old, new), *recited_findings(equivalent, new)],
             "saved_draft_validation": evaluate(w["saved"], workload_hours_cache=hours) if w["saved"] is not None else None})
     if at is not None and 'published_impact' not in response:
         result = coverage(published, drafts)
