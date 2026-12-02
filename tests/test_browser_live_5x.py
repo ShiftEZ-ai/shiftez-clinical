@@ -65,7 +65,7 @@ def test_live_51_swap_offer_names_no_colleague_and_closes_the_day_before(browser
 
 def test_live_52_add_to_calendar_stays_and_toggles_the_subscription(browser, live_server, h):
     published(h)
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', PHONE)
     try:
         navigate(page, 'home')
         add = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
@@ -75,9 +75,34 @@ def test_live_52_add_to_calendar_stays_and_toggles_the_subscription(browser, liv
         expect(add).to_be_visible()
         expect(add).to_have_attribute('aria-expanded', 'true')
         expect(panel).not_to_contain_text('The link is private to you')  # no helper paragraph
+        panel.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
+        ready = panel.get_by_text('Ready to add · No calendar request yet.', exact=True)
+        expect(ready).to_be_visible()
+        original = panel.get_by_label('Your private calendar link', exact=True).input_value()
         add.click()
         expect(panel).to_have_count(0)
         expect(add).to_have_attribute('aria-expanded', 'false')
+        add.click()
+        expect(ready).to_be_visible()
+
+        context.request.get(original)
+        add.click()
+        add.click()
+        fetched = re.compile(r'^Fetched by a calendar app · last \d{1,2} [A-Z][a-z]{2} \d{4}\.$')
+        expect(panel.get_by_text(fetched)).to_be_visible()
+
+        panel.get_by_role('button', name='More link actions', exact=True).click()
+        page.get_by_role('menuitem', name='New link', exact=True).click()
+        page.get_by_role('menuitem', name='Confirm? New link', exact=True).click()
+        expect(ready).to_be_visible()
+        add.click()
+        add.click()
+        expect(ready).to_be_visible()
+
+        context.request.get(original)
+        add.click()
+        add.click()
+        expect(ready).to_be_visible()
     finally:
         context.close()
 
