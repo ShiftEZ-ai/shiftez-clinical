@@ -1431,8 +1431,9 @@ function writeRoute(){
   if(viewRange&&!plannerViewId)q.set('range',viewRange);if(layerMode!=='edit'&&workspaceId)q.set('mode',layerMode);if(layerMode==='side'&&compareId)q.set('compare',compareId);if(sourcePublication)q.set('source',sourcePublication);if(onePerson())q.set('person',onePerson());
   const query=q.toString(),route='#schedule/'+(plannerViewId?'v.'+encodeURIComponent(plannerViewId):schedView)+'/'+planDay+(query?'?'+query:'');
   // Never over a navigation already asked for (the hash changed, its event not yet handled): a late redraw finishing in
-  // between would otherwise put the old view back, whichever page or view was asked for.
-  if(view!=='schedule'||location.hash!==routeSeen||location.hash===route)return;
+  // between would otherwise put the old view back, whichever page or view was asked for. Nor over a Schedule sub-page
+  // (the Fix list, All checks, Score check): a planner draw still reading when one opened would put its week back.
+  if(view!=='schedule'||schedSubPage()||location.hash!==routeSeen||location.hash===route)return;
   history.replaceState(null,'',route);routeSeen=route;
 }
 // A refresh asked for while one runs (e.g. Undo right after a save) runs once more afterwards, so the newest server
