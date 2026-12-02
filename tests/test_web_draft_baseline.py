@@ -54,11 +54,18 @@ console.log(JSON.stringify({plans,labels,keep:m.SAFETY_KEEP,decided:m.SAFETY_DEC
 def test_unknown_groups_can_be_recorded_without_counting_them_as_changes(client_modules):
     plans = node(client_modules, """const m=await mod('draft_baseline.js');
 const unknown_omitted_sources=['duties','calendars','auto','people'];
-console.log(JSON.stringify([[],[{status:'draft'}],[{status:'department'},{status:'conflict'}]]
-  .map(changes=>m.refreshPlan({changes,unknown_omitted_sources}))));""")
-    unknown, draft_only, mixed = plans
-    assert unknown == draft_only == {'empty': '', 'decide': False, 'apply': True, 'count': 0,
-                                     'missing': 'Duties and places, Calendars, Auto-schedule settings, People'}
+const unknown_sources=[...unknown_omitted_sources,'display'];
+console.log(JSON.stringify([
+  m.refreshPlan({unknown_omitted_sources}),
+  m.refreshPlan({unknown_omitted_sources,unknown_sources:[]}),
+  ...[[],[{status:'draft'}],[{source:'display',status:'department'},{status:'conflict'}]]
+    .map(changes=>m.refreshPlan({changes,unknown_sources,unknown_omitted_sources}))]));""")
+    legacy, complete, unknown, draft_only, mixed = plans
+    assert legacy == {'empty': '', 'decide': False, 'apply': True, 'count': 0,
+                      'missing': 'Duties and places, Calendars, Auto-schedule settings, People'}
+    assert complete == {'empty': 'No department changes since this baseline was saved', 'decide': False,
+                        'apply': False, 'count': 0, 'missing': ''}
+    assert unknown == draft_only == {**legacy, 'missing': legacy['missing'] + ', Display defaults'}
     assert mixed == {**unknown, 'count': 2, 'decide': True}
 
 
@@ -95,8 +102,9 @@ def test_draft_dialogs_use_the_shared_controls():
     assert "el('summary',{},'Advanced')" in new_rota
     assert "nearestGaps(" in new_rota and 'GAPS_SHOWN' in new_rota
     # Refresh: no boilerplate description, no hash shown, an empty required reason and the shared select.
-    assert "formDialog('Refresh draft baseline',''" in refresh and 'snapshot_hash}' not in refresh
-    assert "area('Reason','')" in refresh and 'reason.input.required=true' in refresh
+    assert "formDialog('Refresh draft baseline',message" in refresh and "previousReason===undefined?'':" in refresh
+    assert 'snapshot_hash}' not in refresh and 'comparison_hash}' not in refresh
+    assert "area('Reason',previousReason??'')" in refresh and 'reason.input.required=true' in refresh
     assert 'select(`Decision for' in refresh and 'if(!plan.apply)' in refresh
     # Apply waits until every conflict is decided, saying why beside it (no explanatory paragraph).
     assert 'b.disabled=open' in refresh and "aria-describedby',why.id" in refresh and 'UNDECIDED' in refresh

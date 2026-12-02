@@ -11,6 +11,11 @@ from .test_workspace_baselines import legacy_display_draft
 pytestmark = pytest.mark.browser
 
 
+def is_baseline_apply(request):
+    return (request.url.endswith("/api/commands")
+            and (request.post_data_json or {}).get("kind") == "workspace.baseline.refresh.apply")
+
+
 def test_custom_draft_baseline_survives_reload_and_opens_refresh_review(browser, live_server, h):
     context, page = sign_in(browser, live_server, "coordinator", viewport={"width": 1440, "height": 900}, color_scheme="light")
     try:
@@ -50,7 +55,7 @@ def test_custom_draft_baseline_survives_reload_and_opens_refresh_review(browser,
         expect(refresh).not_to_contain_text(snapshot_hash)  # never the raw hash
         rota = h.get("coordinator", f"/api/workspaces/{created['id']}")["workspace"]
         preview = h.command("coordinator", "workspace.baseline.refresh.preview", {}, rota["id"], rota["revision"])
-        assert preview["unknown_omitted_sources"] == []
+        assert preview["unknown_sources"] == preview["unknown_omitted_sources"] == []
         apply = refresh.get_by_role("button", name="Apply refresh", exact=True)
         if all(c["status"] == "draft" for c in preview["changes"]):  # no department change: nothing to apply
             expect(refresh).to_contain_text("No department changes since this baseline was saved")
@@ -75,6 +80,7 @@ def test_refresh_records_the_missing_comparison_for_an_older_draft(browser, live
     path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
     original = h.get("coordinator", path)
     assert original["changes"] == [] and original["unknown_omitted_sources"]
+    assert set(original["unknown_sources"]) == set(original["unknown_omitted_sources"])
     context, page = sign_in(browser, live_server, "coordinator", viewport={"width": width, "height": height}, phone_notice=True)
     try:
         address = f"schedule/week/{draft['starts_on']}?edit={draft['id']}"
@@ -85,14 +91,17 @@ def test_refresh_records_the_missing_comparison_for_an_older_draft(browser, live
         incomplete = page.get_by_role("button", name="Comparison incomplete", exact=True)
         expect(incomplete).to_be_visible()
         expect(page.get_by_role("button", name=re.compile(r"^\d+ (confirmed )?department change"))).to_have_count(0)
-        planner_tool(page, "Refresh draft baseline")
+        with page.expect_response(lambda r: r.url.endswith(path)) as read:
+            planner_tool(page, "Refresh draft baseline")
+        reviewed = read.value.json()
+        assert re.fullmatch(r"[0-9a-f]{64}", reviewed["comparison_hash"])
         dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
         for group in ("People", "Duties and places", "Calendars", "Rules and adjustments", "Score and fairness",
                       "Auto-schedule settings"):
             expect(dialog).to_contain_text(group)
         for group in ("Display defaults", "Scheduler version"):
             expect(dialog).not_to_contain_text(group)
-        expect(dialog).to_contain_text("Applying this refresh records the current department values for future comparisons.")
+        expect(dialog).to_contain_text("Applying this refresh records the missing values for future comparisons.")
         expect(dialog).not_to_contain_text("No department changes")
         expect(dialog.get_by_role("table")).to_have_count(0)
         reason = dialog.get_by_label("Reason", exact=True)
@@ -102,16 +111,18 @@ def test_refresh_records_the_missing_comparison_for_an_older_draft(browser, live
         assert h.get("coordinator", path)["baseline"]["id"] == original["baseline"]["id"]
 
         reason.fill("Record the starting values for future comparisons")
-        with page.expect_request(lambda r: r.url.endswith("/api/commands") and
-                                 (r.post_data_json or {}).get("kind") == "workspace.baseline.refresh.apply") as sent:
+        with page.expect_request(is_baseline_apply) as sent:
             save_dialog(dialog, "Apply refresh")
-        assert sent.value.post_data_json["payload"] == {
+        body = sent.value.post_data_json
+        assert (body["target_id"], body["expected_revision"]) == (draft["id"], reviewed["revision"])
+        assert body["payload"] == {
             "reason": "Record the starting values for future comparisons", "decisions": {},
-            "expected_baseline_hash": original["baseline"]["snapshot_hash"],
+            "expected_baseline_hash": reviewed["baseline"]["snapshot_hash"],
+            "expected_comparison_hash": reviewed["comparison_hash"],
         }
         after = h.get("coordinator", path)
         assert after["baseline"]["id"] != original["baseline"]["id"]
-        assert after["unknown_omitted_sources"] == after["changes"] == []
+        assert after["unknown_sources"] == after["unknown_omitted_sources"] == after["changes"] == []
         expect(incomplete).to_have_count(0)
         planner_tool(page, "Refresh draft baseline")
         expect(dialog).to_contain_text("No department changes since this baseline was saved")
@@ -122,32 +133,77 @@ def test_refresh_records_the_missing_comparison_for_an_older_draft(browser, live
 
 
 def test_incomplete_comparison_keeps_confirmed_changes_and_conflict_decisions(browser, live_server, h):
-    draft = h.command("coordinator", "workspace.create", {
-        "name": "Mixed comparison", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
-        "baseline": {"mode": "custom", "sources": ["rules", "display"]},
-    })["workspace"]
+    check_stale_review(browser, live_server, h, "STALE_BASELINE")
+
+
+def test_changed_workspace_revision_requires_a_new_baseline_review(browser, live_server, h):
+    check_stale_review(browser, live_server, h, "STALE_REVISION")
+
+
+def check_stale_review(browser, live_server, h, stale_code):
+    draft = legacy_display_draft(h)
     path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    current = h.get("coordinator", path)
+    reviewed = {
+        **current, "unknown_omitted_sources": ["auto"], "unknown_sources": ["auto", "display"],
+        "ready": False, "conflicts": ["display", "rules"],
+        "changes": [{"source": "display", "status": "conflict", "safety": False},
+                    {"source": "rules", "status": "conflict", "safety": True, "mandatory": True}],
+    }
+    if stale_code == "STALE_REVISION":
+        reviewed["revision"] -= 1
+    else:
+        reviewed["comparison_hash"] = "0" * 64
     context, page = sign_in(browser, live_server, "coordinator")
     try:
-        # Supply a mixed preview to exercise the dialog's two conflict outcomes together.
-        page.route("**" + path, h.route_json("coordinator", path, lambda preview: {
-            **preview, "unknown_omitted_sources": ["auto"], "ready": False, "conflicts": ["display", "rules"],
-            "changes": [{"source": "display", "status": "conflict", "safety": False},
-                        {"source": "rules", "status": "conflict", "safety": True, "mandatory": True}],
-        }))
+        # Only the first review is synthetic. The real Apply refuses it and the next review reads the server.
+        page.route("**" + path, lambda route: route.fulfill(json=reviewed))
+        sent = []
+        page.on("request", lambda request: sent.append(request.post_data_json) if is_baseline_apply(request) else None)
         navigate(page, f"planner/{draft['id']}")
         page.get_by_role("button", name=re.compile(r"^2 confirmed department changes .*comparison incomplete$")).click()
         dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
-        expect(dialog).to_contain_text("This draft has no earlier values for Auto-schedule settings.")
+        expect(dialog).to_contain_text("Earlier values are missing for Auto-schedule settings, Display defaults.")
         expect(dialog.get_by_role("row").filter(has_text="Rules and adjustments")).to_contain_text(
             "Use department · mandatory safety rules stay with the department")
         choice = dialog.get_by_label("Decision for Display defaults", exact=True)
         apply = dialog.get_by_role("button", name="Apply refresh", exact=True)
-        dialog.get_by_label("Reason", exact=True).fill("Review the confirmed changes")
+        reason = dialog.get_by_label("Reason", exact=True)
+        reason.fill("Review the confirmed changes")
         expect(apply).to_be_disabled()
         expect(dialog.get_by_role("status")).to_have_text("Choose an outcome for each conflict")
         choice.select_option("keep_draft")
         expect(apply).to_be_enabled()
+        page.unroute("**" + path)
+        with (page.expect_response(lambda r: is_baseline_apply(r.request)) as refused,
+              page.expect_response(lambda r: r.url.endswith(path)) as read):
+            apply.click()
+        assert refused.value.status == 409 and refused.value.json()["error"]["code"] == stale_code
+        assert len(sent) == 1 and sent[0]["expected_revision"] == reviewed["revision"]
+        assert sent[0]["payload"] == {
+            "expected_baseline_hash": reviewed["baseline"]["snapshot_hash"],
+            "expected_comparison_hash": reviewed["comparison_hash"],
+            "decisions": {"display": "keep_draft", "rules": "use_department"}, "reason": "Review the confirmed changes",
+        }
+
+        latest = read.value.json()
+        assert latest["baseline"]["id"] == current["baseline"]["id"] and latest["unknown_sources"]
+        expect(dialog).to_contain_text("The comparison changed. Review it again.")
+        expect(dialog.get_by_role("table")).to_have_count(0)
+        expect(choice).to_have_count(0)
+        expect(reason).to_have_value("Review the confirmed changes")
+        expect(apply).to_be_enabled()
+        assert len(sent) == 1
+        reason.fill("Record the missing values after review")
+        save_dialog(dialog, "Apply refresh")
+        assert len(sent) == 2 and sent[1]["expected_revision"] == latest["revision"]
+        assert sent[1]["payload"] == {
+            "expected_baseline_hash": latest["baseline"]["snapshot_hash"],
+            "expected_comparison_hash": latest["comparison_hash"],
+            "decisions": {}, "reason": "Record the missing values after review",
+        }
+        after = h.get("coordinator", path)
+        assert after["baseline"]["id"] != latest["baseline"]["id"] and not after["unknown_sources"]
     finally:
         context.close()
 

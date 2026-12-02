@@ -2369,12 +2369,17 @@ function openRotaPanel(rotaId:string,ruleId=''){
   if(openRotaRulesFor(rotaId,ruleId))return;
   workspaceId=rotaId;draftNone=false;void navigate(routeHash('schedule',[schedView,planDay],{edit:rotaId}).slice(1));
 }
-type BaselineRefreshPreview={workspace_id:string;revision:number;baseline:{snapshot_hash:string;included_sources?:string[];omitted_sources?:string[]};current_hash:string;changes:{source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety?:boolean;mandatory?:boolean}[];unknown_omitted_sources?:string[];conflicts:string[];ready:boolean;captured_initial?:boolean;local_adjustments?:Row[];target_overrides?:Row[]};
+type BaselineRefreshPreview={
+  workspace_id:string;revision:number;baseline:{id:string;snapshot_hash:string;included_sources?:string[];omitted_sources?:string[]};
+  current_hash:string;comparison_hash:string;
+  changes:{source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety?:boolean;mandatory?:boolean}[];
+  unknown_sources?:string[];unknown_omitted_sources?:string[];conflicts:string[];ready:boolean;captured_initial?:boolean;local_adjustments?:Row[];target_overrides?:Row[];
+};
 type RefreshPlan=ReturnType<typeof refreshPlan>;
 const baselineDriftCache=new Map<string,RefreshPlan|null>();
 /** A draft's baseline against current department changes: the one call for the bar's count and the review dialog. */
 // A read (maintenance's GET, 93bd145ed): it never takes the write path.
-const baselinePreview=(w:Row)=>background<BaselineRefreshPreview>(`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/refresh-preview`);
+const baselinePreview=(w:Row,read:typeof background=background)=>read<BaselineRefreshPreview>(`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/refresh-preview`);
 /** The planner bar and rule detail use the same comparison and open the same review. */
 const baselineDriftButton=(w:Row,{count,missing}:RefreshPlan,inBar=true)=>{
   const noun=missing?'confirmed department change':'department change';
@@ -2412,34 +2417,53 @@ const driftBar=(w:Row,key:string)=>{const bar=document.querySelector('.planner-b
 function baselineDriftFor(w:Row){return baselineDriftCache.get(baselineDriftKey(w));}
 /** Review the department changes since a draft was created, then adopt them into its baseline. */
 async function refreshDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
-  const preview=await baselinePreview(w);
+  showBaselineReview(w,refreshPage,await baselinePreview(w));
+}
+function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:BaselineRefreshPreview,previousReason?:string){
   const changed=preview.changes||[],plan=refreshPlan(preview);
-  baselineDriftCache.set(baselineDriftKey(w),plan);
-  if(!plan.apply){showDialog('Refresh draft baseline','',body=>body.append(note(plan.empty,'info')));return;}
-  formDialog('Refresh draft baseline','',form=>{
+  const message=previousReason===undefined?'':'The comparison changed. Review it again.';
+  baselineDriftCache.set(baselineDriftKey({id:preview.workspace_id,baseline:preview.baseline}),plan);
+  if(!plan.apply){showDialog('Refresh draft baseline',message,body=>body.append(note(plan.empty,'info')));return;}
+  const review=formDialog('Refresh draft baseline',message,form=>{
     const decisions=new Map<string,HTMLSelectElement>(),fixed:Record<string,string>={};
     // L11: Apply waits, saying why, until every conflict is decided ("Choose…" until then).
     const why=el('span',{class:'decide-count',role:'status',id:`refresh-why-${w.id}`});
     const sync=()=>{const b=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
       const open=[...decisions.values()].some(s=>!s.value);why.textContent=open?UNDECIDED:'';
       if(!why.isConnected)form.querySelector('.form-footer')?.prepend(why);
-      if(b){b.disabled=open;if(open)b.setAttribute('aria-describedby',why.id);else b.removeAttribute('aria-describedby');}};
+      if(b&&!b.hasAttribute('aria-busy')){b.disabled=open;if(open)b.setAttribute('aria-describedby',why.id);else b.removeAttribute('aria-describedby');}};
     // A mandatory safety rule always follows the department: its one outcome is said, not offered.
     const decide=(item:BaselineRefreshPreview['changes'][number])=>{const name=baselineSourceLabel(item.source);
       if(item.safety){fixed[item.source]='use_department';return SAFETY_DECIDED;}
       const s=select(`Decision for ${name}`,[{value:'use_department',label:'Use department'},{value:'keep_draft',label:'Keep this draft'}]);
       s.input.setAttribute('aria-label',`Decision for ${name}`);s.input.addEventListener('change',sync);decisions.set(item.source,s.input);return s.input;};
-    if(plan.missing)form.append(el('p',{class:'span-2'},`This draft has no earlier values for ${plan.missing}. Applying this refresh records the current department values for future comparisons.`));
+    if(plan.missing)form.append(el('p',{class:'span-2'},`Earlier values are missing for ${plan.missing}. Applying this refresh records the missing values for future comparisons.`));
     if(changed.length){
       const rows=changed.map(item=>[baselineSourceLabel(item.source),changeLabel(item),
         ...(plan.decide?[item.status==='conflict'?decide(item):'']:[])] as (string|HTMLElement)[]);
       const list=table(['Group','Change',...(plan.decide?['Decision']:[])],rows);list.classList.add('span-2');form.append(list);
     }
-    const reason=area('Reason','');reason.input.required=true;reason.input.maxLength=500;
+    const reason=area('Reason',previousReason??'');reason.input.required=true;reason.input.maxLength=500;
     form.append(reason.wrap);
     if(decisions.size)queueMicrotask(sync);  // the footer and its Apply are added after this builder returns
     return async()=>{
-      await command('workspace.baseline.refresh.apply',{expected_baseline_hash:preview.baseline.snapshot_hash,decisions:{...fixed,...Object.fromEntries([...decisions].map(([k,v])=>[k,v.value]))},reason:reason.input.value},w.id,w.revision);
+      if(!/^[a-f0-9]{64}$/.test(preview.comparison_hash))throw new Error('This comparison could not be verified. Reopen the review.');
+      try{
+        await command('workspace.baseline.refresh.apply',{
+          expected_baseline_hash:preview.baseline.snapshot_hash,expected_comparison_hash:preview.comparison_hash,
+          decisions:{...fixed,...Object.fromEntries([...decisions].map(([k,v])=>[k,v.value]))},reason:reason.input.value,
+        },w.id,preview.revision);
+      }catch(e){
+        if(!(e instanceof ApiError&&e.status===409&&(e.code==='STALE_BASELINE'||e.code==='STALE_REVISION')))throw e;
+        if(!form.isConnected)return;
+        form.replaceChildren(el('p',{class:'span-2',role:'status'},'The comparison changed. Loading the latest values…'));
+        // Start a new read even if a background drift count was already in flight before the refusal.
+        let latest:BaselineRefreshPreview;
+        try{latest=await baselinePreview(w,request);}
+        catch(error){if(form.isConnected){review.close();reportError(error);}return;}
+        if(form.isConnected){review.close();showBaselineReview(w,refreshPage,latest,reason.input.value);}
+        return;
+      }
       await refreshPage();notify('Draft baseline refreshed.','success');
     };
   },'Apply refresh');

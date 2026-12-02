@@ -21,9 +21,9 @@ export const SAFETY_KEEP='mandatory safety rules stay with the department';
 /** A safety conflict has one outcome: said as its decision, never a picker with one usable value. */
 export const SAFETY_DECIDED=`Use department · ${SAFETY_KEEP}`;
 export const UNDECIDED='Choose an outcome for each conflict';
-/** Omitted groups without an earlier comparison can be recorded by refreshing. Only confirmed changes are counted. */
-export function refreshPlan({changes=[],unknown_omitted_sources=[]}:{changes?:{status:string}[];unknown_omitted_sources?:string[]}){
-  const count=changes.filter(c=>c.status!=='draft').length,missing=unknown_omitted_sources.map(baselineSourceLabel).join(', ');
+/** A group can have both a confirmed change and missing historical values. Count only the confirmed changes. */
+export function refreshPlan({changes=[],unknown_sources,unknown_omitted_sources=[]}:{changes?:{status:string}[];unknown_sources?:string[];unknown_omitted_sources?:string[]}){
+  const count=changes.filter(c=>c.status!=='draft').length,missing=(unknown_sources??unknown_omitted_sources).map(baselineSourceLabel).join(', ');
   const apply=count>0||!!missing;
   return {count,missing,apply,decide:changes.some(c=>c.status==='conflict'),empty:apply?'':'No department changes since this baseline was saved'};
 }
