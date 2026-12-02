@@ -1104,7 +1104,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
-            require(start < end and (end - start).days <= 92, "VALUE_INVALID", "Ask for 1 to 92 days (end is the day after the last)")
+            require(start < end and (end - start).days <= s.SCHEDULE_SESSIONS_MAX_DAYS, "VALUE_INVALID",
+                    f"Ask for 1 to {s.SCHEDULE_SESSIONS_MAX_DAYS} days (end is the day after the last)")
             tag, body = schedule_view.sessions(db, actor, start, end, {i for i in (exclude or "").split(",") if i},
                                                request.headers.get("if-none-match"), collection_filter=collection_filter)
         if body is None:
@@ -4023,13 +4024,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 query = query.where(m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE)
             bindings = list(db.scalars(query))
             # Include sign-ins without bindings so authorized role managers can select them.
-            from .services.access import sign_in_identities
-            identities = list(db.scalars(select(m.Identity).where(sign_in_identities(actor, settings))))
-            if not full_access:
+            from .services.access import ROLE_TARGET_IDENTITY_FIELDS, sign_in_identities
+            identities_query = select(m.Identity).where(sign_in_identities(actor, settings))
+            if not actor.permits("admin"):
+                columns = (getattr(m.Identity, field) for field in ROLE_TARGET_IDENTITY_FIELDS)
                 return {"bindings": [record(r) for r in bindings], "identities": [
-                    {"id": i.id, "display_name": i.display_name, "disabled": i.disabled} for i in identities]}
+                    dict(row) for row in db.execute(identities_query.with_only_columns(*columns)).mappings()]}
             from .services import accounts
             from .identity_store import store_for
+            identities = list(db.scalars(identities_query))
             provider = auth_configuration.current(db, settings)
             return {"bindings": [record(r) for r in bindings], "identities": [record(i, exclude=("password_hash",)) for i in identities],
                     "accounts": accounts.account_rows(db, [i.id for i in identities]),

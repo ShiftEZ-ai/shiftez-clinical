@@ -1,4 +1,5 @@
 import re
+from sqlite3 import SQLITE_CONSTRAINT_UNIQUE
 
 INTEGRITY_CONFLICT_MESSAGE = "The write conflicts with a related or duplicate record; no partial change was committed"
 VALUE_INVALID_MESSAGE = "A value is not valid for this request"
@@ -6,6 +7,13 @@ VALUE_INVALID_MESSAGE = "A value is not valid for this request"
 PROBLEM_DETAIL_LIMIT = 50
 _PUBLIC_PROBLEM_DETAIL_FIELDS = ('rule_id', 'rule_revision', 'field', 'code', 'message')
 _INPUT_ECHOING = {'value_error', 'assertion_error', 'union_tag_invalid', 'no_such_attribute'}
+_SQLITE_UNIQUE_NAMES = {
+    'accounts.username': 'accounts_username_key',
+    'identities.issuer, identities.subject': 'identities_issuer_subject_key',
+    'people.organisation_id, people.short_code': 'uq_people_organisation_short_code',
+    'tags.department_id, tags.name': 'tags_department_id_name_key',
+    "index 'uq_catalogue_rule_waiting'": 'uq_catalogue_rule_waiting',
+}
 
 
 class Problem(Exception):
@@ -19,6 +27,8 @@ def unique_violation(error):
     original = error.orig
     if (getattr(original, 'sqlstate', None) or getattr(original, 'pgcode', None)) == '23505':
         return getattr(getattr(original, 'diag', None), 'constraint_name', None)
+    if getattr(original, 'sqlite_errorcode', None) == SQLITE_CONSTRAINT_UNIQUE:
+        return _SQLITE_UNIQUE_NAMES.get(str(original).removeprefix('UNIQUE constraint failed: '))
     return None
 
 
@@ -27,6 +37,10 @@ def integrity_problem(error):
         'uq_calendar_feeds_active': ('INTEGRITY_CONFLICT', INTEGRITY_CONFLICT_MESSAGE),
         'uq_jobs_live_generation': ('JOB_ALREADY_RUNNING', 'This draft already has a queued or running auto-schedule run'),
         'uq_jobs_live_validation': ('STALE_INPUTS', 'The rota check changed; queue it again'),
+        'uq_people_organisation_short_code': ('SHORT_CODE_TAKEN', 'This short code is already used by another person'),
+        'uq_catalogue_rule_waiting': ('PROPOSAL_WAITING', 'A change to this rule is already waiting for approval; approve or decline it first'),
+        'tags_department_id_name_key': ('TAG_NAME_TAKEN', 'A tag with this name already exists'),
+        'accounts_username_key': ('USERNAME_TAKEN', 'This sign-in name is already taken'),
     }.get(unique_violation(error), ('INTEGRITY_CONFLICT', INTEGRITY_CONFLICT_MESSAGE))
     return Problem(409, code, message)
 

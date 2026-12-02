@@ -35,8 +35,9 @@ export function causeWords(c:StopCause,when='while it ran'){
   return c.actor?`${c.actor} ${did}${target} ${when}.`:`${what}${target} ${passive} ${when}.`;
 }
 
-/** The failed-check line: its lead ("The check stopped after 2:33.") and the cause, when known. */
-export function stoppedWords(ms:number,details?:unknown){
+/** The failed-check line: its lead ("The check stopped after 2:33.") and the cause, when known. A check the server
+ *  refused before it ran (`ran` false) says so, with no elapsed time. */
+export function stoppedWords(ms:number,details?:unknown,ran=true){
   const c=causeOf(details);
-  return {lead:`The check stopped after ${clock(ms)}.`,cause:c?causeWords(c):''};
+  return {lead:ran?`The check stopped after ${clock(ms)}.`:'The check didn’t run.',cause:c?causeWords(c):''};
 }

@@ -1,5 +1,6 @@
 """Windowed schedule reads: day summaries (/api/schedule/days) and published sessions (/api/schedule/sessions), built
 on the schedule in force (docs/design/schedule-unification.md §7, §9)."""
+import json
 import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -16,6 +17,7 @@ from apps.api.services import events, schedule_view
 from packages.contracts import schemas as s
 from .governance_support import add_department_people, identity, second_department
 from .test_event_calendar import event_row
+from .test_leave_disclosure import setting
 
 DAY4, DAY9 = ("2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"), ("2026-10-09T08:00:00+03:00", "2026-10-09T12:00:00+03:00")
 
@@ -271,10 +273,101 @@ def test_staff_see_only_their_own_published_duties(h):
     assert (duty["name"], duty["assignment_type_id"]) == ("Clinical review session", h.seed["type"]) and duty["start"].startswith("2026-10-09T05:00")
     window = sessions(h, "staff")
     assert [s["start"][:10] for s in window["shifts"]] == ["2026-10-04", "2026-10-09"]
-    assert all([p["person_id"] for p in s["participants"]] == [a] for s in window["shifts"])
-    assert (window["coverage"], window["findings"], list(window["people"])) == ([], [], [a])
+    first, shared = window["shifts"]
+    assert [p["person_id"] for p in first["participants"]] == [a]
+    # The second assignee belongs to the shared-duty panel, with no separate Schedule row.
+    assert [p["person_id"] for p in shared["participants"]] == [a]
+    assert [p["person_id"] for p in shared["colleagues"]] == [b]
+    assert (window["coverage"], window["findings"], set(window["people"])) == ([], [], {a})
+    assert set(window["colleague_people"]) == {b}
     team = sessions(h)
     assert len(team["shifts"]) == 3 and len(team["shifts"][1]["participants"]) == 2 and team["coverage"]
+
+
+def test_staff_shared_session_exposes_only_duty_and_directory_fields_for_colleagues(h):
+    staff, colleague, outsider = h.seed['people']
+    identity(h, 'staff_outside_duty', ['staff'], outsider)
+    person = next(p for p in h.get('admin', '/api/catalogues?include=people')['people'] if p['id'] == colleague)
+    pager, email = '5550101', 'private-colleague@example.test'
+    person = h.configure('people', {'display_name': person['display_name'], 'pager': pager, 'work_email': email},
+                         colleague, person['revision'])['record']
+    fields = [{'key': 'staff_note', 'label': 'Staff note', 'kind': 'text', 'visibility': 'staff'},
+              {'key': 'private_note', 'label': 'Private note', 'kind': 'text', 'visibility': 'planners'}]
+    attributes = {'staff_note': 'Synthetic duty note', 'private_note': 'Synthetic planning note'}
+    typ = h.configure('assignment_types', {'name': 'Synthetic shared session', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}], 'fields': fields}})['record']
+    shared = h.shift(h.workspace(), *DAY4, people=[staff, colleague], typ=typ['id'], attributes=attributes)
+    solo = h.shift(shared['workspace'], *DAY9, people=[outsider])
+    h.publish(solo['workspace'])
+    setting(h, 'details')
+    reason = 'Synthetic private leave reason'
+    h.command('coordinator', 'availability.record', {'person_id': colleague, 'kind': 'recorded_leave',
+        'leave_type': 'Annual leave', 'start': DAY4[0], 'end': DAY4[1], 'private_reason': reason})
+
+    staff_window = sessions(h, 'staff')
+    [duty] = staff_window['shifts']
+    assert duty['id'] == shared['shift_id']
+    # The panel gets the colleague's permitted assignment fields through its own list.
+    assert [p['person_id'] for p in duty['participants']] == [staff]
+    [assignment] = duty['colleagues']
+    assert assignment['person_id'] == colleague
+    assert set(assignment) == {'id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank'}
+    assert duty['attributes'] == {'staff_note': attributes['staff_note']}
+    assert [field['key'] for field in duty['type_snapshot']['definition']['fields']] == ['staff_note']
+    assert not duty.get('double_booking_conflicts') and not duty['absence_reports']
+    assert all(value not in json.dumps(staff_window) for value in (email, reason, attributes['private_note']))
+    assert set(staff_window['people']) == {staff}
+    assert staff_window['colleague_people'][colleague] == {
+        'id': colleague, 'display_name': person['display_name'], 'short_code': person['short_code'], 'pager': pager}
+    card = h.get('staff', f'/api/people/{colleague}/card')
+    assert {c['value'] for c in card['contacts']} == {pager}
+
+    planned = sessions(h)['shifts'][0]
+    assert planned['attributes'] == attributes
+    planned_colleague = next(p for p in planned['participants'] if p['person_id'] == colleague)
+    assert {'fixed', 'override_reason', 'source_actor_id'} <= planned_colleague.keys()
+    assert [(flag['person_id'], flag['leave']['note']) for flag in planned['double_booking_conflicts']] == [(colleague, reason)]
+    outsider_window = sessions(h, 'staff_outside_duty')
+    assert [row['id'] for row in outsider_window['shifts']] == [solo['shift_id']]
+    assert set(outsider_window['people']) == {outsider}
+    assert not outsider_window.get('colleague_people')
+
+    pager_type = next(t for t in h.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'pager')
+    h.configure('contact_types', {**{k: pager_type[k] for k in s.ContactTypeInput.model_fields},
+        'visibility': {'mode': 'self_and_admins'}}, pager_type['id'], pager_type['revision'])
+    assert 'pager' not in sessions(h, 'staff')['colleague_people'][colleague]
+    assert h.get('staff', f'/api/people/{colleague}/card')['contacts'] == []
+
+
+def test_staff_open_places_come_from_the_live_whole_session_check(h):
+    staff, colleague, outsider = h.seed['people']
+    identity(h, 'staff_two', ['staff'], colleague)
+    h.policy({'kind': 'minimum_cover', 'minimum': 2})
+    full = h.shift(h.workspace(), *DAY4, people=[staff, colleague])
+    gap = h.shift(full['workspace'], *DAY9, people=[staff, colleague])
+    other = h.shift(gap['workspace'], '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00',
+                    people=[colleague, outsider])
+    pub = h.publish(other['workspace'])['publication_id']
+    published = h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts']
+    gap_duty = next(row for row in published if row['id'] == gap['shift_id'])
+    away = next(p for p in gap_duty['participants'] if p['person_id'] == colleague)
+    report = h.command('staff_two', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+                       'assignment_id': away['id'], 'reason': 'Synthetic absence'})['record']
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent absence decision'},
+              target=report['id'], revision=report['revision'])
+
+    window = sessions(h, 'staff')
+    assert {row['id']: [p['person_id'] for p in row['participants']] for row in window['shifts']} == {
+        full['shift_id']: [staff], gap['shift_id']: [staff]}
+    assert all([p['person_id'] for p in row['colleagues']] == [colleague] for row in window['shifts'])
+    assert window['coverage'] == [] and window['findings'] == []
+
+    live = h.get('staff', f'/api/publications/{pub}/coverage')['evaluation']
+    places = {}
+    for row in live['coverage']:
+        places[row['shift_id']] = max(places.get(row['shift_id'], 0), row['places_open'])
+    assert places == {full['shift_id']: 0, gap['shift_id']: 1}
+    assert live['findings'] == []
 
 
 def test_exclude_leaves_out_the_amended_rota(h):
