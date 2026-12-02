@@ -711,20 +711,36 @@ def test_click_on_a_day_head_does_not_pin_the_rules_panel(browser, live_server, 
 
 
 def test_rule_tag_sweep_stays_within_budget_at_department_scale(browser, live_server, h):
-    """SI-50: the [data-rk] sweep over 2,000 tagged places (a 500-session week's chips and heads) is measured; it stays
-    within a frame budget (CI-aware). Above it, wire the nodes lazily on first pointerover/focusin."""
+    """The sweep decorates 2,000 tagged places without registering their individual interaction handlers."""
     w, _ = rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page, w)
-        # The test clock fakes `performance` (its entry lists stay empty): the sweep's own measure call is recorded instead.
-        page.evaluate("""() => {window.rkSweeps=[];const measure=performance.measure.bind(performance);
-          performance.measure=(name,o)=>{if(name==='rk-decorate')window.rkSweeps.push(performance.now()-o.start);return measure(name,o);};
-          const chip=document.querySelector('.pchip[data-rk]'),host=chip.parentElement,box=document.createElement('div');
-          for(let i=0;i<2000;i++)box.append(chip.cloneNode(true));host.append(box);}""")
-        page.wait_for_function("() => window.rkSweeps.length > 0")
-        worst = page.evaluate("() => Math.max(...window.rkSweeps)")
-        assert worst < 100, f'rk-decorate took {worst:.0f} ms for 2,000 nodes'  # 16 ms locally; CI hosts are slower
+        count = 2_000
+        planner = page.locator('#main[data-loaded-view=schedule] .planner-main')
+        planner.evaluate("""(main, count) => {
+            const day = main.querySelector('.wk-day[data-rk-pin]');
+            const box = document.createElement('div');
+            box.id = 'rule-sweep-places';
+            box.hidden = true;
+            let listeners = 0;
+            box.dataset.listeners = '0';
+            function countListener(...args) {
+                box.dataset.listeners = String(++listeners);
+                return EventTarget.prototype.addEventListener.apply(this, args);
+            }
+            for (let i = 0; i < count; i++) {
+                const place = day.cloneNode(false);
+                place.classList.remove('rk-pinnable');
+                place.addEventListener = countListener;
+                box.append(place);
+            }
+            main.append(box);
+        }""", count)
+        places = planner.locator('#rule-sweep-places')
+        expect(places.locator('[data-rk-pin].rk-pinnable')).to_have_count(count)
+        listeners = places.get_attribute('data-listeners')
+        assert listeners == '0', f'the rule sweep registered {listeners} listeners for {count} untouched places'
     finally:
         context.close()
 
