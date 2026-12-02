@@ -2446,7 +2446,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             break
         narrow(shortlist)
         if values is None:
-            status = cp_model.UNKNOWN  # a shortlist without a schedule says nothing about the whole department
+            status = cp_model.UNKNOWN
         for tier in searched:
             coverage_tier = next((index for index, name in enumerate(names) if name == 'coverage'), None)
             if (values is not None and coverage_tier is not None and tier > coverage_tier and coverage_tier in searched
@@ -2510,8 +2510,14 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             attempted = False
             for core in ([True] if shortlist and not deterministic else [True, False]) if deficit and values is None else [deficit]:
                 trial_solver = new_solver(core)
-                budget = max(0, limit / 2 if core and values is None and (not shortlist or deterministic)
-                             else until - slice_clock())
+                if core and values is None and (not shortlist or deterministic):
+                    budget = limit / 2
+                elif attempted and strict_attempt and not deterministic:
+                    # Carry live extensions into fallback, keeping the time set aside by the original allocation.
+                    budget = available_search() - (remaining - limit)
+                else:
+                    budget = until - slice_clock()
+                budget = max(0, budget)
                 if strict_attempt and not deterministic and budget <= 0:
                     break
                 if deterministic:
@@ -2638,6 +2644,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             if feasibility_only:
                 break
             bound(tier, objective, objective_bound(best, 0))
+        if shortlist and values is None and status == cp_model.INFEASIBLE:
+            # Only the full candidate model can establish a conflict, even if Stop prevents widening.
+            status = cp_model.UNKNOWN
     if (values is None and status in (cp_model.UNKNOWN, cp_model.INFEASIBLE)
             and any(name == 'coverage' for name in names)):
         block_later_tiers()

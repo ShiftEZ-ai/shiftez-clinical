@@ -46,6 +46,8 @@ def test_generation_reports_only_confirmed_infeasibility(h, clock, monkeypatch, 
     if confirmed == cp_model.INFEASIBLE:
         assert result['status'] == 'requirements_conflict'
         assert result['generation_outcome']['strict_status'] == 'INFEASIBLE'
+        assert [(attempt['candidates'], attempt['status'])
+                for attempt in result['phase_timings']['strict_probe_attempts']] == [('all', 'INFEASIBLE')]
         assert result['conflict']['timing']['budget_seconds'] == 1
     else:
         assert result['status'] != 'requirements_conflict'
