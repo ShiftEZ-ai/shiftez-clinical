@@ -258,7 +258,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   if(shift.cancelled)box.append(note('Closed · '+(shift.cancellation_reason||'Reason not recorded on this older session.')));
   else if(shift.closed)box.append(note(closureText(shift,o.name)));
   const clash=o.clash===false?null:clashNote(shift,o.refresh);if(clash)box.append(clash);
-  const people=shift.participants as Row[];
+  const people=[...shift.participants,...(shift.colleagues||[])] as Row[];
   const errs=((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id&&f.severity==='error');
   // The panel's own key (the shared legend): its pills' duty hue and its team boxes, as drawn (every mark has one).
   const key=legend('Key');

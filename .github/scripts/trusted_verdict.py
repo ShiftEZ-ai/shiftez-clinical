@@ -15,7 +15,8 @@ import known_skips
 import canary_evidence
 import node_census
 import hardening
-from trusted_ci import (PR_SMOKE, census_files, pr_changed_files, pr_scope, quarantine_policy, quarantine_revision,
+from trusted_ci import (PR_SMOKE, affected_files, census_files, pr_changed_files, pr_scope,
+                        quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
 from latest_reports import earlier_reports, validate_selected_reports
@@ -39,7 +40,7 @@ def policy_context(data, kind, candidate):
     return branch, policy.push_base(data, branch, candidate) if kind == "push" else candidate
 
 
-def assert_inventory(plan, raw_inventory, counts, scope=None):
+def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=False):
     if plan.get("smoke") is not False or set(plan.get("suites", {})) != {"unit", "browser"}:
         raise ValueError("Public verdict requires both functional suites")
     selected = {"unit": [], "browser": []}
@@ -53,28 +54,41 @@ def assert_inventory(plan, raw_inventory, counts, scope=None):
         suite = "browser" if name.rsplit("/", 1)[-1].startswith("test_browser") else "unit"
         selected[suite].append(name)
     partial = "selection" in plan
+    no_browser = partial and not plan["suites"]["browser"]["shards"]
     selected_files = set()
     for suite, expected in selected.items():
         shards = plan["suites"][suite]["shards"]
         actual = [path for row in shards for path in row["files"]]
         count_ok = 1 <= len(shards) <= counts[suite] if partial else len(shards) == counts[suite]
         files_ok = set(actual) <= set(expected) if partial else set(actual) == set(expected)
+        if no_browser and suite == "browser":
+            count_ok = exact_base
         if not count_ok or not files_ok or len(actual) != len(set(actual)) or not all(row["files"] for row in shards):
             raise ValueError("Candidate plan omits, duplicates or misclassifies committed test files")
         selected_files.update(actual)
     if partial:
         if scope is None:
             raise ValueError("Partial selection requires an ordinary pull request targeting a working branch")
-        required = PR_SMOKE | (scope & (set(selected["unit"]) | set(selected["browser"])))
-        if plan["selection"] != {"reason": "affected"} or not required <= selected_files:
+        inventory = set(selected["unit"]) | set(selected["browser"])
+        if no_browser:
+            required = affected_files(scope, inventory, exact_base=exact_base)
+            covered = required is not None and required == selected_files
+        else:
+            required = PR_SMOKE | (scope & inventory)
+            covered = required <= selected_files
+        if plan["selection"] != {"reason": "affected"} or not covered:
             raise ValueError("Partial selection disagrees with the PR scope or omits required test files")
     return selected_files
 
 
-def required_producers(raw):
+def required_producers(raw, plan=None):
     needs = policy.decode(raw)
-    if set(needs) != {"checks", "static", "unit", "browser"} or any(row.get("result") != "success" for row in needs.values()):
-        raise ValueError("Every producer must run and succeed")
+    expected = dict.fromkeys(("checks", "static", "unit", "browser"), "success")
+    if (os.getenv("GITHUB_EVENT_NAME") == "pull_request" and plan is not None
+            and "selection" in plan and not plan["suites"]["browser"]["shards"]):
+        expected["browser"] = "skipped"
+    if {job: row.get("result") for job, row in needs.items()} != expected:
+        raise ValueError("Every selected producer must run and succeed")
 
 
 def verify_canaries(reports, *, allow_product_errors, **options):
@@ -151,9 +165,9 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     flags=hardening.load()
-    required_producers(os.environ["NEEDS_JSON"])
     plan_path, reports, output = args.plan.resolve(), args.reports.resolve(), args.output.resolve()
     plan = policy.decode(plan_path.read_bytes())
+    required_producers(os.environ["NEEDS_JSON"], plan)
     require_plan_allowance_date(plan)
     candidate = policy.commit(os.environ["CANDIDATE_SHA"])
     policy.git = git
@@ -174,11 +188,12 @@ def main():
     if plan["sha"] != candidate or plan["tree"] != source_tree or plan["base_sha"] != base:
         raise ValueError("Evidence is not bound to the independently resolved candidate/target")
     partial = "selection" in plan
-    scope = (pr_scope(data, git, policy.commit(git("rev-parse", "HEAD").decode().strip()), base, candidate)
-             if partial and kind == "pull_request" else None)
+    trusted_sha = policy.commit(git("rev-parse", "HEAD").decode().strip())
+    scope = pr_scope(data, git, trusted_sha, base, candidate) if partial and kind == "pull_request" else None
     config = settings(plan=plan)
     selected_files = assert_inventory(plan, git("ls-tree", "-r", "-z", candidate, "--", "tests"),
-                                      {suite: config[suite + "_shards"] for suite in ("unit", "browser")}, scope)
+                                      {suite: config[suite + "_shards"] for suite in ("unit", "browser")}, scope,
+                                      exact_base=trusted_sha == base)
     if policy.bootstrap(data, kind, base):
         if partial:
             raise ValueError("Bootstrap requires the full plan")
@@ -193,7 +208,12 @@ def main():
     # All code imports resolve under this trusted source, never the candidate or artifact directory.
     sys.path[:0] = [str(TRUSTED / "ci"), str(TRUSTED / ".github/scripts")]
     import make_known_failures as maker
-    quarantine_registry, quarantine = quarantine_policy(base, quarantine_revision(branch, default, base, candidate), old, current)
+    # Checks verifies history against the event target before fan-out. Verify it here when that check
+    # did not run (push) or the tested PR merge commit used a later target.
+    check_history = kind == "push" or (kind == "pull_request" and base != data["pull_request"]["base"]["sha"])
+    quarantine_registry, quarantine = quarantine_policy(
+        base, quarantine_revision(branch, default, base, candidate), old, current,
+        allow_new_flakes=base == census_base, repository=data["repository"]["full_name"], check_history=check_history)
     if quarantine:
         maker.write_summary_lines([expired_issue_summary(quarantine, utc_today())])
     first_attempt = maker.first_attempt_gate(plan)
