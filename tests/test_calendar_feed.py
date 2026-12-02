@@ -29,15 +29,21 @@ def events(response):
             for block in unfolded.split('BEGIN:VEVENT\r\n')[1:]]
 
 
-def test_feed_controls_can_only_change_the_subscription_the_reader_saw(h):
-    def change(kind, seen, revision=None):
-        reply = h.client('staff').post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())},
-            json={'kind': 'calendar_feed.' + kind, 'payload': {'expected_feed_id': seen}, 'expected_revision': revision})
-        return reply.status_code  # a successful response can contain a bearer link
+def feed_change(h, kind, seen, revision=None, person=None, payload=None):
+    payload = payload or {'expected_feed_id': seen, 'expected_person_id': person or h.get('staff', '/api/me')['person_id']}
+    reply = h.client('staff').post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())},
+        json={'kind': 'calendar_feed.' + kind, 'payload': payload, 'expected_revision': revision})
+    return reply.status_code  # a successful response can contain a bearer link
 
-    def rows():
-        with transaction(h.app.state.engine) as db:
-            return [(f.id, f.revoked) for f in db.scalars(select(m.CalendarFeed))]
+
+def feed_rows(h):
+    with transaction(h.app.state.engine) as db:
+        return [(f.id, f.person_id, f.revoked) for f in db.scalars(select(m.CalendarFeed))]
+
+
+def test_feed_controls_can_only_change_the_subscription_the_reader_saw(h):
+    change = lambda *args: feed_change(h, *args)
+    rows = lambda: [(feed, revoked) for feed, _, revoked in feed_rows(h)]
 
     assert change('create', None) == 200
     assert change('create', None) == 409
@@ -52,6 +58,24 @@ def test_feed_controls_can_only_change_the_subscription_the_reader_saw(h):
     assert dict(rows()) == {first['feed_id']: True, second['feed_id']: False}
     assert change('revoke', second['feed_id'], second['revision']) == 200
     assert h.get('staff', '/api/calendar-feed')['active'] is False
+
+
+def test_subscribe_refuses_a_person_binding_changed_after_the_offer(h):
+    from .test_identity_person_link import link
+    account, other = h.seed['identities']['staff'], h.seed['people'][2]
+    shown = h.get('staff', '/api/calendar-feed')
+    assert shown['linked'] is True and shown['active'] is False and shown['person_id'] != other
+    link(h, account, other)  # an administrator changes the link between the offer and the write
+    assert feed_change(h, 'create', None, person=shown['person_id']) == 409
+    assert feed_change(h, 'create', None, payload={'expected_feed_id': None}) == 422  # the guard always names the person
+    assert feed_rows(h) == []
+    fresh = h.get('staff', '/api/calendar-feed')
+    assert fresh['person_id'] == other and fresh['active'] is False
+    assert feed_change(h, 'create', None, person=fresh['person_id']) == 200
+    assert [(person, revoked) for _, person, revoked in feed_rows(h)] == [(other, False)]
+    link(h, account, None)  # the feed read reports an unlink itself (the web panel ends its visit on it)
+    unlinked = h.get('staff', '/api/calendar-feed')
+    assert unlinked['linked'] is False and unlinked['person_id'] is None
 
 
 def test_private_calendar_secret_is_returned_once_without_persisting_in_receipts(h):

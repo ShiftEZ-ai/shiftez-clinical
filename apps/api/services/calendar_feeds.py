@@ -34,10 +34,11 @@ def feed_command(db, actor, command):
         old.hidden_event_type_ids = sorted(ids)
         old.revision += 1
         return {"active": True, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids}
-    if 'expected_feed_id' in command.payload:
+    if command.payload:  # an empty payload is the unguarded form older clients send
         change = s.CalendarFeedChangeInput.model_validate(command.payload)
-        require(change.expected_feed_id == (old.id if old else None), "STALE_CALENDAR_FEED",
-                "The calendar subscription changed. Check its current state before trying again.", 409)
+        # The person shown when the control was offered: a binding changed since then never gets this reader's link.
+        require(change.expected_person_id == actor.person_id and change.expected_feed_id == (old.id if old else None),
+                "STALE_CALENDAR_FEED", "The calendar subscription changed. Check its current state before trying again.", 409)
         if old:
             expected(old, command.expected_revision)
     if old:

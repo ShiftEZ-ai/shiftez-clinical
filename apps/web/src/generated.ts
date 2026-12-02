@@ -887,6 +887,7 @@ export type BulkWhere = {
 
 export type CalendarFeedChangeInput = {
   "expected_feed_id": string | null;
+  "expected_person_id": string;
 };
 
 export type CalendarFeedSettingsInput = {

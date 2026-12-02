@@ -44792,10 +44792,16 @@
           }
         ],
         "title": "Expected Feed Id"
+      },
+      "expected_person_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Expected Person Id",
+        "type": "string"
       }
     },
     "required": [
-      "expected_feed_id"
+      "expected_feed_id",
+      "expected_person_id"
     ],
     "title": "CalendarFeedChangeInput",
     "type": "object"

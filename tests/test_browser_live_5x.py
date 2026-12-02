@@ -332,6 +332,66 @@ def test_exports_discards_a_create_reply_across_unlink_and_relink(private_feed_b
         context.close()
 
 
+def test_home_calendar_holds_stop_while_a_committed_create_awaits_its_reply(private_feed_browser, live_server, h):
+    published(h)
+    context, page = sign_in(private_feed_browser, live_server, 'staff', PHONE, phone_notice=True)
+    revokes = []
+    page.on('request', lambda r: revokes.append(1) if r.method == 'POST' and r.url.endswith('/api/commands')
+            and r.post_data_json.get('kind') == 'calendar_feed.revoke' else None)
+    try:
+        add = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
+        add.click()
+        hold_calendar_reply(page, '/api/commands', page.get_by_role('button', name='Subscribe in my calendar').click)
+        add.click()
+        add.click()  # reopened: its read shows the committed row while the create's reply is still held
+        more = page.get_by_role('button', name='More link actions', exact=True)
+        expect(more).to_be_disabled()
+        more.click(force=True)
+        expect(page.get_by_role('menuitem', name='Stop sharing', exact=True)).to_have_count(0)
+        page.evaluate("window.releaseHomeFeed()")
+        expect(more).to_be_enabled()
+        assert revokes == []
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['active'] is True and feed_rows(h) == {saved['feed_id']: False}
+        more.click()
+        page.get_by_role('menuitem', name='Stop sharing', exact=True).click()
+        page.get_by_role('menuitem', name='Confirm? Stop sharing', exact=True).click()
+        expect(page.get_by_role('button', name='Subscribe in my calendar', exact=True)).to_be_visible()
+        assert len(revokes) == 1 and feed_rows(h) == {saved['feed_id']: True}
+    finally:
+        context.close()
+
+
+def test_home_calendar_ends_the_visit_when_its_own_read_sees_an_unlink(private_feed_browser, live_server, h):
+    published(h)
+    context, page = sign_in(private_feed_browser, live_server, 'staff', PHONE, phone_notice=True)
+    try:
+        add = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
+        panel = page.locator('#main .subscription')
+        add.click()
+        panel.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
+        page.wait_for_function("!!document.querySelector('#main .subscription input[data-private]')?.value")
+        # Every account read answers with the snapshot from before the unlink: only the calendar read can see it.
+        account = page.evaluate("fetch('/api/me', {cache:'no-store'}).then(r => r.json())")
+        page.route('**/api/me', lambda route: route.fulfill(json=account))
+        add.click()
+        staff = h.seed['identities']['staff']
+        link_person(h, staff, None)
+        add.click()
+        expect(panel).to_have_count(0)
+        expect(add).to_have_attribute('aria-expanded', 'false')
+        link_person(h, staff, h.seed['people'][0])
+        foreground_refresh(page, 'home')
+        absent = "!document.querySelector('#main .subscription input[data-private], #main .subscription-apps a')"
+        assert page.evaluate(absent)
+        add.click()
+        expect(panel.get_by_role('button', name='More link actions', exact=True)).to_be_visible()
+        assert page.evaluate(absent)
+        assert h.get('staff', '/api/calendar-feed')['active'] is True
+    finally:
+        context.close()
+
+
 def test_live_53_coming_up_lists_more_duties_with_whole_names(browser, live_server, h):
     w = h.workspace('Coming up rota', day(), day(7))
     for n in range(6):

@@ -992,6 +992,7 @@ function aboutDialog(){
 // The rule catalogue (admin flag, off by default) is the Rules page; whoever the server lets read rules may read it.
 const ruleCatalogueOn=()=>!!(me?.department as Row|undefined)?.display_settings?.rule_catalogue;
 function applyDisplay(){
+  feedReaderStale=false;  // the account was read again
   if(feedVisit&&!feedVisit.current())forgetFeedVisit();  // a reader change ends the visit even when Exports has no panel
   if(me){setTableAccount(me.identity_id,me.department.id);setWeekStart(me.organisation.week_start,me.organisation.timezone);setWeekend((me.department as Row|undefined)?.weekend_days);setLeaveDisplay((me.department as Row|undefined)?.leave_reason_display,me.person_id);if(!catalogues.assignment_types)setTypeColours(me.duty_types||[]);}const d=(me?.department as Row|undefined)?.display_settings||{};
   Object.assign(paths.rules,{title:'Rules',roles:[ruleCatalogueOn()?CAPABILITY.RULES_READ:CAPABILITY.RULES_PAGE]});/* B128: the contract's role lists, never a copy */setDepartmentNames(d.names_default);setDepartmentProperties(d.person_labels_enabled===true&&Array.isArray(d.properties)&&d.properties.length?d.properties as ViewProperty[]:null);codeRules.ignoreAl=d.ignore_al_prefix!==false;codeRules.unique=d.avoid_duplicate_codes!==false;
@@ -1454,20 +1455,25 @@ const stepOf=():number|null=>typeof history.state?.step==='number'?history.state
 let shownStep=0;
 /** A private link and its redraw callback belong to one reader and page visit, including refreshes of that page. */
 type ShownFeed={id:string;path?:string;recovered:boolean}|null;
-type FeedVisit=HomeSubscription&{page:AbortSignal;shown:ShownFeed;draw?:(focus?:HTMLElement|null)=>Promise<void>;changing?:Promise<void>};
+type FeedVisit=HomeSubscription&{page:AbortSignal;shown:ShownFeed;draw?:(focus?:HTMLElement|null)=>Promise<void>;changing?:Promise<unknown>};
 let feedVisit:FeedVisit|null=null;
+/** A feed read saw a person binding newer than the account (`me`): no calendar visit opens until the account is read again. */
+let feedReaderStale=false;
 function forgetFeedVisit(){
   if(!feedVisit)return;
   feedVisit.page.removeEventListener('abort',forgetFeedVisit);
   feedVisit.panel?.remove();feedVisit.shown=null;feedVisit=null;closeOrphanPopover();
+  for(const b of document.querySelectorAll('#main [data-home-calendar]'))b.setAttribute('aria-expanded','false');
 }
 onSessionReset(forgetFeedVisit);
+/** An unlink or a change of person seen first by the feed read ends the visit, its pending replies and its one-time link. */
+function feedReaderChanged(){feedReaderStale=true;forgetFeedVisit();void refresh(true,new Set<LiveScope>(['access']));}
 function calendarVisit():FeedVisit{
   if(feedVisit?.current())return feedVisit;
   forgetFeedVisit();
   const {identity_id,person_id,department,organisation}=me!,page=pageReadSignal();
   const visit:FeedVisit={page,shown:null,open:()=>{visit.panel??=subscriptionPanel(visit);void visit.draw?.();},
-    current:()=>feedVisit===visit&&!!me&&me.identity_id===identity_id&&me.person_id===person_id&&
+    current:()=>feedVisit===visit&&!feedReaderStale&&!!me&&me.identity_id===identity_id&&me.person_id===person_id&&
       me.department.id===department.id&&me.organisation.id===organisation.id};
   feedVisit=visit;page.addEventListener('abort',forgetFeedVisit,{once:true});return visit;
 }
@@ -7151,7 +7157,7 @@ function subscriptionPanel(visit:FeedVisit){
     let state:Row;
     try{
       state=await request<Row>('/api/calendar-feed',{signal:visit.page});
-      if(state.linked!==true||typeof state.active!=='boolean'||(state.active
+      if(typeof state.active!=='boolean'||(state.active
         ?typeof state.feed_id!=='string'||!state.feed_id||!Number.isInteger(state.revision)||state.revision<1
         :state.feed_id!==null||state.revision!==null))
         throw new Error('The calendar subscription could not be confirmed.');
@@ -7160,9 +7166,11 @@ function subscriptionPanel(visit:FeedVisit){
       return;
     }
     if(!current())return;
+    if(state.linked!==true||state.person_id!==me!.person_id){feedReaderChanged();return;}
     if(!state.active||visit.shown?.id!==state.feed_id)visit.shown=null;
     const path=visit.shown?.path,recovered=!!visit.shown?.recovered;
-    const condition:CalendarFeedChangeInput={expected_feed_id:state.active?state.feed_id:null};
+    // The server refuses the change if the subscription or the linked person differs from what this read showed.
+    const condition:CalendarFeedChangeInput={expected_feed_id:state.active?state.feed_id:null,expected_person_id:state.person_id};
     // The link is a bearer credential: data-private keeps it out of every feedback picture (CC-01).
     const url=path?location.origin+path:'';
     const link=url?el('input',{type:'text',readonly:true,value:url,class:'feed-url','aria-label':'Your private calendar link','data-private':''}) as HTMLInputElement:null;
@@ -7176,16 +7184,20 @@ function subscriptionPanel(visit:FeedVisit){
       el('a',{class:'button secondary',href:`https://outlook.office.com/calendar/0/addfromweb?url=${encodeURIComponent(url)}&name=Rota`,target:'_blank',rel:'noopener noreferrer'},'Outlook on the web')):null;
     // Focus follows the change: the new link, or Subscribe once sharing stopped (not dropped to the page).
     const settle=()=>visit.current()&&document.querySelector<HTMLElement>('#main .subscription')?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
+    // One change at a time per visit: a different action stays visibly held until it settles, never merged into it.
     const change=(kind:'create'|'revoke')=>{
-      if(!usable())return;
-      return visit.changing??=command<Row>('calendar_feed.'+kind,condition,undefined,state.revision??undefined).then(async r=>{
+      if(!usable()||visit.changing)return;
+      const run:Promise<Row>=visit.changing=command<Row>('calendar_feed.'+kind,condition,undefined,state.revision??undefined)
+        .finally(()=>{if(visit.changing===run)delete visit.changing;});
+      hold();
+      return run.then(async r=>{
         if(!visit.current())return;
         visit.shown=kind==='create'?{id:r.feed_id,path:r.path,recovered:!r.path}:null;
         await visit.draw?.();
         settle();if(kind==='revoke'&&visit.current())notify('Calendar link stopped.');
       }).catch(async error=>{
         if(visit.current()){await visit.draw?.();throw error;}
-      }).finally(()=>{delete visit.changing;});
+      });
     };
     const renew=()=>change('create');
     const more=state.active?opens(el('button',{type:'button',class:'icon-button','aria-label':'More link actions',
@@ -7197,6 +7209,8 @@ function subscriptionPanel(visit:FeedVisit){
     more?.addEventListener('click',()=>{if(usable())menu(more,'More link actions',items,{placement:'below-end',
       keep:`.subscription [data-feed-actions="${CSS.escape(more.dataset.feedActions!)}"]`});});
     const subscribe=state.active?null:button('Subscribe in my calendar',renew,'primary');
+    const hold=()=>{for(const b of [subscribe,more])if(b)notYet(b,'Your last calendar change is still being saved.');};
+    if(visit.changing)hold();
     const status=!state.active?''
       :recovered?'Your previous link cannot be shown again. Choose ⋯ › New link to replace it.'
       :state.last_used_at?`Fetched by a calendar app · last ${formatDate(state.last_used_at,zone())} ${formatTime(state.last_used_at,zone())}.`

@@ -51,7 +51,7 @@ def test_calendar_links_text_fields_and_context_stay_private_without_disabling_h
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': 1440, 'height': 1000})
     try:
         active = False
-        feed_id = str(uuid4())
+        feed_id, person = str(uuid4()), h.get('staff', '/api/me')['person_id']
         def command(route):
             nonlocal active
             if route.request.post_data_json['kind'] == 'calendar_feed.create':
@@ -61,7 +61,7 @@ def test_calendar_links_text_fields_and_context_stay_private_without_disabling_h
                 route.continue_()
         page.route('**/api/commands', command)
         page.route('**/api/calendar-feed', lambda route: route.fulfill(json={
-            'linked': True, 'active': active, 'feed_id': feed_id if active else None, 'revision': 1 if active else None}))
+            'linked': True, 'person_id': person, 'active': active, 'feed_id': feed_id if active else None, 'revision': 1 if active else None}))
         navigate(page, 'insights/exports')
         page.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
         output = page.get_by_label('Your private calendar link', exact=True)
