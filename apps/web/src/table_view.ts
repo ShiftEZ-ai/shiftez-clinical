@@ -658,7 +658,7 @@ function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(
  *  holds before the search and filters, or undefined when the server applied them, and the noun): the toolbar then
  *  says what they hide, none left included ("Filtered: 9 of 43 people shown · Show all"), so no list filtered to
  *  nothing is a dead end. */
-export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>void;search:HTMLInputElement|null;shown:(count:number,of:number|undefined,noun:[string,string])=>void}{
+export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>void;refreshViewCounts:()=>void;search:HTMLInputElement|null;shown:(count:number,of:number|undefined,noun:[string,string])=>void}{
   const tool=(label:string,glyph:IconName)=>el('button',{type:'button',class:'dt-tool',...popup('dialog'),'aria-label':label,'data-tip':label},icon(glyph),el('span',{class:'dt-tool-label'},label),el('span',{class:'dt-tool-count'}));
   const state=(b:HTMLElement,label:string,on:boolean,count='',detail='')=>{
     b.classList.toggle('on',on);b.querySelector('.dt-tool-count')!.textContent=count;
@@ -690,6 +690,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
   const viewBtn=spec.view?el('button',{type:'button',class:'dt-tool dt-glyph','aria-haspopup':'dialog','aria-expanded':'false','aria-label':'View settings','data-tip':spec.view.tip||'View settings'},icon('sliders')):null;
   const savedBtn=spec.saved?el('button',{type:'button',class:'dt-tool dt-saved','aria-haspopup':'dialog','aria-expanded':'false','data-tip':'Switch, add or manage views'},icon('layers'),el('span',{class:'dt-tool-label'}),el('span',{class:'dt-dirty','aria-hidden':'true'}),el('span',{class:'dt-view-warn','aria-hidden':'true'}),icon('chevronDown')):null;
   let syncSaved:(()=>void)|undefined;
+  let refreshViewCounts:(()=>void)|undefined;
   // The filtered strip: a search, or filters beyond the view's own (filter.count() leaves those out), hiding rows. Show
   // all clears exactly those, and the list draws again through its own search apply and filter set.
   const strip=el('div',{class:'dt-filtered',role:'status',hidden:true});let drawn:[number,number|undefined,[string,string]]|null=null,said='';
@@ -778,6 +779,29 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
   if(savedBtn){const o=spec.saved!;pop(savedBtn,'Saved views',(panel,close)=>{
     const build=()=>el('div',{class:'menu-list',role:'menu','aria-label':'Saved views'},...o.items(close));
     let menu=build(),queued=false,pendingFocus:string|null=null;
+    refreshViewCounts=()=>{
+      if(!menu.isConnected||!savedBtn.isConnected)return;
+      const selector='[role=group][aria-label="Built-in"]',group=menu.querySelector<HTMLElement>(selector);
+      const next=o.items(close).find(n=>n.matches(selector));
+      if(!group||!next){syncSaved?.();return;}
+      const choices=(g:HTMLElement)=>[...g.querySelectorAll<HTMLElement>('[data-view-key]')];
+      const existing=new Map(choices(group).map(n=>[n.dataset.viewKey,n]));
+      let previous=group.firstElementChild!;  // the group heading
+      for(const choice of choices(next)){
+        const key=choice.dataset.viewKey,kept=existing.get(key);
+        if(kept){
+          // Keep the pointer target and keyboard focus attached while the count changes.
+          const hint=kept.querySelector('.hint'),count=choice.querySelector('.hint')?.textContent;
+          if(hint&&count!=null&&hint.textContent!==count)hint.textContent=count;
+          if(choice.hasAttribute('aria-label'))kept.setAttribute('aria-label',choice.getAttribute('aria-label')!);
+          existing.delete(key);
+        }else{choice.tabIndex=-1;previous.after(choice);}
+        previous=kept||choice;
+      }
+      // A status can disappear when its count drops to zero. Use the normal focus fallback if it was focused.
+      if([...existing.values()].some(n=>n.contains(document.activeElement)))syncSaved?.();
+      else for(const removed of existing.values())removed.remove();
+    };
     // The catalogue may arrive after opening. Refresh the menu without rebuilding the collection or moving focus.
     syncSaved=()=>{if(queued||!menu.isConnected||!savedBtn.isConnected)return;queued=true;queueMicrotask(()=>{
       queued=false;if(!menu.isConnected||!savedBtn.isConnected){pendingFocus=null;return;}
@@ -795,7 +819,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
   });}
   const root=el('div',{class:'dt-toolbar',role:'group','aria-label':spec.label},savedBtn,...(spec.scope||[]),...parts,...(spec.actions||[]),strip);
   sync();
-  return {root,sync,search,shown:(count,of,noun)=>{drawn=[count,of,noun];paintStrip();}};
+  return {root,sync,refreshViewCounts:()=>refreshViewCounts?.(),search,shown:(count,of,noun)=>{drawn=[count,of,noun];paintStrip();}};
 }
 
 let tableAccount='';
@@ -1631,5 +1655,5 @@ export function dataTable<T>(spec:TableSpec<T>){
   const position=(id:string)=>{const l=drawnOrder(),i=l.findIndex(x=>spec.rowId(x.r)===id);return i<0?undefined:positionOf(l,i);};
   /** Whether the view reads this column now (filters, grouping, sort or shown), e.g. to redraw when its values arrive. */
   const uses=(key:string)=>!!v.filters[key]||JSON.stringify(v.conditions||null).includes(`"${key}"`)||v.group===key||v.then===key||v.sort?.[0]===key||(v.then_sort||[]).some(x=>x[0]===key)||shownCols().some(c=>c.key===key);
-  return {root,refresh:draw,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position};
+  return {root,refresh:draw,refreshViewCounts:bar.refreshViewCounts,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position};
 }

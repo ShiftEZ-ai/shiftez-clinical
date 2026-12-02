@@ -15,7 +15,7 @@ from apps.api.db import transaction
 from .governance_support import identity, swap_automation
 from .test_staff_wishes import department_settings
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, filter_by, toolbar, close_popover, route_fetch, choose  # noqa: F401
-from .test_browser import whole_list, reconnect
+from .test_browser import whole_list, reconnect, holding
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
@@ -484,6 +484,57 @@ def test_status_views_replace_status_tabs_with_counts_and_a_warning(browser, liv
         page.set_viewport_size({'width': 1024, 'height': 800})
         rows_of = toolbar.evaluate('t => [...t.querySelectorAll("button, input")].filter(c => c.getClientRects().length).map(c => [c.getAttribute("aria-label") || c.textContent, Math.round(c.getBoundingClientRect().bottom)])')
         assert max(b for _, b in rows_of) - min(b for _, b in rows_of) < 16, rows_of
+    finally:
+        context.close()
+
+
+def test_all_requests_opens_once_when_counts_arrive_during_a_press(browser, live_server, h):
+    waiting = leave(h)
+    approved = leave(h, on=day(1))
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
+              approved['id'], approved['revision'])
+    context, page = sign_in(browser, live_server, 'approver')
+    counts = '**/api/requests/all?limit=1&offset=0'
+    all_rows = re.compile(r'/api/requests/all\?limit=100&offset=0$')
+    reads = []
+    page.on('request', lambda r: reads.append(r.url) if all_rows.search(r.url) else None)
+    try:
+        with holding(page) as held:
+            held.hold(counts)
+            with page.expect_response('**/api/table-views?table=requests') as catalogue:
+                navigate(page, 'requests')
+            catalogue.value.finished()
+            wait_held(page, held[counts])
+            views = page.locator('#main .dt-saved')
+            expect(views).to_have_accessible_name('Saved views: Waiting for you')
+            expect(rows(page)).to_have_count(1)
+            views.click()
+            menu = page.get_by_role('menu', name='Saved views')
+            choice = menu.get_by_role('menuitemradio', name=re.compile('^All requests'))
+            expect(choice.locator('.hint')).to_have_text('0')
+            choice.hover()
+            page.mouse.down()
+            held.release(counts)
+            expect(choice.locator('.hint')).to_have_text('2')
+            expect(choice).to_be_focused()
+            expect(menu.get_by_role('menuitemradio', name=re.compile('^Approved')).locator('.hint')).to_have_text('1')
+            assert not reads
+            with page.expect_response(all_rows) as loaded:
+                page.mouse.up()
+            expected = {waiting['id'], approved['id']}
+            assert {item['id'] for item in loaded.value.json()['items']} == expected
+            expect(menu).to_be_hidden()
+            expect(views).to_contain_text('All requests')
+            expect(rows(page)).to_have_count(2)
+            assert set(rows(page).evaluate_all('rs => rs.map(r => r.dataset.row)')) == expected
+            views.click()
+            expect(choice).to_have_attribute('aria-checked', 'true')
+            expect(choice.locator('.hint')).to_have_text('2')
+            assert len(reads) == 1
+            menu.get_by_role('menuitemradio', name=re.compile('^Approved')).press('Enter')
+            expect(views).to_contain_text('Approved')
+            expect(rows(page)).to_have_count(1)
+            expect(rows(page)).to_have_attribute('data-row', approved['id'])
     finally:
         context.close()
 
