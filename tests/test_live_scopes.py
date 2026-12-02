@@ -275,8 +275,13 @@ def test_absence_request_live_payload_is_compact_and_private_text_free():
 def test_catalogue_and_mixed_bulk_scopes_and_unknown_writer():
     assert live.command_changes('catalogue.update', {'catalogue': 'people'}) == [
         {'scope': 'catalogue', 'id': 'people'}, {'scope': 'people', 'id': None}]
-    changed = live.command_changes('bulk.apply', result={'item_kinds': ['shift.action', 'role.revoke', 'shift.copy']})
-    assert changed == [{'scope': 'workspace', 'id': None}, {'scope': 'access', 'id': None}]
+    mixed = live.command_changes('bulk.apply', result={'item_kinds': ['shift.action', 'role.revoke', 'shift.copy']})
+    review = live.command_changes('review_route.activate')
+    # The client selects reader dependencies by scope. Check each complete change once, independent of position.
+    for changes in (mixed, review):
+        assert len(changes) == 2
+        assert {'scope': 'workspace', 'id': None} in changes
+        assert {'scope': 'access', 'id': None} in changes
     assert live.command_changes('bulk.apply', result={'item_kinds': ['new.kind']}) is None
     assert live.command_changes('new.kind') is None
     assert live.command_changes('rule.catalogue.check', result={'job': {'id': 'private'}}) == [
