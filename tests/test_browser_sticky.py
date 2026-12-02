@@ -7,6 +7,7 @@ STICKY_REPORT=<file>: write every finding there and do not fail. STICKY_SHOTS=<f
 from .browser_seed import seeded
 import os
 import re
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -190,9 +191,9 @@ def put_back(page, at):
     page.locator('.planner-main .wk-scroller').evaluate("g => g.setAttribute('data-put-back', '')")
 
 
-def move_during_fit(grid, start, move):
+def move_during_fit(grid, start, move, arg=None):
     """Make a real move on the next grid as soon as both restored coordinates are visible."""
-    grid.evaluate("""(old, start) => {
+    grid.evaluate("""(old, [start, arg]) => {
       const move = """ + move + """;
       const main = document.querySelector('#main'), mounted = new MutationObserver(() => {
         const g = main.querySelector('.wk-scroller');
@@ -200,13 +201,13 @@ def move_during_fit(grid, start, move):
         mounted.disconnect();
         function ready() {
           if (!main.hasAttribute('data-placing-scroll')) { window.fitMove = {missed: true}; return; }
-          if (Math.abs(g.scrollLeft - start[0]) <= 1 && Math.abs(g.scrollTop - start[1]) <= 1) window.fitMove = move(g);
+          if (Math.abs(g.scrollLeft - start[0]) <= 1 && Math.abs(g.scrollTop - start[1]) <= 1) window.fitMove = move(g, arg);
           else requestAnimationFrame(ready);
         }
         ready();
       });
       mounted.observe(main, {childList: true, subtree: true});
-    }""", start)
+    }""", [start, arg])
 
 
 @pytest.mark.parametrize('view', ['Week', 'Month'])
@@ -237,9 +238,16 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
             page.on('request', record_read)
         open_rota(page, w['id'])
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        windows.clear()
         pick_view(page, view)
-        page.set_viewport_size({'width': 1440, 'height': 600})
         grid = page.locator('.planner-main .wk-scroller')
+        if view == 'Month':
+            headers = grid.locator('.mo-wk > .wk-day[data-rk]')
+            days = headers.evaluate_all("heads => heads.map(h => JSON.parse(h.dataset.rk).day)")
+            assert len(days) > 7, 'the Month grid shows more than a week'
+            month = days[0], (date.fromisoformat(days[-1]) + timedelta(days=1)).isoformat()
+            assert month in windows, (month, windows)
+        page.set_viewport_size({'width': 1440, 'height': 600})
         page.evaluate(HEAR_INPUT)
         page.wait_for_function(PUT_BACK_DONE)
         # The scroll position as the browser holds it (it may be fractional): compared within a pixel's rounding.
@@ -324,7 +332,7 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         page.wait_for_function(PUT_BACK_DONE)
         put_back(page, at)
         if view == 'Month':
-            assert windows and not whole, 'Month must use its date window throughout the redraws'
+            assert not whole, 'Month must stay on its date window throughout the redraws'
         # Another rota is another view: it starts at the top.
         old = page.locator('.planner-main .wk-scroller').element_handle()
         open_rota(page, other['id'])
@@ -415,7 +423,8 @@ def test_the_grid_keeps_the_latest_scroll_around_a_redraw(browser, live_server, 
         context.close()
 
 
-def test_grid_focus_during_fitting_keeps_its_axis_while_the_other_clamps(browser, live_server, h):
+@pytest.mark.parametrize('action', ['focus below', 'scroll up', 'scroll to top'])
+def test_grid_focus_during_fitting_keeps_its_axis_while_the_other_clamps(browser, live_server, h, action):
     w = busy_draft(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
     try:
@@ -425,29 +434,40 @@ def test_grid_focus_during_fitting_keeps_its_axis_while_the_other_clamps(browser
         grid = page.locator('.planner-main .wk-scroller')
         # Give both instances of the real Week grid horizontal travel, independent of the chosen column widths.
         grid.evaluate("""g => { const sheet = new CSSStyleSheet();
-          sheet.replaceSync('.wk-scroller > .wk-grid {min-width: 2400px}');
+          sheet.replaceSync('.wk-scroller > .wk-grid {width:2400px;min-width:2400px} .page-planner .wk-scroller {height:144px;max-height:144px;overflow-x:scroll}');
           document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }""")
         page.wait_for_function(PUT_BACK_DONE)
-        start = grid.evaluate("""g => {
+        start = grid.evaluate("""(g, action) => {
           g.scrollLeft = Math.floor((g.scrollWidth - g.clientWidth) / 2);
-          g.scrollTop = Math.floor((g.scrollHeight - g.clientHeight) / 4);
-          return [g.scrollLeft, g.scrollTop]; }""")
+          g.scrollTop = action === 'focus below' ? Math.floor((g.scrollHeight - g.clientHeight) / 4) : 100;
+          return [g.scrollLeft, g.scrollTop]; }""", action)
         assert min(start) > 1, start
-        move_during_fit(grid, start, """g => {
+        move_during_fit(grid, start, """(g, action) => {
+          const yRange = () => g.scrollHeight - g.clientHeight, before = yRange(), width = g.scrollWidth - g.clientWidth;
           g.style.minWidth = (g.scrollWidth + g.offsetWidth - g.clientWidth + 1) + 'px';
-          const short = g.scrollLeft, bottom = g.getBoundingClientRect().bottom;
-          const target = [...g.querySelectorAll('.wk-cell button.pchip:not(:disabled)')]
-            .filter(n => n.getBoundingClientRect().top >= bottom).at(-1);
-          target?.focus();
-          const top = g.scrollTop;
+          const short = g.scrollLeft, shortRange = g.scrollWidth - g.clientWidth, during = yRange();
+          let target;
+          if (action === 'focus below') {
+            const bottom = g.getBoundingClientRect().bottom;
+            target = [...g.querySelectorAll('.wk-cell button.pchip:not(:disabled)')].filter(n => n.getBoundingClientRect().top >= bottom).at(-1);
+            target?.focus();
+          }
           g.style.removeProperty('min-width');
-          return {short, top, focused: !!target && document.activeElement === target};
-        }""")
+          const after = yRange(), regrown = g.scrollWidth - g.clientWidth;
+          if (action !== 'focus below') g.scrollTop = action === 'scroll up' ? 40 : 0;
+          return {short, shortRange, before, during, after, width, regrown, top: g.scrollTop, focused: !!target && document.activeElement === target};
+        }""", action)
         search = page.get_by_role('searchbox').first
         search.fill('Extended')
         page.wait_for_function('() => window.fitMove')
         move = page.evaluate('window.fitMove')
-        assert move.get('focused') and move['short'] == 0 and move['top'] > start[1] + 1, move
+        assert 'missed' not in move, move
+        assert move.get('short') == move['shortRange'] == 0 and move['regrown'] == move['width'], move
+        assert move['before'] == move['during'] == move['after'], move
+        if action == 'focus below':
+            assert move['focused'] and move['top'] > start[1] + 1, move
+        else:
+            assert start[1] == 100 and move['top'] == (40 if action == 'scroll up' else 0), move
         page.wait_for_function(PUT_BACK_DONE)
         put_back(page, move['top'])
         assert abs(grid.evaluate('g => g.scrollLeft') - start[0]) <= 1
@@ -457,6 +477,65 @@ def test_grid_focus_during_fitting_keeps_its_axis_while_the_other_clamps(browser
         page.wait_for_function(PUT_BACK_DONE)
         put_back(page, move['top'])
         assert abs(grid.evaluate('g => g.scrollLeft') - start[0]) <= 1
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('quiet', [True, False], ids=['prevent-scroll', 'native-scroll'])
+def test_grid_focus_after_a_clamp_keeps_only_the_movement_focus_made(browser, live_server, h, quiet):
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_view(page, 'Week')
+        grid = page.locator('.planner-main .wk-scroller')
+        # A real row can lie between two disjoint viewports: below the clamped position and above the saved one.
+        grid.evaluate("""() => { const sheet = new CSSStyleSheet();
+          sheet.replaceSync('.page-planner .wk-scroller {height:100px;max-height:100px}');
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }""")
+        search = page.get_by_role('searchbox').first
+        old = grid.element_handle()
+        search.fill('Extended')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        start = grid.evaluate("""g => { g.scrollTop = g.scrollHeight - g.clientHeight;
+          return [g.scrollLeft, g.scrollTop]; }""")
+        move_during_fit(grid, start, """(g, quiet) => {
+          const view = g.getBoundingClientRect(), from = g.scrollTop, range = g.scrollHeight - g.clientHeight;
+          const target = [...g.querySelectorAll('.wk-cell button.pchip:not(:disabled):not([tabindex="0"])')].find(n => {
+            const r = n.getBoundingClientRect();
+            return r.height && r.bottom < view.top && r.top + from > view.bottom;
+          });
+          if (!target) return {missingTarget: true, from, range};
+          const child = g.firstElementChild;
+          child.style.setProperty('display', 'none');
+          const short = g.scrollTop;
+          child.style.removeProperty('display');
+          const regrown = g.scrollHeight - g.clientHeight, beforeFocus = g.scrollTop;
+          const below = target.getBoundingClientRect().top > g.getBoundingClientRect().bottom;
+          target.focus({preventScroll: quiet});
+          return {from, range, short, regrown, beforeFocus, below, focused: document.activeElement === target, top: g.scrollTop};
+        }""", quiet)
+        search.fill('')
+        page.wait_for_function('() => window.fitMove')
+        move = page.evaluate('window.fitMove')
+        assert move.get('focused') and move['below'], move
+        assert move['short'] == move['beforeFocus'] == 0 and move['range'] == move['regrown'], move
+        assert abs(move['from'] - start[1]) <= 1, move
+        if quiet:
+            assert move['top'] == 0, move
+            wanted = start[1]
+        else:
+            assert 0 < move['top'] < start[1] - 1, move
+            wanted = move['top']
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, wanted)
+        old = grid.element_handle()
+        search.fill('Extended')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, wanted)
     finally:
         context.close()
 

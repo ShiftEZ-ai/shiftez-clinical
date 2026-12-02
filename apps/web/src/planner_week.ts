@@ -913,7 +913,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   shownGroups.length=0;if(weekView.groupBy!=='none')for(const g of ordered){shownGroups.push(g.name);if(thenBy)for(const r of g.rows.values())if(!shownGroups.includes(`${g.name} › ${r.sub}`))shownGroups.push(`${g.name} › ${r.sub}`);}
   const nav=periodNav(periodTitle(period),unit,period,onPage,
     `${inWeek.length} session${inWeek.length===1?'':'s'} this ${unit} · ${ordered.length} ${({service:'service',type:'duty type',location:'location',time:'duty time',none:'group'} as Record<string,string>)[weekView.groupBy]}${ordered.length===1?'':'s'}`);
-  const layout=el('div',{class:'wk-layout'});
+  const layout=el('planner-scroll-box',{class:'wk-layout'});
   const {root,redraw,openPanel,rulesFor}=plannerPanels(ctx,data,period,hooks,nav,layout,()=>weekGrid(ctx,data,visible,period,onPage,hooks));
 
   // Longer ranges are the same grid with narrower day columns (scrolls sideways; duty names and dates stay pinned).
@@ -924,7 +924,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
    *  and tags; in the Week time, place, service and hours are the row's (rowFacts), a Month pill says them too. */
   const PILL=new Set<PropKey>(['code','lead','overtime','tags',...(bands?['time','location','service','duty','hours'] as PropKey[]:[])]);
   const pillParts=(s:Row,pid:string)=>itemNodes(itemParts(ctx,s,pid,zone,props,{only:PILL}),key,()=>'pchip-meta',{codeKey:true});
-  const grid=el('div',{class:'wk-grid'+(weekView.compact?' compact':'')+(bands?' mo':days.length>7?' long':''),role:'grid','aria-label':`Sessions grouped by ${({service:'service',type:'duty type',location:'location',time:'duty time',none:'session'} as Record<string,string>)[weekView.groupBy]}, ${dayLabel(days[0])} to ${dayLabel(days.at(-1)!)}`});
+  const grid=el('planner-scroll-box',{class:'wk-grid'+(weekView.compact?' compact':'')+(bands?' mo':days.length>7?' long':''),role:'grid','aria-label':`Sessions grouped by ${({service:'service',type:'duty type',location:'location',time:'duty time',none:'session'} as Record<string,string>)[weekView.groupBy]}, ${dayLabel(days[0])} to ${dayLabel(days.at(-1)!)}`});
   grid.style.setProperty('--days',String(days.length));
   cellEvents(grid);hostLegend(grid,key);  // the rule map's exception marks in this grid are this key's entries
   // The live auto-schedule view draws its chips through this grid's key (LiveHost.stamp; null: an open place): the same
@@ -1382,7 +1382,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // name or open place in that direction; Home/End to the first/last in its row, Ctrl+Home/End to the grid's first and
   // last; Enter opens it; Shift+F10 or the menu key opens its menu (the ⋯ buttons stay for the mouse, out of the tab order).
   for(const n of groupHeads())sizes?.observe(n);
-  const scroller=el('div',{class:'wk-scroller','aria-label':'Week grid · scrollable'},grid);
+  const scroller=el('planner-scroll-box',{class:'wk-scroller','aria-label':'Week grid · scrollable'},grid);
   roving(grid,scroller);
   // x ticks the focused session (its name, open place or box); Shift+x ticks every session from the last one ticked, in
   // grid order (SI-13). Esc closes the innermost layer: the help card (dom.ts), the selection (selection_bar.ts), then the

@@ -148,7 +148,7 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
 import {couldntLoad,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
-import {plannerPutBack,scrollPlannerTo} from './dom.js';  // the client's own scroll of the planner ends its put-back
+import {PLANNER_BOX_CHANGE,plannerPutBack,scrollPlannerTo} from './dom.js';
 
 applyTheme();
 const root=document.querySelector('#app')!;
@@ -2933,7 +2933,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     stale.replaceChildren(skeleton(scheduleSkeleton(schedView),`Loading ${w?w.name:'the schedule'}…`,{fill:true}));
 
   // ---- Body: the view, the auto-schedule panel beside it, rules in context ----
-  const bodyWrap=el('div',{class:'planner-body'+(autoChecking&&draft&&!fresh?' is-working':'')});const mainCol=el('div',{class:'planner-main'});bodyWrap.append(mainCol,side);
+  const bodyWrap=el('planner-scroll-box',{class:'planner-body'+(autoChecking&&draft&&!fresh?' is-working':'')});const mainCol=el('planner-scroll-box',{class:'planner-main'});bodyWrap.append(mainCol,side);
   let reloadScheduling:(()=>Promise<void>)|undefined;
   // The top bar is redrawn in place (a rota check landing): a press it replaces mid-way still acts (dom.ts footerAct).
   if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule',()=>loadWhole(auto,()=>currentAuto()?.click()));
@@ -4801,34 +4801,13 @@ function myLeave():Promise<Span[]>{
  *  the redrawn view is the same one (rota, saved view, layout and layer: its viewKey), so another rota or view starts
  *  at the top. The list's table keeps its own (table_view). */
 type ScrollOffset={wanted:number;seen:number};
-type KeptScroll={capture:()=>number[];put:(layout?:boolean)=>void};
+type KeptScroll={capture:()=>number[];read:()=>boolean;put:(afterMeasure?:boolean)=>void};
 let scrollKept:{view:string;positions:Map<HTMLElement,KeptScroll>}|null=null;
 
-// A single box change leaves its new range available to read. Two distinct values of the same attribute, or
-// content removed and added, can hide an intervening short range from both scroll and resize delivery.
-function transientScrollLayout(records:MutationRecord[]){
-  if(!records.length)return false;
-  const attributes=new Map<Node,Map<string,string|null>>();let added=false,removed=false;
-  for(const record of records){
-    if(record.attributeName){
-      let values=attributes.get(record.target);
-      if(!values){values=new Map();attributes.set(record.target,values);}
-      if(values.has(record.attributeName)&&values.get(record.attributeName)!==record.oldValue)return true;
-      values.set(record.attributeName,record.oldValue);
-    }else{
-      added||=record.addedNodes.length>0;removed||=record.removedNodes.length>0;
-      if(added&&removed)return true;
-    }
-  }
-  return false;
-}
-
-function rememberScroll(axis:ScrollOffset,current:number,max:number,layout:boolean){
-  if(current===axis.seen)return;
-  // A shrinking range can only move this axis towards zero (scrollLeft can be negative).
-  const retreat=Math.abs(current)<Math.abs(axis.seen);
+function rememberScroll(axis:ScrollOffset,current:number,max:number){
+  // Only this axis reaching its measured, shorter limit is a clamp. RTL scrollLeft can be negative.
   const atShortEnd=Math.abs(axis.seen)>max&&Math.abs(Math.abs(current)-max)<=1;
-  if(!(retreat&&(layout||atShortEnd)))axis.wanted=current;
+  if(!atShortEnd)axis.wanted=current;
   axis.seen=current;
 }
 
@@ -4842,7 +4821,14 @@ function plannerScroll(){
     if(!view||key()!==view)return;
     const positions=new Map<HTMLElement,KeptScroll>(),host=document.querySelector('#main');
     const off=new AbortController(),signal=off.signal,end=()=>plannerPutBack.end();
-    let runs=0;
+    let runs=0,measuring=false,owed=false;
+    const geometry=()=>{
+      if(measuring)return;
+      let clamped=false;
+      for(const position of positions.values())if(position.read())clamped=true;
+      if(!clamped||owed)return;
+      owed=true;queueMicrotask(()=>{owed=false;if(!signal.aborted)positions.forEach(position=>position.put());});
+    };
     const settle=()=>{
       if(!host?.hasAttribute('data-placing-scroll'))return;
       const ran=++runs;requestAnimationFrame(()=>requestAnimationFrame(()=>{
@@ -4852,52 +4838,40 @@ function plannerScroll(){
     };
     const stops=at().slice(0,kept.length).flatMap((node,i)=>{
       const top={wanted:kept[i][0],seen:node.scrollTop},left={wanted:kept[i][1],seen:node.scrollLeft};
-      // A scroll box or its contents can shrink and regrow before the browser delivers a size or scroll event.
-      const changes=new MutationObserver(records=>put(transientScrollLayout(records)));
-      let focusing:Element|null=null;
-      const read=(layout=false)=>{
-        const records=changes.takeRecords();
+      const read=()=>{
+        if(!node.isConnected)return false;
         const y=node.scrollTop,x=node.scrollLeft;
-        if(y===top.seen&&x===left.seen)return;
-        const changed=layout||transientScrollLayout(records);
-        const target=changed&&focusing?focusing.getBoundingClientRect():null,box=target&&node.getBoundingClientRect();
-        // At the previous offset, was the newly focused control beyond this edge? Native focus can scroll either
-        // way during fitting and leave the other axis clamped. Its rect is in the current viewport coordinates.
-        const dy=y-top.seen,dx=x-left.seen;
-        const revealY=target&&box&&(dy<0?target.top+dy<box.top:target.bottom+dy>box.bottom);
-        const revealX=target&&box&&(dx<0?target.left+dx<box.left:target.right+dx>box.right);
-        rememberScroll(top,y,node.scrollHeight-node.clientHeight,changed&&!revealY);
-        rememberScroll(left,x,node.scrollWidth-node.clientWidth,changed&&!revealX);
+        if(y!==top.seen)rememberScroll(top,y,node.scrollHeight-node.clientHeight);
+        if(x!==left.seen)rememberScroll(left,x,node.scrollWidth-node.clientWidth);
+        return top.seen!==top.wanted||left.seen!==left.wanted;
       };
-      function put(layout=false){
-        read(layout);
-        if(top.seen!==top.wanted){node.scrollTop=top.wanted;top.seen=node.scrollTop;}
-        if(left.seen!==left.wanted){node.scrollLeft=left.wanted;left.seen=node.scrollLeft;}
+      function put(afterMeasure=false){
+        if(!node.isConnected)return;
+        // An owned fit already captured both coordinates before measuring. Its temporary writes have no scroll intent.
+        if(!afterMeasure)read();
+        if(node.scrollTop!==top.wanted)node.scrollTop=top.wanted;
+        if(node.scrollLeft!==left.wanted)node.scrollLeft=left.wanted;
+        top.seen=node.scrollTop;left.seen=node.scrollLeft;
       }
-      positions.set(node,{capture:()=>{read();return [top.wanted,left.wanted];},put});
+      positions.set(node,{capture:()=>{read();return [top.wanted,left.wanted];},read,put});
       put();
       for(const e of ['wheel','pointerdown','keydown','touchstart'])node.addEventListener(e,end,{passive:true,signal});
-      node.addEventListener('focusin',e=>{
-        if(!(e.target instanceof Element))return;
-        focusing=e.target;read();
-        queueMicrotask(()=>{if(!signal.aborted&&focusing===e.target){read();focusing=null;}});
-      },{signal});
       node.addEventListener('scroll',()=>put(),{passive:true,signal});
       const boxes=[node,...node.children];
-      const geometry={childList:true,attributeOldValue:true,attributeFilter:['class','style','hidden']};
-      for(const box of boxes)changes.observe(box,geometry);
-      if(node.parentElement)changes.observe(node.parentElement,geometry);
-      return [()=>changes.disconnect(),...boxes.map(box=>observeSize(box,()=>{
+      for(const box of [node.parentElement,...boxes])box?.addEventListener(PLANNER_BOX_CHANGE,geometry,{signal});
+      return boxes.map(box=>observeSize(box,()=>{
         if(key()!==view)return end();
         put();settle();
-      },read))];
+      },read));
     });
     document.body.addEventListener('keydown',e=>{if(e.target===document.body)end();},{passive:true,signal});
     host?.setAttribute('data-placing-scroll','');settle();scrollKept={view,positions};
     const plainFit=plannerPutBack.fit;
     plannerPutBack.fit=measure=>{
+      if(measuring){measure();return;}
       positions.forEach(position=>position.put());
-      try{measure();}finally{if(!signal.aborted)positions.forEach(position=>position.put(true));}
+      measuring=true;
+      try{measure();}finally{measuring=false;if(!signal.aborted)positions.forEach(position=>position.put(true));}
     };
     plannerPutBack.end=()=>{off.abort();stops.forEach(s=>s());host?.removeAttribute('data-placing-scroll');scrollKept=null;plannerPutBack.fit=plainFit;plannerPutBack.end=()=>{};};
   };

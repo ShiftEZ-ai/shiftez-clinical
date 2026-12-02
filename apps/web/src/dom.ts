@@ -858,6 +858,18 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
  *  scroll without input becomes the kept position for that scroller. A fit samples either side of a layout measurement
  *  that temporarily changes what is visible or how much room the grid has. */
 export const plannerPutBack={end:()=>{},fit:(measure:()=>void)=>measure()};
+declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
+export const PLANNER_BOX_CHANGE='planner-box-change';
+// A custom element reacts inside a style write. Read the actual range before a second write can grow it again.
+if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box')){
+  customElements.define('planner-scroll-box',class extends HTMLElement{
+    static observedAttributes=['style','class','hidden'];
+    private changed(){this.dispatchEvent(new Event(PLANNER_BOX_CHANGE));}
+    attributeChangedCallback(){if(this.isConnected)this.changed();}
+    connectedCallback(){this.changed();}
+    disconnectedCallback(){this.changed();}
+  });
+}
 /** The client's own scroll of anything in the Schedule's planner (a session or cell brought into view): the put-back ends
  *  first, or the next size change would put the older place back. Every such scroll goes through here. */
 export function scrollPlannerTo(n:Element|null|undefined,how:ScrollIntoViewOptions){
