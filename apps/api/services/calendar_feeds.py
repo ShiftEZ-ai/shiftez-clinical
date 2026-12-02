@@ -15,14 +15,19 @@ from .common import expected
 digest = lambda token: hashlib.sha256(token.encode()).hexdigest()
 
 
-def active_feed(db, actor):
-    return db.scalar(select(m.CalendarFeed).where(m.CalendarFeed.identity_id == actor.identity_id,
-        m.CalendarFeed.department_id == actor.department_id, m.CalendarFeed.revoked.is_(False)))
+def feed_binding(db, actor):
+    # Each create keeps its row; Stop marks it revoked. Read both facts in the same snapshot.
+    row = db.execute(select(m.CalendarFeed, func.count().over()).where(
+        m.CalendarFeed.identity_id == actor.identity_id, m.CalendarFeed.department_id == actor.department_id
+    ).order_by(m.CalendarFeed.revoked).limit(1)).first()
+    feed, created = row if row else (None, 0)
+    active = feed if feed and not feed.revoked else None
+    return active, 2 * created + (1 if active is None else 0)
 
 
 def feed_command(db, actor, command):
     require(bool(actor.person_id), "PERSON_REQUIRED", "Your account is not linked to a person in the rota", 409)
-    old = active_feed(db, actor)
+    old, binding_revision = feed_binding(db, actor)
     if command.kind == "calendar_feed.settings":
         value = s.CalendarFeedSettingsInput.model_validate(command.payload)
         require(old is not None, "NOT_FOUND", "Create a calendar link before changing its settings", 404)
@@ -42,7 +47,9 @@ def feed_command(db, actor, command):
     if "if_inactive" in command.payload:
         require(command.kind == "calendar_feed.create" and command.target_id is None
                 and command.payload["if_inactive"] is True, "VALUE_INVALID", "Use Subscribe to start an inactive link.", 422)
-        require(old is None, "STALE_REVISION", "A calendar link is already active. Review its current settings.", 409)
+        require(command.expected_revision is not None, "REVISION_REQUIRED", "Reload the calendar settings before subscribing.", 428)
+        require(old is None and command.expected_revision == binding_revision, "STALE_REVISION",
+                "Your calendar link has changed. Review its current settings.", 409)
     if command.target_id is not None:
         require(old is not None and old.id == command.target_id, "STALE_REVISION",
                 "Your calendar link has changed. Review its current settings.", 409)

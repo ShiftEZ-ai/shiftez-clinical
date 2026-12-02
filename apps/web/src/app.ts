@@ -1452,14 +1452,14 @@ history.replaceState=(state:unknown,unused:string,url?:string|URL|null)=>{replac
 const stepOf=():number|null=>typeof history.state?.step==='number'?history.state.step:null;
 let shownStep=0;
 /** A one-time link and its status belong to this visit. A redraw may build a new panel while the old one is still visible. */
-type ActiveFeed={active:true;id:string;revision:number;detail:string;last_used_at?:string|null};
-type FeedStatus=ActiveFeed|{active:false;id:null;revision:null};
+type ActiveFeed={active:true;id:string;revision:number;binding_revision:number;detail:string;last_used_at?:string|null};
+type FeedStatus=ActiveFeed|{active:false;id:null;revision:null;binding_revision:number};
 type FeedVisit={
   state?:FeedStatus;shown?:{id?:string;path?:string;recovered:boolean};uncertain?:boolean;dismiss?:()=>void;announced?:FeedStatus;
   unknown:Set<{through:number;binding:boolean;state:FeedStatus}>;
-  inactiveBarrier:number;retired:Set<string>;minimumRevision:number;acceptedRead:number;accessBarrier:number;readGeneration:number;targetGeneration:number;linkCommand:number;panels:Map<HTMLElement,()=>void>;
+  bindingFloor:number;retired:Set<string>;minimumRevision:number;acceptedRead:number;accessBarrier:number;readGeneration:number;targetGeneration:number;linkCommand:number;panels:Map<HTMLElement,()=>void>;
 };
-const newFeedVisit=():FeedVisit=>({unknown:new Set(),inactiveBarrier:0,retired:new Set(),minimumRevision:0,acceptedRead:0,accessBarrier:0,readGeneration:0,targetGeneration:0,linkCommand:0,panels:new Map()});
+const newFeedVisit=():FeedVisit=>({unknown:new Set(),bindingFloor:0,retired:new Set(),minimumRevision:0,acceptedRead:0,accessBarrier:0,readGeneration:0,targetGeneration:0,linkCommand:0,panels:new Map()});
 let feedVisit=newFeedVisit();
 function leaveFeed(){const old=feedVisit;feedVisit=newFeedVisit();old.dismiss?.();old.panels.clear();delete old.shown;}
 /** A ?shift= link's session as it is now (Show on schedule from the Issues page, Home, a profile): said in the session's
@@ -7122,7 +7122,7 @@ async function subscriptionPanel(visit:FeedVisit){
   const paint=()=>{for(const panel of visit.panels.values())panel();};
   function unconfirmed(state:FeedStatus,binding:boolean,through=visit.readGeneration){
     const current=visit.state;
-    if(!current||current.id!==state.id||!binding&&current.active&&state.active&&current.revision>state.revision)return;
+    if(!current||current.binding_revision!==state.binding_revision||!binding&&current.active&&state.active&&current.revision>state.revision)return;
     const evidence={through,binding,state};visit.unknown.add(evidence);
     visit.uncertain=true;visit.dismiss?.();delete visit.announced;paint();return evidence;
   }
@@ -7137,12 +7137,13 @@ async function subscriptionPanel(visit:FeedVisit){
   }
   const observe=(state:FeedStatus,read?:number)=>{
     const known=visit.state;
+    if(!Number.isSafeInteger(state.binding_revision)||state.binding_revision<Math.max(1,known?.binding_revision??0,visit.bindingFloor))return false;
     if(state.active&&visit.retired.has(state.id))return false;
     if(known?.active&&state.active&&known.id===state.id&&state.revision<Math.max(known.revision,visit.minimumRevision))return false;
     for(const unknown of visit.unknown){
       if(read!==undefined&&read>unknown.through)continue;
       // A fresh status can confirm even an unchanged result. Older evidence must prove that the input was superseded.
-      const advanced=state.active&&(state.id!==unknown.state.id||!unknown.binding&&unknown.state.active&&state.revision>unknown.state.revision);
+      const advanced=state.binding_revision>unknown.state.binding_revision||!unknown.binding&&state.active&&unknown.state.active&&state.id===unknown.state.id&&state.revision>unknown.state.revision;
       if(!advanced)return false;
     }
     visit.unknown.clear();
@@ -7150,7 +7151,7 @@ async function subscriptionPanel(visit:FeedVisit){
     if(announced&&(announced.id!==state.id||announced.revision!==state.revision)){
       visit.dismiss?.();delete visit.dismiss;delete visit.announced;
     }
-    if(!known||known.id!==state.id){
+    if(!known||known.binding_revision!==state.binding_revision){
       if(known?.active)visit.retired.add(known.id);
       visit.targetGeneration++;visit.minimumRevision=0;
     }
@@ -7180,15 +7181,16 @@ async function subscriptionPanel(visit:FeedVisit){
       if(!here())return;
       const turn=++visit.linkCommand,target=visit.targetGeneration,started=visit.readGeneration,access=visit.accessBarrier;
       try{
-        const result=await write<Row>(create?'calendar_feed.create':'calendar_feed.revoke',create&&!state.active?{if_inactive:true}:{},state);
+        const subscribe=create&&!state.active;
+        const result=await write<Row>(create?'calendar_feed.create':'calendar_feed.revoke',subscribe?{if_inactive:true}:{},state,subscribe?state.binding_revision:undefined);
         if(!here())return;
         if(turn!==visit.linkCommand||access!==visit.accessBarrier){await draw();return;}
         // A receipt identifies the old link (or the new secret), never the current subscription.
         if(state.active)visit.retired.add(state.id);
         if(create&&(!result.id||!visit.retired.has(result.id)))visit.shown={id:result.id,path:result.path,recovered:!result.path};
         else if(visit.shown?.id===state.id)delete visit.shown;
+        visit.bindingFloor=Math.max(visit.bindingFloor,state.binding_revision+1);
         if(target===visit.targetGeneration){
-          if(create)visit.inactiveBarrier=visit.readGeneration;
           visit.acceptedRead=Math.max(visit.acceptedRead,started);
           visit.uncertain=true;visit.dismiss?.();delete visit.announced;paint();
         }
@@ -7203,7 +7205,7 @@ async function subscriptionPanel(visit:FeedVisit){
         if(error instanceof ApiError&&(error.code==='SAVE_UNCONFIRMED'||error.code==='STALE_REVISION')){
           if(error.code==='STALE_REVISION'){
             if(state.active)visit.retired.add(state.id);
-            else visit.inactiveBarrier=visit.readGeneration;
+            visit.bindingFloor=Math.max(visit.bindingFloor,state.binding_revision+1);
           }
           unconfirmed(state,true);
           void draw();
@@ -7224,15 +7226,17 @@ async function subscriptionPanel(visit:FeedVisit){
       if(!here())return;
       const access=visit.accessBarrier;
       try{
-        const saved=await write<ActiveFeed>('calendar_feed.settings',{detail:to},link,link.revision);
+        const saved=await write<Omit<ActiveFeed,'binding_revision'>>('calendar_feed.settings',{detail:to},link,link.revision);
         if(!here()||access!==visit.accessBarrier)return;
         const current=visit.state;
-        if(!current?.active||current.id!==saved.id||!observe({...current,...saved})){void draw();return;}
+        if(!current?.active||current.id!==saved.id){void draw();return;}
+        const confirmed={...current,...saved};
+        if(!observe(confirmed)){void draw();return;}
         void draw();
         visit.dismiss?.();
-        visit.announced=saved;
+        visit.announced=confirmed;
         visit.dismiss=undo?notify('Undone.'):notify(`Calendar shows: ${DETAILS.find(d=>d.value===saved.detail)!.label}.`,'success',
-          {label:'Undo',run:()=>setDetail(saved,link.detail,true)});
+          {label:'Undo',run:()=>setDetail(confirmed,link.detail,true)});
       }catch(error){
         if(!here()||access!==visit.accessBarrier||sessionChanged(error))return;
         if(error instanceof ApiError&&error.code==='SAVE_UNCONFIRMED'){unconfirmed(link,false);void draw();reportError(error);return;}
@@ -7281,10 +7285,8 @@ async function subscriptionPanel(visit:FeedVisit){
     try{
       // Start a new read after each write. A read from an earlier draw cannot reinstate a replaced link.
       const latest=await request<FeedStatus>('/api/calendar-feed',{signal:pageReadSignal()});
-      if(!here()||turn<=visit.accessBarrier||!latest.active&&turn<=visit.inactiveBarrier)return;
-      // Within a link the revision orders evidence. Across links only an accepted observation can supersede a read.
-      const sameLink=latest.active&&visit.state?.active&&latest.id===visit.state.id;
-      if((sameLink||turn>visit.acceptedRead)&&observe(latest,turn))visit.acceptedRead=Math.max(turn,visit.acceptedRead);
+      if(!here()||turn<=visit.accessBarrier)return;
+      if(observe(latest,turn))visit.acceptedRead=Math.max(turn,visit.acceptedRead);
     }catch(error){
       if(!here()||turn<=visit.acceptedRead||turn<=visit.accessBarrier||sessionChanged(error))return;
       if(error instanceof ApiError&&error.status>=400&&error.status<500){

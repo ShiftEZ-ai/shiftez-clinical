@@ -43,14 +43,26 @@ def test_link_action_does_not_replace_or_stop_a_different_subscription(h, kind):
 
 def test_subscribe_only_if_inactive_preserves_existing_link_and_legacy_rotation(h):
     use = {'if_inactive': True}
-    first = h.command('staff', 'calendar_feed.create', use)
-    refused = h.command('staff', 'calendar_feed.create', use, status=409)
-    assert refused['error']['code'] == 'STALE_REVISION'
-    assert h.get('staff', '/api/calendar-feed')['id'] == first['id']
+    def status():
+        return h.get('staff', '/api/calendar-feed')
+
+    original = status()['binding_revision']
+    assert h.command('staff', 'calendar_feed.create', use, status=428)['error']['code'] == 'REVISION_REQUIRED'
+    key = str(uuid.uuid4())
+    first = h.command('staff', 'calendar_feed.create', use, revision=original, key=key)
+    refused = h.command('staff', 'calendar_feed.create', use, revision=original, status=409)
+    assert refused['error']['code'] == 'STALE_REVISION' and status()['id'] == first['id']
     replacement = h.command('staff', 'calendar_feed.create', {})
     assert replacement['id'] != first['id']
     h.command('staff', 'calendar_feed.revoke', {}, replacement['id'])
-    assert h.command('staff', 'calendar_feed.create', use)['id'] != replacement['id']
+    stopped = status()
+    assert not stopped['active'] and stopped['binding_revision'] > original
+    replay = h.command('staff', 'calendar_feed.create', use, revision=original, key=key)
+    assert replay['id'] == first['id'] and 'path' not in replay
+    late = h.command('staff', 'calendar_feed.create', use, revision=original, status=409)
+    assert late['error']['code'] == 'STALE_REVISION' and status() == stopped
+    new = h.command('staff', 'calendar_feed.create', use, revision=stopped['binding_revision'])
+    assert status()['id'] == new['id'] and new['id'] not in (first['id'], replacement['id'])
 
 
 def test_private_calendar_secret_is_returned_once_without_persisting_in_receipts(h):

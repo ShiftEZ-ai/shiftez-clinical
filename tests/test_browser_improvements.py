@@ -527,6 +527,64 @@ def test_subscribe_from_two_inactive_visits_keeps_the_first_installed_link(brows
         first_context.close()
 
 
+@pytest.mark.parametrize('discover_before_loss', [False, True], ids=['reload-during-replay', 'status-before-replay'])
+def test_undelivered_subscribe_cannot_reverse_a_confirmed_stop(browser, live_server, h, discover_before_loss):
+    context, page = sign_in(browser, live_server, 'staff')
+    peer_context, peer = sign_in(browser, live_server, 'staff')
+    try:
+        for tab in (page, peer):
+            navigate(tab, 'insights/exports')
+            expect(tab.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
+        before = h.get('staff', '/api/calendar-feed')
+        held = []
+        def hold(route):
+            if route.request.post_data_json['kind'] != 'calendar_feed.create':
+                return route.continue_()
+            held.append(route)
+            page.evaluate('n => window.heldSubscribe = n', len(held))
+
+        page.route('**/api/commands', hold)
+        page.get_by_role('button', name='Subscribe in my calendar').click()
+        page.wait_for_function('window.heldSubscribe === 1')
+        if not discover_before_loss:
+            held[0].abort('failed')
+            expect(page.get_by_role('button', name='Reload calendar settings')).to_be_visible()
+        with peer.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok) as installed:
+            peer.get_by_role('button', name='Subscribe in my calendar').click()
+        link = peer.get_by_label('Your private calendar link', exact=True)
+        expect(link).to_be_visible()
+        path = link.input_value()
+        peer_id = installed.value.json()['id']
+        if discover_before_loss:
+            reopen_calendar(page, False)
+            held[0].abort('failed')
+        else:
+            page.get_by_role('button', name='Reload calendar settings').click()
+        expect(page.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
+        page.get_by_role('button', name='More link actions').click()
+        page.get_by_role('menuitem', name='Stop sharing', exact=True).click()
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok) as stop:
+            page.get_by_role('menuitem', name='Confirm? Stop sharing', exact=True).click()
+        assert stop.value.request.post_data_json['target_id'] == peer_id
+        expect(page.get_by_text('Calendar link stopped.', exact=True)).to_be_visible()
+        stopped = h.get('staff', '/api/calendar-feed')
+        assert not stopped['active'] and stopped['binding_revision'] > before['binding_revision']
+        page.wait_for_function('window.heldSubscribe >= 2')
+        delayed = held[1]
+        assert held[0].request.headers['idempotency-key'] == delayed.request.headers['idempotency-key']
+        assert delayed.request.headers['idempotency-key'] != installed.value.request.headers['idempotency-key']
+        assert held[0].request.post_data_json == delayed.request.post_data_json
+        assert delayed.request.post_data_json['expected_revision'] == before['binding_revision']
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.status == 409) as stale:
+            delayed.continue_()
+        assert stale.value.json()['error']['code'] == 'STALE_REVISION'
+        expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
+        assert h.get('staff', '/api/calendar-feed') == stopped and peer.request.get(path).status == 404
+    finally:
+        peer_context.close()
+        context.close()
+
+
 @pytest.mark.parametrize(('action', 'newer'), [('subscribe', False), ('rotate', False), ('stop', False), ('not-applied', False),
                                               ('settings', False), ('undo', False), ('settings', True)])
 def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server, h, action, newer):
@@ -617,6 +675,24 @@ def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server,
         assert current['active'] == (action != 'stop')
         assert (current['id'] != before['id']) == (action in ('subscribe', 'rotate', 'stop'))
         assert h.get('staff', '/api/calendar-feed')['revision'] == current['revision']
+        if action == 'subscribe':
+            # This create committed, but every reply was lost and the client retained its operation key.
+            page.unroute('**/api/commands', write)
+            page.get_by_role('button', name='More link actions').click()
+            page.get_by_role('menuitem', name='Stop sharing', exact=True).click()
+            page.get_by_role('menuitem', name='Confirm? Stop sharing', exact=True).click()
+            expect(page.get_by_text('Calendar link stopped.', exact=True)).to_be_visible()
+            stopped = h.get('staff', '/api/calendar-feed')
+            assert not stopped['active'] and stopped['binding_revision'] > before['binding_revision']
+            with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok) as fresh:
+                page.get_by_role('button', name='Subscribe in my calendar').click()
+            assert fresh.value.request.headers['idempotency-key'] != requests[0].request.headers['idempotency-key']
+            assert fresh.value.request.post_data_json['expected_revision'] == stopped['binding_revision']
+            link = page.get_by_label('Your private calendar link', exact=True)
+            expect(link).to_be_visible()
+            active = h.get('staff', '/api/calendar-feed')
+            assert active['id'] == fresh.value.json()['id'] != current['id']
+            assert active['active'] and page.request.get(link.input_value()).ok
     finally:
         context.close()
 

@@ -2998,11 +2998,12 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/calendar-feed")
     def calendar_feed_status(request: Request):
-        from .services.calendar_feeds import active_feed
+        from .services.calendar_feeds import feed_binding
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            feed = active_feed(db, actor)
-            return {"linked": bool(actor.person_id), "active": bool(feed), "created_at": feed.created_at.isoformat() if feed else None,
+            feed, binding_revision = feed_binding(db, actor)
+            return {"linked": bool(actor.person_id), "active": bool(feed), "binding_revision": binding_revision,
+                    "created_at": feed.created_at.isoformat() if feed else None,
                     "revision": feed.revision if feed else None, "hidden_event_type_ids": feed.hidden_event_type_ids if feed else [],
                     "id": feed.id if feed else None, "detail": feed.detail if feed else None,
                     "last_used_at": feed.last_used_at.isoformat() if feed and feed.last_used_at else None}
