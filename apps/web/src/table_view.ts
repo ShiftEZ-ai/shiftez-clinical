@@ -779,21 +779,32 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
   if(savedBtn){const o=spec.saved!;pop(savedBtn,'Saved views',(panel,close)=>{
     const build=()=>el('div',{class:'menu-list dt-saved-menu',role:'menu','aria-label':'Saved views'},...o.items(close));
     let menu=build(),queued=false,pendingFocus:string|null=null;
+    let press:{item:HTMLElement}|null=null,refreshAfterPress=false;
+    panel.addEventListener('pointerdown',e=>{
+      const item=(e.target as Element).closest<HTMLElement>('[data-view-key]');
+      if(!e.isPrimary||e.button!==0||!item||!menu.contains(item))return;
+      const gesture={item},held=menu,events=new AbortController();
+      press=gesture;
+      const release=(event:Event)=>{
+        if(event instanceof PointerEvent&&event.pointerId!==e.pointerId)return;
+        events.abort();
+        // Count and catalogue replies may arrive in either order. Keep the native target through click dispatch.
+        setTimeout(()=>{
+          if(press!==gesture)return;
+          press=null;held.style.removeProperty('height');held.style.removeProperty('padding-block-start');
+          if(refreshAfterPress){refreshAfterPress=false;if(held===menu&&held.isConnected)syncSaved?.();}
+        },0);
+      };
+      for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,release,{capture:type!=='blur',signal:events.signal});
+    });
     refreshViewCounts=()=>{
       if(!menu.isConnected||!savedBtn.isConnected)return;
       const selector='[role=group][aria-label="Built-in"]',group=menu.querySelector<HTMLElement>(selector);
       const next=o.items(close).find(n=>n.matches(selector));
       if(!group||!next){syncSaved?.();return;}
-      const pressed=menu.querySelector<HTMLElement>('[data-view-key]:active');
-      const pressedTop=pressed?.getBoundingClientRect().top;
+      const pressed=press?.item,pressedTop=pressed?.getBoundingClientRect().top;
       // A bottom sheet grows upwards. Keep its open menu at the same height through this press.
-      if(pressed&&!menu.style.height){
-        const held=menu,events=new AbortController();
-        held.style.height=held.getBoundingClientRect().height+'px';
-        // Let the browser dispatch the native click (or cancel a drag-away) before releasing the layout.
-        const release=()=>{events.abort();setTimeout(()=>{held.style.removeProperty('height');held.style.removeProperty('padding-block-start');},0);};
-        for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,release,{capture:type!=='blur',signal:events.signal});
-      }
+      if(pressed&&!menu.style.height)menu.style.height=menu.getBoundingClientRect().height+'px';
       const choices=(g:HTMLElement)=>[...g.querySelectorAll<HTMLElement>('[data-view-key]')];
       const existing=new Map(choices(group).map(n=>[n.dataset.viewKey,n]));
       let previous=group.firstElementChild!;  // the group heading
@@ -821,10 +832,15 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
     // The catalogue may arrive after opening. Refresh the menu without rebuilding the collection or moving focus.
     syncSaved=()=>{if(queued||!menu.isConnected||!savedBtn.isConnected)return;queued=true;queueMicrotask(()=>{
       queued=false;if(!menu.isConnected||!savedBtn.isConnected){pendingFocus=null;return;}
+      const next=build();
+      const key=press?.item.dataset.viewKey;
+      if(key?.startsWith('builtin:')&&next.querySelector(`[data-view-key="${CSS.escape(key)}"]:not(:disabled,[aria-disabled=true])`)){
+        refreshAfterPress=true;return;
+      }
       const focused=document.activeElement;
       if(menu.contains(focused))pendingFocus=(focused as HTMLElement).dataset.viewKey||'';
       else if(focused!==document.body)pendingFocus=null;
-      const next=build();menu.replaceWith(next);menu=next;
+      press=null;refreshAfterPress=false;menu.replaceWith(next);menu=next;
       // el() initializes the menu's roving tabindex first; adjacent syncs retain the key until the latest rebuild.
       queueMicrotask(()=>{if(menu!==next||!next.isConnected||!savedBtn.isConnected)return;
         const key=pendingFocus;pendingFocus=null;if(key===null||document.activeElement!==document.body)return;

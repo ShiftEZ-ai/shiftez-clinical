@@ -501,7 +501,11 @@ def test_phone_saved_view_right_edge_with_classic_scrollbar(browser, live_server
     check_all_requests_press(browser, live_server, h, PHONE, right_edge=True)
 
 
-def check_all_requests_press(browser, live_server, h, viewport, drag_away=False, right_edge=False):
+def test_all_requests_press_survives_counts_then_saved_view_catalogue(browser, live_server, h):
+    check_all_requests_press(browser, live_server, h, None, late_catalogue=True)
+
+
+def check_all_requests_press(browser, live_server, h, viewport, drag_away=False, right_edge=False, late_catalogue=False):
     waiting = leave(h)
     approved = leave(h, on=day(1))
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
@@ -515,9 +519,15 @@ def check_all_requests_press(browser, live_server, h, viewport, drag_away=False,
     try:
         with holding(page) as held:
             held.hold(counts)
-            with page.expect_response('**/api/table-views?table=requests') as catalogue:
+            catalogue_url = '**/api/table-views?table=requests'
+            if late_catalogue:
+                held.hold(catalogue_url)
                 navigate(page, 'requests')
-            catalogue.value.finished()
+                wait_held(page, held[catalogue_url])
+            else:
+                with page.expect_response(catalogue_url) as catalogue:
+                    navigate(page, 'requests')
+                catalogue.value.finished()
             wait_held(page, held[counts])
             views = page.locator('#main .dt-saved')
             expect(views).to_have_accessible_name('Saved views: Waiting for you')
@@ -544,6 +554,18 @@ def check_all_requests_press(browser, live_server, h, viewport, drag_away=False,
             expect(choice.locator('.hint')).to_have_text('2')
             expect(choice).to_be_focused()
             expect(menu.get_by_role('menuitemradio', name=re.compile('^Approved')).locator('.hint')).to_have_text('1')
+            if late_catalogue:
+                # The real catalogue sync rewrites the trigger label even for an empty catalogue.
+                original = choice.element_handle()
+                views.evaluate('''b => {
+                    const seen = new MutationObserver(() => {seen.disconnect(); b.dataset.catalogueSync = 'seen';});
+                    seen.observe(b, {attributes: true, attributeFilter: ['aria-label']});
+                }''')
+                with page.expect_response(catalogue_url) as catalogue:
+                    held.release(catalogue_url)
+                assert catalogue.value.ok
+                expect(views).to_have_attribute('data-catalogue-sync', 'seen')
+                assert choice.evaluate('(button, before) => button === before', original)
             if right_edge:
                 assert menu.evaluate('m => m.scrollHeight > m.clientHeight && m.offsetWidth - m.clientWidth >= 12')
             assert choice.evaluate('(button, p) => button.contains(document.elementFromPoint(...p))', point)
@@ -582,7 +604,7 @@ def test_search_count_removing_a_view_above_a_pressed_choice(browser, live_serve
     waiting = leave(h)
     declined = leave(h, on=day(1))
     approved = leave(h, 'coordinator', h.seed['people'][1], day(2))
-    h.command('approver', 'request.decide', {'decision': 'decline', 'reason': 'Already covered'},
+    h.command('approver', 'request.decide', {'decision': 'reject', 'reason': 'Already covered'},
               declined['id'], declined['revision'])
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
               approved['id'], approved['revision'])
