@@ -8,7 +8,7 @@ import {sidePanel,claimSlot,panelHead} from './side_panel.js';
 import {select,plural,phoneQuery,typeColour,rankColour,legend,MARKS,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
 import {get,request,command,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
-import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom} from './planner_logic.js';
+import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom,unavailableOnDuty} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -25,7 +25,7 @@ import {columnGrip,gripHeadingName} from './table_menu.js';
 import {namesHidden,personLink,fullNameOf} from './person_label.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
-import {leaveText,issueKey,findingNumbers,FINDING_WORDS} from './findings.js';
+import {leaveText,issueKey,findingNumbers,FINDING_WORDS,publishedAbsenceLabel} from './findings.js';
 import {clashMark,clashNote,clashTag,clashesOf} from './double_booking.js';
 import {scheduleEmpty,SCHED_VIEWS} from './schedule.js';
 import {wishWords} from './wishes.js';
@@ -463,6 +463,10 @@ export function weekLayoutSwitch(redraw:()=>void){
   return segmented('Calendar layout',[['agenda','Agenda',{icon:'menu',iconOnly:true}],['grid','Grid',{icon:'grid',iconOnly:true}]],layout,
     key=>{weekLayout=key;redraw();},{cls:'pv-range',activation:'manual'});
 }
+function ownDutyNotice(s:Row,person:string|null,published:boolean){
+  if(!published||!person||!unavailableOnDuty(s,person).has(person))return '';
+  return s.own_unavailability==='approved_leave'?'Leave approved':publishedAbsenceLabel(1,true);
+}
 /** Phone view of the same sessions and period as weekGrid: one list per day under a sticky day header,
  *  the reader's own duties marked. Selecting a session opens the same details as the grid.
  *  In the planner (`planner` given) it also shows open places, honours the grid's filters and offers adding a session per day. */
@@ -488,6 +492,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
   const words=new Set([...ITEM_DRAWS.agenda].filter(k=>!['label','supervisor','rule','lead','people'].includes(k))),HEAD=new Set<PropKey>(['code','duty']);
   return (s:Row,day:string):HTMLElement=>{
       const own=s.participants.some((p:Row)=>p.person_id===me);
+      const notice=own?ownDutyNotice(s,me,!!s.publication_id||o.data?.workspace.status==='published'):'';
       const nameOf=(id:string)=>id===me?'You':hooks.name(people.get(id))||'named supervisor';
       // My duties: your own name goes (the scope says it), but a trainee keeps who supervises them ("(with …)").
       // Each supervisor once with their trainees (planner_teams.ts) and the shared TL mark.
@@ -527,7 +532,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
         !time||!head.some(x=>x.key==='duty')?el('span',{class:'sr-only'},`${s.type_snapshot.name}, ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`):null,
         el('span',{class:'ag-what'},el('strong',{},...itemNodes(head,key,()=>'ag-part').flatMap((n,i)=>i?[' · ',n]:[n]),isClosed(s)?' · closed':''),line.length?el('small',{class:'clamp-2',...(full?{'aria-hidden':'true'}:{})},...line.flatMap((n,i)=>i?[' · ',n]:[n])):null,boxes,
           full?el('span',{class:'sr-only'},[...itemWords(parts.filter(x=>x!==time&&!HEAD.has(x.key))),...(on('people')?[full]:[])].join(' · ')):null,
-          own&&s.leave_pending?el('small',{class:'ag-leave'},'Leave approved · cover being arranged'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
+          notice?el('small',{class:'ag-leave'},notice):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
           :o.data&&!isClosed(s)&&!told&&roleGap(o.data,s.id,cover.get(s.id))?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(roleGap(o.data,s.id,cover.get(s.id)) as 'lead'|'role'):broken.has(s.id)&&!told?agIssue(s):null);
       // Open places, rule issues and closures are written on the item; the key explains its colour (Colour by) and marks.
@@ -1272,6 +1277,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     }
     const removed=new Set((hooks.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
     const absent=absentFrom(s,byKey.get(s.id)||[],ctx.me.person_id);
+    const notice=s.participants.some((p:Row)=>p.person_id===ctx.me.person_id)?ownDutyNotice(s,ctx.me.person_id,cur.workspace.status==='published'):'';
     if(hooks.editable&&!isClosed(s)){
       const box=el('input',{type:'checkbox',class:'wk-check','data-shift':s.id,'aria-label':`Select ${sessionWords(s)}`}) as HTMLInputElement;
       box.checked=hooks.selected.has(s.id);
@@ -1305,8 +1311,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const issues=personIssues(s,p,boxed);
       // Wishes this assignment grants or goes against (the server's per-day evaluator; "against" wins when both).
       const wishFx=(p.wish_effects||[]) as Row[],wish:''|'grants'|'against'=wishFx.some(x=>x.effect==='against')?'against':wishFx.length?'grants':'';
+      const absenceWords=p.person_id===ctx.me.person_id&&notice?notice:away&&!issue?'absent':'';
       const chip=el('button',{type:'button','data-person':p.person_id,'data-shift':s.id,'data-assignment':p.id,
-        'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>MARKS[t][1].toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${issue?', breaks a rule: '+errs[0].message:away?', absent':''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
+        'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>MARKS[t][1].toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${absenceWords?', '+absenceWords:''}${issue?', breaks a rule: '+errs[0].message:''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
       chip.className=`duty-${seenChip(s,p.person_id,chip)}${away?' absent':''}${removed.has(p.id)?' proposed-remove':''}${fresh?' is-new':''}`;
       // The one person pill (person_pill.ts): this chip's own name and listeners, the pill's look and issue marker.
       // My duties (a read-only grid with only you on it): the chip says when and where, not your own name (S-12).
@@ -1327,6 +1334,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       members.push(hooks.editable&&!s.locked?hooks.dnd(chip,p,fullNameOf(person)):chip);
     }
     return teamBox(s,team,members,problem);},n=>n));
+    if(notice)out.push(el('small',{},notice));
     const others=hiddenChip(s);if(others)out.push(others);
     const adds=(hooks.proposal?.additions||[]).filter(x=>x.shift_id===s.id);
     for(const a of adds){

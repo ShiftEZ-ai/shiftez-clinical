@@ -3135,15 +3135,21 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   weekHooks.checkEnded=()=>checkStop?.rota===w!.id||checkUnstarted.startsWith(w!.id+':')||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(w!.id+':')||checkStalled();
   // An edit's reply: Submit, Approve and Publish are held at once (its check is queued), before the page redraws.
   weekHooks.edited=()=>{for(const b of workflow.children)if(b instanceof HTMLButtonElement&&b.getAttribute('aria-disabled')!=='true')notYet(b,waitingWord('queued'));};
-  // Staff: a published duty inside their own recorded or approved leave says so ("Leave approved · cover being
-  // arranged"); the publication itself is never changed by leave, so "Your duty" alone would contradict the approval.
-  if(!draftData&&me!.person_id&&!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)){
-    const own=new Set(visibleData.shifts.filter(s=>s.participants.some(p=>p.person_id===me!.person_id)));
-    if(own.size){
+  // A returned leave record can add detail. Missing records never clear the published duty's own blocking conflicts.
+  const person=me!.person_id;
+  if(!draftData&&person&&permits(CAPABILITY.STAFF)&&!readsTeamLeave()){
+    const own=visibleData.shifts.filter(s=>s.participants.some(p=>p.person_id===person));
+    if(own.length){
       try{
         const {away,partial}=await myLeave(own,zoneNow);
         if(mySerial!==renderSerial)return;
-        visibleData.shifts=visibleData.shifts.map(s=>own.has(s)&&away.some(a=>a.start<Date.parse(s.end)&&a.end>Date.parse(s.start))?{...s,leave_pending:true}:s);
+        visibleData.shifts=visibleData.shifts.map(s=>{
+          const duty=s.participants.find(p=>p.person_id===person);
+          if(!duty)return s;
+          const start=Date.parse(duty.start),end=Date.parse(duty.end);
+          const overlaps=away.filter(a=>a.start<end&&a.end>start);
+          return overlaps.length?{...s,own_unavailability:overlaps.some(a=>a.approved)?'approved_leave':'unavailable'}:s;
+        });
         if(partial)viewPanel.append(note(TERMS.leaveIncomplete,'warning'));
       }catch(e){
         if(mySerial!==renderSerial||sessionChanged(e))return;
@@ -4797,13 +4803,13 @@ async function setLocked(data:WorkspaceData,shifts:Row[],on:boolean){
   await refresh();
 }
 /** Cover the staff member's duties, including the far side of midnight on an overnight duty. */
-async function myLeave(duties:Set<PlannerSession>,z:string){
+async function myLeave(duties:PlannerSession[],z:string){
   let first=Infinity,last=-Infinity;
   for(const duty of duties){first=Math.min(first,Date.parse(duty.start));last=Math.max(last,Date.parse(duty.end)-1);}
   const start=toLocal(new Date(first).toISOString(),z).slice(0,10);
   const end=addDays(toLocal(new Date(last).toISOString(),z).slice(0,10),1);
   const r=await scheduleLeave(me!,start,end).p;
-  const away=r.availability.filter(a=>!a.retracted&&a.counts_as_unavailable).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end)}));
+  const away=r.availability.filter(a=>!a.retracted&&a.counts_as_unavailable).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end),approved:a.kind==='approved_leave'}));
   return {away,partial:r.availability_partial};
 }
 /** The Schedule's scroll (the planner column and the view's own scroller, the week or month grid), read as a redraw

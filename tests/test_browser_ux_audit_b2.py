@@ -13,9 +13,11 @@ from apps.api.db import transaction
 from apps.api.services.availability import AVAILABILITY_LIST_LIMIT
 from packages.domain.time import aware, local_midnight
 
+from .governance_support import identity
 from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, wait_held, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import selected
+from .test_published_operational import absence, issue
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
@@ -251,25 +253,25 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h, theme):
-    w = h.workspace('Published with leave')
-    for day in (5, 6):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')['workspace']
-    h.publish(w)
+    _, _, (approved, pattern, assignable) = issue(h, days=(5, 6, 7))
+    absence(h, 'leave', '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+    absence(h, 'pattern')  # Tuesday's weekly pattern has no leave record.
     typ = h.configure('leave_types', {'name': 'Assignable study', 'short_code': 'ASSTDY', 'counts_as_unavailable': False})['record']
     nonblocking = h.command('coordinator', 'availability.record', {
         'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'leave_type_id': typ['id'],
-        'start': '2026-10-06T08:00:00+03:00', 'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'Study',
+        'start': '2026-10-07T08:00:00+03:00', 'end': '2026-10-07T12:00:00+03:00', 'private_reason': 'Study',
     })['record']
     assert not nonblocking['counts_as_unavailable']
-    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-05T00:00:00+03:00',
-                                                     'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Approved leave'})
     context, page = themed(browser, live_server, 'staff', PHONE, theme)
     try:
         navigate(page, 'schedule/week/2026-10-05')
-        expect(page.locator('.ag-item.mine').first).to_contain_text('Leave approved · cover being arranged', timeout=15000)
         duties = page.locator('.ag-item.mine')
-        expect(duties).to_have_count(2)
-        expect(duties.nth(1)).not_to_contain_text('cover being arranged')
+        expect(duties).to_have_count(3)
+        expect(page.locator(f'.ag-item.mine[data-session="{approved}"] .ag-leave')).to_have_text('Leave approved')
+        expect(page.locator(f'.ag-item.mine[data-session="{pattern}"] .ag-leave')).to_have_text('Your duty overlaps unavailability')
+        clear = page.locator(f'.ag-item.mine[data-session="{assignable}"]')
+        expect(clear).to_be_visible()
+        expect(clear.locator('.ag-leave')).to_have_count(0)
     finally:
         context.close()
 
@@ -277,22 +279,27 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
 @pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
 def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browser, live_server, h, viewport):
     person = h.seed['people'][0]
-    early, late = date(2026, 10, 5), date(2026, 10, 6)
-    w = h.workspace('Published with partial leave')
-    for day in (early, late):
-        w = h.shift(w, start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00', people=[person])['workspace']
-    h.publish(w)
+    early, late, clear = (date(2026, 10, d) for d in (5, 6, 7))
+    _, _, (omitted, approved, unaffected) = issue(h, days=(early.day, late.day, clear.day))
+    absence(h, 'leave')  # The partial page contains Tuesday's approval, but omits Monday's blocking record.
     zone = h.get('staff', '/api/me')['organisation']['timezone']
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Availability), [
             {'department_id': h.seed['department_id'], 'person_id': person, 'kind': 'recorded_leave',
              'start': local_midnight(day, zone), 'end': local_midnight(day + timedelta(days=1), zone),
-             'counts_as_unavailable': True, 'recorded_by': h.seed['identities']['coordinator']}
-            for day in [early] + [late] * AVAILABILITY_LIST_LIMIT])
-    page_data = h.get('staff', f'/api/availability?start={early}&end={late + timedelta(days=1)}')
+             'counts_as_unavailable': day == early, 'private_reason': 'Synthetic range fixture',
+             'recorded_by': h.seed['identities']['coordinator']}
+            for day in [early] + [late] * (AVAILABILITY_LIST_LIMIT - 1)])
+    window = f'start={early}&end={clear + timedelta(days=1)}'
+    page_data = h.get('staff', '/api/availability?' + window)
     assert page_data['availability_partial']
     assert len(page_data['availability']) == AVAILABILITY_LIST_LIMIT
-    assert {aware(r['start']) for r in page_data['availability']} == {local_midnight(late, zone)}
+    assert all(aware(r['start']) >= local_midnight(late, zone) for r in page_data['availability'])
+    assert [r['kind'] for r in page_data['availability'] if r['counts_as_unavailable']] == ['approved_leave']
+    shifts = h.get('staff', '/api/schedule/sessions?' + window)['shifts']
+    assert {s['id'] for s in shifts} == {omitted, approved, unaffected}
+    assert {s['id'] for s in shifts if any(c['code'] == 'UNAVAILABLE' and c['person_id'] == person
+                                           for c in s.get('double_booking_conflicts', []))} == {omitted, approved}
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     route = re.compile(r'/api/availability\?')
     try:
@@ -301,15 +308,63 @@ def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browse
         view = page.locator('#schedule-view')
         retry = view.get_by_role('button', name='Retry loading leave', exact=True)
         expect(retry).to_be_visible()
+
+        def check_duties(approval_known):
+            for shift, blocked in ((omitted, True), (approved, True), (unaffected, False)):
+                words = 'Leave approved' if shift == approved and approval_known else 'Your duty overlaps unavailability'
+                if viewport == PHONE:
+                    duty = view.locator(f'.ag-item.mine[data-session="{shift}"]')
+                    expect(duty).to_be_visible()
+                    notice = duty.locator('.ag-leave')
+                    if blocked:
+                        expect(notice).to_be_visible()
+                        expect(notice).to_have_text(words)
+                    else:
+                        expect(notice).to_have_count(0)
+                else:
+                    cell = view.locator(f'.wk-cell[data-session~="{shift}"]')
+                    duty = cell.locator(f'.pchip[data-person="{person}"]')
+                    expect(duty).to_be_visible()
+                    absent = re.compile(r'\babsent\b')
+                    if blocked:
+                        expect(duty).to_have_class(absent)
+                        expect(cell.get_by_text(words, exact=True)).to_be_visible()
+                        expect(duty).to_have_accessible_name(re.compile(re.escape(words)))
+                    else:
+                        expect(duty).not_to_have_class(absent)
+                        expect(cell.get_by_text(re.compile(r'^(Leave approved|Your duty overlaps unavailability)$'))).to_have_count(0)
+
+        check_duties(approval_known=False)
         page.unroute(route)
-        retry.click()
+        with page.expect_response(lambda response: route.search(response.url) and response.ok):
+            retry.click()
         expect(view.get_by_text('Leave may be incomplete for these days', exact=True)).to_be_visible()
         expect(retry).to_have_count(0)
-        if viewport == PHONE:
-            duties = view.locator('.ag-item.mine')
-            expect(duties).to_have_count(2)
-            expect(duties.first).not_to_contain_text('cover being arranged')
-            expect(duties.last).to_contain_text('Leave approved · cover being arranged')
+        check_duties(approval_known=True)
+    finally:
+        context.close()
+
+
+def test_linked_programme_lead_opens_published_duty_without_staff_leave_read(browser, live_server, h):
+    person = h.seed['people'][0]
+    identity(h, 'linked-lead', ['programme_lead'], person)
+    _, _, (shift,) = issue(h, days=(5,))
+    account = h.get('linked-lead', '/api/me')
+    assert account['roles'] == ['programme_lead'] and account['person_id'] == person
+    assert 'schedule.read_team' in account['permissions']
+    h.get('linked-lead', '/api/availability?start=2026-10-05&end=2026-10-06', status=403)
+    context, page = sign_in(browser, live_server, 'linked-lead', viewport=PHONE)
+    try:
+        requests = []
+        page.on('request', lambda req: requests.append(req.url))
+        navigate(page, 'schedule/week/2026-10-05')
+        view = page.locator('#schedule-view')
+        duty = view.locator(f'.ag-item.mine[data-session="{shift}"]')
+        expect(duty).to_be_visible()
+        expect(view.get_by_text('Not available for your role.', exact=True)).to_have_count(0)
+        duty.click()
+        expect(page.locator('.dock-panel').get_by_role('heading', name='People', exact=True)).to_be_visible()
+        assert not [url for url in requests if re.search(r'/api/availability(?:\?|$)', url)]
     finally:
         context.close()
 
