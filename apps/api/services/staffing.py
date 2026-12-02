@@ -59,7 +59,7 @@ def _candidate_finding_key(finding):
     detail_identity = {key: value for key, value in detail.items() if key not in {
         'actual', 'amount', 'difference', 'required', 'available', 'maximum', 'scheduled',
         'required_hours', 'actual_hours', 'capacity', 'scheduled_sessions', 'trainees',
-        'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display'}}
+        'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display', 'rule_tier'}}
     if (direction := quota_deviation_direction(finding)) is not None:
         # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound.
         detail_identity.update(amount=detail.get('amount'), direction=direction)
@@ -642,6 +642,9 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
 
     if quota_scope is None:
         base_quota, baseline = split_quotas(baseline)
+    elif result.get('quota_report') is None and not data.get('_skip_staffing_quota'):
+        # Both sides use the same expanded catalogue and dates. Truncation always produces an incomplete report.
+        base_quota = {'findings': []}
     else:
         base_quota = check_quota_baseline(quota_scope['quota_subjects'])
     trial_quota, non_quota = split_quotas(result)

@@ -609,6 +609,37 @@ def test_scoped_checks_retain_unaffected_people_quota_evidence(h):
     assert [f for f in current['findings'] if f['person_id'] == pid] == [f for f in old['findings'] if f['person_id'] == pid]
 
 
+def test_scoped_amendment_keeps_a_global_quota_scope_error(h, monkeypatch):
+    from packages.domain import quotas
+
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
+              'starts_on': '2026-10-06', 'ends_on': '2026-10-11', 'window_days': 1})
+    pub, shifts = issued(h)
+    result = change(h, pub, min(shifts, key=lambda row: row['start']))
+    assert result['validation']['valid']
+    assert result['validation']['quota_report']['context_complete']
+    assert result['validation']['change_findings'] == []
+    w = result['workspace']
+
+    monkeypatch.setattr(quotas, 'MAX_ROWS', 2)
+    source = h.snapshot(w)
+    assert source['quota_context']['limit_exceeded']
+    prefix = quotas.applicable_policies(source)
+    assert prefix and all(row['definition']['rule']['starts_on'] > '2026-10-04' for row in prefix)
+    checked = h.lifecycle(w, 'validate')['validation']
+    assert checked['scope'] == 'published_changes'
+    assert not checked['quota_report']['context_complete']
+    assert not checked['valid'] and checked['error_count'] == 1
+    assert [(f['code'], f['severity'], f['person_id'], f['shift_id']) for f in checked['change_findings']] == [
+        ('QUOTA_SCOPE_LIMIT', 'error', None, None)]
+    pending = h.get('coordinator', f'/api/publications/{pub}/pending-changes')
+    [amendment] = pending['changes']
+    assert [f['code'] for f in amendment['must_fix']] == ['QUOTA_SCOPE_LIMIT']
+    failed = h.command('coordinator', 'publication.changes.submit', {'reason': 'Check incomplete quota evidence'},
+                       target=pub, revision=w['revision'], status=422)
+    assert failed['error']['code'] == 'VALIDATION_FAILED'
+
+
 def test_failed_swap_audience_does_not_send_a_false_empty_audience_notice(h):
     pub, shifts = issued(h)
     row = h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': pub,

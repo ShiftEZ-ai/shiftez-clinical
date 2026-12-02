@@ -244,8 +244,13 @@ def pending(db, actor, publication_id):
 
 
 def public_changes(row, validation=None, *, db=None, actor=None):
+    from packages.domain.quotas import global_quota_error
     from packages.domain.rota_summary import rota_summary
+    validation = validation or {}
     places = {r['shift_id']: r['places_open'] for r in rota_summary(validation)['sessions']} if validation else {}
+    quota_report = validation.get('quota_report') or {}
+    scope_errors = ([f for f in validation.get('change_findings', []) if global_quota_error(f)]
+                    if quota_report.get('context_complete') is False else [])
     rows = []
     for change in row.changes if row else []:
         change = _disclosed_change(change, db, actor) if db is not None else change
@@ -279,14 +284,13 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                                  places.get(aliases.get(sh['id'], sh['id']), places.get(sh['id'], max(0, len(first) - len(last)))),
                              'replace_available': bool(first) and not explicitly_closed and not sh.get('closed', False)})
         ids = {sh['id'] for sh in change['after']} | set(aliases.values())
-        context = (validation or {}).get('fix_list_context') or {}
+        context = validation.get('fix_list_context') or {}
         zone = ZoneInfo(context.get('timezone', 'UTC'))
         shifts = {sh['id']: sh for sh in change['before'] + change['after']}
         shifts.update({candidate: shifts[hidden] for hidden, candidate in aliases.items() if hidden in shifts})
         findings = []
-        for f in (validation or {}).get('findings', []):
-            if f.get('shift_id') not in ids and f.get('person_id') not in people:
-                continue
+        for f in [*scope_errors, *(f for f in validation.get('findings', [])
+                                   if f.get('shift_id') in ids or f.get('person_id') in people)]:
             detail = f.get('detail') or {}
             source = context.get('sources', {}).get(json.dumps([f.get('rule_id'), detail.get('line'), detail.get('slot')]), {})
             sh = shifts.get(f.get('shift_id'), {})

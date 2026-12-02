@@ -96,7 +96,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
     def quota_key(finding):
         from packages.domain.quotas import quota_deviation_direction
         detail = finding.get('detail') or {}
-        stable = {k: v for k, v in detail.items() if k not in {'actual', 'difference', 'display', 'planned'}}
+        stable = {k: v for k, v in detail.items() if k not in {'actual', 'difference', 'display', 'planned', 'rule_tier'}}
         return (tuple(finding.get(k) for k in ('code', 'rule_id', 'person_id', 'start', 'end', 'severity')),
                 json.dumps(stable, sort_keys=True), quota_deviation_direction(finding))
 
@@ -358,18 +358,34 @@ def test_best_trainee_without_a_supervisor_needs_no_validator_trial(h, monkeypat
     assert rows == []
 
 
-@pytest.mark.parametrize('blocked', [False, True])
-def test_best_unique_pairing_uses_one_complete_trial_and_still_checks_capacity(h, monkeypatch, blocked):
+@pytest.mark.parametrize(('blocked', 'disjoint_quota'), [
+    pytest.param(False, False, id='False'),
+    pytest.param(True, False, id='True'),
+    pytest.param(False, True, id='disjoint-quota'),
+    pytest.param(True, True, id='disjoint-quota-capacity-block'),
+])
+def test_best_unique_pairing_uses_one_complete_trial_and_still_checks_capacity(h, monkeypatch, blocked, disjoint_quota):
     from tests.test_manual_supervision_staffing import world
     w, _, _, trainee, supervisor, _ = world(h)
     if blocked:
         h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 0})
+    if disjoint_quota:
+        h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
+                  'starts_on': '2026-10-08', 'ends_on': '2026-10-11'})
     source = h.snapshot(w)
     shift = source['shifts'][0]
-    calls, real = [], staffing.evaluate
-    monkeypatch.setattr(staffing, 'evaluate', lambda data, **kwargs: calls.append(data.get('_partial')) or real(data, **kwargs))
+    calls, quota_calls, real = [], [], staffing.evaluate
+
+    def counted(data, **kwargs):
+        calls.append(data.get('_partial'))
+        if kwargs.get('quota_only'):
+            quota_calls.append(data['quota_subjects'])
+        return real(data, **kwargs)
+
+    monkeypatch.setattr(staffing, 'evaluate', counted)
     rows, _ = staffing.check_people(source, shift, None, {trainee}, best=True)
     assert len(calls) == 2 and calls == [None, None], 'One whole-rota baseline and one complete named-pair trial'
+    assert quota_calls == []
     if blocked:
         assert rows == []
     else:

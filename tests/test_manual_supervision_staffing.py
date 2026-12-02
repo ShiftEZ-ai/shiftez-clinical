@@ -383,6 +383,8 @@ def test_supervision_trial_work_counts(h, monkeypatch):
     counts = Counter()
     real = staffing.evaluate
     def counted(source, **kwargs):
+        if kwargs.get('quota_only'):
+            counts['quota_only'] += 1
         counts['partial' if source.get('_partial') else 'full'] += 1
         counts['full_session_work' if not source.get('_partial') else 'partial_session_work'] += len(
             source['focus_ids'] if not source.get('_partial') else source['_partial']['shifts'])
@@ -396,4 +398,5 @@ def test_supervision_trial_work_counts(h, monkeypatch):
     if path := os.getenv('ROTA_MANUAL_WORK_REPORT'):
         Path(path).write_text(json.dumps({'candidates': len(candidates), 'supervisors': 2, 'canonical_checks': dict(counts)}, indent=2)+'\n')
     assert counts['full'] <= 1 + len(candidates)
+    assert counts['quota_only'] == 0
     assert counts['partial'] > 0

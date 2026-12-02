@@ -36,7 +36,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 54: invalidate checks made without overtime permission for extra-cover placements.
 # 55: invalidate checks without the counted population of supervision capacity findings.
 # 56: invalidate quota checks that could omit truncated catalogues or distinct overlaid bounds.
-ENGINE_VERSION = "manual-core-56"
+# 57: invalidate scoped checks that could discard an unresolved global quota finding.
+ENGINE_VERSION = "manual-core-57"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -2856,7 +2857,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if policy_parts:
             personal_parts[str(policy_index)] = policy_parts
 
-    from .quotas import evaluate_quotas, METRIC_VERSION
+    from .quotas import evaluate_quotas, global_quota_error, METRIC_VERSION
     if partial is not None and not complete_partial:
         if partial.get("include_resources"):
             from .resources import evaluate_resources
@@ -2896,8 +2897,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']
         people = data['person_rule_subjects']
+        quota_incomplete = quota_report is not None and not quota_report['complete']
+        # Quotas already use the amendment's people and dates. A global failure still leaves those duties unchecked.
         findings = [f for f in findings if f['shift_id'] in checked or f['person_id'] in people
-                    or checked.intersection((f.get('detail') or {}).get('affected_shift_ids', []))]
+                    or checked.intersection((f.get('detail') or {}).get('affected_shift_ids', []))
+                    or (quota_incomplete and global_quota_error(f))]
     from .generation_scope import population_info
     population = population_info(data)
     return {"engine_version": ENGINE_VERSION, "contracts": check_contracts(), "fingerprint": data.get("fingerprint"),

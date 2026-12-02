@@ -1,10 +1,13 @@
 """Golden witness for workload minimum proration bases."""
 import copy
+from datetime import timedelta
 
+from apps.api.services.rule_effects import effect_projection
 from apps.api.services.staffing import _new_candidate_findings
 from packages.domain.cp_sat import generate
 from packages.domain.quotas import applicable_policies
 from packages.domain.rule_effects import observed_effect
+from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 from tests.golden_checks import feasible, place, register_check, shift, solve
 
@@ -110,11 +113,54 @@ def check_quota_proration(data, ids, spec):
     assert maximums({'findings': _new_candidate_findings(before, after)}) == [
         ('error', comparison['maximum'], comparison['worsened_actual'])]
 
+    # Count the two groups of duties independently, including when they reach the same count.
+    converging = copy.deepcopy(work)
+    [broad, narrow, equivalent] = converging['policies']
+    broad['definition']['scope'] = {**broad['definition']['scope'], 'weekdays': [2, 3]}
+    narrow['definition']['scope'] = {**narrow['definition']['scope'], 'weekdays': [0, 1]}
+    equivalent['definition']['scope'] = broad['definition']['scope']
+    extra_sessions = []
+    for sid in sessions:
+        original = shift(converging, sid)
+        extra = {**original, 'id': f'extra-{sid}', 'participants': [],
+                 **{key: (aware(original[key]) + timedelta(days=1)).isoformat() for key in ('start', 'end')}}
+        converging['shifts'].append(extra)
+        converging['focus_ids'].append(extra['id'])
+        extra_sessions.append(extra['id'])
+    place(converging, extra_sessions[1], [person])
+    before = evaluate(converging, explain_findings=False)
+    assert maximums(before) == [('error', comparison['maximum'], n) for n in comparison['after_actuals']]
+
+    proposed = copy.deepcopy(converging)
+    place(proposed, extra_sessions[0], [person])
+    after = evaluate(proposed, explain_findings=False)
+    equal = comparison['converged_actual']
+    assert maximums(after) == [('error', comparison['maximum'], equal)] * 2
+    assert maximums({'findings': _new_candidate_findings(before, after)}) == [('error', comparison['maximum'], equal)]
+    effect = observed_effect(before, after)
+    assert effect['status'] == 'ready' and effect['mandatory']['adds'] == 1
+    assert effect_projection(converging, before, proposed, after)['new_must_checks'] == 1
+
+    # Only the citation changes. Both checked bounds retain their obligation identities.
+    for policy in proposed['policies']:
+        policy['template_line'] = {**policy['template_line'], 'id': 'recited-line',
+                                   'line': policy['template_line']['line'] + 1}
+    recited = observed_effect(after, evaluate(proposed, explain_findings=False))
+    assert recited['mandatory'] == {'adds': 0, 'clears': 0}
+    assert len([f for f in recited['recited'] if f['code'] == 'QUOTA_ABOVE_MAXIMUM']) == 2
+
     disjoint = {**data, 'quota_dates': tuple(comparison['disjoint_dates'])}
     assert evaluate(disjoint, quota_only=True)['quota_report'] is None
     truncated = evaluate({**disjoint, 'quota_context': {**data['quota_context'], 'limit_exceeded': True}}, quota_only=True)
     assert not truncated['quota_report']['complete']
     assert [(f['code'], f['severity']) for f in truncated['findings']] == [('QUOTA_SCOPE_LIMIT', 'error')]
+
+    amendment = {**work, 'quota_dates': disjoint['quota_dates'], '_published_session_checks': {sessions[0]},
+                 'person_rule_subjects': {person}, 'quota_subjects': {person}}
+    assert evaluate(amendment)['valid']
+    unresolved = evaluate({**amendment, 'quota_context': {**amendment['quota_context'], 'limit_exceeded': True}})
+    assert not unresolved['valid'] and not unresolved['quota_report']['complete']
+    assert [(f['code'], f['severity']) for f in unresolved['findings']] == [('QUOTA_SCOPE_LIMIT', 'error')]
 
     counted = set()
     for seed in expected['seed_robustness']['seeds']:

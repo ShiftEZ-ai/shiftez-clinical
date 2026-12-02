@@ -1,7 +1,7 @@
 {
   "id": "A-QUOTA-PRORATION-01",
   "check": "check_quota_proration",
-  "revision": 2,
+  "revision": 3,
   "title": "A workload minimum follows part-week rotation days",
   "intent": "A clinician on a two-day rotation can meet a minimum based on the clinic calendar.",
   "pressure": "The usual department basis keeps the full minimum. The rotation basis lowers it to two duties and still forces both assignments.",
@@ -401,6 +401,7 @@
       "before_actuals": [1, 1],
       "after_actuals": [1, 2],
       "worsened_actual": 2,
+      "converged_actual": 2,
       "disjoint_dates": ["2027-03-10", "2027-03-11"]
     },
     "seed_robustness": {

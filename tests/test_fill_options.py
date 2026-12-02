@@ -267,7 +267,16 @@ def test_replacement_rejects_truncated_quota_catalogue_outside_retained_windows(
     assert truncated['quota_context']['limit_exceeded']
     prefix = quotas.applicable_policies(truncated)
     assert prefix and all(p['definition']['rule']['ends_on'] <= '2026-10-09' for p in prefix)
+    quota_calls, real = [], staffing.evaluate
+
+    def counted(data, **kwargs):
+        if kwargs.get('quota_only') and data.get('_staffing_baseline') == 'quota_baseline':
+            quota_calls.append(data['quota_subjects'])
+        return real(data, **kwargs)
+
+    monkeypatch.setattr(staffing, 'evaluate', counted)
     result = options(h, w, shift_id, replace_assignment_id=seat['id'])
+    assert {candidate, outgoing} in quota_calls
     [row] = [r for r in result['candidates'] if r['person_id'] == candidate]
     assert row['status'] == 'blocked' and not row['fills']
     assert [(f['code'], f['severity']) for f in row['findings'] if f['code'].startswith('QUOTA_')] == [
@@ -317,34 +326,62 @@ def test_fill_options_spend_witness_budget_on_affected_people(h, monkeypatch, bu
         assert any(f['code'] == 'QUOTA_SCOPE_LIMIT' and f['severity'] == 'error' for f in row['findings'])
 
 
-@pytest.mark.parametrize('service', [0, 1], ids=['worsens-both', 'unchanged'])
-def test_replacement_compares_captured_and_revised_quota_bounds(h, service):
-    from .test_publish_revised_mandatory import revise
+@pytest.mark.parametrize(('service', 'revised_for_other_person'), [
+    pytest.param(0, False, id='worsens-both'),
+    pytest.param(1, False, id='unchanged'),
+    pytest.param(0, True, id='worsens-captured'),
+    pytest.param(1, True, id='unchanged-captured'),
+])
+def test_replacement_compares_captured_and_revised_quota_bounds(h, service, revised_for_other_person):
+    from apps.api import models as m
+    from apps.api.db import transaction
 
-    candidate, outgoing = h.seed['people'][:2]
+    candidate, outgoing, other = h.seed['people']
+    scope = {'service_id': h.seed['services'][0]}
     w = h.shift(h.workspace(), people=[candidate])['workspace']
     w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[candidate])['workspace']
     duty = h.shift(w, '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00', people=[outgoing], service=service)
     cap = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 0,
                     'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
-                   {'person_id': candidate, 'service_id': h.seed['services'][0]})
+                   scope if revised_for_other_person else {**scope, 'person_id': candidate})
     w = h.refresh_draft_baseline(duty['workspace'])
-    revise(h, cap)
+    with transaction(h.app.state.engine, write=True) as db:
+        policy = db.get(m.Policy, cap['id'])
+        policy.definition = {**policy.definition, 'rule': {**policy.definition['rule'], 'amount': 1},
+                             'scope': {**policy.definition['scope'],
+                                       'person_id': other if revised_for_other_person else candidate}}
+        policy.revision += 1
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
     source = h.snapshot(w)
     shift = next(r for r in source['shifts'] if r['id'] == duty['shift_id'])
+    seat = shift['participants'][0]
 
     def bounds(findings):
         return sorted((f['person_id'], f['severity'], f['detail']['amount'], f['detail']['actual'])
                       for f in findings if f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['rule_id'] == cap['id'])
 
-    assert bounds(finding_observations(evaluate(source))) == [(candidate, 'error', limit, 2) for limit in (0, 1)]
-    result = options(h, w, shift['id'], replace_assignment_id=shift['participants'][0]['id'])
+    limits = (0,) if revised_for_other_person else (0, 1)
+    before = {(candidate, 'error', limit, 2) for limit in limits}
+    if revised_for_other_person and service == 0:
+        before.add((outgoing, 'error', 0, 1))
+    assert bounds(finding_observations(evaluate(source))) == sorted(before)
+    result = options(h, w, shift['id'], replace_assignment_id=seat['id'])
     [row] = [r for r in result['candidates'] if r['person_id'] == candidate]
-    shift['participants'][0]['person_id'] = candidate
-    after = [(candidate, 'error', limit, 2 + (service == 0)) for limit in (0, 1)]
-    assert bounds(finding_observations(evaluate(source))) == after
-    assert bounds(row['findings']) == (after if service == 0 else [])
+    seat['person_id'] = candidate
+    after = {(candidate, 'error', limit, 2 + (service == 0)) for limit in limits}
+    assert bounds(finding_observations(evaluate(source))) == sorted(after)
+    assert bounds(row['findings']) == sorted(after - before)
     assert (row['status'], row['fills']) == (('blocked', False) if service == 0 else ('ok', True))
+
+    if revised_for_other_person:
+        from apps.worker.main import process_one
+        from .test_fill_options_async import enqueue
+
+        job_id = enqueue(h, w, shift['id'], replace_assignment_id=seat['id'])['job']['id']
+        assert process_one(h.app.state.engine, kinds={'fill_options'})
+        job = h.get('coordinator', f'/api/jobs/{job_id}')['job']
+        assert job['status'] == 'succeeded'
+        assert job['result']['candidates'] == result['candidates']
 
 
 

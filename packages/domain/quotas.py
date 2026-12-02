@@ -34,6 +34,12 @@ QUOTA_DEVIATION_CODES = {
 }
 
 
+def global_quota_error(finding):
+    """A quota failure with no person or session to anchor its scope."""
+    return (finding['code'].startswith('QUOTA_') and finding['severity'] == 'error'
+            and finding.get('person_id') is None and finding.get('shift_id') is None)
+
+
 def quota_deviation_direction(finding):
     """Orient a quota observation toward satisfaction, including approved exceptions."""
     code = finding.get('code')
@@ -779,14 +785,14 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         source_id = policy.get('_source_policy_id', policy['id'])
         # Captured and current bounds can share one public rule citation. Key their actual obligations so
         # identical copies remain one observation and differently scoped copies survive grouping.
+        # Line IDs are citations. The effective scope and bound carry the actual obligation.
         bound = None
         if source_id in overlay_sources:
             clips = rule['comparison'] != 'maximum' or policy.get('_live_zero')
             span = (max(rule['starts_on'], policy.get('starts_on') or rule['starts_on']),
                     min(rule['ends_on'], policy.get('ends_on') or rule['ends_on'])) if clips else (
                         rule['starts_on'], rule['ends_on'])
-            bound = digest([rule, scope, span, policy.get('_quota_full_window'),
-                            (policy.get('template_line') or {}).get('id')])
+            bound = digest([rule, scope, span, policy.get('_quota_full_window')])
         for pid in sorted(subjects):
             data.get('_check_budget', lambda: None)()
             # Assignment-only trial cache: targets, exceptions, bounds and report completeness stay fresh below.
