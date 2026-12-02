@@ -25,6 +25,7 @@ export function applyDriftInputs(){if(owed){owed=false;epoch++;}}
 
 /** The one place that decides when the page asks for a draft's drift count: once per draft and baseline, and again
  *  only after department inputs moved (noteDriftInputs). A redraw or the draft's own save keeps the same key. */
-export function baselineDriftKey(w:{id:string;baseline?:{snapshot_hash?:unknown}|null}){
-  return `${w.id}:${String(w.baseline?.snapshot_hash||'')}:${epoch}`;
+export function baselineDriftKey(w:{id:string;baseline?:{id?:string;snapshot_hash?:unknown}|null}){
+  // Recording omitted defaults can create a new baseline with the same captured payload hash.
+  return `${w.id}:${w.baseline?.id||''}:${String(w.baseline?.snapshot_hash||'')}:${epoch}`;
 }

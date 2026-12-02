@@ -31,8 +31,10 @@ def test_redraws_and_own_saves_ask_once(client_modules):
 
 
 def test_another_draft_or_a_new_baseline_asks(client_modules):
-    got = keys(client_modules, [['key', A1], ['key', B], ['key', {**A1, 'baseline': {'snapshot_hash': 'h2'}}]])
-    assert len(set(got)) == 3
+    got = keys(client_modules, [['key', A1], ['key', B], ['key', {**A1, 'baseline': {'snapshot_hash': 'h2'}}],
+                                ['key', {**A1, 'baseline': {**A1['baseline'], 'id': 'before'}}],
+                                ['key', {**A1, 'baseline': {**A1['baseline'], 'id': 'after'}}]])
+    assert len(set(got)) == 5
 
 
 def test_department_input_scopes_ask_again(client_modules):

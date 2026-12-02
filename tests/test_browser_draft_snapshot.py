@@ -4,8 +4,9 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, new_draft, save_dialog, sign_in  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, navigate, new_draft, planner_tool, save_dialog, sign_in  # noqa: F401
 from .test_publish_revised_mandatory import revise
+from .test_workspace_baselines import legacy_display_draft
 
 pytestmark = pytest.mark.browser
 
@@ -49,9 +50,10 @@ def test_custom_draft_baseline_survives_reload_and_opens_refresh_review(browser,
         expect(refresh).not_to_contain_text(snapshot_hash)  # never the raw hash
         rota = h.get("coordinator", f"/api/workspaces/{created['id']}")["workspace"]
         preview = h.command("coordinator", "workspace.baseline.refresh.preview", {}, rota["id"], rota["revision"])
+        assert preview["unknown_omitted_sources"] == []
         apply = refresh.get_by_role("button", name="Apply refresh", exact=True)
         if all(c["status"] == "draft" for c in preview["changes"]):  # no department change: nothing to apply
-            expect(refresh).to_contain_text("No department changes since this draft was created")
+            expect(refresh).to_contain_text("No department changes since this baseline was saved")
             expect(apply).to_have_count(0)
         else:
             expect(refresh.get_by_role("table")).to_be_visible()
@@ -63,6 +65,89 @@ def test_custom_draft_baseline_survives_reload_and_opens_refresh_review(browser,
                 expect(refresh.get_by_role("status")).to_have_text("Choose an outcome for each conflict")
         for words in ("frozen snapshot", "The preview is read-only", "No source groups", "source group"):
             expect(refresh).not_to_contain_text(words)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
+def test_refresh_records_the_missing_comparison_for_an_older_draft(browser, live_server, h, width, height):
+    draft = legacy_display_draft(h)
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    original = h.get("coordinator", path)
+    assert original["changes"] == [] and original["unknown_omitted_sources"]
+    context, page = sign_in(browser, live_server, "coordinator", viewport={"width": width, "height": height}, phone_notice=True)
+    try:
+        address = f"schedule/week/{draft['starts_on']}?edit={draft['id']}"
+        page.goto(f"{live_server}/#{address}", wait_until="domcontentloaded")
+        if width == 390:
+            page.get_by_role("button", name="Continue anyway", exact=True).click()
+        expect_loaded(page, address)
+        incomplete = page.get_by_role("button", name="Comparison incomplete", exact=True)
+        expect(incomplete).to_be_visible()
+        expect(page.get_by_role("button", name=re.compile(r"^\d+ (confirmed )?department change"))).to_have_count(0)
+        planner_tool(page, "Refresh draft baseline")
+        dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
+        for group in ("People", "Duties and places", "Calendars", "Rules and adjustments", "Score and fairness",
+                      "Auto-schedule settings"):
+            expect(dialog).to_contain_text(group)
+        for group in ("Display defaults", "Scheduler version"):
+            expect(dialog).not_to_contain_text(group)
+        expect(dialog).to_contain_text("Applying this refresh records the current department values for future comparisons.")
+        expect(dialog).not_to_contain_text("No department changes")
+        expect(dialog.get_by_role("table")).to_have_count(0)
+        reason = dialog.get_by_label("Reason", exact=True)
+        expect(reason).to_have_value("")
+        dialog.get_by_role("button", name="Apply refresh", exact=True).click()
+        expect(reason).to_be_focused()
+        assert h.get("coordinator", path)["baseline"]["id"] == original["baseline"]["id"]
+
+        reason.fill("Record the starting values for future comparisons")
+        with page.expect_request(lambda r: r.url.endswith("/api/commands") and
+                                 (r.post_data_json or {}).get("kind") == "workspace.baseline.refresh.apply") as sent:
+            save_dialog(dialog, "Apply refresh")
+        assert sent.value.post_data_json["payload"] == {
+            "reason": "Record the starting values for future comparisons", "decisions": {},
+            "expected_baseline_hash": original["baseline"]["snapshot_hash"],
+        }
+        after = h.get("coordinator", path)
+        assert after["baseline"]["id"] != original["baseline"]["id"]
+        assert after["unknown_omitted_sources"] == after["changes"] == []
+        expect(incomplete).to_have_count(0)
+        planner_tool(page, "Refresh draft baseline")
+        expect(dialog).to_contain_text("No department changes since this baseline was saved")
+        expect(reason).to_have_count(0)
+        expect(dialog.get_by_role("button", name="Apply refresh", exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_incomplete_comparison_keeps_confirmed_changes_and_conflict_decisions(browser, live_server, h):
+    draft = h.command("coordinator", "workspace.create", {
+        "name": "Mixed comparison", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
+        "baseline": {"mode": "custom", "sources": ["rules", "display"]},
+    })["workspace"]
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    context, page = sign_in(browser, live_server, "coordinator")
+    try:
+        # Supply a mixed preview to exercise the dialog's two conflict outcomes together.
+        page.route("**" + path, h.route_json("coordinator", path, lambda preview: {
+            **preview, "unknown_omitted_sources": ["auto"], "ready": False, "conflicts": ["display", "rules"],
+            "changes": [{"source": "display", "status": "conflict", "safety": False},
+                        {"source": "rules", "status": "conflict", "safety": True, "mandatory": True}],
+        }))
+        navigate(page, f"planner/{draft['id']}")
+        page.get_by_role("button", name=re.compile(r"^2 confirmed department changes .*comparison incomplete$")).click()
+        dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
+        expect(dialog).to_contain_text("This draft has no earlier values for Auto-schedule settings.")
+        expect(dialog.get_by_role("row").filter(has_text="Rules and adjustments")).to_contain_text(
+            "Use department · mandatory safety rules stay with the department")
+        choice = dialog.get_by_label("Decision for Display defaults", exact=True)
+        apply = dialog.get_by_role("button", name="Apply refresh", exact=True)
+        dialog.get_by_label("Reason", exact=True).fill("Review the confirmed changes")
+        expect(apply).to_be_disabled()
+        expect(dialog.get_by_role("status")).to_have_text("Choose an outcome for each conflict")
+        choice.select_option("keep_draft")
+        expect(apply).to_be_enabled()
     finally:
         context.close()
 

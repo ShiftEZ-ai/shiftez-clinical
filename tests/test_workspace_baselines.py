@@ -716,7 +716,8 @@ def test_display_only_capture_follows_omitted_defaults_and_reports_changes(h):
     assert not h.get("coordinator", path)["changes"]
 
 
-def test_legacy_omitted_defaults_are_unknown_until_refreshed(h):
+def legacy_display_draft(h):
+    """An older custom capture made before omitted department values had comparison hashes."""
     draft = h.command("coordinator", "workspace.create", {
         "name": "Legacy display baseline", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
         "baseline": {"mode": "custom", "sources": ["display"]},
@@ -731,7 +732,11 @@ def test_legacy_omitted_defaults_are_unknown_until_refreshed(h):
         workspace.revision += 1
         db.add(m.WorkspaceBaseline(**{key: getattr(captured, key) for key in fields},
                                    workspace_revision=workspace.revision, provenance=provenance))
+    return h.detail(draft)["workspace"]
 
+
+def test_legacy_omitted_defaults_are_unknown_until_refreshed(h):
+    draft = legacy_display_draft(h)
     assert h.seed["type"] in h.snapshot(draft)["types"]
     path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
     preview = h.get("coordinator", path)
@@ -739,7 +744,7 @@ def test_legacy_omitted_defaults_are_unknown_until_refreshed(h):
     assert preview["unknown_omitted_sources"] == preview["baseline"]["omitted_sources"]
     assert "duties" in preview["unknown_omitted_sources"]
 
-    refreshed = h.refresh_draft_baseline(h.detail(draft)["workspace"])
+    refreshed = h.refresh_draft_baseline(draft)
     preview = h.get("coordinator", path)
     assert preview["changes"] == [] and preview["unknown_omitted_sources"] == []
     h.configure("capabilities", {"name": "New duty qualification", "starts_on": "2026-01-01"})

@@ -2,8 +2,7 @@
 import type {WorkspaceBaselineScope} from './generated.js';
 
 export type BaselineSource=NonNullable<WorkspaceBaselineScope['sources']>[number];
-/** The groups a new draft can freeze, by name. People and calendars stay live in every draft (the server overlays them
- *  and never reports them as changes), so they are not offered. */
+/** Groups offered by the New rota form, in display order. A refresh can also report groups outside this selection. */
 export const BASELINE_SOURCES:[BaselineSource,string][]=[
   ['duties','Duties and places'],
   ['rules','Rules and adjustments'],
@@ -12,7 +11,7 @@ export const BASELINE_SOURCES:[BaselineSource,string][]=[
   ['receipts','Scheduler version'],
   ['display','Display defaults'],
 ];
-export const baselineSourceLabel=(source:string)=>BASELINE_SOURCES.find(s=>s[0]===source)?.[1]||source;
+export const baselineSourceLabel=(source:string)=>BASELINE_SOURCES.find(s=>s[0]===source)?.[1]||source.charAt(0).toUpperCase()+source.slice(1);
 /** A refresh row's state (workspace_baselines._diff) in words; a rules conflict says whether a mandatory or safety
  *  rule is in it. */
 const CHANGE:Record<string,string>={department:'Department changed',draft:'Changed in this draft',same:'Same change in both',conflict:'Conflict'};
@@ -22,10 +21,11 @@ export const SAFETY_KEEP='mandatory safety rules stay with the department';
 /** A safety conflict has one outcome: said as its decision, never a picker with one usable value. */
 export const SAFETY_DECIDED=`Use department · ${SAFETY_KEEP}`;
 export const UNDECIDED='Choose an outcome for each conflict';
-/** What Refresh draft baseline offers: nothing to apply without a department change; a decision for each conflict. */
-export function refreshPlan(changes:{status:string}[]):{empty:string;decide:boolean;apply:boolean}{
-  if(!changes.some(c=>c.status!=='draft'))return {empty:'No department changes since this draft was created',decide:false,apply:false};
-  return {empty:'',decide:changes.some(c=>c.status==='conflict'),apply:true};
+/** Omitted groups without an earlier comparison can be recorded by refreshing. Only confirmed changes are counted. */
+export function refreshPlan({changes=[],unknown_omitted_sources=[]}:{changes?:{status:string}[];unknown_omitted_sources?:string[]}){
+  const count=changes.filter(c=>c.status!=='draft').length,missing=unknown_omitted_sources.map(baselineSourceLabel).join(', ');
+  const apply=count>0||!!missing;
+  return {count,missing,apply,decide:changes.some(c=>c.status==='conflict'),empty:apply?'':'No department changes since this baseline was saved'};
 }
 /** Uncovered dates said as warnings beside New rota's dates; the rest fold into one quiet line. */
 export const GAPS_SHOWN=2;

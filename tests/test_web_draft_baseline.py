@@ -21,33 +21,45 @@ def node(client_modules, body):
     return json.loads(run.stdout)
 
 
-LIVE = {'people', 'calendars'}  # live in every draft: the server overlays them and never reports their drift
-FREEZABLE = [x for x in s.BASELINE_SOURCE_NAMES if x not in LIVE]
+FREEZABLE = [x for x in s.BASELINE_SOURCE_NAMES if x not in {'people', 'calendars'}]  # groups offered in New rota
 
 
 def test_baseline_groups_are_the_freezable_list(client_modules):
     out = node(client_modules, "const m=await mod('draft_baseline.js');console.log(JSON.stringify(m.BASELINE_SOURCES.map(x=>x[0])));")
-    assert out == FREEZABLE, out  # people and calendars stay live: never offered
+    assert out == FREEZABLE, out
     assert 'Calendars and availability' not in (WEB / 'forms.ts').read_text(encoding='utf-8')
     assert 'People and memberships' not in (WEB / 'draft_baseline.ts').read_text(encoding='utf-8')
 
 
 def test_refresh_offers_a_decision_only_for_conflicts_and_apply_only_for_department_changes(client_modules):
     out = node(client_modules, """const m=await mod('draft_baseline.js');
-const plans=[[],[{status:'draft'}],[{status:'department'},{status:'same'}],[{status:'conflict'},{status:'draft'}]].map(m.refreshPlan);
+const plans=[[],[{status:'draft'}],[{status:'department'},{status:'same'}],[{status:'conflict'},{status:'draft'}]]
+  .map(changes=>m.refreshPlan({changes}));
 const labels=[{status:'conflict',safety:true},{status:'conflict',safety:false},{status:'department',safety:true},
   {status:'conflict',safety:true,mandatory:true},{status:'conflict',safety:true,mandatory:false}].map(m.changeLabel);
 console.log(JSON.stringify({plans,labels,keep:m.SAFETY_KEEP,decided:m.SAFETY_DECIDED,undecided:m.UNDECIDED}));""")
     none, draft_only, plain, conflicts = out['plans']
-    empty = 'No department changes since this draft was created'
-    assert none == draft_only == {'empty': empty, 'decide': False, 'apply': False}, out
-    assert plain == {'empty': '', 'decide': False, 'apply': True} and conflicts == {'empty': '', 'decide': True, 'apply': True}, out
+    empty = 'No department changes since this baseline was saved'
+    assert none == draft_only == {'empty': empty, 'decide': False, 'apply': False, 'count': 0, 'missing': ''}, out
+    assert plain == {'empty': '', 'decide': False, 'apply': True, 'count': 2, 'missing': ''}, out
+    assert conflicts == {'empty': '', 'decide': True, 'apply': True, 'count': 1, 'missing': ''}, out
     # Issue 1030: a conflict between advisory rules only says so; one with a mandatory or safety rule keeps its label.
     assert out['labels'] == ['Conflict · mandatory safety', 'Conflict', 'Department changed',
                              'Conflict · mandatory safety', 'Conflict · advisory'], out
     assert out['keep'] == 'mandatory safety rules stay with the department'
     assert out['decided'] == 'Use department · mandatory safety rules stay with the department'
     assert out['undecided'] == 'Choose an outcome for each conflict'
+
+
+def test_unknown_groups_can_be_recorded_without_counting_them_as_changes(client_modules):
+    plans = node(client_modules, """const m=await mod('draft_baseline.js');
+const unknown_omitted_sources=['duties','calendars','auto','people'];
+console.log(JSON.stringify([[],[{status:'draft'}],[{status:'department'},{status:'conflict'}]]
+  .map(changes=>m.refreshPlan({changes,unknown_omitted_sources}))));""")
+    unknown, draft_only, mixed = plans
+    assert unknown == draft_only == {'empty': '', 'decide': False, 'apply': True, 'count': 0,
+                                     'missing': 'Duties and places, Calendars, Auto-schedule settings, People'}
+    assert mixed == {**unknown, 'count': 2, 'decide': True}
 
 
 # D-068: the owner ruled helper text out of exactly these dialogs; system words never reach them.
