@@ -3,11 +3,12 @@ import json
 from datetime import timedelta
 
 import pytest
+from pydantic import TypeAdapter
 from sqlalchemy import delete, event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import ParticipantInput, ROLE_NAMES
+from packages.contracts.schemas import CalendarResponse, ParticipantInput, ROLE_NAMES, ScheduleWindow
 from packages.domain.time import pin_clock, now, aware
 from .governance_support import identity
 from .test_general_requests import approve_meeting, meeting_request
@@ -97,7 +98,10 @@ def test_absence_report_follows_only_the_issued_assignment_and_its_amendments(h)
 
     calendar = '/api/calendar?start=2026-10-06&end=2026-10-07'
     def calendar_duty(role):
-        duty, = [e for e in h.get(role, calendar)['events'] if e['kind'] == 'duty']
+        response = h.client(role).get(calendar)
+        assert response.status_code == 200, response.text
+        TypeAdapter(CalendarResponse).validate_json(response.content, strict=True, extra='forbid')
+        duty, = [e for e in response.json()['events'] if e['kind'] == 'duty']
         return duty
 
     assert calendar_duty('staff')['own_report_status'] == 'submitted'
@@ -241,7 +245,10 @@ def test_legacy_shorter_reservation_uses_own_bounds_on_published_reads(h):
     absence(h, 'leave', '2026-10-05T09:00:00+03:00', '2026-10-05T10:00:00+03:00')
     absence(h, 'leave', '2026-10-06T09:00:00+03:00', '2026-10-06T10:30:00+03:00')
     for role, expected in (('staff', [duties[1]]), ('staff_peer', []), ('coordinator', [duties[1]])):
-        projections = h.get(role, staff)['shifts'], h.get(role, publication)['snapshot']['shifts']
+        window = h.client(role).get(staff)
+        assert window.status_code == 200, window.text
+        TypeAdapter(ScheduleWindow).validate_json(window.content, strict=True, extra='forbid')
+        projections = window.json()['shifts'], h.get(role, publication)['snapshot']['shifts']
         for shifts in projections:
             assert [s['id'] for s in shifts] == duties
             assert all(any(p['person_id'] == (peer if role == 'staff_peer' else person) for p in s['participants'])
