@@ -34,6 +34,12 @@ def feed_command(db, actor, command):
         old.hidden_event_type_ids = sorted(ids)
         old.revision += 1
         return {"active": True, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids}
+    if 'expected_feed_id' in command.payload:
+        change = s.CalendarFeedChangeInput.model_validate(command.payload)
+        require(change.expected_feed_id == (old.id if old else None), "STALE_CALENDAR_FEED",
+                "The calendar subscription changed. Check its current state before trying again.", 409)
+        if old:
+            expected(old, command.expected_revision)
     if old:
         old.revoked, old.revision = True, old.revision + 1
     if command.kind == "calendar_feed.revoke":
@@ -44,7 +50,7 @@ def feed_command(db, actor, command):
     db.add(feed)
     db.flush()
     # The secret is shown once; only its hash is stored.
-    return {"created": True, "path": f"/calendar/{token}.ics", "revision": feed.revision,
+    return {"created": True, "path": f"/calendar/{token}.ics", "feed_id": feed.id, "revision": feed.revision,
             "hidden_event_type_ids": feed.hidden_event_type_ids}
 
 

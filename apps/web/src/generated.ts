@@ -885,6 +885,10 @@ export type BulkWhere = {
   "filters"?: Record<string, unknown>;
 };
 
+export type CalendarFeedChangeInput = {
+  "expected_feed_id": string | null;
+};
+
 export type CalendarFeedSettingsInput = {
   "hidden_event_type_ids"?: Array<string>;
 };

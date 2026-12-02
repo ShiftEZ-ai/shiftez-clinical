@@ -1814,6 +1814,11 @@ class CalendarFeedSettingsInput(Schema):
     hidden_event_type_ids: list[ID] = Field(default_factory=list, max_length=500)
 
 
+class CalendarFeedChangeInput(Schema):
+    # Explicit null means the control was offered before any subscription existed.
+    expected_feed_id: ID | None
+
+
 CONTENT_PAGE_SIZE = 200
 
 

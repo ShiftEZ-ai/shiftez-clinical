@@ -609,7 +609,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<Ho
 }
 
 /** The disclosure belongs to this reader's Home visit. A refresh replaces its cards, including the one clicked. */
-export interface HomeSubscription {current:()=>boolean;load:()=>Promise<HTMLElement>;opening?:boolean;panel?:HTMLElement}
+export interface HomeSubscription {current:()=>boolean;open:()=>void;panel?:HTMLElement}
 
 /** Reattach only to the committed Home, whether the feed read, the duties or the page mount finished last. */
 export function restoreHomeSubscription(visit:HomeSubscription,focused:Element|null=document.activeElement){
@@ -623,12 +623,10 @@ export function restoreHomeSubscription(visit:HomeSubscription,focused:Element|n
   if(focused instanceof HTMLElement&&panel.contains(focused)&&document.activeElement===document.body)focused.focus({preventScroll:true});
 }
 function calendarButton(visit:HomeSubscription,inline=false){
-  const trigger=button('Add to calendar',async()=>{
-    if(!visit.current()||visit.opening)return;
+  const trigger=button('Add to calendar',()=>{
+    if(!visit.current()||!trigger.isConnected)return;
     if(visit.panel){visit.panel.remove();delete visit.panel;trigger.setAttribute('aria-expanded','false');return;}
-    visit.opening=true;
-    try{const panel=await visit.load();if(visit.current()){visit.panel=panel;restoreHomeSubscription(visit);}}
-    finally{delete visit.opening;}
+    visit.open();restoreHomeSubscription(visit);
   },'secondary small',{'data-home-calendar':'','aria-expanded':'false',...(inline?{class:'link-button'}:{})});
   return trigger;
 }

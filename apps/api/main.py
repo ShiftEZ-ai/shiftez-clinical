@@ -3002,7 +3002,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             feed = active_feed(db, actor)
-            return {"linked": bool(actor.person_id), "active": bool(feed), "created_at": feed.created_at.isoformat() if feed else None,
+            return {"linked": bool(actor.person_id), "active": bool(feed), "feed_id": feed.id if feed else None,
+                    "created_at": feed.created_at.isoformat() if feed else None,
                     "revision": feed.revision if feed else None, "hidden_event_type_ids": feed.hidden_event_type_ids if feed else [],
                     "last_used_at": feed.last_used_at.isoformat() if feed and feed.last_used_at else None}
 

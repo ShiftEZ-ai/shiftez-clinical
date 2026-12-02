@@ -44778,6 +44778,28 @@
     "title": "EventReceiptList",
     "type": "object"
   },
+  "CalendarFeedChangeInput": {
+    "additionalProperties": false,
+    "properties": {
+      "expected_feed_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Expected Feed Id"
+      }
+    },
+    "required": [
+      "expected_feed_id"
+    ],
+    "title": "CalendarFeedChangeInput",
+    "type": "object"
+  },
   "CalendarFeedSettingsInput": {
     "additionalProperties": false,
     "properties": {
