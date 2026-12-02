@@ -2122,8 +2122,8 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
                      diagnostic_proposal, deterministic, hint=state.get('hint', []),
                      has_solution=state.get('has_solution', bool(state.get('hint'))),
                      hint_repaired=hint_repaired,
-                     strict_search=(options.on_conflict == 'report' and not feasibility_only
-                                    and not diagnostic_proposal and not _diagnostic_continuation), **prepared)
+                     record_strict_attempts=(options.on_conflict == 'report' and not feasibility_only
+                                             and not diagnostic_proposal and not _diagnostic_continuation), **prepared)
     if result['status'] == 'requirements_conflict' and checkpoint is not None and not _diagnostic_continuation:
         # A stopped strict proof keeps its prepared model and explanation so
         # "Continue anyway" can switch to diagnostic mode without rebuilding.
@@ -2161,7 +2161,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
-            coverage_floor_rows, strict_search=False, score_program=None):
+            coverage_floor_rows, record_strict_attempts=False, score_program=None):
     from .cp_sat_score import SCORE_SCALE
     from .score import publication_baseline, schedule_score
     if not deterministic:
@@ -2214,9 +2214,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     deadline = clock() + time_budget_seconds if deterministic else None
     remaining_search = (lambda: deadline - clock()) if deterministic else control.remaining
     values, outcome, status, incumbent = None, {}, cp_model.UNKNOWN, []
-    # Shortlisting and model setup must leave first-candidate search time intact.
-    strict_clock = clock if deterministic else lambda: control.search_spent
-    if strict_search:
+    managed_strict_search = not (deterministic or feasibility_only or diagnostic_proposal)
+    if record_strict_attempts:
         control.phase_timings['strict_probe_attempts'] = []
 
     def available_search():
@@ -2504,28 +2503,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                                      'proven_optimal': False, 'stopped_without_improvement': False,
                                      'search_status': 'NOT_RUN'}
                     continue  # The incumbent bound above preserves this tier while quality uses the reserve.
-            strict_attempt = strict_search and values is None
-            slice_clock = strict_clock if strict_attempt else clock
-            until = slice_clock() + limit
+            strict_attempt = record_strict_attempts and values is None
+            first_candidate_wall = managed_strict_search and values is None
+            protected = remaining - limit
+            until = clock() + limit
             attempted = False
-            for core in ([True] if shortlist and not deterministic else [True, False]) if deficit and values is None else [deficit]:
+            trials = ([True] if shortlist and not deterministic else [True, False]) if deficit and values is None else [deficit]
+            while trials:
+                core = trials.pop(0)
                 trial_solver = new_solver(core)
-                if core and values is None and (not shortlist or deterministic):
-                    budget = limit / 2
-                elif attempted and strict_attempt and not deterministic:
-                    # Carry live extensions into fallback, keeping the time set aside by the original allocation.
-                    budget = available_search() - (remaining - limit)
-                else:
-                    budget = until - slice_clock()
-                budget = max(0, budget)
-                if strict_attempt and not deterministic and budget <= 0:
-                    break
-                if deterministic:
-                    # Work units decide; the wall-clock cap only guards against a runaway (never reached in practice).
-                    trial_solver.parameters.max_deterministic_time = budget
-                    trial_solver.parameters.max_time_in_seconds = 60 + 20 * budget
-                else:
-                    trial_solver.parameters.max_time_in_seconds = budget
+                split_core = core and values is None and (not shortlist or deterministic)
+                budget = max(0, limit / 2 if split_core else until - clock())
                 # A diagnostic required-cover hint can leave all desired seats empty. Presolve the
                 # desired search under the required-cover bound even when the hint is complete.
                 trial_solver.parameters.cp_model_presolve = shortlist or values is None or diagnostic_desired
@@ -2549,6 +2537,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                             control.check()
                         constraint = search_model.proto.constraints[index]
                         constraint.copy_from(type(constraint)())
+                if first_candidate_wall:
+                    # Recheck at admission so setup and operator extensions do not change the reserved remainder.
+                    budget = available_search() - protected - (limit / 2 if split_core else 0)
+                    if budget <= 0:
+                        break
+                if deterministic:
+                    # Work units decide; the wall-clock cap only guards against a runaway (never reached in practice).
+                    trial_solver.parameters.max_deterministic_time = budget
+                    trial_solver.parameters.max_time_in_seconds = 60 + 20 * budget
+                else:
+                    trial_solver.parameters.max_time_in_seconds = budget
                 # Native initialization/termination can exceed its requested time limit. Once a full-model
                 # incumbent exists, do not spend the final-check reserve on an improvement slice shorter than
                 # the largest observed time to a first incumbent. This estimate includes initial search.
@@ -2595,6 +2594,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     del evaluator  # Do not retain a second solver reference across later trials.
                 if status != cp_model.UNKNOWN or values is not None:
                     break
+                if (first_candidate_wall and not shortlist and not trials and control.last_search_budget is not None
+                        and available_search() > protected and control.search_budget > control.last_search_budget
+                        and not control.clock_stop_due()):
+                    # A bounded confirmation cannot use a later extension. Offer that time to unrestricted search.
+                    trials.append(False)
             if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 if values is not None:  # out of time before anything better: the schedule in hand stands
                     outcome[tier] = {'tier': tier, 'name': names[tier], 'value': round(current()),

@@ -72,6 +72,7 @@ class SolverControl:
         self._score_lock = threading.Lock()
         self._score_pending = False
         self.last_solve_deterministic_time = None
+        self.last_search_budget = None  # Live total whose allowance the last search could use.
         self.target_gap_percent = None
         self.target_score = None
         self.stop_by = None
@@ -264,19 +265,20 @@ class SolverControl:
         managed = self.search_budget is not None and isinstance(tier, int)
         clock = (lambda: self.search_spent) if managed else time.monotonic
         initial_budget = self.search_budget
+        self.last_search_budget = initial_budget if managed else None
         started = clock()
         status = self._solve_once(solver, model, tier)
         if status != cp_model.INFEASIBLE:
             return status
         # OR-Tools 9.15 may falsely reject even an assumption model with default probing.
         # Confirmation shares the original solve slice, including extensions observed during the first solve.
+        available = self.remaining(self.reserve_seconds) if managed or self.search_budget is None else float('inf')
         extension = max(0, self.search_budget - initial_budget) if managed else 0
         deterministic = self.search_budget is None and isfinite(deterministic_limit)
         remaining = float('inf') if deterministic else wall_limit + extension - (clock() - started)
         if tier == 'diagnostics' and self.diagnostic_deadline is not None:
             remaining = min(remaining, self.diagnostic_deadline - time.monotonic())
-        if managed or self.search_budget is None:
-            remaining = min(remaining, self.remaining(self.reserve_seconds))
+        remaining = min(remaining, available)
         if tier is None:
             remaining = min(remaining, max(0, self.completion_budget - self.completion_spent))
         if not deterministic and not isfinite(remaining):
@@ -284,6 +286,8 @@ class SolverControl:
         deterministic_remaining = deterministic_limit - self.last_solve_deterministic_time
         if remaining <= 0 or deterministic_remaining <= 0:
             return cp_model.UNKNOWN
+        if managed:
+            self.last_search_budget = self.search_budget
         presolve = parameters.cp_model_presolve
         try:
             parameters.cp_model_presolve = False
@@ -301,6 +305,8 @@ class SolverControl:
         that search through its own window. `self.stalled` tells the caller it stopped early.
         `tier=None` shares its first finite allowance across score completions, without changing search progress
         or plateau state."""
+        # Keep the allocation's baseline even if the admission check sees a live extension.
+        initial_budget = self.search_budget
         self.check()
         if self.stopped and tier is not None:
             return cp_model.UNKNOWN
@@ -313,10 +319,11 @@ class SolverControl:
         searching = isinstance(tier, int)
         managed = self.search_budget is not None and searching
         slice_seconds = solver.parameters.max_time_in_seconds if managed else None
-        initial_budget = self.search_budget
         if managed:
             if self.remaining() <= 0:
                 return cp_model.UNKNOWN
+            if extend_slice:
+                self.last_search_budget = self.search_budget
             # The watcher enforces a live limit; a native fixed limit cannot be extended during solve().
             solver.parameters.max_time_in_seconds = float('inf')
         elif self.deadline is not None:
@@ -410,6 +417,8 @@ class SolverControl:
             wait = min(.1, max(0, completion_grace_remaining()))
             while not finished.wait(wait):
                 self.poll()
+                if managed and extend_slice and not stopped_by:
+                    self.last_search_budget = self.search_budget
                 grace_remaining = completion_grace_remaining()
                 if self.cancelled():
                     # Repeat until completion: cancellation can race solver startup.
