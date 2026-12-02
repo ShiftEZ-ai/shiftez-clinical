@@ -1,7 +1,7 @@
 {
   "id": "A-LOCATION-RESTRICTION-01",
   "check": "check_reparented_location_restrictions",
-  "revision": 1,
+  "revision": 2,
   "title": "A move preserves restrictions on both room ancestries",
   "intent": "Apply an unchanged location restriction whether the room moves into or out of its scope.",
   "pressure": "Each solver counterfactual has one otherwise eligible candidate and one required place.",
@@ -39,6 +39,8 @@
      "payload":{"person_id":"$condition_person","service_id":"$service","starts_on":"2027-01-01"}},
     {"key":"duty","role":"admin","kind":"catalogue.create",
      "payload":{"catalogue":"assignment_types","value":{"name":"Synthetic relocation duty","starts_on":"2027-01-01","definition":{"allowed_category_ids":["$rank"],"requirements":[{"minimum":1,"maximum":1}]}},"reason":"Synthetic scenario"}},
+    {"key":"review_context","role":"coordinator","kind":"workspace.create",
+     "payload":{"name":"Synthetic relocation feasibility context","starts_on":"2027-01-01","ends_on":"2027-01-04"}},
     {"key":"flat","role":"coordinator","kind":"policy.create",
      "payload":{"name":"Synthetic flat location restriction","owner":"Rule reviewer","source":"Synthetic scenario","starts_on":"2027-01-01",
                 "definition":{"rule":{"kind":"restriction"},"scope":{"location_id":"$restricted","person_ids":["$flat_person"]},"severity":"mandatory"}}},

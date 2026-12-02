@@ -418,6 +418,7 @@ def test_reparenting_preserves_both_location_rule_bases_through_publication(h, f
     assert evaluate(h.snapshot(draft))["valid"]
     submitted = h.lifecycle(draft, "submit")["workspace"]
     approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
+    awaiting = h.lifecycle(h.shift(h.workspace("Location before review"))["workspace"], "submit")["workspace"]
 
     update(h, "locations", room, parent_id=new["id"])
     if not inward:
@@ -432,6 +433,9 @@ def test_reparenting_preserves_both_location_rule_bases_through_publication(h, f
                    and row["severity"] == "error" for row in findings)
 
     assert restricted_person(evaluate(checked)["findings"]), rule["id"]
+    decision = h.lifecycle(awaiting, "approve", "approver", status=409)
+    assert decision["error"]["code"] == "STALE_INPUTS"
+    assert h.detail(awaiting)["workspace"]["status"] == "submitted"
     refused = h.lifecycle(approved, "publish", status=422)["error"]
     assert refused["code"] == "VALIDATION_FAILED" and restricted_person(refused["details"]["findings"])
     assert not h.get("coordinator", "/api/publications")["publications"]

@@ -1225,7 +1225,8 @@ def _snapshot_inputs(db, org):
     # A pager number is a contact detail, not a scheduling input: the rota snapshot leaves it out.
     acquired = records_many(db, sources, exclude={'people': ('pager',)},
         order_by={**SCHEDULING_ORDER, 'eligibilities': (m.Eligibility.created_at, m.Eligibility.seq, m.Eligibility.id),
-                  'policies': POLICY_ORDER, 'recurring_series': (m.RecurringSeries.id,)})
+                  'policies': POLICY_ORDER, 'recurring_series': (m.RecurringSeries.id,),
+                  'exceptions': (m.PolicyException.id,)})
     result.update({name: {row['id']: row for row in acquired[name]} for name in [*keyed, 'people']})
     # Department rows carry the captured score/auto/display settings used by
     # draft baselines; keep them in the shared payload as keyed records.
@@ -1359,9 +1360,10 @@ def checked_policy_shapes(policies):
     return [row for row in policies if row not in malformed]
 
 
-def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_overrides,
-                      current_scheduling, mandatory_rules, current_mandatory, current_openings, shared_inputs,
-                      scope_interval_cache, rule_map_bindings, current_goals=False, current_generation_defaults=False,
+def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
+                      current_scheduling=False, mandatory_rules=True, current_mandatory=False, current_openings=False,
+                      shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
+                      current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False):
     if current_goals:
         from .workspace_baselines import workspace_generation_context
@@ -1553,6 +1555,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                                   and p['definition']['rule'].get('id') != 'team_leads'] + json_value(evidence['policies'])
 
     overridden_ids = set()
+    strict_goal_ids = set()
     if policy_overrides:
         from .errors import require
         replacements, replaced, simulated = {}, set(), set()
@@ -1566,6 +1569,8 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             policy = value
             rule = policy.get('definition', {}).get('rule') or {}
             bound = rule.get('catalogue_version') == 2 and any(line.get('source_bindings') for line in rule.get('lines') or [])
+            strict_goal_ids.update(pin['policy_id'] for line in rule.get('lines') or ()
+                                   for pin in (line.get('source_bindings') or {}).values())
             if bound and policy.get('status') == 'active':
                 references = {pin['policy_id'] for line in rule.get('lines') or []
                               for pin in (line.get('source_bindings') or {}).values()}
@@ -1610,6 +1615,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     sources = references | {pin['policy_id'] for p in related
                         for line in p['definition']['rule'].get('lines') or []
                         for pin in (line.get('source_bindings') or {}).values()}
+                    strict_goal_ids.update(sources)
                     result['policies'] = [p for p in result['policies'] if p['id'] not in related_ids]
                     result['policies'] += captured_safety + json_value(related)
                     result['source_bindings'] = [binding for binding in result['source_bindings']
@@ -1643,23 +1649,26 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     for source in manifest['sources'] if source['type_id'] not in existing]
             replacements[policy['id']] = policy
         overridden_ids = set(replacements)
+        strict_goal_ids.update(overridden_ids | replaced)
         result['policies'] = [({**p, 'status': 'retired', 'active': False,
                                'revision': p['revision'] + (p['id'] in simulated)} if p['id'] in replaced and p['status'] == 'active' else p)
                               for p in result['policies'] if p['id'] not in replacements] + list(replacements.values())
     if fact_overrides:
         overrides = {r["id"]: r for r in fact_overrides}
+        strict_goal_ids.update(overrides)
+        strict_goal_ids.update(pin['policy_id'] for row in fact_overrides
+                               for pin in ((row.get('data') or {}).get('line', {}).get('source_bindings') or {}).values())
         replaced = {r.get("replaces_id") for r in fact_overrides}
         result["scheduling_facts"] = [({**r, "status": "retired"} if r["id"] in replaced else r)
             for r in result["scheduling_facts"] if r["id"] not in overrides] + list(overrides.values())
     from packages.domain.rule_lines import bound_policies
     # This rota's adjustments over the department rules (switch off, or another number).
     adjustments = [r for r in (workspace.rule_adjustments or []) if r['policy_id'] not in overridden_ids]
-    mixed_draft = (policies_captured and workspace.status in CAPTURED_GENERATION_STATES
-                   and not policy_overrides and not fact_overrides)
+    mixed_draft = policies_captured and workspace.status in CAPTURED_GENERATION_STATES
 
     def resolve(policies, quality):
         policies = bound_policies(checked_policy_shapes(policies), result, read_quality=quality,
-                                  match_goal_sources=mixed_draft)
+                                  match_goal_sources=mixed_draft, strict_goal_ids=strict_goal_ids)
         if adjustments:
             from .services.planning import adjusted_rules
             policies = [q for p in policies if (q := adjusted_rules(p, adjustments)) is not None]
@@ -1681,6 +1690,11 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                 if own_publication and not current_scheduling else generation_role_bindings(db, workspace))
     return (result, department_settings, org, department_ids, own_publication, baseline,
             live_inputs, department, captured_locations)
+
+
+def draft_rule_review_inputs(db, workspace, current):
+    """Resolve the ordinary draft policy and catalogue basis without evaluating the rota."""
+    return _snapshot_context(db, workspace, shared_inputs=current, reuse_catalogue=True)[0]
 
 
 def _edit_snapshot_context(db, workspace, sources, options):

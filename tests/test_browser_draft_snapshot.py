@@ -463,7 +463,7 @@ def test_second_duty_review_shows_fresh_timing_and_records_the_decision(browser,
         decision.select_option(choice)
         with page.expect_response(lambda response: is_baseline_apply(response.request)) as saved:
             save_dialog(dialog, "Apply refresh")
-        assert saved.value.ok and saved.value.json()["result"]["decisions"] == {"duties": choice}
+        assert saved.value.ok and saved.value.json()["decisions"] == {"duties": choice}
         assert saved.value.request.post_data_json["payload"]["expected_comparison_hash"] == fresh["comparison_hash"]
         with transaction(h.app.state.engine) as db:
             original = verify(db.get(m.WorkspaceBaseline, draft["baseline"]["id"]))
@@ -625,7 +625,7 @@ def check_shared_review(browser, live_server, h, width, height):
             "reason": "Keep the reviewed defaults",
         }
         normalized = {**sent[1]["payload"]["decisions"], "auto": "keep_draft"}
-        assert saved.value.ok and saved.value.json()["result"]["decisions"] == normalized
+        assert saved.value.ok and saved.value.json()["decisions"] == normalized
         with transaction(h.app.state.engine) as db:
             stored = verify(latest(db, draft["id"]))["departments"][h.seed["department_id"]]
             assert stored["generation_defaults"]["scoring"]["wish_debt_cap"] == 2

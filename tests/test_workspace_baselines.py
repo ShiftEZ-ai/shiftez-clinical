@@ -53,6 +53,9 @@ def test_workspace_create_captures_baseline_and_freezes_evaluation(h):
 
 
 def test_draft_snapshot_overlays_live_safety_rule_after_session_capture(h):
+    from packages.domain.conditions import active_rules
+    from packages.domain.rule_explainer import rule_value_summary
+
     person = h.seed["people"][0]
     draft = h.shift(h.workspace("Live safety overlay"), people=[])["workspace"]
     restriction = h.policy({"kind": "restriction"}, {"person_id": person})
@@ -60,6 +63,13 @@ def test_draft_snapshot_overlays_live_safety_rule_after_session_capture(h):
     assert any(policy["id"] == restriction["id"] and
                policy["definition"]["rule"]["kind"] == "restriction"
                for policy in snapshot["policies"])
+    own = {person: {"display_name": snapshot["people"][person]["display_name"]}}
+    expected = rule_value_summary([row for row in active_rules(snapshot) if row["id"] == restriction["id"]],
+                                  {"people": own, "_review_rule_labels": True})
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    [detail] = [item for group in preview["changes"] for item in group.get("rule_changes", [])
+                if item["id"] == restriction["id"]]
+    assert detail["baseline"] is None and detail["department"] == detail["draft"] == expected
 
 
 def test_draft_snapshot_overlays_live_catalogue_safety_rule_after_capture(h):
@@ -320,6 +330,26 @@ def test_review_keeps_stricter_cover_minimum_and_maximum_from_either_revision(h)
     assert min(d['rule']['maximum'] for d in rules if d['rule']['kind'] == 'maximum_participants') == 2
     assert [d['rule']['minimum'] for d in rules if d['rule']['kind'] == 'minimum_cover'
             and d['severity'] == 'advisory'] == [3]
+
+
+def test_refresh_effective_safety_column_reflects_a_tightened_rule(h):
+    from packages.domain.conditions import active_rules
+    from packages.domain.rule_explainer import rule_value_summary
+    from .test_publish_revised_mandatory import revise
+
+    policy = h.policy({"kind": "min_rest", "hours": 10})
+    draft = h.workspace("Review an already tightened safety rule")
+    revise(h, policy, 12, field="hours")
+    snapshot = h.snapshot(draft)
+    effective = [row for row in active_rules(snapshot) if row.get("_source_policy_id", row["id"]) == policy["id"]]
+    assert max(row["definition"]["rule"]["hours"] for row in effective) == 12
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    [group] = preview["changes"]
+    [detail] = group["rule_changes"]
+    assert group["safety"] and detail["id"] == policy["id"]
+    assert any("10 hours" in row for row in detail["baseline"])
+    assert any("12 hours" in row for row in detail["department"])
+    assert detail["draft"] == rule_value_summary(effective, {"people": {}})
 
 
 def test_review_replaces_captured_seed_counts_with_current_counts_in_a_mixed_rule(h):
@@ -623,6 +653,21 @@ def test_resource_pool_tightening_is_live_but_published_evidence_stays_frozen(h)
         published_inputs = verify(latest(db, published_row.id))
         assert live_safety_inputs(db, draft_row, draft_inputs, current=current_inputs)["resource_pools"][resource["id"]]["capacity"] == 1
         assert live_safety_inputs(db, published_row, published_inputs, current=current_inputs)["resource_pools"][resource["id"]]["capacity"] == 1
+
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    [change] = preview["changes"]
+    assert change["source"] == "duties" and change["keep_available"]
+    [pool_change] = change["catalogue_changes"]
+    [capacity] = pool_change["fields"]
+    assert (capacity["baseline"], capacity["department"], capacity["draft"]) == (2, 1, 1)
+    kept = apply_preview(h, draft, preview, decisions={"duties": "keep_draft"})["workspace"]
+    with transaction(h.app.state.engine) as db:
+        assert verify(latest(db, draft["id"]))["resource_pools"][resource["id"]]["capacity"] == 2
+    assert h.snapshot(kept)["resource_pools"][resource["id"]]["capacity"] == 1
+    refused = h.lifecycle(kept, "submit", status=422)["error"]
+    assert refused["code"] == "VALIDATION_FAILED"
+    assert any(row["code"] == "POOLED_RESOURCE_CAPACITY" and row["severity"] == "error"
+               for row in refused["details"]["findings"])
 
 
 def test_qa_2027_legacy_draft_capture_unblocks_refresh_and_generation(h):
@@ -1203,6 +1248,30 @@ def test_review_projects_only_typed_settings_and_keeps_historical_contents_out_o
     assert h.get("coordinator", path)["unknown_sources"] == []
 
 
+def test_keep_preserves_opaque_data_on_an_unchanged_keyed_display_property(h):
+    own_id = h.seed["department_id"]
+    old = {"key": "time", "on": True, "historical_detail": "Synthetic opaque value"}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, own_id).display_settings = {"properties": [old]}
+    draft = h.workspace("Keep the reviewed property")
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    updated = {**old, "on": False}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, own_id).display_settings = {"properties": [updated]}
+    preview = h.get("coordinator", path)
+    [change] = preview["changes"]
+    [property_change] = change["settings_changes"]
+    assert "historical_detail" not in str(preview) and old["historical_detail"] not in str(preview)
+    assert "display" not in preview["unknown_sources"] and change.get("keep_available") is not False
+    assert property_change["baseline"] == [{"key": "time", "on": True}]
+    assert property_change["department"] == [{"key": "time", "on": False}]
+    apply_preview(h, draft, preview, decisions={"display": "keep_draft"})
+    with transaction(h.app.state.engine) as db:
+        frozen = verify(latest(db, draft["id"]))
+        assert frozen["departments"][own_id]["display_settings"]["properties"] == [old]
+        assert db.get(m.Department, own_id).display_settings["properties"] == [updated]
+
+
 def test_supervision_review_explains_rank_and_overflow_changes_at_the_same_maximum(h):
     ranks = [h.configure("categories", {"name": name, "starts_on": "2020-01-01"})["record"]
              for name in ("Synthetic junior rank", "Synthetic senior rank")]
@@ -1224,6 +1293,27 @@ def test_supervision_review_explains_rank_and_overflow_changes_at_the_same_maxim
     assert before.startswith(f'at most 2 trainees per supervisor, counting {junior["name"]} with up to 1 extra for {junior["name"]}')
     assert after.startswith(f'at most 2 trainees per supervisor, counting {senior["name"]} with up to 2 extra for {senior["name"]}')
     assert apply_preview(h, draft, preview, status=409, decisions={"rules": "keep_draft"})["error"]["code"] == "SAFETY_RULE"
+
+
+def test_supervision_review_lists_an_extra_rank_when_both_limits_are_unchanged(h):
+    names = ("Fellow synthetic rank", "Consultant synthetic rank", "Synthetic additional rank")
+    ranks = [h.configure("categories", {"name": name, "starts_on": "2020-01-01"})["record"]["id"] for name in names]
+    first = ranks[:2]
+    rule = {"kind": "supervision_limit", "mode": "capacity", "maximum": 2,
+            "trainee_category_ids": first, "overflow_maximum": 1, "overflow_category_ids": first}
+    policy = h.policy(rule)
+    draft = h.workspace("Review all supervision ranks")
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Policy, policy["id"])
+        row.definition = {**row.definition, "rule": {**rule, "trainee_category_ids": ranks, "overflow_category_ids": ranks}}
+        row.revision += 1
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    [group] = preview["changes"]
+    [detail] = group["rule_changes"]
+    before, after = (" ".join(detail[side]) for side in ("baseline", "department"))
+    assert group["safety"] and all(name in before and name in after for name in names[:2])
+    assert names[-1] not in before and after.count(names[-1]) == 2
+    assert all("at most 2 trainees" in value and "up to 1 extra" in value for value in (before, after))
 
 
 def test_recurring_series_comparison_ignores_outer_order_and_rejects_a_real_edit(h, monkeypatch):
@@ -1282,6 +1372,131 @@ def test_recurring_series_comparison_ignores_outer_order_and_rejects_a_real_edit
         stored = verify(latest(db, draft["id"]))
         [row] = [row for row in stored["recurring_series"] if row["id"] == first["id"]]
         assert row["definition"]["days"] == days
+
+
+def test_review_uses_the_authorized_labels_for_recurring_assignees(h):
+    from .test_resources_calendars import update
+
+    first, second = h.seed["people"][:2]
+    people = {row["id"]: row["display_name"] for row in h.get("coordinator", "/api/catalogues")["people"]}
+    with transaction(h.app.state.engine, write=True) as db:
+        unavailable = m.Person(organisation_id=h.seed["organisation_id"], display_name="Separate synthetic person")
+        db.add(unavailable)
+        db.flush()
+        unavailable_id = unavailable.id
+    series = h.configure("recurring_series", {"name": "Synthetic assignee review", "starts_on": "2026-10-04",
+        "assignment_type_id": h.seed["type"], "location_id": h.seed["locations"][0],
+        "definition": {"anchor": "2026-10-04", "days": [{"weekday": 1, "start_time": "08:00", "end_time": "10:00"}],
+                       "default_person_ids": [first], "usual_assignees_fixed": False}})["record"]
+    draft = h.workspace("Review usual assignees")
+    changed = update(h, "recurring_series", series, definition={**series["definition"], "default_person_ids": [second]})
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    preview = h.get("coordinator", path)
+    [group] = preview["changes"]
+    [record] = group["catalogue_changes"]
+    [assignees] = record["fields"]
+    assert group["keep_available"] and assignees["field"] == "definition.default_person_ids"
+    assert [assignees[side] for side in ("baseline", "department", "draft")] == [[people[first]], [people[second]], [people[first]]]
+    assert first not in str(preview) and second not in str(preview)
+    kept = apply_preview(h, draft, preview, decisions={"duties": "keep_draft"})["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        raw = verify(latest(db, kept["id"]))
+        [stored] = [row for row in raw["recurring_series"] if row["id"] == series["id"]]
+        assert stored["definition"]["default_person_ids"] == [first]
+        row = db.get(m.RecurringSeries, changed["id"])
+        row.definition = {**row.definition, "default_person_ids": [unavailable_id]}
+        row.revision += 1
+    preview = h.get("coordinator", path)
+    [group] = preview["changes"]
+    [record] = group["catalogue_changes"]
+    assert record["fields"][0]["department"] == ["Unavailable"]
+    assert not group["keep_available"] and "duties" in preview["unknown_sources"]
+    assert unavailable_id not in str(preview) and "Separate synthetic person" not in str(preview)
+
+
+def test_series_review_shows_both_valid_versions_and_the_mixed_draft_incompatibility(h):
+    from .test_resources_calendars import update
+
+    field = {"key": "choice", "label": "Synthetic duty choice", "kind": "choice", "options": ["Option A", "Option B"]}
+    duty = h.configure("assignment_types", {"name": "Synthetic custom duty", "starts_on": "2020-01-01",
+                                          "definition": {"fields": [field]}})["record"]
+    series = h.configure("recurring_series", {"name": "Synthetic choice series", "starts_on": "2026-10-04",
+        "assignment_type_id": duty["id"], "location_id": h.seed["locations"][0],
+        "definition": {"anchor": "2026-10-04", "days": [{"weekday": 2, "start_time": "08:00", "end_time": "10:00"}],
+                       "attributes": {"choice": "Option A"}}})["record"]
+    draft = h.shift(h.workspace("Review changing duty choices"), typ=duty["id"])["workspace"]
+    update(h, "recurring_series", series, definition={**series["definition"], "attributes": {"choice": "Option B"}})
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    first = h.get("coordinator", path)
+    update(h, "assignment_types", duty, definition={**duty["definition"], "fields": [{**field, "options": ["Option B"]}]})
+    fresh = h.get("coordinator", path)
+    command = h.command("coordinator", "workspace.baseline.refresh.preview", {}, draft["id"], draft["revision"])
+    assert first["comparison_hash"] != fresh["comparison_hash"] == command["comparison_hash"]
+    [change] = fresh["changes"]
+    [detail] = [record for record in change["catalogue_changes"] if record["id"] == series["id"]]
+    [attribute] = detail["fields"]
+    assert (attribute["baseline"], attribute["department"], attribute["draft"]) == (
+        "Option A", "Option B", "Unavailable for this draft's duty type")
+    assert not change["keep_available"]
+    assert apply_preview(h, draft, first, status=409)["error"]["code"] == "STALE_BASELINE"
+    assert apply_preview(h, draft, fresh, status=409,
+                         decisions={"duties": "keep_draft"})["error"]["code"] == "REFRESH_DECISION_CONFLICT"
+    result = apply_preview(h, draft, fresh, decisions={"duties": "use_department"})
+    with transaction(h.app.state.engine) as db:
+        stored = verify(latest(db, draft["id"]))
+        [item] = [row for row in stored["recurring_series"] if row["id"] == series["id"]]
+        assert item["definition"]["attributes"] == {"choice": "Option B"}
+        assert stored["types"][duty["id"]]["definition"]["fields"][0]["options"] == ["Option B"]
+    assert h.get("coordinator", path)["baseline"]["id"] == result["baseline"]["id"]
+
+
+def test_historical_safety_exception_order_keeps_currency_but_a_real_edit_does_not(h, monkeypatch):
+    from apps.api import workspace_baselines as baselines
+
+    rule = h.policy({"kind": "restriction"})
+    with transaction(h.app.state.engine, write=True) as db:
+        [identity_id] = db.execute(select(m.Policy.created_by).where(m.Policy.id == rule["id"])).one()
+        rows = [m.PolicyException(department_id=h.seed["department_id"], policy_id=rule["id"],
+            policy_revision=rule["revision"], person_id=person, starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 6),
+            reason="Synthetic historical exception", created_by=identity_id) for person in h.seed["people"][:2]]
+        db.add_all(rows)
+        db.flush()
+        changed_id = rows[0].id
+    draft = h.workspace("Historical exception ordering")
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, draft["id"])
+        historical = deepcopy(verify(latest(db, workspace.id)))
+        historical["exceptions"].reverse()
+        workspace.revision += 1
+        baselines.capture_draft_baseline(db, workspace, workspace.created_by, payload=historical)
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    raw_inputs = baselines.snapshot_inputs
+    reverse = False
+
+    def inputs(db, org):
+        current = raw_inputs(db, org)
+        if reverse:
+            current["exceptions"].reverse()
+        return current
+
+    monkeypatch.setattr(baselines, "snapshot_inputs", inputs)
+    original = h.get("coordinator", path)
+    reverse = True
+    permuted = h.get("coordinator", path)
+    assert original["changes"] == permuted["changes"] == []
+    assert original["comparison_hash"] == permuted["comparison_hash"]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.PolicyException, changed_id).ends_on = date(2026, 10, 7)
+    fresh = h.get("coordinator", path)
+    [change] = fresh["changes"]
+    assert change["source"] == "rules" and change["safety"]
+    assert fresh["comparison_hash"] != original["comparison_hash"]
+    assert apply_preview(h, draft, original, status=409)["error"]["code"] == "STALE_BASELINE"
+    reverse = False
+    assert apply_preview(h, draft, fresh)["applied"]
+    with transaction(h.app.state.engine) as db:
+        stored = verify(latest(db, draft["id"]))
+        assert next(row["ends_on"] for row in stored["exceptions"] if row["id"] == changed_id) == "2026-10-07"
 
 
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
@@ -1509,21 +1724,44 @@ def test_legacy_captured_tag_without_owner_uses_current_ownership(h):
 
 
 def test_draft_tag_members_keep_captured_services_and_follow_people(h):
+    from .test_resources_calendars import calendar, update
     from .test_tags import members
 
-    tag = h.configure("tags", {"name": "Synthetic mixed tag", "labels": ["people", "services"]})["record"]
+    opening = calendar(h)
+    tag = h.configure("tags", {"name": "Synthetic mixed tag", "labels": ["people", "services", "locations"]})["record"]
     person1, person2 = h.seed["people"][:2]
     service1, service2 = h.seed["services"][:2]
-    tag = members(h, tag, add=[("people", person1), ("services", service1)])["record"]
+    place1, place2 = h.seed["locations"][:2]
+    tag = members(h, tag, add=[("people", person1), ("services", service1), ("locations", place1)])["record"]
     draft = h.workspace("Captured service tags")
     tag = members(h, tag, add=[("people", person2)], remove=[("people", person1)])["record"]
     preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
     assert not preview["changes"]
-    members(h, tag, add=[("services", service2)], remove=[("services", service1)])
-    assert h.snapshot(draft)["tags"][tag["id"]]["members"] == {"people": [person2], "services": [service1]}
+    members(h, tag, add=[("services", service2), ("locations", place2)], remove=[("services", service1), ("locations", place1)])
+    update(h, "operating_calendars", opening, definition={**opening["definition"], "week": []})
+    assert h.snapshot(draft)["tags"][tag["id"]]["members"] == {
+        "people": [person2], "services": [service1], "locations": [place1]}
     assert_department_drift(h, draft, "calendars")
-    refreshed = h.refresh_draft_baseline(draft)
-    assert h.snapshot(refreshed)["tags"][tag["id"]]["members"] == {"people": [person2], "services": [service2]}
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    [group] = preview["changes"]
+    assert group["keep_available"] and "calendars" not in preview["unknown_sources"]
+    [tag_change] = [item for item in group["catalogue_changes"] if item["id"] == tag["id"]]
+    [calendar_change] = [item for item in group["catalogue_changes"] if item["id"] == opening["id"]]
+    assert calendar_change["fields"][0]["department"] == []
+    fields = {field["field"]: field for field in tag_change["fields"]}
+    assert set(fields) == {"members.services", "members.locations"}
+    labels = {row["id"]: row["name"] for row in h.get("coordinator", "/api/catalogues")["locations"]}
+    assert fields["members.locations"]["baseline"] == fields["members.locations"]["draft"] == [labels[place1]]
+    assert fields["members.locations"]["department"] == [labels[place2]]
+    kept = apply_preview(h, draft, preview, decisions={"calendars": "keep_draft"})["workspace"]
+    with transaction(h.app.state.engine) as db:
+        captured = verify(latest(db, draft["id"]))
+        assert captured["tags"][tag["id"]]["members"] == {"people": [person2], "services": [service1], "locations": [place1]}
+        assert captured["operating_calendars"][opening["id"]]["definition"]["week"] == opening["definition"]["week"]
+    refreshed = h.refresh_draft_baseline(kept)
+    assert h.snapshot(refreshed)["tags"][tag["id"]]["members"] == {
+        "people": [person2], "services": [service2], "locations": [place2]}
+    assert h.snapshot(refreshed)["operating_calendars"][opening["id"]]["definition"]["week"] == []
 
 
 def test_draft_follows_live_rank_memberships_without_drift(h):

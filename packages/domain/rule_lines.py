@@ -169,7 +169,7 @@ def _safety_fact(data):
                                        for binding in ((data.get('line') or {}).get('source_bindings') or {}).values())
 
 
-def _native_facts(policies, facts, *, match_goal_sources):
+def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozenset()):
     """Personal Fair-share amounts amend their exact approved goal, never create another goal."""
     policies = list(policies)
     positions = {p['id']: n for n, p in enumerate(policies)}
@@ -200,7 +200,9 @@ def _native_facts(policies, facts, *, match_goal_sources):
             continue
         position = positions.get(goal['policy_id'])
         # A captured basis can coexist with live amounts approved for a later goal.
-        if match_goal_sources and (position is None or policies[position].get('revision', 1) != goal['revision']):
+        match_captured = (match_goal_sources and fact.get('id') not in strict_goal_ids
+                          and goal['policy_id'] not in strict_goal_ids)
+        if match_captured and (position is None or policies[position].get('revision', 1) != goal['revision']):
             continue
         if position is None:
             raise ValueError('Personal Fair-share target has no active source goal')
@@ -214,7 +216,7 @@ def _native_facts(policies, facts, *, match_goal_sources):
         if rule['kind'] == 'catalogue':
             matches = [line for line in rule.get('lines') or []
                        if line.get('_source_identity', line['id']) == goal.get('line_id')]
-            if match_goal_sources and not matches:
+            if match_captured and not matches:
                 continue
             if len(matches) != 1:
                 raise ValueError('Personal Fair-share target needs one exact source line')
@@ -223,7 +225,7 @@ def _native_facts(policies, facts, *, match_goal_sources):
             level = (line['numbers'].get('target') or line['numbers'].get('apply') or {}).get('level', 'medium')
         elif rule['kind'] == 'balance_goal':
             if goal.get('line_id'):
-                if match_goal_sources:
+                if match_captured:
                     continue
                 raise ValueError('Personal target reference is not its original Fair-share goal')
             body = rule
@@ -430,9 +432,9 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
     return completed
 
 
-def bound_policies(policies, context=None, *, read_quality=None, match_goal_sources=False):
+def bound_policies(policies, context=None, *, read_quality=None, match_goal_sources=False, strict_goal_ids=frozenset()):
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
-    result = _bound_policies(policies, context, match_goal_sources=match_goal_sources)
+    result = _bound_policies(policies, context, match_goal_sources=match_goal_sources, strict_goal_ids=strict_goal_ids)
     if context and not context.get('_catalogue_v2_materialized'):
         present = {p['id'] for p in result}
         for fact in context.get('scheduling_facts') or ():
@@ -633,7 +635,7 @@ def catalogue_display_policies(policies, context):
     return result
 
 
-def _bound_policies(policies, context, *, match_goal_sources):
+def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids):
     """Reassemble approved source partitions from their current destinations, never retired policy definitions."""
     policies = seeded_policies(policies, (context or {}).get('policy_seed_lines', []))
     if not context or context.get('_catalogue_v2_materialized') or any(p.get('_v2_source') for p in policies):
@@ -643,7 +645,7 @@ def _bound_policies(policies, context, *, match_goal_sources):
                 if b.get('status', 'active') == 'active' and b.get('active', True)]
     facts = context.get('scheduling_facts') or []
     if not bindings:
-        return _native_facts(policies, facts, match_goal_sources=match_goal_sources)
+        return _native_facts(policies, facts, match_goal_sources=match_goal_sources, strict_goal_ids=strict_goal_ids)
     # Current safety copies already carry an independent scope. Treating them as
     # additional lineage successors can make one approved replacement ambiguous.
     safety_scopes = [policy for policy in policies if policy.get('_current_safety_scope')]
@@ -703,11 +705,14 @@ def _bound_policies(policies, context, *, match_goal_sources):
 
     policy_version, fact_version = versions(policies), versions(facts, True)
     used_lines, used_facts, sources, line_indexes = {}, set(), [], {}
+    strict_sources = set(strict_goal_ids)
     for binding in sorted(bindings, key=lambda b: b['source_order']):
         destinations = []
         skip_safety = []
         for destination in binding['destinations']:
             row = (fact_version if destination['kind'] == 'fact' else policy_version)(destination['id'])
+            if destination['id'] in strict_goal_ids or row is not None and row['id'] in strict_goal_ids:
+                strict_sources.add(binding['source_policy_id'])
             if row is None:
                 continue
             if destination['kind'] == 'fact':
@@ -759,7 +764,8 @@ def _bound_policies(policies, context, *, match_goal_sources):
         not any((f.get('data', {}).get('line', {}).get('source_bindings') or {}).values())
         or _safety_fact(f.get('data') or {}))]
     # With binding rows, source-bound non-safety facts are consumed above; safety facts stay native.
-    return _native_facts([*sources, *remaining, *safety_scopes], native, match_goal_sources=match_goal_sources)
+    return _native_facts([*sources, *remaining, *safety_scopes], native,
+                         match_goal_sources=match_goal_sources, strict_goal_ids=strict_sources)
 
 
 def source_edits(copies):

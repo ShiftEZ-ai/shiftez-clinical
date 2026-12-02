@@ -357,7 +357,7 @@ def test_old_draft_reviews_a_restored_goal_with_a_new_personal_amount(h, choice,
     from .test_workspace_baselines import apply_preview, refresh_state
 
     rule = h.policy({"kind": "balance_goal", "metric": "hours", "aim": "target", "amount": 10}, severity="advisory")
-    draft = h.workspace("Goal before retirement")
+    draft = h.shift(h.workspace("Goal before retirement"))["workspace"]
     if paused:
         draft = h.command("coordinator", "workspace.rule_adjust", {"policy_id": rule["id"], "mode": "off",
             "reason": "Pause this advisory goal"}, draft["id"], draft["revision"])["workspace"]
@@ -409,6 +409,29 @@ def test_old_draft_reviews_a_restored_goal_with_a_new_personal_amount(h, choice,
     assert rows[-1][1] == result["snapshot_hash"]
     assert events[-1].detail["baseline_refresh"]["comparison_hash"] == preview["comparison_hash"]
     assert h.get("coordinator", path)["baseline"]["id"] == result["baseline"]["id"]
+    if choice == "keep_draft":
+        kept = result["workspace"]
+        proposal = h.command("coordinator", "policy.create", {
+            "name": "Synthetic unrelated restriction", "owner": "Rule reviewer", "source": "Synthetic feasibility fixture",
+            "starts_on": "2020-01-01", "definition": {"rule": {"kind": "restriction"}, "severity": "mandatory",
+                "scope": {"person_ids": [h.seed["people"][1]]}},
+        })["record"]
+        job_request = {"workspace_id": draft["id"], "kind": "feasibility"}
+        job = h.command("approver", "job.create", {**job_request,
+            "rule_changes": [{"policy_id": proposal["id"], "expected_revision": proposal["revision"]}]},
+            revision=kept["revision"])["job"]
+        with transaction(h.app.state.engine) as db:
+            proposed = db.get(m.Job, job["id"]).input_snapshot["proposed"]
+            assert proposal["id"] in {row["id"] for row in proposed["policies"]}
+            [goal] = [row for row in proposed["policies"] if row["id"] == rule["id"]]
+            assert goal["revision"] == rule["revision"] and not goal["definition"]["rule"].get("person_amounts")
+        assert process_one(h.app.state.engine)
+        receipt = h.get("approver", "/api/jobs/" + job["id"])["job"]
+        assert receipt["status"] == "succeeded" and receipt["result"]["bindings"][0]["policy_id"] == proposal["id"]
+        refused = h.command("approver", "job.create", {**job_request,
+            "fact_changes": [{"fact_id": target["id"], "expected_revision": target["revision"]}]},
+            revision=kept["revision"], status=422)["error"]
+        assert refused["code"] == "VALUE_INVALID" and "source revision is stale" in refused["message"]
 
 
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
