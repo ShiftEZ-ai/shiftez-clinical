@@ -184,15 +184,23 @@ def test_your_own_acknowledge_and_undo_never_read_the_rules_again(browser, live_
 
         def pushed_before_its_reply(write):
             held, since = [], page.evaluate('window.livePulses.length')
-            page.route('**/api/commands', lambda route: held.append((route, route_fetch(route))))  # committed, reply held
+
+            def hold(route):
+                held.append((route, route_fetch(route)))  # committed, reply held
+
+            page.route('**/api/commands', hold)
             write()
             wait_held(page, held)
-            page.wait_for_function("""since => window.livePulses.slice(since)
-                .some(p => (p.changes || []).some(c => c.scope === 'rules'))""", arg=since, timeout=15000)
-            page.clock.run_for(1000)  # past the merge window: the pulse is applied while the write is still on its way
-            page.unroute('**/api/commands')
             route, reply = held[0]
+            assert reply.ok, reply.status
+            key = route.request.headers['idempotency-key']
+            page.wait_for_function("""([since, key]) => window.livePulses.slice(since)
+                .some(p => (p.changes || []).some(c => c.scope === 'rules' && c.command === key))""",
+                arg=[since, key], timeout=15000)
+            page.clock.run_for(1000)  # past the merge window: the pulse is applied while the write is still on its way
+            # Removing the last interceptor resumes held routes. Send the saved reply while this handler owns it.
             route.fulfill(response=reply)
+            page.unroute('**/api/commands', hold)
 
         issue = rows.nth(11).get_attribute('data-issue')
 
