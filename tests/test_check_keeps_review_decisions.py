@@ -1,16 +1,20 @@
 """A rota check never overwrites review decisions recorded by an approval step while it ran."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from threading import Event
+import json
+import subprocess
 import uuid
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import planning
+from tests.clock_support import freeze_clock
 from tests.governance_support import identity, route
 from tests.test_workspace_check_concurrency import check_harness, CHECK_PAYLOAD, stored_check  # noqa: F401
 
 
-def submitted_with_review_items(h):
+def submitted_with_review_items(h, *, name="Independent acceptance fixture"):
     """A submitted rota on a two-step route whose review items need decisions."""
     identity(h, 'programme', ['programme_lead'])
     route(h, [{'key': 'programme', 'label': 'Programme review', 'role': 'programme_lead'},
@@ -19,7 +23,7 @@ def submitted_with_review_items(h):
     h.policy({**quota, 'comparison': 'minimum', 'amount': 3}, {'person_id': h.seed['people'][0]})
     target = h.policy({**quota, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'comparison': 'target',
                        'amount': 4, 'prorate_department_days': True}, severity='advisory')
-    w = h.shift(h.workspace())['workspace']
+    w = h.shift(h.workspace(name))['workspace']
     w = h.command('coordinator', 'workspace.target_override', {
         'policy_id': target['id'], 'person_id': h.seed['people'][1], 'amount': 2, 'reason': 'Adjust the planned target',
     }, w['id'], w['revision'])['workspace']
@@ -43,6 +47,38 @@ def first_step(h, w, decisions):
     assert reply['workspace']['content_revision'] == w['content_revision']
     assert reply['review_item_decisions']
     return reply
+
+
+def test_approval_updates_match_each_reviewers_schedule_and_list(h, client_modules, monkeypatch):
+    from tests.test_swap_name_privacy import SUFFIX
+    freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=UTC))
+    w, decisions = submitted_with_review_items(h, name='Review (test)' + SUFFIX + 'Earlier label (test)')
+    detail_path = '/api/workspaces/' + w['id'] + '?view=schedule'
+    module = (client_modules / 'edit_delta.js').as_uri()
+    for role, status in [('programme', 'submitted'), ('approver', 'approved')]:
+        held = h.get(role, detail_path)
+        def list_row():
+            return next(row for row in h.get(role, '/api/workspaces')['workspaces'] if row['id'] == w['id'])
+        row = list_row()
+        key = str(uuid.uuid4())
+        receipt = h.command(role, 'workspace.approve', {'note': 'Reviewed', 'decisions': decisions},
+                            w['id'], held['workspace']['revision'], key=key, hydrate_validation=False)
+        fresh = h.get(role, detail_path)
+        assert fresh['workspace']['status'] == status
+        assert receipt['workspace']['name'] == fresh['workspace']['name'] == 'Review (test)'
+        assert h.committed(role, key)['workspace']['name'] == fresh['workspace']['name']
+        script = """import {readFileSync} from 'node:fs';
+const {applyDecision}=await import(process.argv[1]);
+const [held,row,reply]=JSON.parse(readFileSync(0,'utf8'));
+console.log(JSON.stringify(applyDecision(held,row,undefined,reply)));"""
+        run = subprocess.run(['node', '--input-type=module', '-e', script, module],
+                             input=json.dumps([held, row, receipt]), capture_output=True, text=True, check=True, timeout=15)
+        patched = json.loads(run.stdout)
+        assert patched['draft'] == fresh
+        assert patched['row'] == list_row()
+        gap, = [item for item in fresh['review_items'] if item['kind'] == 'acknowledged_gap']
+        assert len(gap['source']['decisions']) == (1 if status == 'submitted' else 2)
+        assert len(fresh['approvals']) == (0 if status == 'submitted' else 1)
 
 
 def pause_next_check(monkeypatch):

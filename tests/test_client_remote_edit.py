@@ -80,6 +80,32 @@ assert.deepEqual(applyCheckDelta(fresh,check),fresh);
                     .replace('CONTRACTS_MODULE', contracts)], capture_output=True, text=True, check=True, timeout=15)
 
 
+def test_approval_receipts_keep_newer_copies_and_require_the_previous_revision(client_modules):
+    script = """
+import assert from 'node:assert/strict';
+const {applyDecision}=await import(process.argv[1]);
+const row=revision=>({id:'w',revision,content_revision:2,name:'Visible',status:'submitted',health:{open_places:3}});
+const detail=revision=>({workspace:row(revision),current_fingerprint:'checked'});
+const reply={workspace:{...row(6),status:'approved'},approval_base_revision:5,review_progress:{complete:true},
+    approval_detail:{workspace:{status:'approved',revision:6},current_fingerprint:'checked',validation:{review_item_decisions:[]},approvals:[],review_items:[]}};
+for(const revision of [6,7]){
+    const held=detail(revision), summary=row(revision), window={...detail(revision),partial:true};
+    const next=applyDecision(held,summary,window,reply);
+    assert.equal(next.draft,held);assert.equal(next.row,summary);assert.equal(next.window,window);
+}
+const newer=row(7), held=detail(5);
+assert.equal(applyDecision(held,newer,undefined,reply).row,newer);
+const skipped=applyDecision(detail(4),row(4),detail(4),reply);
+assert.equal(skipped.draft,undefined);assert.equal(skipped.row,undefined);assert.equal(skipped.window,undefined);
+const current=row(6), mixed=applyDecision(detail(4),current,undefined,reply);
+assert.equal(mixed.draft,undefined);assert.equal(mixed.row,current);
+const recovered=applyDecision(held,row(5),undefined,{workspace:reply.workspace});
+assert.equal(recovered.draft,undefined);assert.equal(recovered.row,undefined);
+"""
+    subprocess.run(['node', '--input-type=module', '-e', script, (client_modules / 'edit_delta.js').as_uri()],
+                   capture_output=True, text=True, check=True, timeout=15)
+
+
 def test_an_edit_delta_adding_a_new_assignment_lands_in_its_session(client_modules):
     # Design's check: an assignment-only delta with a new id joins its held session in the Schedule representation.
     script = '''

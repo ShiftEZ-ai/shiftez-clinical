@@ -480,19 +480,22 @@ def job_run_context(snapshot):
 
 
 def schedule_projection(data):
-    session, participant, coverage, check = (SCHEDULE_DETAIL_FIELDS[key]
-                                            for key in ('session', 'participant', 'coverage', 'check'))
+    session, participant = SCHEDULE_DETAIL_FIELDS['session'], SCHEDULE_DETAIL_FIELDS['participant']
     shifts = [{**{key: value for key, value in row.items() if key not in session},
                'participants': [{key: value for key, value in p.items() if key not in participant}
                                 for p in row['participants']]} for row in data['shifts']]
     workspace = data['workspace']
     if isinstance(workspace.get('validation'), dict):
-        validation = {key: value for key, value in workspace['validation'].items() if key not in check}
-        if isinstance(validation.get('coverage'), list):
-            validation['coverage'] = [{key: value for key, value in row.items() if key not in coverage}
-                                      for row in validation['coverage']]
-        workspace = {**workspace, 'validation': validation}
+        workspace = {**workspace, 'validation': schedule_check(workspace['validation'])}
     return {**data, 'workspace': workspace, 'shifts': shifts}
+
+
+def schedule_check(validation):
+    check = {k: v for k, v in validation.items() if k not in SCHEDULE_DETAIL_FIELDS['check']}
+    if isinstance(check.get('coverage'), list):
+        check['coverage'] = [{k: v for k, v in row.items() if k not in SCHEDULE_DETAIL_FIELDS['coverage']}
+                             for row in check['coverage']]
+    return check
 
 
 def job_detail_result(kind, result):

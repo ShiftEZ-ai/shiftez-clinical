@@ -429,6 +429,26 @@ function patchDraft(r:Row,kind:string):boolean{
   // "Waiting for approval" with Approve still offered after the approval).
   // SW3-B-03b: a return or a reopen too (workspace.reopen); a refused decision's re-read rota as well (rota-conflict).
   const lifecycle=ROTA_DECISIONS.has(kind)&&kind!=='workspace.publish';
+  const drawn=plannerMemo?.window?.workspace.id===id?plannerMemo.window:undefined;
+  if(kind==='workspace.approve'&&id){
+    const revision=r.workspace.revision,known=knownRevision(id)??0;
+    if(!r.publication_id&&['submitted','approved'].includes(r.workspace.status)){
+      const next=applyDecision(held,row,drawn,r,known);
+      if(next.draft)scheduleCache.drafts.set(id,next.draft);else scheduleCache.drafts.delete(id);
+      if(plannerMemo&&drawn)plannerMemo.window=next.window;
+      if(plannerMemo&&row){
+        if(next.row)plannerMemo.page.workspaces[plannerMemo.page.workspaces.indexOf(row)]=next.row;
+        else plannerMemo=null;  // Intervening edits may have changed list-only fields.
+      }
+      if(next.draft!==held||next.row!==row||next.window!==drawn||!held&&!row&&!drawn){
+        forgetChanges(r.workspace.base_publication_id);
+        scheduleEpoch++;windowCuts++;
+        for(const path of scheduleCache.windows.keys())if(path.includes(id))scheduleCache.windows.delete(path);
+      }
+      return true;
+    }
+    if(Math.max(known,held?.workspace.revision??0,row?.revision??0,drawn?.workspace.revision??0)>revision)return true;
+  }
   if(lifecycle)forgetChanges(r?.workspace?.base_publication_id);
   // Final swap approval can publish the rota in the same command. Hand off both publication replies before refreshing.
   if((kind==='workspace.publish'||kind==='workspace.approve')&&r?.publication_id){
@@ -447,8 +467,7 @@ function patchDraft(r:Row,kind:string):boolean{
   // A new row, not the old one changed: the draft on screen shares it until the draft is read again.
   // RESP-REVIEW: a reply with its delta (edit, Undo, Redo) patches the draft held, so the redraw reads nothing; any
   // other reply, a stale delta or a revision that does not follow on drops it and the draft is read whole (edit_delta.ts).
-  // #1389: an approval's reply carries the rota's new state, so the held rota takes it and the top bar redraws at once.
-  const patched=applyEditDelta(held,r)||(lifecycle?applyDecision(held,r):null);
+  const patched=applyEditDelta(held,r);
   if(patched)scheduleCache.drafts.set(id,patched);else scheduleCache.drafts.delete(id);
   if(row&&plannerMemo){const list=plannerMemo.page.workspaces;list[list.indexOf(row)]={...row,...r.workspace,health:r.health??row.health};}
   // Advance the drawn window only from this page's save receipt, not from a background read of a newer rota.

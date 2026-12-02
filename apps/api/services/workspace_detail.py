@@ -15,6 +15,38 @@ from .workspace_access import access_record
 from .workspace_reads import stored_checks
 
 
+def reader_validation(db, actor, workspace):
+    from copy import deepcopy
+    from .rota_summary import workspace_validation
+    from .series_conflicts import finding_actions
+    from .leave_disclosure import disclose_leave
+    # Leave presentation writes into the projection, never into the stored check.
+    return disclose_leave(db, actor, finding_actions(db, actor, deepcopy(workspace_validation(db, workspace))))
+
+
+def approval_reply(db, actor, result):
+    """Project a fresh or recovered receipt for the current reader. Keep the stored receipt compact."""
+    from apps.api.serialization import schedule_check
+    from .common import scoped
+    from .people import with_adjustment_names
+    saved = result['workspace']
+    workspace = scoped(db, m.Workspace, saved['id'], actor)
+    if result.get('approval_base_revision') is None or workspace.revision != saved['revision']:
+        projected = with_adjustment_names(db, actor, {**saved, 'name': visible_rota_name(db, actor, workspace.id, saved['name'])})
+        return {**result, 'workspace': projected}
+    view = compact(db, actor, workspace)
+    meta = view['workspace']
+    detail = {key: view[key] for key in ('review_items', 'approvals', 'current_fingerprint',
+              'current_input_revision', 'current_availability_revision')}
+    if 'planning_context' in view:
+        detail.update(planning_context=view['planning_context'], linked_summary=view['planning_context']['held'])
+    fields = {key: meta[key] for key in ('name', 'status', 'revision', 'accepted_issues', 'allowed_actions')}
+    return {**result, 'workspace': {**saved, **fields, 'rule_adjustments': meta['rule_adjustments'],
+                                    'target_overrides': meta['target_overrides']}, 'review_progress': view['review_progress'],
+            'approval_detail': {**detail, 'workspace': fields, 'validation_current': meta['validation_current'],
+                                'validation': schedule_check(reader_validation(db, actor, workspace)), 'health': view['health']}}
+
+
 def compact(db, actor, workspace):
     from apps.api.workspace_baselines import attach as attach_baseline
     check = stored_checks(db, [workspace])[workspace.id]
