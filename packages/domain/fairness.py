@@ -1662,7 +1662,7 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
                 add('BALANCE_GOAL', f"{policy['name']}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, aim {aim}",
                     person=r['person_id'], severity='warning', rule=None if policy.get('builtin') else policy['id'],
                     extra={**identity, **{k: r[k] for k in ('prior', 'planned', 'actual', 'expected', 'low', 'high', 'status')},
-                           **({'quota_bounds': quota_bounds} if quota_bounds else {})})
+                           **({'quota_bounds': quota_bounds, 'metric': report['metric']} if quota_bounds else {})})
         short = defaultdict(list)
         for r in report['pairs']:
             if r['status'] != 'within':

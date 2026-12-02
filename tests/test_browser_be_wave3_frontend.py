@@ -37,6 +37,30 @@ def blocked_row(page, w, who):
     return row
 
 
+def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, live_server, h):
+    from .test_fill_options import clipped_reasons_rota, options
+
+    w, sid, candidate, _, _ = clipped_reasons_rota(h)
+    result = options(h, w, sid)
+    name = next(r['display_name'] for r in result['candidates'] if r['person_id'] == candidate)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        page.evaluate("""async result => {
+          const app = document.querySelector('script[type=module][src$="/app.js"]').src;
+          const {candidateList} = await import(new URL('planner_week.js', app));
+          const list = document.createElement('section');
+          list.id = 'fill-reasons-fixture';
+          document.body.append(list);
+          candidateList({result,list,search:document.createElement('input'),code:()=>'',replace:false,assign:()=>{}});
+        }""", result)
+        row = page.locator('#fill-reasons-fixture .wk-blocked li').filter(has_text=name)
+        expect(row.locator('.wk-blocked-cause')).to_have_text('More people are scheduled than allowed')
+        expect(row.get_by_text('11 more reasons', exact=True)).to_be_visible()
+        expect(row.get_by_role('button', name=f'Break rule and assign {name}', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (1440, 'dark')])
 def test_break_rule_needs_a_reason_and_an_armed_confirm(browser, live_server, h, width, scheme):
     w, person, who = on_leave(h)

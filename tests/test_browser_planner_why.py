@@ -249,6 +249,39 @@ def test_why_names_every_score_part_and_the_next_best_person(browser, live_serve
         context.close()
 
 
+def test_why_shows_incomplete_quota_comparison_on_the_affected_session(browser, live_server, h, monkeypatch):
+    from apps.api.services import staffing
+
+    person = h.seed['people'][0]
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4,
+              'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})
+    w, _, _ = rota(h)
+    source = h.snapshot(w)
+    source['quota_context'] = {**source['quota_context'], 'complete': False}
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    context, page = sign_in(browser, live_server, 'coordinator')
+
+    def incomplete_why(route):
+        body = route.request.post_data_json
+        if not body.get('runner_up'):
+            return route.continue_()
+        response = why(h, w, body['shift_ids'], person_id=person, runner_up=True)
+        assert any(s['score_status'] == 'not_applicable' and s['runner_up'] is None for s in response['sessions'])
+        route.fulfill(json=response)
+
+    try:
+        page.route('**/api/planner/why', incomplete_why)
+        panel = open_why(page, w)
+        panel.get_by_role('radio', name='A person', exact=True).click()
+        panel.get_by_label('Person', exact=True).select_option(person)
+        assigned = panel.get_by_role('region', name=re.compile(r'^Assigned'))
+        expect(assigned.get_by_text('Comparison incomplete because quota checks could not be completed.',
+                                    exact=False)).to_be_visible()
+        expect(assigned.get_by_text('Next best:', exact=False)).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_first_optional_assignment_and_removal_explain_the_score_in_why_and_hover(browser, live_server, h):
     from packages.domain.score import COMPONENTS
 

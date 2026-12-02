@@ -145,9 +145,11 @@ def quota_bound(policy, person=None):
     # A finding already binds its person. A broad and a named line can count exactly the same duties for them.
     flat_scope = {key: sorted(value) if isinstance(value, list) else value
                   for key, value in scope.items() if key not in {'conditions', 'person_id', 'person_ids'}}
-    if not flat_scope.get('service_ids') or not flat_scope.get('service_id'):
-        flat_scope['service_ids'] = flat_scope_values(flat_scope, 'service_ids', 'service_id')
-        flat_scope.pop('service_id', None)
+    for single in ('service_id', 'category_id'):
+        many = single + 's'
+        if not flat_scope.get(many) or not flat_scope.get(single):
+            flat_scope[many] = flat_scope_values(flat_scope, many, single)
+            flat_scope.pop(single, None)
     if flat_scope.get('tags'):
         flat_scope['tags'] = sorted(tag.lower() for tag in flat_scope['tags'])
     first, last = rule['starts_on'], rule['ends_on']
@@ -161,7 +163,7 @@ def quota_bound(policy, person=None):
         if tree is True:
             tree = None
     participation = set(rule['participation'])
-    return digest([flat_scope, False if tree is False else _canonical_tree(tree), span,
+    return digest([rule['metric'], flat_scope, False if tree is False else _canonical_tree(tree), span,
                    sorted(rule['assignment_type_ids']),
                    [] if participation == _ALL_PARTICIPATION else sorted(participation), rule['overtime'],
                    (rule.get('weekend_start', WEEKEND_START_DEFAULT), rule.get('weekend_days', WEEKEND_DAYS_DEFAULT))

@@ -47,12 +47,20 @@ def _standalone_balance_finding(finding):
     return finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and not _quota_balance_finding(finding)
 
 
+def _unresolved_quota_finding(finding):
+    return (finding['severity'] == 'error' and _quota_finding(finding)
+            and quota_deviation_direction(finding) is None)
+
+
+def _quotas_complete(check):
+    return (check.get('quota_report') or {}).get('complete', True)
+
+
 def _with_unresolved_quotas(findings, *checks):
     """An incomplete report cannot certify a fill, even when it repeats a baseline error."""
     unresolved = {_candidate_finding_key(row): row for check in checks
-                  if not (check.get('quota_report') or {}).get('complete', True)
-                  for row in finding_observations(check)
-                  if row['severity'] == 'error' and _quota_finding(row) and quota_deviation_direction(row) is None}
+                  if not _quotas_complete(check)
+                  for row in finding_observations(check) if _unresolved_quota_finding(row)}
     return ([*unresolved.values(), *(row for row in findings if _candidate_finding_key(row) not in unresolved)]
             if unresolved else findings)
 
@@ -431,10 +439,9 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             refusal = next((i for i, f in enumerate(reasons)
                             if prohibits_override(row['person_id'], f)), None)
             row['override_allowed'] = refusal is None
-            visible = reasons[:MAX_CANDIDATE_REASONS]
-            if refusal is not None and refusal >= MAX_CANDIDATE_REASONS:
-                visible[-1] = reasons[refusal]
-            row['findings'] = visible
+            if refusal is not None:
+                reasons = [reasons[refusal], *reasons[:refusal], *reasons[refusal + 1:]]
+            row['findings'] = reasons[:MAX_CANDIDATE_REASONS]
         finalized = len(rows)
         # Every page uses the final row facts and the same best-fit ordering.
         return sorted(rows, key=lambda r: (order[r['status']], any(f['kind'] == 'NOT ELIGIBLE' for f in r['findings']),
@@ -719,7 +726,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     from packages.domain.validation import (qualification_failures, categories_for, PERSON_ROWS, index_person_rows,
         policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         workload_selected, workload_gaps, workload_weekend_violations, participation_start_day, exception_for,
-        effective_type_definition)
+        effective_type_definition, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.validation import supervision_commitments
     index = index or people_index(source)
@@ -765,6 +772,30 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         return session_caches.setdefault(key, {})
     baseline = None
     outgoing = {replaced['person_id']} if replaced else set()
+    removal_findings = None
+
+    def outgoing_changes():
+        """The removed seat changes the outgoing person's rule checks once for every ordinary candidate."""
+        nonlocal removal_findings
+        if removal_findings is None:
+            removal_findings = []
+            own = {row['id']: row for pid in outgoing for row, _, _, _ in duties.get(pid, ())}
+            if len(own) > 1 and any(p['definition']['rule']['kind'] not in NOT_PERSON_RULES
+                                     for p in index['fast']['_counted_policies']):
+                # Keep all their institutional duties and the original rota focus. The exact edit uses the same
+                # person checks. The ordinary trial still checks changes to cover, quotas and other participants.
+                data = {**index['fast'], '_partial': {'shifts': set(), 'people': outgoing},
+                        'quota_subjects': (), '_reuse_supervision_commitments': True}
+
+                def person_findings(shifts):
+                    checked = evaluate({**data, 'shifts': shifts}, explain_findings=False, trial_cache=trial_cache)
+                    return {'findings': [f for f in checked['person_findings'] if f.get('person_id') in outgoing]}
+
+                before = list(own.values())
+                after = [dict(row, participants=kept) if row['id'] == shift['id'] else row for row in before]
+                removal_findings = _new_candidate_findings(person_findings(before), person_findings(after))
+        return removal_findings
+
     quota_subjects = frozenset(named) | outgoing
     quota_dates = quota_lo, quota_hi
     quota_cache = {}
@@ -1094,6 +1125,9 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                          explain_findings=False, session_cache=session_cache_for(reduced['policies']),
                          trial_cache=trial_cache)
         new = _new_candidate_findings(baseline, trial)
+        if replaced and (removed := outgoing_changes()):
+            seen = {(_candidate_finding_key(f), f['severity']) for f in new}
+            new.extend(f for f in removed if (_candidate_finding_key(f), f['severity']) not in seen)
         if not strict_session_safety:
             new = [finding for finding in new if finding.get('person_id') is not None]
         new = _with_unresolved_quotas(new, trial, base_quota)
@@ -1253,23 +1287,25 @@ def why_runner_up(source, shift, selected, checked, validation, options, selecte
         trial = {**source, 'shifts': [dict(s, participants=people) if s['id'] == shift['id'] else s for s in source['shifts']]}
         trial['_supervision_commitments'] = supervision_commitments(trial)
         result = evaluate(trial, session_cache=session_cache, trial_cache=trial_cache, explain_findings=False)
+        if not _quotas_complete(result):
+            return None, False
         if any(new_error(f) for f in finding_observations(result)):
             continue
         quota_after = {'_plain_findings': True, 'findings': [f for f in finding_observations(result)
                        if f['severity'] == 'error' and _quota_finding(f)]}
         changes = _new_candidate_findings(quota_before, quota_after) if quota_after['findings'] else []
-        if _with_unresolved_quotas(changes, validation, result):
+        if changes:
             continue
         score = schedule_score(trial, result, options, limit=0)
         rank = (-score['score'], -score['uncapped_score'], row['person_id'])
         if best is None or rank < best[0]:
             best = (rank, row, score)
     if best is None:
-        return None
+        return None, True
     _, row, score = best
     return {'person_id': row['person_id'], 'display_name': row['display_name'],
             'point_difference': round(selected_score['score'] - score['score'], 1),
-            'uncapped_point_difference': round(selected_score['uncapped_score'] - score['uncapped_score'], 1)}
+            'uncapped_point_difference': round(selected_score['uncapped_score'] - score['uncapped_score'], 1)}, True
 
 
 def prepare_why(db, actor, value: s.WhyInput):
@@ -1377,17 +1413,27 @@ def why(source, options, value: s.WhyInput) -> dict:
                     row['effect'] = effects[row['person_id']]
             status = 'complete'
             if value.runner_up and value.person_id:
-                alternatives, _ = check_people(source, shift, selected, department_people, index=index, retain_assignment=True)
-                alternatives = [r for r in alternatives if r['person_id'] != value.person_id and r['status'] != 'blocked']
-                # Reserve every eligible alternative, never certify the best of a truncated candidate set.
-                if len(alternatives) * cost > work:
-                    status = 'work_limit'
-                else:
-                    work -= len(alternatives) * cost
-                    effect = effects[value.person_id]
-                    runner_up = why_runner_up(trial_source, shift, selected, alternatives, validation, options,
-                        {'person_id': value.person_id, 'score': effect['score_with'],
-                         'uncapped_score': effect['uncapped_score_with']})
+                comparison_complete = _quotas_complete(validation)
+                if comparison_complete:
+                    alternatives, _ = check_people(source, shift, selected, department_people, index=index, retain_assignment=True)
+                    alternatives = [r for r in alternatives if r['person_id'] != value.person_id]
+                    comparison_complete = not any(_unresolved_quota_finding(f)
+                                                  for row in alternatives for f in row['findings'])
+                if comparison_complete:
+                    alternatives = [r for r in alternatives if r['status'] != 'blocked']
+                    # Reserve every eligible alternative, never certify the best of a truncated candidate set.
+                    if len(alternatives) * cost > work:
+                        status = 'work_limit'
+                    else:
+                        work -= len(alternatives) * cost
+                        effect = effects[value.person_id]
+                        runner_up, comparison_complete = why_runner_up(
+                            trial_source, shift, selected, alternatives, validation, options,
+                            {'person_id': value.person_id, 'score': effect['score_with'],
+                             'uncapped_score': effect['uncapped_score_with']})
+                if not comparison_complete:
+                    # Keep the selected person's score effect while marking the comparison unavailable.
+                    status = 'not_applicable'
         if any((value.person_id or r['group'] in {'assigned', 'free'}) and 'effect' not in r for r in rows):
             status = 'work_limit'
         sessions.append({'shift_id': shift['id'], 'cancelled': False, 'rows': rows,
@@ -1399,7 +1445,7 @@ def why(source, options, value: s.WhyInput) -> dict:
                      'plus the separate publication gate. Saved rotas have no stability baseline. '
                      'Runner-up compares the best eligible alternative in the same place, by score then uncapped score '
                      'then person ID; a positive difference favours the selected person. Work-limited comparisons '
-                     'have no runner-up. Nothing is saved.'}
+                     'have no runner-up. Incomplete quota checks also prevent a runner-up comparison. Nothing is saved.'}
     _WHY_RESULT_CACHE[cache_key] = copy.deepcopy(result)
     if len(_WHY_RESULT_CACHE) > WHY_CACHE_LIMIT:
         _WHY_RESULT_CACHE.pop(next(iter(_WHY_RESULT_CACHE)))
