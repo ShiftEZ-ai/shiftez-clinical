@@ -22,7 +22,7 @@ from apps.api.services.availability import AVAILABILITY_LIST_LIMIT
 from packages.contracts import schemas as s
 from packages.domain.time import local_midnight
 from .test_browser import (  # noqa: F401
-    browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover,
+    browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover, holding, wait_held,
 )
 from .test_browser_qa_planner import checked_rota, clinic, settled
 from .governance_support import identity
@@ -448,6 +448,100 @@ def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browse
         for word in (kind['name'], reason):
             expect(preview).not_to_contain_text(word)
             assert not [x for x in labels if word in x]
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width,image,partial', [(1440, True, False), (390, False, False),
+                                               (1440, False, True), (390, True, True)],
+                         ids=['desktop-image', 'phone-print', 'desktop-print-partial', 'phone-image-partial'])
+def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, live_server, h, width, image, partial):
+    person = h.seed['people'][0]
+    h.publish(h.shift(h.workspace(), '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace'])
+    zone = h.get('coordinator', '/api/me')['organisation']['timezone']
+    first, last = date(2026, 10, 5), date(2026, 10, 6)
+    private = 'Synthetic note excluded from paper'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Availability), [
+            {'department_id': h.seed['department_id'], 'person_id': person, 'kind': 'recorded_leave',
+             'start': local_midnight(first, zone), 'end': local_midnight(last, zone), 'private_reason': private,
+             'recorded_by': h.seed['identities']['coordinator']}
+            for _ in range(AVAILABILITY_LIST_LIMIT + 1 if partial else 1)
+        ])
+    path = f'/api/availability?start={first}&end={last + timedelta(days=1)}'
+    result = h.get('coordinator', path)
+    assert result['availability_partial'] is partial and result['availability']
+    warning = 'Leave may be incomplete for these days'
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    try:
+        navigate(page, 'schedule/people/2026-09-14?edit=none&range=week')
+        view_settings(page.locator('.planner-toolbar'), 'Layers').get_by_label('Leave and wishes', exact=True).check()
+        close_popover(page)
+        settled(page)
+        dialog, preview = open_export(page)
+        if image:
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=re.compile('^Image')).click()
+            expect(dialog.get_by_role('radio', name='This view', exact=True)).to_be_checked()
+        else:
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=re.compile('^(Print / PDF|PDF)$')).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dialog.get_by_label('Page break', exact=True).select_option('none')
+        action = dialog.get_by_role('button', name='Save PNG' if image else 'Print…', exact=True)
+        bound = re.compile(re.escape(path) + '$')
+        page.route(bound, lambda route: route.fulfill(status=503, json={'error': {'code': 'SERVER_BUSY', 'message': 'Busy'}}))
+        dates(dialog, 'Dates', first.isoformat(), last.isoformat())
+        expect(preview.locator('.export-foot').first).to_contain_text(warning)
+        expect(dialog.get_by_role('status')).to_contain_text(warning)
+        expect(preview.locator('.pg-cell.leave')).to_have_count(0)
+        page.unroute(bound)
+
+        # Revisit the failed range. The intermediate end date makes this a new draw, in the same dialog.
+        end = dialog.get_by_role('group', name='Dates', exact=True).get_by_label('Last day', exact=True)
+        end.fill('2026-10-07')
+        end.press('Tab')
+        expect(preview.locator('.pg-cell[data-day="2026-10-07"]').first).to_be_visible()
+        with holding(page) as held:
+            held.hold(bound)
+            end.fill(last.isoformat())
+            end.press('Tab')
+            wait_held(page, held[bound])
+            expect(action).to_be_disabled()
+            expect(preview).to_contain_text('Drawing…')
+            held.release(bound)
+
+        cell = f'[data-row-person="{person}"] .pg-cell.leave[data-day="{first}"]'
+        expect(preview.locator('.export-page')).to_have_count(1)
+        expect(preview.locator(cell)).to_have_count(1)
+        expect(preview.locator('.pg-cell[data-day="2026-10-07"]')).to_have_count(0)
+        expect(preview.locator('.export-foot').first.get_by_text(warning, exact=True)).to_have_count(int(partial))
+        if partial:
+            expect(dialog.get_by_role('status')).to_contain_text(warning)
+        else:
+            expect(dialog.get_by_role('status')).not_to_contain_text(warning)
+
+        # Capture the actual print document or the page given to the PNG renderer, after preview.
+        page.evaluate("""([cell, warning, privateNote]) => {
+          const record = root => { window.savedLeave = {
+            marked: root.querySelectorAll(cell).length,
+            days: [...new Set([...root.querySelectorAll('.pg-cell[data-day]')].map(n => n.dataset.day))].sort(),
+            incomplete: [...root.querySelectorAll('.export-foot')].every(n => n.textContent.includes(warning)),
+            disclosed: root.outerHTML.includes(privateNote)
+          }; };
+          window.print = () => record(document.querySelector('#export-print'));
+          new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes)
+            if (n instanceof HTMLElement && n.isConnected && n.matches('.export-offscreen.export-png') && n.querySelector('.export-doc'))
+              record(n);
+          }).observe(document.body, {childList: true});
+        }""", [cell, warning, private])
+        if image:
+            with page.expect_download() as download:
+                action.click()
+            assert Path(download.value.path()).read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
+        else:
+            action.click()
+        assert page.evaluate('window.savedLeave') == {
+            'marked': 1, 'days': [first.isoformat(), last.isoformat()], 'incomplete': partial, 'disclosed': False,
+        }
     finally:
         context.close()
 

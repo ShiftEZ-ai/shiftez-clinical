@@ -89,14 +89,13 @@ export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filte
 export const isClosed=(s:Row)=>!!(s.cancelled||s.closed);
 export const ABSENCE_CODES=['UNAVAILABLE','EXTERNAL_ROTATION'];
 /** Live blocking conflicts belong to the duty. A supplemental leave read can confirm more about the viewer. */
-export const unavailableOnDuty=(s:Row,me?:string|null)=>{
+export const unavailableOnDuty=(s:Row)=>{
   const people=new Set<string>();
   for(const c of (s.double_booking_conflicts||[]) as Row[])if(ABSENCE_CODES.includes(String(c.code)))people.add(String(c.person_id));
-  if(s.own_unavailability&&me)people.add(me);
   return people;};
 /** The grid and List also mark checked absences and submitted absence reports. */
-export const absentFrom=(s:Row,findings:readonly object[],me?:string|null)=>{
-  const out=unavailableOnDuty(s,me);
+export const absentFrom=(s:Row,findings:readonly object[])=>{
+  const out=unavailableOnDuty(s);
   for(const f of findings as Row[])if(f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code)))out.add(String(f.person_id));
   for(const r of (s.absence_reports||[]) as Row[])out.add(String(r.person_id));
   return out;};

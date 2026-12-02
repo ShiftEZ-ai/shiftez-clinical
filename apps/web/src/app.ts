@@ -2986,7 +2986,8 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const activeView=plannerSaved.find(x=>x.id===plannerViewId);
   // Print › Range › This rota: the draft in view, else the published rota on the day in view.
   exportRota=(w||work.find(r=>r.status==='published'&&r.starts_on<=planDay&&planDay<r.ends_on)||null) as typeof exportRota;
-  scheduleExport=()=>({title:activeView?.name||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
+  let leavePartial=false;
+  scheduleExport=()=>({leavePartial,title:activeView?.name||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
     status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
     filters:filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[],view:document.getElementById('schedule-view')!});
   const toolbarSlot=el('div',{class:'planner-toolbar'});
@@ -3141,15 +3142,11 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     const own=visibleData.shifts.filter(s=>s.participants.some(p=>p.person_id===person));
     if(own.length){
       try{
-        const {away,partial}=await myLeave(own,zoneNow);
+        const {approved,partial}=await myLeave(own,zoneNow);
         if(mySerial!==renderSerial)return;
-        visibleData.shifts=visibleData.shifts.map(s=>{
-          const duty=s.participants.find(p=>p.person_id===person);
-          if(!duty)return s;
-          const start=Date.parse(duty.start),end=Date.parse(duty.end);
-          const overlaps=away.filter(a=>a.start<end&&a.end>start);
-          return overlaps.length?{...s,own_unavailability:overlaps.some(a=>a.approved)?'approved_leave':'unavailable'}:s;
-        });
+        visibleData.shifts=visibleData.shifts.map(s=>s.double_booking_conflicts?.some(c=>
+          c.person_id===person&&c.code==='UNAVAILABLE'&&c.availability_id!=null&&approved.has(c.availability_id))
+          ?{...s,approvedLeaveFor:person}:s);
         if(partial)viewPanel.append(note(TERMS.leaveIncomplete,'warning'));
       }catch(e){
         if(mySerial!==renderSerial||sessionChanged(e))return;
@@ -3192,6 +3189,10 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     scheduleView(sctx(),viewPanel,visibleData,filters,layout,range,0,p=>go(stepAnchor(rangeNow(),planDay,p,viewDays.days)),weekHooks,period,Object.values(schedFilters).some(v=>v.length)||!!schedConditions||!!schedSearch&&(!!searchText.trim()||!!schedSearch.reference));
     // The renderer's own period strip is replaced by the one navigator (with Today).
     const own=[...viewPanel.querySelectorAll<HTMLElement>('.wk-nav')].at(-1);if(own)own.replaceWith(nav);else viewPanel.prepend(nav);
+  }
+  if(weekView.forPrint&&weekHooks.leaveReady){
+    leavePartial=await weekHooks.leaveReady;
+    if(mySerial!==renderSerial)return;
   }
   if(pubHooks)markChanges(viewPanel,pubHooks);
   if(draftData)markDiff(viewPanel,(draftData as {change_diff?:ChangeDiff|null}).change_diff);
@@ -4808,9 +4809,11 @@ async function myLeave(duties:PlannerSession[],z:string){
   for(const duty of duties){first=Math.min(first,Date.parse(duty.start));last=Math.max(last,Date.parse(duty.end)-1);}
   const start=toLocal(new Date(first).toISOString(),z).slice(0,10);
   const end=addDays(toLocal(new Date(last).toISOString(),z).slice(0,10),1);
-  const r=await scheduleLeave(me!,start,end).p;
-  const away=r.availability.filter(a=>!a.retracted&&a.counts_as_unavailable).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end),approved:a.kind==='approved_leave'}));
-  return {away,partial:r.availability_partial};
+  const account=me!,r=await scheduleLeave(account,start,end).p;
+  // A rotation-routed approval keeps the original recorded_leave kind and names its approved request.
+  const approved=new Set(r.availability.filter(a=>a.person_id===account.person_id&&!a.retracted&&a.counts_as_unavailable&&
+    (a.kind==='approved_leave'||(a.kind==='recorded_leave'&&a.request_id!=null))).map(a=>a.id));
+  return {approved,partial:r.availability_partial};
 }
 /** The Schedule's scroll (the planner column and the view's own scroller, the week or month grid), read as a redraw
  *  swaps the view in (not when it starts: a scroll made while it loads is the one kept); the result puts it back when

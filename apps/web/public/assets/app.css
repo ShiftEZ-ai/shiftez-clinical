@@ -1334,6 +1334,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .iss-line.inline{display:inline-flex;vertical-align:middle;min-height:0}  /* a warning line inside running text (a subtitle, a name cell) */
 /* An open place or "No one yet" beside the 24 px select target: cut with an ellipsis, the button's label says it whole. */
 .pchip-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mo-duty-notice{display:grid;justify-items:start;min-width:0;max-width:100%;overflow-wrap:anywhere}
 .pchip.absent{text-decoration:line-through;text-decoration-color:var(--err)}
 .pchip.gap{background:var(--warn-soft);color:var(--warn-text);border:1px dashed var(--warn);font-weight:600}
 .pchip.empty{background:transparent;color:var(--muted);font-style:italic}

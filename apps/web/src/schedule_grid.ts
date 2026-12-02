@@ -147,7 +147,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const s=c&&sessions.get(c.dataset.session||'');if(s)openSession(s);
   });
   // Leave and wishes (the view's property, D80) on a person's day cells: people rows by day only.
-  const leaves=axes.rows==='person'&&axes.columns==='day'&&propertiesOf(weekView.props).some(p=>p.key==='leave'&&p.on)?leaveLayer(ctx,data,key,zone,days,true):null;
+  const leaves=axes.rows==='person'&&axes.columns==='day'&&propertiesOf(weekView.props).some(p=>p.key==='leave'&&p.on)?leaveLayer(ctx,data,key,zone,days,true,hooks):null;
   const cell=(list:Unit[],label:string,b:Bucket,pid='')=>{const n=drawCell(list,label,b);if(leaves&&pid){leaves.wish(n,pid,b.key);leaves.leave(n,pid,b.key);}return n;};
   const drawCell=(list:Unit[],label:string,b:Bucket)=>{
     const node=shade(el('div',{class:'pg-cell'+(counts?' sg-count':'')+ctxCls(b),role:'gridcell','data-col':b.key}),b);

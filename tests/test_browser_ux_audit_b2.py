@@ -14,10 +14,11 @@ from apps.api.services.availability import AVAILABILITY_LIST_LIMIT
 from packages.domain.time import aware, local_midnight
 
 from .governance_support import identity
-from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, restart_app, wait_held, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import selected
 from .test_published_operational import absence, issue
+from .test_rotation_leave_policy import record_away, resident
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
@@ -272,6 +273,86 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
         clear = page.locator(f'.ag-item.mine[data-session="{assignable}"]')
         expect(clear).to_be_visible()
         expect(clear.locator('.ag-leave')).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
+def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, live_server, h, viewport):
+    _, _, (cleared, weekly, approved, other) = issue(h, days=(5, 6, 7, 8))
+    person = h.seed['people'][0]
+    resident(h, 'needs_approval')
+    routed = record_away(h, start='2026-10-05T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')
+    assert routed['approval_required']
+    request = routed['record']
+    decision = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Reviewed leave'},
+                         request['id'], request['revision'])['record']
+    absence(h, 'pattern')  # Tuesday's pattern survives Undo of the overlapping approval.
+    absence(h, 'leave', '2026-10-07T09:00:00+03:00', '2026-10-07T10:00:00+03:00')
+    absence(h, 'actual_absence', '2026-10-08T09:00:00+03:00', '2026-10-08T10:00:00+03:00')
+    context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
+    view = page.locator('#schedule-view')
+    generic = 'Your duty overlaps unavailability'
+
+    def check(shift, words):
+        if viewport == PHONE:
+            duty = view.locator(f'.ag-item.mine[data-session="{shift}"]')
+            mark = duty.locator('.ag-leave')
+        else:
+            duty = view.locator(f'.pchip[data-shift="{shift}"][data-person="{person}"]')
+            mark = view.locator(f'.wk-cell[data-session~="{shift}"]').get_by_text(words or generic, exact=True)
+            if words:
+                expect(duty).to_have_accessible_name(re.compile(re.escape(words)))
+                expect(duty).to_have_class(re.compile(r'\babsent\b'))
+            else:
+                expect(duty).not_to_have_class(re.compile(r'\babsent\b'))
+                expect(duty).not_to_have_accessible_name(re.compile('Leave approved|unavailability'))
+        expect(duty).to_be_visible()
+        if words:
+            expect(mark).to_be_visible()
+            expect(mark).to_have_text(words)
+        else:
+            expect(mark).to_have_count(0)
+
+    try:
+        # Delay change delivery. Both duty windows, the live check and the shared leave reply come from the server.
+        pulse = h.get('staff', '/api/pulse')
+        page.add_init_script('window.EventSource = undefined')
+        page.route('**/api/pulse', lambda route: route.fulfill(json=pulse))
+        restart_app(page)
+        leave_reads = []
+        page.on('request', lambda req: leave_reads.append(req.url) if '/api/availability?' in req.url else None)
+        navigate(page, 'schedule/month/2026-10-05')
+        check(cleared, 'Leave approved')
+        check(weekly, 'Leave approved')
+        assert leave_reads and all(url.endswith('start=2026-10-05&end=2026-10-09') for url in leave_reads)
+        warmed = len(leave_reads)
+        h.command('approver', 'request.undo', {'reason': 'Withdraw approval'}, decision['id'], decision['revision'])
+        anchor = date(2026, 10, 5)
+        start = anchor - timedelta(days=(anchor.weekday() - h.get('staff', '/api/me')['organisation']['week_start']) % 7)
+        window = f'/api/schedule/sessions?start={start}&end={start + timedelta(days=7)}'
+        with page.expect_response(lambda r: r.url.endswith(window) and r.ok) as fresh:
+            navigate(page, 'schedule/week/2026-10-05')
+        conflicts = {s['id']: [c for c in s.get('double_booking_conflicts', []) if c['person_id'] == person]
+                     for s in fresh.value.json()['shifts']}
+        assert conflicts[cleared] == [] and all(conflicts[s] for s in (weekly, approved, other))
+        check(cleared, '')
+        check(weekly, generic)
+        check(approved, 'Leave approved')
+        check(other, generic)
+        assert len(leave_reads) == warmed, 'the staff tab must reuse its pre-Undo leave reply for the new duty window'
+        if viewport != PHONE:
+            navigate(page, 'schedule/list/2026-10-05?range=week')
+            clear_row = view.locator(f'tbody tr[data-session="{cleared}"]')
+            expect(clear_row).to_be_visible()
+            expect(clear_row).not_to_contain_text('Absent · needs cover')
+            expect(view.locator(f'tbody tr[data-session="{weekly}"]')).to_contain_text('Absent · needs cover')
+            navigate(page, 'schedule/day/2026-10-07')
+            bar = view.locator('button.sd-bar')
+            expect(bar.get_by_text('Leave approved', exact=True)).to_be_visible()
+            expect(bar).to_have_accessible_name(re.compile('Leave approved'))
+            bar.hover()
+            expect(page.locator('.hovercard').get_by_text('Leave approved', exact=True)).to_be_visible()
     finally:
         context.close()
 

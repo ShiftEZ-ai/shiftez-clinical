@@ -40,6 +40,8 @@ const say=(f:Row)=>f.leave?leaveText(f.leave):FINDING_WORDS[f.code]||f.message;
 
 /** What the week grid needs from the planner page. */
 export interface WeekHooks {
+  /** The leave layer on this draw settles after marking its cells. True if the range is incomplete. */
+  leaveReady?:Promise<boolean>;
   /** The draft as held now (app.ts heldDraft): a name's click and menu act on it, never on what the grid was drawn from. */
   live?:()=>WorkspaceData;
   /** SW3-A-10: fixed assignments here are the Rota Coordinator's only (the rota read's `can_change_fixed` false, the
@@ -463,9 +465,9 @@ export function weekLayoutSwitch(redraw:()=>void){
   return segmented('Calendar layout',[['agenda','Agenda',{icon:'menu',iconOnly:true}],['grid','Grid',{icon:'grid',iconOnly:true}]],layout,
     key=>{weekLayout=key;redraw();},{cls:'pv-range',activation:'manual'});
 }
-function ownDutyNotice(s:Row,person:string|null,published:boolean){
-  if(!published||!person||!unavailableOnDuty(s,person).has(person))return '';
-  return s.own_unavailability==='approved_leave'?'Leave approved':publishedAbsenceLabel(1,true);
+export function ownDutyNotice(s:Row,person:string|null,published:boolean){
+  if(!published||!person||!s.participants.some((p:Row)=>p.person_id===person)||!unavailableOnDuty(s).has(person))return '';
+  return s.approvedLeaveFor===person?'Leave approved':publishedAbsenceLabel(1,true);
 }
 /** Phone view of the same sessions and period as weekGrid: one list per day under a sticky day header,
  *  the reader's own duties marked. Selecting a session opens the same details as the grid.
@@ -887,7 +889,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(n.dataset.assignment){const p=s.participants.find((x:Row)=>x.id===n.dataset.assignment);return p?nameCard(s,p):[];}
     return n.classList.contains('others')?othersCard(s):n.classList.contains('role-gap')?roleCard(s):gapCard(s);})};
   /** A Month cell's people (names, team boxes, open places) for these sessions. */
-  function chipsOf(list:Row[]){return list.flatMap(s=>cellContent(s).filter(n=>n.matches('.pchip,.team-box,.wk-open-row')));}
+  function chipsOf(list:Row[]){return list.flatMap(s=>cellContent(s).filter(n=>n.matches('.pchip,.team-box,.wk-open-row,.mo-duty-notice')));}
   /** A name's menu (⋯ or right-click) for its session and assignment as they are now; [] when either is gone. Also what
    *  a menu kept open across a redraw is filled with again (dom.ts menuSource), so its items never act on an earlier draw. */
   function chipMenu(chip:HTMLElement):MenuEntry[]{
@@ -1276,8 +1278,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         :[grey('No one',`${sessionWords(s)}, published, nobody assigned`)];
     }
     const removed=new Set((hooks.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
-    const absent=absentFrom(s,byKey.get(s.id)||[],ctx.me.person_id);
-    const notice=s.participants.some((p:Row)=>p.person_id===ctx.me.person_id)?ownDutyNotice(s,ctx.me.person_id,cur.workspace.status==='published'):'';
+    const absent=absentFrom(s,byKey.get(s.id)||[]);
+    const notice=ownDutyNotice(s,ctx.me.person_id,cur.workspace.status==='published');
     if(hooks.editable&&!isClosed(s)){
       const box=el('input',{type:'checkbox',class:'wk-check','data-shift':s.id,'aria-label':`Select ${sessionWords(s)}`}) as HTMLInputElement;
       box.checked=hooks.selected.has(s.id);
@@ -1333,8 +1335,14 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Its card is the grid's (cardOf › nameCard), built when shown from the draft as held now.
       members.push(hooks.editable&&!s.locked?hooks.dnd(chip,p,fullNameOf(person)):chip);
     }
-    return teamBox(s,team,members,problem);},n=>n));
-    if(notice)out.push(el('small',{},notice));
+    const chips=teamBox(s,team,members,problem);
+    // The month truncates by chip or team. Keep the notice with its entry in both the cell and its overflow.
+    if(bands&&notice){
+      const own=team.findIndex(e=>e.p.person_id===ctx.me.person_id);
+      if(own>=0){const i=showPairs()?0:own;chips[i]=el('div',{class:'mo-duty-notice'},chips[i],el('small',{},notice));}
+    }
+    return chips;},n=>n));
+    if(notice&&!bands)out.push(el('small',{},notice));
     const others=hiddenChip(s);if(others)out.push(others);
     const adds=(hooks.proposal?.additions||[]).filter(x=>x.shift_id===s.id);
     for(const a of adds){

@@ -363,6 +363,7 @@ export function pagesOf(sources:ExportSource[],s:Print):{doc:HTMLElement;count:n
         body.style.setProperty('width',box.width/z+'px');body.style.setProperty('zoom',String(z));
         const footer=el('footer',{class:'export-foot'});
         const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},i===0&&head?head.cloneNode(true):'',body,keyAt(z)||'',last&&sign?sign.cloneNode(true):'',footer);
+        if(src.leavePartial)footer.append(el('strong',{},TERMS.leaveIncomplete));
         footer.append(el('span',{},[i>0&&inc('title')?`${src.title} · ${src.period}`:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ')));
         sheets.push({page,foot:footer});doc.append(page);
       });
@@ -817,7 +818,8 @@ export function exportDialog(host:ExportHost){
       else if(many){const px=pagePixels(s,dpiOf(s));
         summary.textContent=failed||(sets.length>MAX_SETS?`At most ${MAX_SETS} sets in one download. Remove a view or a date range.`:short?plural(sets.length,'set')
           :[plural(sets.length,'set'),datesOn?`${plural(views.length,'view')} × ${plural(dates.length,'date range')}`:plural(views.length,'view'),
-            s.format==='csv'?'':`${s.paper.toUpperCase()} ${s.orientation}`,s.format==='png'?`${px.width} × ${px.height} px`:''].filter(Boolean).join(' · '));}
+            s.format==='csv'?'':`${s.paper.toUpperCase()} ${s.orientation}`,s.format==='png'?`${px.width} × ${px.height} px`:''].filter(Boolean).join(' · '));
+        if(!failed&&sets.length<=MAX_SETS&&s.format!=='csv'&&sources.some(x=>x.leavePartial))summary.textContent+=' · '+TERMS.leaveIncomplete;}
       // An image is one page: its exact pixels, and which page of how many (the PDF holds every page).
       else if(s.format==='png'&&pages){const px=pagePixels(s,dpiOf(s));
         summary.textContent=(pages<2?'1 page':pick==='all'?`${pages} pages`:`Page ${pick} of ${pages}`)+` · ${px.width} × ${px.height} px`+notes;}
@@ -889,7 +891,7 @@ export function exportDialog(host:ExportHost){
         }
         const {doc,count:n,clipped,tall}=pagesOf(sources,s);
         show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
-        notes=(clipped?' · wider than the page: choose Fit width':'')+(tall?` · ${tall} ${tall===1?'row is':'rows are'} taller than a page and continue on the next`:'');
+        notes=(sources.some(x=>x.leavePartial)?' · '+TERMS.leaveIncomplete:'')+(clipped?' · wider than the page: choose Fit width':'')+(tall?` · ${tall} ${tall===1?'row is':'rows are'} taller than a page and continue on the next`:'');
         if(n!==pages){pages=n;pickPage();}
         summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
         ready=true;able();

@@ -43,7 +43,7 @@ const WISH_TONE=(kind:string)=>['prefer_on','prefer_shift_type'].includes(kind)?
  *  revision; a cell drawn before it arrives is marked when it does (even while the page is still built off-screen; a page
  *  that was left had this read aborted, so nothing stale is marked). Wishes are the rota's own. `wish` before a cell's
  *  chips, `leave` after them (it adds the leave to their names). Auditors and programme leads may not read availability. */
-export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string,days:string[],on:boolean){
+export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string,days:string[],on:boolean,hooks:Pick<WeekHooks,'leaveReady'>){
   const mayRead=on&&!!days.length&&ctx.permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
   type DatedLeave={row:AvailabilityListItem;first:string;last:string};
   const leaveOf=new Map<string,DatedLeave[]>();
@@ -63,19 +63,27 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
     if(!chips.length)cell.prepend(el('span',{class:'sr-only'},words));};
   // A failed read says so beside the grid with Retry (unmarked cells would read as available); it is never cached. A
   // session change or a page left stays silent.
-  const status=el('div',{class:'pg-leave-status'});
+  const status=el('div',{class:'pg-leave-status','data-export-skip':''});
   const apply=(r:AvailabilityList)=>{
     for(const row of r.availability){if(row.retracted)continue;
       let away=leaveOf.get(row.person_id);if(!away)leaveOf.set(row.person_id,away=[]);
       away.push({row,first:toLocal(row.start,zone).slice(0,10),last:toLocal(new Date(Date.parse(row.end)-1).toISOString(),zone).slice(0,10)});}
     if(r.availability_partial)status.replaceChildren(note(TERMS.leaveIncomplete,'warning'));
     for(const [id,cell] of cells){const [pid,d]=id.split('|'),away=leaveOf.get(pid),a=away&&awayOn(away,d);if(a)markLeave(cell,a);}};
-  const read=()=>{status.replaceChildren();
-    const loaded=scheduleLeave(ctx.me,days[0],addDays(days.at(-1)!,1),
-      Math.max(ctx.me.organisation.availability_revision,data.current_availability_revision));
-    if(loaded.data)apply(loaded.data);
-    else void loaded.p.then(apply,e=>{if(!sessionChanged(e))status.replaceChildren(readFailed('leave',e,read,'leave','People may show as available.'));});};
-  if(mayRead)read();
+  const read=async():Promise<boolean>=>{
+    status.replaceChildren();
+    try{
+      const loaded=scheduleLeave(ctx.me,days[0],addDays(days.at(-1)!,1),
+        Math.max(ctx.me.organisation.availability_revision,data.current_availability_revision));
+      const r=loaded.data??await loaded.p;
+      apply(r);
+      return r.availability_partial;
+    }catch(e){
+      if(!sessionChanged(e))status.replaceChildren(readFailed('leave',e,read,'leave','People may show as available.'));
+      return true;
+    }
+  };
+  if(mayRead)hooks.leaveReady=read();
   const wishesOf=new Map<string,Row[]>();for(const x of on?data.wishes||[]:[])wishesOf.set(x.person_id,[...(wishesOf.get(x.person_id)||[]),x]);
   return {
     /** Where incomplete or failed leave reads are said, beside the grid. */
@@ -135,7 +143,7 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
 
 /** People view: one row per person across the rota, grouped by rank, with leave, rule issues and the view's totals
  *  (Hours by default) against the person's quotas. */
-export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hooks:Pick<WeekHooks,'name'|'code'|'details'|'view'|'menu'|'onShowAll'>,filtered:boolean,range?:string[]){
+export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hooks:Pick<WeekHooks,'name'|'code'|'details'|'view'|'menu'|'onShowAll'|'leaveReady'>,filtered:boolean,range?:string[]){
   const zone=ctx.me.organisation.timezone,w=data.workspace;
   const root=el('div',{class:'ppl'});
   // The view's range (one page of days); without one, the whole rota up to 62 days.
@@ -170,7 +178,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   root.append(gridWrap,key.root);
 
   // Leave and wishes (the Layers switch here): one helper with the codes/counts grid (leaveLayer).
-  const layer=leaveLayer(ctx,data,key,zone,days,state.leave);gridWrap.before(layer.status);
+  const layer=leaveLayer(ctx,data,key,zone,days,state.leave,hooks);gridWrap.before(layer.status);
   const placed=rotationLayer(ctx,key,days,state.rotations);gridWrap.before(placed.status);
 
   // Schedule: the days around the draft are the published layer (grey); an accent edge marks where the draft starts.
