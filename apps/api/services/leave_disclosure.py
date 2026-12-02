@@ -199,20 +199,29 @@ def overlap_labels(db, actor, body, *, disclose=True, opaque_fields=()):
 def bulk_overlap_labels(db, actor, body):
     """Only these output positions can supply findings to the live leave lookup."""
     fields = ('warnings', 'impacts', 'conflicts', 'overlap_conflicts', 'validation',
-              'health', 'delta', 'fix_list', 'fix_list_delta', 'double_booking_conflicts')
+              'health', 'fix_list', 'fix_list_delta', 'double_booking_conflicts')
     slots = []
 
-    def collect(output, keys=fields):
-        slots.extend((output, key) for key in keys if key in output)
-        if isinstance(workspace := output.get('workspace'), dict):
-            slots.extend((workspace, key) for key in ('validation', 'health') if key in workspace)
+    def add(record, *keys):
+        if isinstance(record, dict):
+            slots.extend((record, key) for key in keys if key in record)
+
+    def collect_shifts(output):
         for shift in output.get('shifts') or ():
-            if isinstance(shift, dict) and 'double_booking_conflicts' in shift:
-                slots.append((shift, 'double_booking_conflicts'))
+            add(shift, 'double_booking_conflicts')
+
+    def collect(output):
+        add(output, *fields)
+        add(output.get('workspace'), 'validation', 'health')
+        add(output.get('issues'), 'added')
+        collect_shifts(output)
+        if isinstance(delta := output.get('delta'), dict):
+            add(delta.get('findings'), 'items')
+            collect_shifts(delta)
 
     collect(body)
     for row in [*body.get('items', ()), *body.get('rows', ())]:
-        collect(row, ('issues',))
+        add(row, 'issues')
         for reply in row.get('results', ()):
             collect(reply)
     if slots:

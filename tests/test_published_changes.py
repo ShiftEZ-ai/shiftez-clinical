@@ -800,6 +800,69 @@ def test_bulk_absence_decision_undo_and_receipts_follow_current_leave_display(h,
             assert db.get(m.CommandReceipt, legacy_id).result == legacy
 
 
+def test_bulk_edit_projects_findings_and_preserves_shift_fields(h):
+    from .test_bulk import preview
+
+    leave_display(h, 'details')
+    attributes = {'code': 'UNAVAILABLE', 'availability_id': 'Department reference', 'label': 'Department wording'}
+    typ = h.configure('assignment_types', {'name': 'Duty with configured fields', 'starts_on': '2020-01-01',
+        'definition': {'fields': [{'key': key, 'label': key, 'kind': 'text'} for key in attributes]}})['record']
+    person = h.seed['people'][0]
+    draft = h.shift(h.workspace(), typ=typ['id'], attributes=attributes, people=[])['workspace']
+    shift, = h.detail(draft)['shifts']
+    note = 'Synthetic unavailability note'
+    h.command('coordinator', 'availability.record', {'person_id': person, 'start': shift['start'], 'end': shift['end'],
+        'kind': 'actual_absence', 'private_reason': note})
+    payload = {key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}
+    payload.update(workspace_id=draft['id'], shift_id=shift['id'],
+                   participants=[{'person_id': person, 'start': shift['start'], 'end': shift['end']}])
+    change = {'reason': 'Plan synthetic cover', 'items': [{'item_kind': 'shift.update', 'target_id': draft['id'],
+        'expected_revision': draft['revision'], 'payload': payload}]}
+
+    def check_shifts(result, show_note):
+        merged = next(row for row in result['delta']['shifts'] if row['id'] == shift['id'])
+        assert merged['attributes'] == attributes
+        for name in ('items', 'rows'):
+            child = result[name][0]['results'][0]
+            written = next(row for row in child['shifts'] if row['id'] == shift['id'])
+            delta = next(row for row in child['delta']['shifts'] if row['id'] == shift['id'])
+            assert written['attributes'] == delta['attributes'] == attributes
+            for row in (written, delta):
+                flag = next(f for f in row['double_booking_conflicts'] if f['code'] == 'UNAVAILABLE')
+                assert (note in flag['label']) == show_note
+            added = next(f for f in child['issues']['added'] if f['code'] == 'UNAVAILABLE')
+            checked = next(f for f in child['validation']['findings'] if f['code'] == 'UNAVAILABLE')
+            assert added == checked
+            if overlap := (added.get('detail') or {}).get('overlap'):
+                assert (note in overlap['label']) == show_note
+
+    assert preview(h, 'coordinator', change)['counts']['ready'] == 1
+    key = str(uuid4())
+    applied = h.command('coordinator', 'bulk.apply', change, key=key)
+    check_shifts(applied, True)
+    check_shifts(h.committed('coordinator', key), True)
+
+    legacy_key, legacy_id = str(uuid4()), str(uuid4())
+    with transaction(h.app.state.engine, write=True) as db:
+        receipt = db.get(m.CommandReceipt, applied['receipt_id'])
+        legacy = copy.deepcopy(receipt.result)
+        # Saved findings can carry an overlap under detail. Use the actual conflict and issue emitted by this edit.
+        for name in ('items', 'rows'):
+            child = legacy[name][0]['results'][0]
+            flag = next(f for f in child['shifts'][0]['double_booking_conflicts'] if f['code'] == 'UNAVAILABLE')
+            for findings in (child['validation']['findings'], child['issues']['added'], child['delta']['findings']['items']):
+                finding = next(f for f in findings if f['code'] == 'UNAVAILABLE')
+                finding['detail'] = {**(finding.get('detail') or {}), 'overlap': flag}
+        db.add(m.CommandReceipt(id=legacy_id, department_id=receipt.department_id, actor_id=receipt.actor_id,
+            command_kind=receipt.command_kind, required_roles=receipt.required_roles, private_owner_id=receipt.private_owner_id,
+            key=legacy_key, payload_hash=receipt.payload_hash, result={**legacy, 'receipt_id': legacy_id}))
+    check_shifts(h.committed('coordinator', legacy_key), True)
+    leave_display(h, 'none')
+    check_shifts(h.committed('coordinator', key), False)
+    check_shifts(h.committed('coordinator', legacy_key), False)
+    check_shifts(h.command('coordinator', 'bulk.apply', change, key=legacy_key), False)
+
+
 def test_partial_absence_receipt_keeps_report_wording_within_current_request_scope(h):
     from datetime import date
     from .governance_support import second_department
