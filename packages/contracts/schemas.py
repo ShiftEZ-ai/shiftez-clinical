@@ -11834,6 +11834,7 @@ class SchedulingFactRequestItem(SchedulingFactApproval):
     stage: SchedulingFactStage = Field()
     status: SchedulingFactState = Field()
     decided_at: str | None = Field()
+    overtime_duty_cap: OvertimeDutyCap | None = Field()
     measure: WorkloadMeasure | None = Field()
     period: WorkloadPeriod | None = Field()
     goal_measure: BalanceGoalMeasure | None = Field()

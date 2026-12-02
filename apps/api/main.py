@@ -3062,10 +3062,7 @@ def create_app(settings: Settings | None = None, engine=None):
                               sort_by, sort_direction, decided, for_me,
                               collection_filter.model_dump(mode="json") if collection_filter else None]
             if id:
-                # History permissions changed, and dated programme authority can expire without a write.
                 representation.append("request-history-v2")
-                if actor.permits("programme_lead"):
-                    representation.append(independence.today(db, actor.department_id).isoformat())
             tag = availability.requests_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):

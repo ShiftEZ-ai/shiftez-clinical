@@ -5626,7 +5626,7 @@ export type SchedulingFactRequestItem = {
   "end_time": string | null;
   "weekdays": Array<number>;
   "numbers": Record<string, LineNumber>;
-  "overtime_duty_cap"?: number | null;
+  "overtime_duty_cap": number | null;
   "measure": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends" | null;
   "period": WorkloadPeriod | null;
   "goal_measure": "duties" | "hours" | "session_units" | "weekends" | "overtime_duties" | "overtime_hours" | "lead_turns" | "supervision" | "pair_exposure" | "workload" | null;

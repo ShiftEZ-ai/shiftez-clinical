@@ -925,6 +925,9 @@ def requests_etag(db, actor, representation):
                   for position, (cls, scope) in enumerate(scopes)]
     stamp.extend((revision, created_at) for _, revision, created_at in db.execute(
         union_all(*aggregates).order_by("stamp_order")))
+    if actor.permits("programme_lead"):
+        # Programme visibility can change at local midnight without a database write.
+        stamp.append(independence.today(db, actor.department_id).isoformat())
     now = clock_now()
     expiry_count, next_expiry = db.execute(select(
         func.count(m.SwapRequest.id).filter(m.SwapRequest.expires_at <= now),

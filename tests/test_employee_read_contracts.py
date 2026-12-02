@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi.routing import APIRoute
+from pydantic import ValidationError
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
@@ -115,7 +116,13 @@ def test_employee_reads_match_strict_contracts_for_each_role(request, monkeypatc
     assert next(row for row in staff_list["items"] if row["id"] == wish["id"])["outcome"] == "granted"
     assert next(row for row in staff_list["items"] if row["id"] == open_swap["id"])["open_offer"]
     assert responses["staff", 6]["item"]["absence_progress"] == "waiting_for_approval"
-    assert responses["approver", 7]["item"]["source"] == "scheduling_fact"
+    fact_item = responses["approver", 7]["item"]
+    assert fact_item["source"] == "scheduling_fact"
+    assert fact_item["overtime_duty_cap"] is None
+    without_cap = {key: value for key, value in fact_item.items() if key != "overtime_duty_cap"}
+    with pytest.raises(ValidationError) as missing:
+        s.SchedulingFactRequestItem.model_validate_json(json.dumps(without_cap), strict=True)
+    assert [(error["loc"], error["type"]) for error in missing.value.errors()] == [(("overtime_duty_cap",), "missing")]
     item = responses["staff", 2]["items"][0]
     assert item["receipt"]["read_at"] and item["name"] == stored_name
     assert responses["staff", 4]["history"]

@@ -96198,7 +96198,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Overtime Duty Cap"
           },
           "measure": {
@@ -96303,6 +96302,7 @@
           "end_time",
           "weekdays",
           "numbers",
+          "overtime_duty_cap",
           "measure",
           "period",
           "goal_measure",
@@ -98435,7 +98435,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Overtime Duty Cap"
           },
           "measure": {
@@ -98540,6 +98539,7 @@
           "end_time",
           "weekdays",
           "numbers",
+          "overtime_duty_cap",
           "measure",
           "period",
           "goal_measure",
