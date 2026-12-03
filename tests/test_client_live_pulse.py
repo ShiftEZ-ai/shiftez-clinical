@@ -42,3 +42,28 @@ def test_a_pulse_without_the_check_is_untouched(client_modules):
     changes = [{'scope': 'requests', 'id': None}]
     assert without_own_check(client_modules, changes, moved=True) == {'changes': changes, 'skip': False}
     assert without_own_check(client_modules, None, moved=False) == {'changes': None, 'skip': False}
+
+
+def own_save_pulses(client_modules, pulses, own):
+    """Each pulse in turn through edit_delta.ts ownSavePulse, spending `own` as onPulse does; whether each was own."""
+    script = (f"const m=await import({json.dumps((client_modules/'edit_delta.js').as_uri())});const a=JSON.parse(process.argv[1]);"
+              "console.log(JSON.stringify(a.pulses.map(p=>{const mine=m.ownSavePulse(p,a.own,p.moved);if(mine)a.own.n--;return mine;})));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps({'pulses': pulses, 'own': own})],
+                         capture_output=True, text=True, check=True, timeout=15)
+    return json.loads(out.stdout)
+
+
+def test_the_minute_poll_does_not_spend_the_saves_own_pulse(client_modules):
+    """CI trace (Assign, then Undo): the minute's /api/pulse poll read the Assign's value (no changes) before the
+    stream's pulse for it; the poll spent the save's one own pulse, so the stream's was taken for someone else's change
+    and the Schedule read the rota and its list again. The poll spends nothing; the stream's pulse is the save's own."""
+    edit = [{'scope': 'workspace', 'id': ROTA}]
+    poll, stream = {'activity': 7, 'changes': None, 'moved': False}, {'activity': 7, 'changes': edit, 'moved': False}
+    assert own_save_pulses(client_modules, [poll, stream], {'activity': 7, 'n': 1}) == [False, True]
+    # Stream first, then the poll: unchanged, the save's pulse once.
+    assert own_save_pulses(client_modules, [stream, poll], {'activity': 7, 'n': 1}) == [True, False]
+    # Each save's pulse once: a second pulse at that value is someone else's.
+    assert own_save_pulses(client_modules, [stream, stream], {'activity': 7, 'n': 1}) == [True, False]
+    # Moved past, merged with another's, or another value: never the save's own.
+    assert own_save_pulses(client_modules, [{**stream, 'moved': True}, {**stream, 'merged': True},
+                                            {**stream, 'activity': 8}], {'activity': 7, 'n': 3}) == [False, False, False]

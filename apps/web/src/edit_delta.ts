@@ -31,6 +31,14 @@ export function withoutOwnCheck(changes:LiveChange[]|null,own:(c:LiveChange)=>bo
   return {changes:rest,skip:rest.length<changes.length&&!rest.length&&!moved};
 }
 
+/** Whether a pulse is this page's own save coming back (`own`: the pulse value the save's reply named and how many of
+ *  this page's saves still wait for theirs): at that value, nothing since, not merged with another's, and carrying the
+ *  save's changes. The minute's poll reads the same value with no changes: it spends nothing, or the stream's pulse for
+ *  that save, arriving after it, would be taken for someone else's change and read the rota and its list again. */
+export function ownSavePulse(pulse:{activity:number;merged?:boolean;changes?:unknown},own:{activity:number;n:number},moved:boolean):boolean{
+  return !moved&&!pulse.merged&&Array.isArray(pulse.changes)&&own.n>0&&pulse.activity===own.activity;
+}
+
 /** A draft edit's delta (edit, Undo and Redo replies: build/handoff/EDIT-DELTA.md): what changed from `base_revision`
  * to `revision`. Findings and coverage are replaced inside their scope, never merged by guess. */
 export interface EditDelta {

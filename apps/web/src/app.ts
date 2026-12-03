@@ -69,7 +69,7 @@ import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession} from './types.js';
 import {fillOptions} from './candidates.js';
-import {applyEditDelta,applyCheckDelta,withoutOwnCheck,remoteEdit} from './edit_delta.js';
+import {applyEditDelta,applyCheckDelta,withoutOwnCheck,ownSavePulse,remoteEdit} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
@@ -9321,7 +9321,7 @@ async function onPulse(given?:Row){
     // changes are drawn already, so it reads and redraws nothing (a redraw under the person rebuilt open menus and moved
     // focus, once the stream opened at boot). A worker's completion (job_id) is still read. Each save's pulse once.
     // shortcut: matched by value and order, not by command; an echoed command id on the change (backend) would be exact.
-    const ownPulse=!moved&&!pulse.merged&&ownSaves.n>0&&pulse.activity===ownSaves.activity;if(ownPulse)ownSaves.n--;
+    const ownPulse=ownSavePulse(pulse,ownSaves,moved);if(ownPulse)ownSaves.n--;
     const needed=changes?.filter(c=>!(ownPulse&&!c.job_id)&&liveNeeds(c));
     const loadedKey=JSON.stringify([me.organisation.input_revision,me.organisation.availability_revision,[...me.roles].sort()]);
     const editing=editingNow();
