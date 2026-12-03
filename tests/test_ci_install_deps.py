@@ -209,6 +209,15 @@ def test_the_install_loop_retries_and_repairs(tmp_path, behaviour, repairs, code
         assert "did not install in 3 attempts" in run.stdout
 
 
+def test_ci_artifact_uploads_have_a_step_timeout():
+    uploads = []
+    for workflow in (ROOT / ".github/workflows").glob("*.yml"):
+        jobs = yaml.load(workflow.read_bytes(), Loader=yaml.BaseLoader)["jobs"]
+        uploads.extend(step for job in jobs.values() for step in job.get("steps", [])
+                       if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert uploads and all(step["timeout-minutes"] == "1" for step in uploads)
+
+
 def test_the_shard_evidence_upload_is_retried_once():
     steps = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]["tests"]["steps"]
     names = [step.get("name") for step in steps]

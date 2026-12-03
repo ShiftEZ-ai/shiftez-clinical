@@ -5,6 +5,9 @@ jobs:
   tests:
     name: ${{ inputs.suite }}
     if: vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -97,10 +100,28 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+    - name: Load artifact transport from the workflow commit
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        name: ci-dependencies-${{ inputs.artifact_attempt }}
-        path: ${{ runner.temp }}/hosted-shared
+        ref: ${{ github.workflow_sha }}
+        path: .artifact-transport
+        sparse-checkout: .github/scripts/ci_artifacts.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Download the exact Checks inputs
+      working-directory: .
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
+      run: |
+        inputs=(--artifact "ci-dependencies-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared"
+                --artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
+        if [ "$SUITE" = browser ]; then
+          inputs+=(--artifact "ci-browser-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-browser")
+        fi
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-controls "${inputs[@]}"
     - name: Use the shared hash-locked package downloads
       run: |
         tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-shared/ci-dependencies.tar"
@@ -122,15 +143,10 @@ jobs:
         "$RUNNER_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock"
         echo "$RUNNER_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
         npm ci --ignore-scripts
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      if: inputs.suite == 'browser'
-      with:
-        name: ci-browser-${{ inputs.artifact_attempt }}
-        path: ${{ runner.temp }}/hosted-shared
     - name: Restore the locked Chromium and install system dependencies
       if: inputs.suite == 'browser'
       run: |
-        tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-shared/ci-browser.tar"
+        tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-browser/ci-browser.tar"
         apt_bundle="$RUNNER_TEMP/public-ci-apt"
         recorded_image=$(cat "$apt_bundle/image-version" 2>/dev/null || true)
         shopt -s nullglob
@@ -163,10 +179,6 @@ jobs:
           if [ "$attempt" = 3 ]; then echo "Browser system dependencies did not install in 3 attempts"; exit 1; fi
           echo "::warning::Browser system dependency install attempt $attempt failed or stalled; retrying"
         done
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        name: ci-web-${{ inputs.artifact_attempt }}
-        path: candidate/apps/web/dist/
     - name: Check Postgres and retain runner/setup evidence
       env:
         PG_CONTAINER: ${{ job.services.postgres.id }}
@@ -201,6 +213,7 @@ jobs:
       # A transient artifact-service timeout must not discard a finished shard; the next step retries once.
       continue-on-error: true
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      timeout-minutes: 1
       with:
         name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
         path: |-
@@ -213,6 +226,7 @@ jobs:
     - name: Retry the evidence upload once
       if: always() && steps.evidence.outcome == 'failure'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      timeout-minutes: 1
       with:
         name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
         path: |-

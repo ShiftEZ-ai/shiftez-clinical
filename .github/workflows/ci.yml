@@ -154,6 +154,7 @@ jobs:
         MEASUREMENT: ${{ steps.select.outputs.measurement }}
       run: python3 -I -S "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" plan --base-sha "$BASE_SHA" --measurement "$MEASUREMENT"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      timeout-minutes: 1
       with:
         name: ci-plan-${{ github.run_attempt }}
         path: candidate/.run/reports/shard-plan.json
@@ -293,12 +294,14 @@ jobs:
         tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ci-dependencies.tar" runtime-archives public-ci-wheels public-ci-npm/_cacache
         tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ci-browser.tar" public-ci-playwright public-ci-apt
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      timeout-minutes: 1
       with:
         name: ci-dependencies-${{ github.run_attempt }}
         path: ${{ runner.temp }}/ci-dependencies.tar
         if-no-files-found: error
         retention-days: 1
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      timeout-minutes: 1
       with:
         name: ci-browser-${{ github.run_attempt }}
         path: ${{ runner.temp }}/ci-browser.tar
@@ -311,6 +314,7 @@ jobs:
         python scripts/build_web.py
         python scripts/compiled_client.py stamp
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      timeout-minutes: 1
       with:
         name: ci-web-${{ github.run_attempt }}
         path: candidate/apps/web/dist/
@@ -319,6 +323,9 @@ jobs:
   unit:
     name: Unit (${{ matrix.shard }}/${{ needs.checks.outputs.unit_count }}, run ${{ matrix.replica }})
     needs: checks
+    permissions:
+      actions: read
+      contents: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
     strategy:
@@ -345,6 +352,9 @@ jobs:
   browser:
     name: Browser (${{ matrix.shard }}/${{ needs.checks.outputs.browser_count }}, run ${{ matrix.replica }})
     needs: checks
+    permissions:
+      actions: read
+      contents: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
     strategy:
@@ -441,30 +451,46 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+    - name: Load artifact transport from the workflow commit
       if: steps.producers.outputs.run_verdict == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        name: ci-plan-${{ needs.checks.outputs.artifact_attempt }}
-        path: .candidate-evidence/plan
-    - name: Detect trusted report selection
+        ref: ${{ github.workflow_sha }}
+        path: .artifact-transport
+        sparse-checkout: .github/scripts/ci_artifacts.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Download the exact Checks plan
+      if: steps.producers.outputs.run_verdict == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ATTEMPT: ${{ needs.checks.outputs.artifact_attempt }}
+      run: |
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-verdict \
+          --artifact "ci-plan-$ARTIFACT_ATTEMPT" .candidate-evidence/plan
+    - name: Download test artifacts for the protected verdict
       id: reports
       if: steps.producers.outputs.run_verdict == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        if test -f .trusted-verdict/.github/scripts/latest_reports.py; then
-          echo 'mixed_attempts=true' >> "$GITHUB_OUTPUT"
-        fi
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      if: steps.producers.outputs.run_verdict == 'true' && steps.reports.outputs.mixed_attempts == 'true'
-      with:
-        pattern: ci-test-*
-        path: .candidate-evidence/test-results
-        merge-multiple: false
-    # shortcut: transitional until the first run after merge; remove in the next CI window
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      if: steps.producers.outputs.run_verdict == 'true' && steps.reports.outputs.mixed_attempts != 'true'
-      with:
-        pattern: ci-test-${{ github.run_attempt }}-*
-        path: .candidate-evidence/test-results
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-verdict \
+          --reports .candidate-evidence/test-results
+    - name: Verify the downloaded test artifact directories
+      if: steps.producers.outputs.run_verdict == 'true'
+      env:
+        EXPECTED_NAMES: ${{ steps.reports.outputs.names }}
+      shell: python
+      run: |
+        import os
+        from pathlib import Path
+
+        root = Path(".candidate-evidence/test-results")
+        actual = {p.name for p in root.iterdir() if p.is_dir() and not p.is_symlink()}
+        if actual != set(os.environ["EXPECTED_NAMES"].split(",")) or len(actual) != len(list(root.iterdir())):
+            raise SystemExit("Downloaded test artifacts differ from the run inventory")
     - name: Install the trusted pinned Python for the workflow inventory
       if: steps.producers.outputs.run_verdict == 'true' && github.event_name == 'pull_request'
       working-directory: .trusted-verdict
@@ -492,6 +518,7 @@ jobs:
     - name: Keep raw measurement or qualification evidence
       if: always() && steps.producers.outputs.run_verdict == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      timeout-minutes: 1
       with:
         name: known-failures-candidate-${{ github.run_attempt }}
         path: .run/ratchet/
@@ -501,6 +528,9 @@ jobs:
   static:
     name: Static checks
     needs: checks
+    permissions:
+      actions: read
+      contents: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
     runs-on: ubuntu-24.04
@@ -574,10 +604,24 @@ jobs:
           # shortcut: transitional until the pull request that adds the checker lands; remove in the next CI window.
           python3 -I scripts/privacy_check.py "$@"
         fi
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+    - name: Load artifact transport from the workflow commit
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        name: ci-dependencies-${{ needs.checks.outputs.artifact_attempt }}
-        path: ${{ runner.temp }}/hosted-shared
+        ref: ${{ github.workflow_sha }}
+        path: .artifact-transport
+        sparse-checkout: .github/scripts/ci_artifacts.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Download the exact Checks dependencies
+      working-directory: .
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ATTEMPT: ${{ needs.checks.outputs.artifact_attempt }}
+      run: |
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-controls \
+          --artifact "ci-dependencies-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared"
     - name: Use the shared hash-locked package downloads
       run: |
         tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-shared/ci-dependencies.tar"
