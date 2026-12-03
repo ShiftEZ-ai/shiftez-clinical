@@ -1044,8 +1044,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     # Quotas cannot select a person-level repair. Recheck them together after
     # repairs instead of recalculating every block after each removed duty.
     repairing = not period.get('base_publication_id')
-    repair_data = {**data, 'policies': [p for p in data['policies'] if p['kind'] != 'block_quota']} if (
-        repairing and any(p['kind'] == 'block_quota' for p in data['policies'])) else data
+    repair_data = {**data, 'policies': [p for p in data['policies'] if p['definition']['rule']['kind'] != 'block_quota']} if (
+        repairing and any(p['definition']['rule']['kind'] == 'block_quota' for p in data['policies'])) else data
     initial = evaluate(repair_data)
     # Repair only explicit person-level violations, never missing configuration or
     # resource conflicts. Every removal is reviewable and limited to editable duties.
@@ -1447,9 +1447,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 order_trainee = intervals and any(
                     allocation_policy_matches(data, p, shift, pid) for p in trainee_order_rules)
                 needs_pair = intervals and (companion_gap or supervision.get('require_pairing') or attached or any(
-                        p['status'] == 'active' and (p['kind'] in {'supervision_limit', 'spread_evenly'} or
-                            p['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
-                            p['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
+                        p['status'] == 'active' and (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly'} or
+                            p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
+                            p['definition']['rule']['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
                                 or p['definition']['rule'].get('supervisor_relationship') == 'mentor'
                                 or p['definition']['rule'].get('supervisor_ids')))
                         for p in data['policies']))
