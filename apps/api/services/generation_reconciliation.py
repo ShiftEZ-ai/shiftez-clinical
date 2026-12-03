@@ -158,8 +158,8 @@ def prepare(db, actor, command):
         quota_report = plan['validation'].get('quota_report')
         quality = allocation_quality_receipt(quality_limits, quota_report)
         if any(row['decision'] == 'over_limit' for row in quality):
-            # Use the saved rota and its audience from before this pass contributes its own population.
-            baseline_report = planning.evaluate(captured).get('quota_report') or {}
+            # Compare saved assignments over the same audience as the proposal.
+            baseline_report = planning.evaluate(current).get('quota_report') or {}
             quality = allocation_quality_receipt(quality_limits, quota_report, baseline_report=baseline_report)
         receipt['allocation_quality'] = quality
         if any(row['decision'] != 'passed' for row in quality):

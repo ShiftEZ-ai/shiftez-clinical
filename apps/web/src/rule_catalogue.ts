@@ -791,9 +791,10 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const reviewAction=live&&ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
     ?compact(button(TERMS.checkRuleAgainstRotas,()=>{void proposalReview(live.id).catch(()=>undefined);void ruleReview(live,true,false,refresh,
       (kind,id)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id)),departmentTimeZone(),false,[],e.name,'',ctx);},'secondary'),'shield'):'';
+  const about=[e.description,whoWins(e),balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
   target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(button('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),reviewAction,retire?compact(retire,'close'):'']),...(canEdit?[discardBtn,proposeBtn]:[])),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
-      el('button',{type:'button',class:'rc-info','aria-label':`About ${e.name}: ${e.description} ${whoWins(e)}`,'data-tip':`${e.description} ${whoWins(e)}`},'i')),
+      el('button',{type:'button',class:'rc-info','aria-label':`About ${e.name}: ${about}`,'data-tip':about},'i')),
     el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,headFacts),
     // Whether "Allow once…" can ever appear on the Schedule for this rule, and what it is checked against.
     // Two short facts on one line (label beside value), not four stacked lines before the rule's lines.
@@ -1349,10 +1350,15 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     else if(w.source_bindings?.[x.k])numbers[x.k]={value:null,level:w.numbers[x.k]?.level??null};}w.numbers=numbers;});
   const limit=showApplyLimit&&(w.apply_max_deficit!=null||balances(e)&&editable)
     ?field('Apply deficit limit','number',w.apply_max_deficit??'',{name:'apply_max_deficit',min:0,step:'any',readOnly:!editable}):null;
-  if(limit&&editable)read.push(()=>{
-    if(limit.input.value!=='')w.apply_max_deficit=limit.input.valueAsNumber;
-    else if(w.apply_max_deficit!=null)w.apply_max_deficit=null;
-  });
+  if(limit&&editable){
+    const hint=el('small',{class:'hint',id:limit.input.id+'-hint'},'Only for advisory quota numbers. Leave blank to skip this check.');
+    limit.wrap.append(hint);
+    limit.input.setAttribute('aria-describedby',hint.id);
+    read.push(()=>{
+      if(limit.input.value!=='')w.apply_max_deficit=limit.input.valueAsNumber;
+      else if(w.apply_max_deficit!=null)w.apply_max_deficit=null;
+    });
+  }
   return el('div',{class:'rc-lp-numbers'},...cells.map(x=>x.node),limit?.wrap);
 }
 export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;

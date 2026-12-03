@@ -8,13 +8,14 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import planning
+from packages.domain.generation_scope import union_population
 from packages.domain.proposal_reconciliation import overlay
 from packages.domain.quotas import allocation_quality_limits, allocation_quality_receipt
 from packages.domain.validation import evaluate
 from .clock_support import freeze_clock
 from .governance_support import retire_rule
 from .test_generation_apply_scale import completed_proposal
-from .test_generation_population import scope
+from .test_generation_population import apply as apply_population, scope
 from .test_rule_catalogue_api import approve, entry, line, person, propose
 
 
@@ -264,6 +265,77 @@ def test_apply_can_reduce_a_deficit_that_stays_over_the_limit(h, monkeypatch):
     assert receipt['status'] == 'applied' and receipt['addition_indexes'] == [0]
     [quality] = receipt['allocation_quality']
     assert quality['decision'] == 'passed' and quality['worst_deficit'] == 2
+
+
+@pytest.fixture(params=['improving', 'worsening'])
+def later_quota_pass(h, monkeypatch, request):
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    approve(h, target(h, 0, numbers={'target': {'value': 3, 'level': 'medium'}}))
+    counted, other = h.seed['people'][:2]
+    typ = h.configure('assignment_types', {'name': 'Quota review session', 'starts_on': '2026-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']
+    workspace = h.shift(h.workspace(), typ=typ['id'], people=[counted, other])['workspace']
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+                        typ=typ['id'], people=[])['workspace']
+    day_one, day_two = sorted(h.snapshot(workspace)['shifts'], key=lambda shift: shift['start'])
+    first = completed_proposal(h, workspace, [{'shift_id': day_two['id'], 'participant': {
+        'person_id': other, 'start': day_two['start'], 'end': day_two['end']}}],
+        generation_scope=scope('person_ids', other))
+    applied = apply_population(h, workspace, first)
+    assert applied['reconciliation']['status'] == 'applied'
+    workspace = applied['workspace']
+    assert h.snapshot(workspace)['applied_planning_population'] == [other]
+
+    generation_scope = scope('person_ids', counted, protection='rebalance_selected')
+    if request.param == 'improving':
+        additions = [{'shift_id': day_two['id'], 'participant': {
+            'person_id': counted, 'start': day_two['start'], 'end': day_two['end']}}]
+        return workspace, generation_scope, additions, [], 1
+    old = next(row for row in day_one['participants'] if row['person_id'] == counted)
+    removals = [{'shift_id': day_one['id'], 'assignment_id': old['id'], 'person_id': counted}]
+    return workspace, generation_scope, [], removals, 3
+
+
+def test_later_scoped_pass_compares_quota_deficits_over_its_expanded_audience(h, later_quota_pass):
+    workspace, generation_scope, additions, removals, expected_deficit = later_quota_pass
+    current = h.snapshot(workspace)
+    limits = allocation_quality_limits(current)
+    [old_audience] = allocation_quality_receipt(limits, evaluate(current)['quota_report'])
+    assert old_audience['worst_deficit'] == 0
+    population = union_population(current, [{'generation_scope': generation_scope}])
+    before = {**current, 'applied_planning_population': population}
+    candidate = overlay(before, {'additions': additions, 'removals': removals},
+                        range(len(additions)), range(len(removals)))
+    baseline = evaluate(before)['quota_report']
+    [previous] = allocation_quality_receipt(limits, baseline)
+    assert previous['worst_deficit'] == 2
+    check = evaluate(candidate)
+    assert check['valid']
+    [quality] = allocation_quality_receipt(limits, check['quota_report'], baseline_report=baseline)
+    assert quality['worst_deficit'] == expected_deficit
+    assert quality['decision'] == ('passed' if additions else 'over_limit')
+
+
+def test_apply_of_later_scoped_pass_admits_improvement_and_holds_worsening(h, later_quota_pass):
+    workspace, generation_scope, additions, removals, expected_deficit = later_quota_pass
+    job = completed_proposal(h, workspace, additions, removals, generation_scope=generation_scope,
+                             generation_options={'mode': 'rebalance'})
+    before = h.snapshot(workspace)
+    applied = apply_population(h, workspace, job)
+    receipt = applied['reconciliation']
+    [quality] = receipt['allocation_quality']
+    assert quality['worst_deficit'] == expected_deficit
+    assert quality['decision'] == ('passed' if additions else 'over_limit')
+    if additions:
+        assert receipt['status'] == 'applied' and receipt['addition_indexes'] == [0]
+        after = h.snapshot(workspace)
+        assert after['applied_planning_population'] == sorted(h.seed['people'][:2])
+        shift = next(row for row in after['shifts'] if row['id'] == additions[0]['shift_id'])
+        assert {row['person_id'] for row in shift['participants']} == set(h.seed['people'][:2])
+    else:
+        assert receipt['status'] == 'allocation_quality_held' and applied['proposal_retained']
+        assert receipt['addition_indexes'] == receipt['removal_indexes'] == []
+        assert h.snapshot(workspace) == before
 
 
 def test_removal_only_can_fix_a_mandatory_problem_without_worsening_the_quota(h, monkeypatch):

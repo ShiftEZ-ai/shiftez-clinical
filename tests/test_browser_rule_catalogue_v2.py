@@ -301,6 +301,9 @@ def test_workload_measure_period_propose_reload_review_and_undo(browser, live_se
         navigate(page, f'rules/workload_limit/{first}')
         panel = page.locator('.rc-line-panel')
         expect(panel.locator('.rc-says')).to_contain_text('at most 5 duties per calendar week')
+        expect(page.get_by_role('button', name=re.compile(r'^About Workload limit:.*worst deficit on each'))).to_have_count(1)
+        expect(panel.get_by_label('Apply deficit limit', exact=True)).to_have_accessible_description(
+            re.compile('Only for advisory quota numbers'))
         choose(page, panel, 'Measure', 'Scheduled hours')
         choose(page, panel, 'Period', 'Rolling')
         panel.get_by_label('Period days', exact=True).fill('14')
