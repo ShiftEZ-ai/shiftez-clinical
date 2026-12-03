@@ -1821,7 +1821,7 @@ def _external_place_evidence(db, publications, external):
 
 
 def _checked_place_capacity(shifts, captured, live, issued):
-    """Use each duty's captured or issued capacity chain, with a fallback for older evidence."""
+    """Count both captured and issued occupancy for neighbours; use live only when neither is known."""
     from packages.domain.validation import ancestor_ids, capacity_limit
 
     walks, duties, limits = {}, {}, {}
@@ -1842,7 +1842,7 @@ def _checked_place_capacity(shifts, captured, live, issued):
                 checked_chain = membership['resources']
             else:
                 checked_chain = resources(checked['locations'], location)
-        chain = checked_chain or resources(captured, location) or resources(live, location)
+        chain = list(dict.fromkeys([*resources(captured, location), *checked_chain])) or resources(live, location)
         if chain:
             duties[shift['id']] = {'location_id': location, 'resources': chain}
         for ident in chain:

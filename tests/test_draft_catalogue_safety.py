@@ -338,7 +338,8 @@ def test_shared_capacity_ancestry_does_not_expand_ordinary_rule_scope(store):
     assert all(row['code'] != 'LOCATION_INACTIVE' for row in checked['validation']['findings'])
 
 
-def test_ended_parent_capacity_invalidates_stored_review_inputs(store):
+def test_ended_current_parent_blocks_without_changing_captured_capacity(store):
+    """An ended live ancestor blocks the duty independently of its uncaptured capacity."""
     h = store
     draft = h.shift(h.workspace())['workspace']
     draft = h.shift(draft, location=1, people=h.seed['people'][1:2])['workspace']
@@ -389,3 +390,42 @@ def test_issued_place_capacity_keeps_separate_publication_chains_and_legacy_fall
     assert evidence['limits'] == {'child': 2, 'old-parent': 1, 'new-parent': 1, 'current-parent': 2}
     assert validation.place_capacity_inputs(saved, duties) == evidence
     assert solver_resume.unpack(solver_resume.pack(evidence), None) == evidence
+
+
+@pytest.mark.parametrize('stored_membership', [False, True], ids=['legacy', 'stored'])
+def test_issued_duty_counts_against_both_captured_and_issued_capacity(stored_membership):
+    from apps.api.snapshots import _checked_place_capacity
+
+    captured = {
+        'own-room': {'parent_id': 'captured-parent', 'capacity': 2},
+        'issued-room': {'parent_id': 'captured-parent', 'capacity': 2},
+        'captured-parent': {'capacity': 1},
+    }
+    issued = {'locations': {
+        'issued-room': {'parent_id': 'issued-parent', 'capacity': 2},
+        'issued-parent': {'capacity': 3},
+    }, 'place_capacity': {}}
+    if stored_membership:
+        issued['place_capacity'] = {
+            'duties': {'published-duty': {'location_id': 'issued-room', 'resources': ['issued-room', 'issued-parent']}},
+            'limits': {'issued-room': 2, 'issued-parent': 3},
+        }
+        issued['locations'] = {}
+    live = {**captured,
+        'issued-room': {'parent_id': 'live-parent', 'capacity': 2},
+        'captured-parent': {'capacity': 6},
+        'live-parent': {'capacity': 4},
+    }
+    start, end = map(validation.aware, ('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'))
+    own = {'id': 'draft-duty', 'workspace_id': 'draft', 'location_id': 'own-room', 'start': start, 'end': end}
+    neighbour = {**own, 'id': 'published-duty', 'workspace_id': 'published', 'location_id': 'issued-room'}
+    duties = [own, neighbour]
+    evidence = _checked_place_capacity(duties, captured, live, {'published': issued})
+    data = {'locations': captured, 'place_capacity': evidence}
+
+    assert validation.capacity_ancestor_ids(data, neighbour) == ['issued-room', 'captured-parent', 'issued-parent']
+    assert validation.resource_sessions(data, duties, 'captured-parent', start, end) == duties
+    assert validation.capacity_limit(data, 'captured-parent') == 1
+    assert validation.resource_sessions(data, duties, 'issued-parent', start, end) == [neighbour]
+    assert validation.capacity_limit(data, 'issued-parent') == 3
+    assert 'live-parent' not in evidence['limits']
