@@ -3650,7 +3650,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.id in legacy:
                 result = legacy[job.id]
             elif (retained['result'] or {}).get(JOB_RESULT_VISIBILITY) is False:
-                result = {key: value for key, value in retained['result'].items() if key != JOB_RESULT_VISIBILITY}
+                result = retained['result']
             else:
                 if full:
                     result = full_job_result(db, job)
@@ -3682,7 +3682,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 value['currency'] = generation_currency(job, retained, stale=value['result_stale'],
                                                         can_recheck=can_recheck, superseded=superseded,
                                                         deferred=deferred)
-                value['reconciliation'] = (result or {}).get('reconciliation')
+                value['reconciliation'] = (value['result'] or {}).get('reconciliation')
                 # A metadata-only detail must not fall back to the frozen input blob
                 # just to reconstruct an optional context (legacy rows may omit it).
                 # Full detail explicitly opts into the retained input and can still

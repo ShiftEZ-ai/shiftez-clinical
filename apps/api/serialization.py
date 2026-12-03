@@ -1,10 +1,11 @@
 from datetime import date, datetime
 from copy import deepcopy
 from fastapi.encoders import jsonable_encoder
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
 from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS,
-                                      SCHEDULE_DETAIL_FIELDS, WishSettings)
+                                      ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
 from packages.domain.time import aware
 from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
@@ -304,13 +305,23 @@ def public_generation_result(result, *, can_resume=False, input_fingerprint=None
     return value
 
 
+def public_job_reconciliation(receipt):
+    if receipt is not None:
+        try:
+            ProposalReconciliation.model_validate(receipt)
+        except ValidationError:
+            # A retained receipt can be incomplete even when the proposal is usable.
+            return None
+    return receipt
+
+
 def job_result_summary(result):
     result = public_generation_result(result)
     if result is None:
         return None
     value = {k: v for k, v in result.items()
              if k not in {'candidate_evidence', CANDIDATE_EVIDENCE_REF, 'error', 'error_detail',
-                          'checkpoint_assignments'}}
+                          'checkpoint_assignments', JOB_RESULT_VISIBILITY, JOB_CANDIDATE_PREPARATION}}
     if (error_detail := job_error_detail(result)) is not None:
         value['error_detail'] = error_detail
     if result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'requirements_conflict',
@@ -329,8 +340,9 @@ def job_result_summary(result):
         value['summary'] = {k: normalized_score(v) if k in {'score_before', 'score_saved', 'score'} else v
                             for k, v in value['summary'].items()}
     if isinstance(value.get('reconciliation'), dict):
-        value['reconciliation'] = {key: child[:100] if key in {'changed_facts', 'conflicting_placements'} else child
-                                   for key, child in value['reconciliation'].items()}
+        value['reconciliation'] = {key: child[:100]
+                                   if key in {'changed_facts', 'conflicting_placements'} and isinstance(child, list)
+                                   else child for key, child in value['reconciliation'].items()}
     validation = value.get('validation')
     if isinstance(validation, dict) and 'score' in validation:
         value['validation'] = {**validation, 'score': None if validation.get('scope') else normalized_score(validation['score'])}
@@ -383,8 +395,7 @@ def job_result_metadata(result, *, include_error_detail=False):
         value['change_count'] = len(result.get('additions') or []) + len(result.get('removals') or [])
     elif 'change_count' in result:
         value['change_count'] = result['change_count']
-    if result.get('reconciliation') is not None:
-        receipt = result['reconciliation']
+    if isinstance(receipt := result.get('reconciliation'), dict):
         value['reconciliation'] = {key: receipt[key] for key in ('id', 'status', 'changed_fact_count',
             'conflicting_placement_count', 'retention_optimal', 'validation', 'prepared_fingerprint',
             'current_fingerprint', 'validation_current', 'solver_status', 'reconciliation_allowance_exhausted',
@@ -722,6 +733,10 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
         if isinstance(retained, dict):
             if (count := candidate_evidence_count(retained.get(CANDIDATE_EVIDENCE_REF))) is not None:
                 result['candidate_evidence_count'] = count
+    public_result = value['result']
+    if (public_result and (receipt := public_result.get('reconciliation')) is not None
+            and public_job_reconciliation(receipt) is None):
+        public_result.pop('reconciliation')
     if error_detail is not None:
         value['error_detail'] = error_detail
         if isinstance(value['result'], dict):

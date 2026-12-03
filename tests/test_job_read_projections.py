@@ -10,8 +10,8 @@ from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result,
-                                    job_read_metadata, job_result_projection, job_result_summary)
+from apps.api.serialization import (JOB_CANDIDATE_PREPARATION, JOB_RESULT_VISIBILITY, effective_input_fingerprint,
+                                    job_detail_result, job_read_metadata, job_result_projection, job_result_summary)
 from apps.api.services.job_reads import full_job_result
 from apps.worker import main as worker
 from packages.contracts.schemas import ROLE_NAMES
@@ -106,6 +106,7 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
     snapshot['generation_engine'] = 'legacy'
     canary = 'private staged placement'
     raw = {'status': 'candidate_feasible', 'validation': {'valid': True},
+           JOB_RESULT_VISIBILITY: True, JOB_CANDIDATE_PREPARATION: {'key': canary},
            'additions': [{'shift_id': canary}] * 600, 'removals': [],
            'candidate_evidence': [{'person_id': canary, 'exclusions': []}] * 600,
            'reconciliation': {'id': 'staged', 'changed_facts': [{'detail': canary}] * 600}}
@@ -169,14 +170,22 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
                                   for sql in statements)
     source_reads = [sql for sql in statements if re.search(r'jobs\.result\b', sql)]
     assert len(source_reads) == (0 if shape == 'current' else 4)
+    views = (history, detail, status, full)
+    for view in views:
+        assert not {JOB_RESULT_VISIBILITY, JOB_CANDIDATE_PREPARATION} & (view['result'] or {}).keys()
     if not private:
-        assert all(view['outcome'] == 'complete' for view in (history, detail, status, full))
+        assert all(view['outcome'] == 'complete' for view in views)
+        assert all('reconciliation' not in view['result'] for view in views)
+        assert detail['reconciliation'] is full['reconciliation'] is None
         assert rota['proposal']['job_id'] == job_id
+        assert rota['proposal']['reconciliation'] is None
+        page = h.get('coordinator', path + '/reconciliation')
+        assert page['receipt_id'] is None and page['total'] == 0 and page['changed_facts'] == []
         assert detail['result']['additions'] == full['result']['additions'] == raw['additions']
         return
 
     assert 'proposal' not in rota
-    for view in (history, detail, status, full):
+    for view in views:
         result = view['result']
         if shape in {'legacy_private', 'legacy_stale_marker'}:
             assert result is None and view['outcome'] is None

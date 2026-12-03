@@ -199,6 +199,7 @@ def test_no_confirmation_budget_means_unknown(clock, wall, deterministic, spent)
 def test_fixed_completion_keeps_only_confirmed_rejection_at_the_reserve(clock, grace, expected, calls):
     solver = ScriptedSolver(clock, [cp_model.INFEASIBLE, cp_model.INFEASIBLE])
     control = SolverControl()
+    control.phase('validation')
     control.stopped, control.stop_deadline, control.reserve_seconds = True, control.started + grace, 1
     assert control.solve(solver, None, None) == expected
     assert [call['cp_model_presolve'] for call in solver.calls] == calls

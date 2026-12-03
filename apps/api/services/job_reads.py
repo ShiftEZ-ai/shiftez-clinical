@@ -6,9 +6,9 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_CANDIDATE_PREPARATION, JOB_RESULT_VISIBILITY,
                                     candidate_evidence_count, effective_input_fingerprint, job_read_metadata,
-                                    job_result_metadata, job_result_projection, public_generation_result)
+                                    job_reconciliation_columns, job_result_metadata, job_result_projection,
+                                    job_result_with_reconciliation, public_generation_result, public_job_reconciliation)
 from packages.domain.generation_outcome import provisional_checkpoint
-from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation
 
 
 def job_stamp(db, *, department_id=None, workspace_id=None):
@@ -256,7 +256,7 @@ def proposals(db, actor, workspaces):
                                        'summary': result.get('summary') or {},
                                        'currency': generation_currency(job, projection, stale=None,
                                                                         superseded=superseded),
-                                       'reconciliation': result.get('reconciliation')}
+                                       'reconciliation': public_job_reconciliation(result.get('reconciliation'))}
     return found
 
 
@@ -371,7 +371,8 @@ def reconciliation_page(db, job_id, section, offset, limit):
     receipt, _, _ = job_reconciliation_columns()
     source = receipt[section]
     if db.bind.dialect.name == 'sqlite':
-        entries = func.json_each(source).table_valued('key', column('value', JSON))
+        array = source
+        entries = func.json_each(array).table_valued('key', column('value', JSON))
         candidate, ordinal = entries.c.value, cast(entries.c.key, Integer)
     else:
         array = case((func.json_typeof(source) == 'array', source), else_=literal([], JSON))
@@ -382,5 +383,11 @@ def reconciliation_page(db, job_id, section, offset, limit):
     aggregate = (func.json_group_array(func.json(page.c.value)) if db.bind.dialect.name == 'sqlite' else
                  func.coalesce(func.json_agg(aggregate_order_by(page.c.value, page.c.ordinal)), literal([], JSON)))
     values = select(type_coerce(aggregate, JSON)).select_from(page).scalar_subquery()
-    return db.execute(select(receipt['id'].as_string(), func.json_array_length(source), values).where(
-        m.Job.id == job_id, ~provisional_result_column())).one_or_none() or (None, 0, [])
+    row = db.execute(select(receipt['id'].as_string(), receipt['status'].as_string(),
+                            func.json_array_length(array), values).where(
+        m.Job.id == job_id, ~provisional_result_column())).one_or_none()
+    if row is not None:
+        receipt_id, status, total, page = row
+        if public_job_reconciliation({'id': receipt_id, 'status': status}) is not None:
+            return receipt_id, total, page
+    return None, 0, []
