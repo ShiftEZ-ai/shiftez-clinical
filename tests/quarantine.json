@@ -3730,16 +3730,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_settings_view_undo.py::test_display_previous_values_restore_defaults_and_reject_stale_or_unauthorised_undo",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 735,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_shared_search.py::test_selected_reference_is_scoped_and_does_not_depend_on_query_label",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
