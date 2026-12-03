@@ -590,15 +590,13 @@ export const refused=(e:unknown)=>e instanceof ApiError&&e.status===403;
  *  (DESIGN.md › Interaction contract). */
 const STATUS_PHRASE=/^(bad request|unauthori[sz]ed|forbidden|not found|method not allowed|request time-?out|conflict|gone|too many requests|(internal )?server error|not implemented|bad gateway|service (temporarily )?unavailable|gateway time-?out)\.?$/i;
 export const errorWords=(e:unknown)=>{const m=e instanceof Error?e.message.trim():'';return /\s/.test(m)&&!STATUS_PHRASE.test(m)?m:'';};
-/** A reply whose server words speak of a write that was not saved (the write timeout, or the database being
- *  unavailable) to a read: nothing was lost, so a read says the system is busy; those words stay true for commands.
- *  Matched on the code; every other failure, any other 503 included, keeps the server's own words and tone. */
-const busyReply=(e:unknown)=>e instanceof ApiError&&(e.code==='COMMAND_WRITE_TIMEOUT'||e.code==='DATABASE_UNAVAILABLE');
-const BUSY_READ='The system is busy; try again in a moment.';
+/** A read answered with the write timeout: nothing was lost, so its note takes the warning tone (its words come from
+ *  api.ts READ_PLAIN). Matched on the code; every other failure, any other 503 included, keeps the error tone. */
+const busyReply=(e:unknown)=>e instanceof ApiError&&e.code==='COMMAND_WRITE_TIMEOUT';
 /** DL-045: the words for a read that failed, "Couldn’t load <name>." and the error's own words (errorWords): `name` is
  *  the area's own name ("the score review", "rotas"), never "data" or "this section". The only place these words are
  *  written (tests/test_web_read_errors.py); a toast for a failed read says them too. */
-export const couldntLoad=(name:string,e?:unknown)=>{const said=busyReply(e)?BUSY_READ:errorWords(e);return `Couldn’t load ${name}.${said?' '+said:''}`;};
+export const couldntLoad=(name:string,e?:unknown)=>{const said=errorWords(e);return `Couldn’t load ${name}.${said?' '+said:''}`;};
 /** The one note for a read that failed (maintenance): a refusal says ROLE_REFUSED (info, no Retry); a read that timed out
  *  (api.ts READ_TIMEOUT) says only "Didn’t load in 1:00." in the warning tone; a busy reply (busyReply) says
  *  couldntLoad(name, e) in the warning tone too (nothing was lost); any other failure says couldntLoad(name, e) in the error tone; then `after`
