@@ -103,9 +103,21 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         # The help button adds no height to the receipt text above the stage list.
         receipt = panel.locator('.solver-receipt > p')
         expect(receipt.locator('[data-help]')).to_have_count(1)
-        lines = receipt.evaluate('p => { const s = getComputedStyle(p); return (p.clientHeight - parseFloat(s.paddingTop)'
-                                 ' - parseFloat(s.paddingBottom)) / parseFloat(s.lineHeight); }')
-        assert abs(lines - round(lines)) < 0.05, lines
+        height, without_help = receipt.evaluate('''p => {
+            const help = p.querySelector('[data-help]');
+            const placeholder = document.createElement('span');
+            // Keep the same line breaks while measuring without the button's height.
+            placeholder.style.display = 'inline-block';
+            placeholder.style.inlineSize = help.getBoundingClientRect().width + 'px';
+            const height = p.getBoundingClientRect().height;
+            help.replaceWith(placeholder);
+            try {
+                return [height, p.getBoundingClientRect().height];
+            } finally {
+                placeholder.replaceWith(help);
+            }
+        }''')
+        assert height == without_help, (height, without_help)
         shot(page, f'asr-partial-{_name(view, scheme)}', full_page=False)
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog', name='Auto-schedule results')
