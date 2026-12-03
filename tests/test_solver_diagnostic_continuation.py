@@ -192,17 +192,24 @@ def generation_views(h, workspace_id, job_id):
             h.get('coordinator', path + '/status')['job'], next(row for row in history if row['id'] == job_id))
 
 
+def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, monkeypatch):
+    check_worker_generation_diagnostic_continuation(budget_h, monkeypatch, 'completed')
+
+
 @pytest.mark.parametrize('ending', [
-    'completed', 'stopped', 'pending_expiry', 'renewed_expiry', 'pruned_expiry',
+    'stopped', 'pending_expiry', 'renewed_expiry', 'pruned_expiry',
     'proof_only', 'proof_lease', 'proof_exception', 'mismatched_proof', 'implementation_error',
     'incompatible_model', 'incompatible_checkpoint',
 ])
-def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, monkeypatch, ending):
+def test_worker_generation_diagnostic_continuation_across_endings(budget_h, monkeypatch, ending):
+    check_worker_generation_diagnostic_continuation(budget_h, monkeypatch, ending)
+
+
+def check_worker_generation_diagnostic_continuation(h, monkeypatch, ending):
     from apps.api import models as m
     from apps.api.db import transaction
     from apps.worker import main as worker
 
-    h = budget_h
     data = shortfall(h, quota=True)
     workspace = h.detail(data['workspace']['id'])['workspace']
     job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
@@ -210,7 +217,7 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
                        revision=workspace['revision'])['job']['id']
     engine = h.app.state.engine
     generate, solve, evaluate = cp_sat.generate, SolverControl.solve, cp_sat.evaluate
-    controls = []
+    controls, calls = [], []
     expired = ending.endswith('_expiry') or ending == 'proof_lease'
     no_candidate = ending in {'proof_only', 'proof_lease', 'proof_exception'}
     rejected_proof = ending in {'mismatched_proof', 'implementation_error'}
@@ -240,6 +247,7 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
 
     def run(snapshot, *, checkpoint, **kwargs):
         assert kwargs['_diagnostic_continuation'] and not snapshot.get('diagnostic_proposal')
+        calls.append(snapshot['workspace']['id'])
 
         def save(state):
             saved = state.get('result') or {}
@@ -344,6 +352,7 @@ def test_worker_generation_enables_same_job_diagnostic_continuation(budget_h, mo
         assert bool(result.get('resume_available')) is resumable
     assert not result['optimality_proven']
     if ending == 'completed':
+        assert calls == [workspace['id']]
         assert result['status'] == 'candidate_with_gaps' and not result['validation']['valid']
         assert result['diagnostic_continued'] and result['preparation_reused']
         return

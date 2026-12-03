@@ -726,6 +726,13 @@ def test_generation_api_balances_selected_supervision_despite_skewing_preference
     assert sorted(pairs.count(pid) for pid in supervisors) == [1, 1, 2]
 
 
+def stop_before_completion_callback(control, solver, model, tier):
+    from packages.domain.solver_control import StopGraceExpired
+
+    assert tier is None and control.stopped
+    raise StopGraceExpired()
+
+
 @pytest.mark.parametrize('selected_supervision_case', ['empty', 'pairs_only'], indirect=True)
 @pytest.mark.parametrize('ending', ['stop_provisional', 'stop_confirmed', 'lease'])
 def test_recovered_native_incumbent_applies_balanced_supervisor_pairs(selected_supervision_case, monkeypatch, ending):
@@ -815,11 +822,7 @@ def test_recovered_native_incumbent_applies_balanced_supervisor_pairs(selected_s
         h.command('coordinator', 'job.stop_keep_best', {'reason': 'Keep the confirmed schedule'}, job['id'])
         retry_write(engine, lambda db: expire(db, job['id']))
 
-        def stop_before_callback(control, solver, model, tier):
-            assert tier is None and control.stopped
-            raise StopGraceExpired()
-
-        monkeypatch.setattr(SolverControl, 'solve', stop_before_callback)
+        monkeypatch.setattr(SolverControl, 'solve', stop_before_completion_callback)
         assert h.process_jobs(solver_workers=1)
     else:
         monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', 60)

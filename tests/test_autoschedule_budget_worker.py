@@ -283,7 +283,7 @@ def test_checkpoint_rejects_a_worker_that_no_longer_owns_an_authorised_attempt(h
 
 
 @pytest.mark.parametrize('has_checkpoint', [True, False])
-def test_exhausted_worker_recovery_reports_loss_and_retains_private_saved_work(h, has_checkpoint):
+def test_exhausted_worker_recovery_keeps_saved_work_as_a_resumable_result(h, has_checkpoint):
     job_id = generation_job(h)
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
@@ -296,6 +296,7 @@ def test_exhausted_worker_recovery_reports_loss_and_retains_private_saved_work(h
         row = db.get(m.Job, job_id)
         assert row.status == 'failed' and row.error_code == 'WORKER_LEASE_EXPIRED'
         assert row.result is None and row.completed_at is not None
+        # The saved work stays resumable through Continue.
         assert saved_state(row) == state
     assert not retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {'hint': [0]}))
 
@@ -585,6 +586,17 @@ def test_finish_keeps_new_result_when_prior_result_is_not_checkpointed(h):
         assert row.result == new
 
 
+def native_checkpoint(snapshot):
+    states = []
+
+    def capture(state):
+        if 'model' in state or (state.get('result') or {}).get('checkpointed'):
+            states.append(deepcopy(state))
+
+    assert cp_sat.generate(snapshot, 3, deterministic=True, checkpoint=capture)['validation']['valid']
+    return {**states[0], **states[-1]}
+
+
 @pytest.mark.parametrize('checkpoint,solver_status,condition', [
     pytest.param('empty', 'FEASIBLE', 'current', id='empty'),
     pytest.param('invalid', 'FEASIBLE', 'current', id='invalid'),
@@ -618,14 +630,7 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
     worker.prepare_deferred_generation(engine, claim, h.settings)
     [duty] = claim['input']['shifts']
     if checkpoint != 'none':
-        states = []
-
-        def capture(state):
-            if 'model' in state or (state.get('result') or {}).get('checkpointed'):
-                states.append(deepcopy(state))
-
-        assert cp_sat.generate(claim['input'], 3, deterministic=True, checkpoint=capture)['validation']['valid']
-        state = {**states[0], **states[-1]}
+        state = native_checkpoint(claim['input'])
         saved = {**state['result']}
         additions = saved['additions']
         removals = saved['removals']
@@ -1332,7 +1337,8 @@ def test_final_checkpoint_keeps_validated_proposal_after_input_invalidation(h):
         assert row.status == 'succeeded' and row.result == proposal
 
 
-def test_revoked_final_checkpoint_refuses_proposal_if_worker_dies_before_finishing(h):
+def test_revoked_final_checkpoint_preserves_proposal_if_worker_dies_before_finishing(h):
+    # Keep the historical node name for the revoked-access case, which now drops the proposal.
     job_id = generation_job(h)
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)

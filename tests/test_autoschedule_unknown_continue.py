@@ -171,6 +171,59 @@ def test_three_generation_runs_bind_their_own_manifest_and_cumulative_time(budge
     assert manifest(second, first['id'], 'succeeded') == second_manifest
 
 
+def test_worker_lease_recovery_promotes_checkpoint_candidate_for_review_and_resume(budget_h, monkeypatch):
+    from tests.test_autoschedule_budget_worker import expire, native_checkpoint
+    from tests.test_cp_sat_generation import stop_before_completion_callback
+
+    h = budget_h
+    engine = h.app.state.engine
+    for native in (False, True):
+        _, job = start(h, {'search_minutes': 5})
+        job_id = job['id']
+        claim = retry_write(engine, worker.claim_job)
+        assert claim['id'] == job_id
+        state = native_checkpoint(claim['input'])
+        state.update(state.pop('confirmed', None) or {})
+        assert state['provisional'] is False and state['result']['additions']
+        if not native:
+            # Keep the native model and decision vector but substitute an unbound result envelope.
+            assignments = [['checkpoint-session', 'checkpoint-person']]
+            state.update(checkpoint_assignments=assignments, result={
+                **state['result'], 'checkpoint_assignments': assignments, 'additions': [], 'removals': [],
+            })
+        assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+        h.command('coordinator', 'job.stop_keep_best', {'reason': 'Keep the confirmed schedule'}, job_id)
+        retry_write(engine, lambda db: expire(db, job_id))
+        with monkeypatch.context() as stopped:
+            stopped.setattr(SolverControl, 'solve', stop_before_completion_callback)
+            assert h.process_jobs(solver_workers=1)
+        detail = h.get('coordinator', f'/api/jobs/{job_id}?full=true')['job']
+        assert detail['status'] == 'succeeded' and detail['solver_status'] == 'UNKNOWN'
+        result = detail['result']
+        with transaction(engine) as db:
+            row = db.get(m.Job, job_id)
+            assert row.attempts == 2
+            assert row.resume_checkpoint['checkpoint_assignments'] == state['checkpoint_assignments']
+            if native:
+                assert row.result['additions'] == state['result']['additions']
+        if native:
+            assert detail['outcome'] == 'partial' and result['status'] == 'candidate_feasible'
+            assert result['checkpointed'] and result['validation']['valid'] and result['validation']['fingerprint']
+            assert result['resume_available'] and not result['optimality_proven']
+            assert 'checkpoint_assignments' not in result
+            continued = h.command('coordinator', 'job.continue',
+                {'minutes': 10, 'reason': 'Continue the confirmed schedule'}, job_id)['job']
+            assert continued['status'] == 'queued'
+            with transaction(engine) as db:
+                row = db.get(m.Job, continued['id'])
+                assert row.resume_state and row.resume_checkpoint['checkpoint_assignments'] == state['checkpoint_assignments']
+                assert row.input_snapshot['continuation']['from_job_id'] == job_id
+        else:
+            assert detail['outcome'] == result['status'] == 'needs_more_time'
+            assert not result.get('checkpointed') and not result.get('validation')
+            assert not result.get('additions') and not result.get('removals')
+
+
 @pytest.mark.parametrize('status', ['failed', 'cancelled'])
 def test_checkpointed_failed_or_cancelled_run_can_continue_without_changing_options(budget_h, status):
     h = budget_h
