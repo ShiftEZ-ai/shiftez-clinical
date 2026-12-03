@@ -2313,7 +2313,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
     form.addEventListener('impact-calculated',()=>error.replaceChildren());
     form.addEventListener('submit',async event=>{
-      event.preventDefault(); if(submit.disabled||!form.reportValidity())return;
+      event.preventDefault(); if(!submit.isConnected||submit.disabled||!form.reportValidity())return;
       // Disabling the focused Save drops the focus to the page; a refused save gives it back (only if nothing else took it).
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
@@ -2325,9 +2325,9 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
         if((e as Error).message){const said=note(refusalWords(e,form),'error',e);
           // D-4: a refusal the server marks recoverable (the rota moved during preparation) is one press away: Retry sends
           // this form again, with everything entered kept.
-          if((e as {details?:{recoverable?:boolean}}).details?.recoverable)said.append(' ',button('Retry',()=>form.requestSubmit(),'secondary small'));
           const action=refusalAction?.(e,close);
           if(action)said.append(' ',action);
+          else if((e as {details?:{recoverable?:boolean}}).details?.recoverable)said.append(' ',button('Retry',()=>form.requestSubmit(),'secondary small'));
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
         if(hadFocus&&submit.isConnected&&(!document.activeElement||document.activeElement===document.body))submit.focus({preventScroll:true});}

@@ -106,6 +106,8 @@ export interface TableSpec<T>{
   rowButtons?:(row:T)=>Child[];
   /** A row clicked (or ↑ ↓ in its side panel): `position` is where it is among the rows shown, in the order drawn. */
   onOpen?:(row:T,position?:PanelPosition)=>void;
+  /** A stored number to display while panel navigation follows the table order. */
+  panelNumber?:(row:T)=>number;
   /** false: another toolbar owns search, filters and views (the planner), so none are drawn or applied here. */
   toolbar?:false;
   /** Called with each drawn row (table row or card), e.g. to tag it for the planner's rule highlight. */
@@ -1278,7 +1280,8 @@ export function dataTable<T>(spec:TableSpec<T>){
     const per=size();for(let p=0;p*per<rows.length;p++)for(const r of flat(rows.slice(p*per,(p+1)*per))){const id=spec.rowId(r);if(!seen.has(id)){seen.add(id);out.push({r,page:p});}}
     return out;};
   // ↑ ↓ step through every row (other pages, rows behind "Show N more"): the one opened is drawn first.
-  const positionOf=(order:{r:T;page:number}[],i:number):PanelPosition=>({index:i,total:order.length,noun:spec.noun[0],go:j=>{const x=drawnOrder()[j];if(!x)return;
+  const positionOf=(order:{r:T;page:number}[],i:number):PanelPosition=>({index:i,total:order.length,noun:spec.noun[0],
+    ...(spec.panelNumber?{number:spec.panelNumber(order[i].r)}:{}),go:j=>{const x=drawnOrder()[j];if(!x)return;
     if(x.page!==v.page){v.page=x.page;draw();}
     if(!body.querySelector(rowMark(spec.rowId(x.r)))){const {groupKey}=layoutNow(),then=v.then&&v.then!==groupKey?v.then:'',keys=(k:string)=>{const l=list(spec.columns.find(c=>c.key===k)?.facet?.(x.r));return l.length?l:['—'];};
       for(const k of keys(groupKey)){unlimited.add(k);if(then)for(const k2 of keys(then))unlimited.add(k+' › '+k2);}draw();}

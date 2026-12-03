@@ -555,11 +555,12 @@ export const placeWord=(tree:Conditions|null|undefined)=>{const c=tree?.conditio
  *  Duty date is within The duty's week · Note is empty". */
 export function conditionsText(tree:Conditions|null|undefined,label:(field:string,value:string)=>string,fieldLabel:(f:string)=>string=f=>RULE_FIELDS.find(x=>x.key===f)?.label||DEFS.get(f)?.label||f):string{
   if(!tree?.conditions?.length)return '';
-  return tree.conditions.map(c=>'conditions' in c?'('+conditionsText(c,label,fieldLabel)+')'+(c.count==='each'?' each':'')
+  const text=tree.conditions.map(c=>'conditions' in c?(c.count==='each'?conditionsText(c,label,fieldLabel):'('+conditionsText(c,label,fieldLabel)+')')
     :NO_VALUE.has(c.op||'any')?`${fieldLabel(c.field)} ${opWord(c.op!).toLowerCase()}`
     :c.value!=null?`${fieldLabel(c.field)} ${opWord(c.op||'any').toLowerCase()} ${[c.value].flat().map(x=>operandText(x,v=>label(c.field,v))).join(' and ')}`
     :(c.op==='none'?'except '+fieldLabel(c.field).toLowerCase()+' ':fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
       +c.values.map(v=>label(c.field,v)).join(c.op==='all'?' + ':', ')+entriesWords(c)+(c.count==='each'&&c.op!=='none'?' each':'')).join(tree.match==='any'?' or ':' · ');
+  return tree.count==='each'?`(${text}) each`:text;
 }
 
 /** A scope in one short line, the one summary every surface shows (Recent runs, a run's setup line): one value is named
@@ -593,6 +594,6 @@ export function scopeAsConditions(scope:Record<string,any>):Conditions|null{
     ['tags',scope.tags||[]],['capability_ids',scope.capability_ids||[]],['programme_ids',one('','programme_id')],['rotation_type_ids',one('','rotation_type_id')],
     ['service_ids',one('service_ids','service_id')],['location_ids',one('','location_id')],['assignment_type_ids',one('','assignment_type_id')]] as [Condition['field'],string[]][])
     .filter(([,v])=>v.length).map(([field,values])=>({field,op:'any',values}));
-  if(scope.conditions?.conditions?.length){if(!lines.length)return scope.conditions;lines.push(...(scope.conditions.match==='all'?scope.conditions.conditions:[scope.conditions]));}
+  if(scope.conditions?.conditions?.length){if(!lines.length)return scope.conditions;lines.push(...(scope.conditions.match==='all'&&scope.conditions.count!=='each'?scope.conditions.conditions:[scope.conditions]));}
   return lines.length?{match:'all',conditions:lines}:null;
 }

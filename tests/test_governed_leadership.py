@@ -53,6 +53,7 @@ def refresh_leadership_baseline(h, monkeypatch):
         if preview['changes']:
             refreshed = h.command('coordinator', 'workspace.baseline.refresh.apply', {
                 'expected_baseline_hash': preview['baseline']['snapshot_hash'],
+                'expected_comparison_hash': preview['comparison_hash'],
                 'decisions': {source: 'use_department' for source in preview['conflicts']},
                 'reason': 'Refresh the leadership fixture baseline after reviewed input changes'},
                 workspace['id'], workspace['revision'])['workspace']

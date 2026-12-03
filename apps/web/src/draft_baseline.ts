@@ -15,15 +15,14 @@ export const BASELINE_SOURCES:[BaselineSource,string][]=[
 export const baselineSourceLabel=(source:string)=>BASELINE_SOURCES.find(s=>s[0]===source)?.[1]||source;
 /** A refresh row's state (workspace_baselines._diff) in words; a conflict on mandatory safety rules says so. */
 const CHANGE:Record<string,string>={department:'Department changed',draft:'Changed in this draft',same:'Same change in both',conflict:'Conflict'};
-export const changeLabel=(c:{status:string;safety?:boolean})=>c.status==='conflict'&&c.safety?'Conflict · mandatory safety':CHANGE[c.status]||c.status;
-export const SAFETY_KEEP='mandatory safety rules stay with the department';
+export const changeLabel=(c:{status:string;safety?:boolean})=>(CHANGE[c.status]||c.status)+(c.safety?' · mandatory rule':'');
+export const SAFETY_KEEP='mandatory rules stay with the department';
 /** A safety conflict has one outcome: said as its decision, never a picker with one usable value. */
 export const SAFETY_DECIDED=`Use department · ${SAFETY_KEEP}`;
-export const UNDECIDED='Choose an outcome for each conflict';
-/** What Refresh draft baseline offers: nothing to apply without a department change; a decision for each conflict. */
-export function refreshPlan(changes:{status:string}[]):{empty:string;decide:boolean;apply:boolean}{
-  if(!changes.some(c=>c.status!=='draft'))return {empty:'No department changes since this draft was created',decide:false,apply:false};
-  return {empty:'',decide:changes.some(c=>c.status==='conflict'),apply:true};
+export const UNDECIDED='Choose an outcome for each change';
+export function refreshPlan(changes:{status:string}[]){
+  const apply=changes.some(c=>c.status!=='draft');
+  return {empty:apply?'':'No department changes since this draft was created',apply};
 }
 /** Uncovered dates said as warnings beside New rota's dates; the rest fold into one quiet line. */
 export const GAPS_SHOWN=2;
