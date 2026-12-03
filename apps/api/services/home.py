@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, literal, or_, select, union_all
 from sqlalchemy.orm import load_only
 from apps.api import models as m
+from apps.api.auth import require_role
 from apps.api.serialization import record
 from apps.api.snapshots import cheap_fingerprints, inactive_series_shift_ids
 from packages.contracts.schemas import PERMISSIONS
@@ -98,7 +99,6 @@ def rota_strip(db, actor, start, end, limit, offset):
 
 def expiring_credentials(db, actor):
     """The Home card needs the nearest groups and the exact count for its 30-day window."""
-    from apps.api.auth import require_role
     require_role(actor, 'credentialer')
     org = db.get(m.Organisation, actor.organisation_id)
     today = m.now().astimezone(ZoneInfo(org.timezone)).date()

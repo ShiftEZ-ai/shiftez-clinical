@@ -14,7 +14,9 @@ from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS
 from apps.api.db import transaction
 from packages.domain.quotas import METRIC_VERSION
+from .clock_support import freeze_clock
 from .governance_support import identity
+from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 # What each role may be told about (the union for a person holding several roles).
 ALLOWED = {
@@ -72,12 +74,16 @@ def test_roles_see_only_their_work(h):
     assert 'requests' in {i['key'] for i in admin} and {i['key'] for i in admin} & {'unchecked', 'blocking'}
 
 
-def test_home_expiring_credentials_is_bounded_and_department_scoped(h):
+@pytest.mark.parametrize('backend', ['sqlite', pytest.param('postgres', marks=pytest.mark.postgres)])
+def test_home_expiring_credentials_is_bounded_and_department_scoped(request, monkeypatch, backend):
+    h = request.getfixturevalue('runtime' if backend == 'postgres' else 'h')
+    owner = request.getfixturevalue('pg') if backend == 'postgres' else h
+    now = freeze_clock(monkeypatch, datetime(2026, 10, 4, 23, 30, tzinfo=timezone.utc))
     dept, people = h.seed['department_id'], h.seed['people']
     clinic, skill = h.seed['services'][0], h.seed['capability']
-    with transaction(h.app.state.engine, write=True) as db:
+    with transaction(owner.app.state.engine, write=True) as db:
         org = db.get(m.Organisation, h.seed['organisation_id'])
-        today = m.now().astimezone(ZoneInfo(org.timezone)).date()
+        today = now.astimezone(ZoneInfo(org.timezone)).date()
         dates = {'starts_on': today - timedelta(days=5), 'department_id': dept}
         for n in range(1, 7):
             db.add(m.Eligibility(**dates, person_id=people[0], service_id=clinic, ends_on=today + timedelta(days=n)))
@@ -88,6 +94,24 @@ def test_home_expiring_credentials_is_bounded_and_department_scoped(h):
             db.add(m.CapabilityGrant(**dates, person_id=people[0], capability_id=skill,
                                      granted_by=h.seed['identities']['credentialer'], evidence='Synthetic evidence',
                                      ends_on=today + timedelta(days=n), revoked=revoked))
+        sibling = m.Department(organisation_id=org.id, name='Sibling test department')
+        other_org = m.Organisation(name='Other test organisation', timezone='UTC')
+        db.add_all([sibling, other_org])
+        db.flush()
+        other = m.Department(organisation_id=other_org.id, name='Other test department')
+        other_person = m.Person(organisation_id=other_org.id, display_name='Sample Person')
+        db.add_all([other, other_person])
+        db.flush()
+        other_today = now.astimezone(ZoneInfo(other_org.timezone)).date()
+        other_clinic = m.Service(department_id=other.id, name='Sample clinic', starts_on=other_today)
+        db.add(other_clinic)
+        db.flush()
+        db.add(m.Eligibility(department_id=other.id, person_id=other_person.id, service_id=other_clinic.id,
+                             starts_on=other_today, ends_on=other_today + timedelta(days=1)))
+        sibling_id, other_id = sibling.id, other.id
+        clinic_id, person_id = other_clinic.id, other_person.id
+    identity(owner, 'sibling-admin', ['admin'], department=sibling_id)
+    identity(owner, 'other-admin', ['admin'], department=other_id)
     path = '/api/home/expiring-credentials'
     h.get('staff', path, status=403)
     h.get('coordinator', path, status=403)
@@ -106,6 +130,11 @@ def test_home_expiring_credentials_is_bounded_and_department_scoped(h):
             ('clinic', clinic, 4, 1, people[0]),
         )
     ]
+    assert h.get('sibling-admin', path) == {'count': 0, 'groups': []}
+    assert h.get('other-admin', path) == {'count': 1, 'groups': [
+        {'kind': 'clinic', 'item_id': clinic_id, 'last_day': other_today.isoformat(),
+         'count': 1, 'person_id': person_id},
+    ]}
 
 
 def test_self_approved_row_opens_decisions_the_reader_may_read(h):
