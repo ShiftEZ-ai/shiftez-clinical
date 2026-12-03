@@ -212,6 +212,14 @@ On the POSIX host with direct database access, run `python scripts/manage.py gra
   wheel bytecode generation. An unverified input or any other finding blocks publication.
 - Security reports go through GitHub's private vulnerability reporting.
 
+## Data retention
+- Solver checkpoints expire for Continue under `generation_resume_days`. A running attempt keeps its checkpoint
+  through completion or lease recovery so the worker can retain verified results before clearing expired state.
+  A late checkpoint cannot replace a stored final result. A worker failure before the first diagnostic proposal
+  can still report a strict conflict proven for the same frozen inputs. Ordinary job reads use retained visibility
+  metadata. Older indexes without it use only stored lifecycle and proof facts before displaying a stopped run.
+  Coupled proposals keep an input-bound joint witness after the selected group's actual edits pass a separate check.
+
 ## Speed and quality gates
 - Measure before setting any limit (timeout, deadline, budget, cap). Run first with generous limits and timing
   instrumentation to see every failure and the real timings, then set the limit from measured data plus a generous

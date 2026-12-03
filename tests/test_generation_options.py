@@ -196,7 +196,7 @@ def test_run_weight_preset_steers_search_but_saved_and_review_scores_use_departm
         assert 'tolerance' not in result['summary'][key]['settings']
     worker_up(h)
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
-        'reason': 'Review the preset proposal using department weights'}, revision=w['revision'])
+        'reason': 'Review the preset proposal using department weights'}, revision=w['revision'], hydrate_validation=False)
     # Commands carry the compact check summary; the authoritative score stays
     # on the reloaded workspace detail.
     assert 'score' not in applied['validation']
@@ -394,7 +394,7 @@ def test_scheduler_upgrade_rejects_old_proposals_before_mutation(h):
         row.input_snapshot, row.result = original_input, original_result
     worker_up(h)
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'],
-        'job_id': job['id'], 'reason': 'Review current scheduler proposal'}, revision=w['revision'])
+        'job_id': job['id'], 'reason': 'Review current scheduler proposal'}, revision=w['revision'], hydrate_validation=False)
     assert applied['validation']['valid']
     pair = {key: original_result['summary'][key] for key in ('score_before', 'score')}
     assert pair['score']['score'] > pair['score_before']['score']
@@ -570,7 +570,7 @@ def test_approved_lead_rule_loads_history_and_legacy_run_flags_cannot_override_i
         assert db.get(m.Job, job['id']).input_snapshot == snapshot
     worker_up(h)
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
-        'reason': 'Review the proposed lead assignments'}, revision=w['revision'])
+        'reason': 'Review the proposed lead assignments'}, revision=w['revision'], hydrate_validation=False)
     assert 'score' not in applied['validation']
     assert h.detail(applied['workspace'])['workspace']['validation']['score']['score'] == result['summary']['score']['score']
     assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']['summary'] == result['summary']
@@ -609,7 +609,7 @@ def test_run_wish_catchup_keeps_the_saved_draft_score_before_and_after_apply(h):
     assert run_score['components']['preferences'] != result['summary']['score_before']['components']['preferences']
     worker_up(h)
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
-        'reason': 'Review the catch-up proposal'}, revision=w['revision'])
+        'reason': 'Review the catch-up proposal'}, revision=w['revision'], hydrate_validation=False)
     assert 'score' not in applied['validation']
     assert h.detail(applied['workspace'])['workspace']['validation']['score']['score'] == result['summary']['score']['score']
     assert h.detail(applied['workspace'])['workspace']['validation']['score']['score'] == result['summary']['score']['score']

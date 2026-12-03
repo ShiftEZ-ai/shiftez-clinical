@@ -195,7 +195,7 @@ def test_a_published_session_says_who_reported_absent_and_offers_their_replace(b
 def test_home_leave_clash_replace_opens_the_replacement_list_for_the_person_on_leave(browser, live_server, h):
     """G-05 / fix 4: Home › Duties during approved leave › Replace opens that draft session's replacement list for the
     person on leave (the second on the session, not its first) and focuses their chip."""
-    a, b, _ = h.seed['people']
+    a, b, replacement = h.seed['people']
     day = local_today() + timedelta(days=5)
     at = lambda hour: f'{day.isoformat()}T{hour:02}:00:00+03:00'  # noqa: E731
     w = h.workspace('Leave clash rota', day.isoformat(), (day + timedelta(days=7)).isoformat())
@@ -205,15 +205,18 @@ def test_home_leave_clash_replace_opens_the_replacement_list_for_the_person_on_l
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent test decision'}, leave['id'], leave['revision'])
     item = next(i for i in h.get('coordinator', '/api/home')['attention'] if i['key'] == 'leave_conflicts')
     assert item['sample'][0]['person_id'] == b and item['sample'][0]['assignment_id']
-    who = names(h)[b]
+    assignment = item['sample'][0]['assignment_id']
+    people = names(h)
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         navigate(page, 'home')
         page.locator('.home-needs li[data-need=leave_conflicts]').get_by_role('button', name='Replace').click()
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
         assert f"edit={w['id']}" in page.url
-        expect(page.locator('.wk-panel').get_by_role('heading', name='Replace ' + who)).to_be_visible()
-        expect(page.locator(f'#schedule-view {draft_chip(b)}').first).to_be_focused()
+        panel = page.locator('.wk-panel')
+        expect(panel.get_by_role('heading', name='Replace ' + people[b])).to_be_visible()
+        expect(panel.get_by_role('button', name=re.compile('^Assign ' + re.escape(people[replacement])))).to_be_visible()
+        expect(page.locator(f'#schedule-view {draft_chip(b)}[data-assignment="{assignment}"]').first).to_be_focused()
     finally:
         context.close()
 

@@ -11,7 +11,7 @@ from sqlalchemy.orm import defer
 
 from apps.api import db as database, models as m
 from apps.api.db import transaction
-from apps.api.serialization import job_result_metadata
+from apps.api.serialization import JOB_RESULT_VISIBILITY, job_result_metadata
 from apps.api.services import jobs, planning
 from packages.domain.validation import INTERNAL_CHECK_KEYS
 from tests.test_published_changes import change, issued
@@ -446,7 +446,8 @@ def test_legacy_job_result_update_recovers_manifest_with_bounded_input_reads(har
         assert len(statements) == (0 if frozen_loaded else 1)
         assert all('jobs.input_snapshot' in sql and 'jobs.result' not in sql for sql in statements)
         assert row.read_metadata['result'] == {
-            **job_result_metadata(result, include_error_detail=True), 'generation_manifest': manifest}
+            **job_result_metadata(result, include_error_detail=True), 'generation_manifest': manifest,
+            JOB_RESULT_VISIBILITY: True}
     with transaction(h.app.state.engine) as db:
         stored = db.get(m.Job, job_id)
         assert stored.input_snapshot == snapshot and stored.result == result

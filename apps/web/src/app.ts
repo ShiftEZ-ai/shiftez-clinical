@@ -539,7 +539,7 @@ const zone=()=>me!.organisation.timezone;
 const ctx=():Context=>({get me(){return me!;},get catalogues(){return catalogues;},ready:ensureCatalogues,refresh,navigate,setWorkspace:(id)=>{workspaceId=id;sourcePublication='';draftNone=false;jumpToDraft=true;selected.clear();},permits:(...keys)=>Boolean(me&&keys.some(key=>hasAccess(me!.roles,key))),setup:setupOpeners(),
   fill:(id,s,person)=>openFill(id,s,undefined,person)});
 /** A draft session's fill panel on the Schedule (for an issue, or with its search set to one person's name). */
-function openFill(id:string,s:Row,issue?:FillIssue,q?:string){workspaceId=id;draftNone=false;queueFill(id,String(s.id),undefined,issue,q);toCalendar(s);navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));}
+function openFill(id:string,s:Row,issue?:FillIssue,q?:string){workspaceId=id;draftNone=false;queueFill(id,String(s.id),{issue,q});toCalendar(s);navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));}
 const choices=(items:Row[])=>items.map(r=>({value:r.id,label:labelOf(r)}));
 // What the bulk screens read from the app (bulk.ts): condition fields, a field's choices, record names, roles.
 // The catalogue a field picks from is its contract `ref`; a field named <thing>_id picks from <things> when it has none.
@@ -1350,7 +1350,7 @@ let unknownLink=false;
 /** A Schedule address naming no view: said by renderPage, after it clears the old page's messages. */
 let routeNotice='';
 function setRoute(target:string){
-  routeShift='';shiftLink=null;  // a new address: no earlier link's session carries over
+  routeShift='';routePerson='';shiftLink=null;  // a new address: no earlier link's target carries over
   const r=parseRoute(target,{today:toLocal(new Date().toISOString(),zone()).slice(0,10),planner:permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR),publication:publicationId}),known=r.page in paths;
   if(!known&&r.page)unknownLink=true;
   view=known?r.page:'home';routeParts=known?r.parts:[];routeQuery=known?r.query:new URLSearchParams();
@@ -1381,7 +1381,7 @@ const SESSION_MOVED=(day:string)=>`This session moved to ${day}`,SESSION_REMOVED
  *  background check (keptReads) resolves it again against the fresh replies, and so does any later draw of its rota
  *  that finds it on another day or gone (F7: the fresh rota may arrive only with a live update), so a session moved or
  *  removed elsewhere is said there. */
-let shiftLink:{id:string;serial:number;rota:string;day:string}|null=null;
+let shiftLink:{id:string;serial:number;rota:string;day:string;person:string}|null=null;
 function navigate(target:string){
   if(!leaving(()=>navigate(target),pageName(target)))return;
   const from=pageStep();setRoute(target);applyScheduleRoute();
@@ -1674,7 +1674,8 @@ const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
 /** The stable ids a repeated row carries (a session in the grid, a table row, a rule, an issue). */
 const ROW_KEYS=['data-shift','data-row','data-rule','data-issue'];
 const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n instanceof HTMLInputElement?':'+n.type:''),
-  name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
+  // A check can change an assignment chip's accessible name while the same assignment keeps focus.
+  name:n.dataset.assignment||(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(',')))});
 function keepFocus(old:Element,swap:()=>void){
   const a=document.activeElement as HTMLElement|null,had=a&&a.matches(FOCUS_CONTROLS)&&old.contains(a)?a:null;
@@ -1842,7 +1843,8 @@ async function renderPage(live=false){
       // A linked session is marked only after mounting; explicit detail links use the existing planner panel.
       if(view==='schedule'&&!schedSubPage()&&routeShift){const id=routeShift;requestAnimationFrame(()=>{
         if(serial===renderSerial&&routeShift===id){routeShift='';const at=scheduleCache.drafts.get(workspaceId)?.shifts.find(s=>String(s.id)===id);
-          shiftLink={id,serial,rota:workspaceId,day:at?toLocal(at.start,zone()).slice(0,10):''};markShift(id,routePerson);routePerson='';
+          const person=routePerson||(shiftLink?.id===id?shiftLink.person:'');
+          shiftLink={id,serial,rota:workspaceId,day:at?toLocal(at.start,zone()).slice(0,10):'',person};markShift(id,person);routePerson='';
           // Settled: the link leaves the address (replaced, never a new entry), so Back or a reload does not replay it.
           if(routeQuery.get('panel')!=='session'){routeQuery.delete('shift');writeRoute();}
           const s=routeQuery.get('panel')==='session'?scheduleCache.drafts.get(workspaceId)?.shifts.find(s=>String(s.id)===id):undefined;if(s)openSession(s);}
@@ -2956,7 +2958,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // G-05: on a draft (Home › Duties during approved leave), that session's replacement list for that person (the
   // assignment, or the person), their chip marked and focused.
   if(replaceAsk&&shiftAsk&&draft&&whole){const s=whole.shifts.find(x=>String(x.id)===shiftAsk),a=(s?.participants as Row[]|undefined)?.find(p=>p.id===replaceAsk||p.person_id===replaceAsk);
-    routeQuery.delete('replace');if(s&&a){queueFill(w!.id,String(s.id),String(a.id));routePerson=String(a.person_id);}}
+    routeQuery.delete('replace');if(s&&a){queueFill(w!.id,String(s.id),{replace:String(a.id),focusSearch:false});routePerson=String(a.person_id);}}
   else if(replaceAsk&&shiftAsk&&pubHooks){const s=pubHooks.sessions().find(x=>String(x.id)===shiftAsk);
     if(s||++replaceMisses>1){routeQuery.delete('replace');replaceMisses=0;}
     if(s&&changeable(s)){replaceNext(String(s.id),replaceAsk);queueMicrotask(()=>readOnly(s));}else if(!s&&!routeQuery.has('replace'))notify('That duty is not on this week of the published rota.','warning');}
@@ -3961,7 +3963,7 @@ function findingActions(data:WorkspaceData,f:Row,s:Row|undefined,done:()=>void):
   const a=draft&&blocking&&s&&!s.locked&&!s.cancelled&&f.person_id?(s.participants as Row[]).find(p=>p.person_id===f.person_id):undefined;
   const who=f.person_id?name('people',f.person_id):'';
   return [...fixActions(data,f.fix_hints,done),s?button('Show on schedule',()=>{done();showOnSchedule(s);},'secondary small'):null,
-    a?button('Pick someone else…',()=>{done();queueFill(data.workspace.id,s!.id,a.id);toCalendar(s!);void renderPage();},'secondary small',{'aria-label':`Pick someone else instead of ${who}`}):null,
+    a?button('Pick someone else…',()=>{done();queueFill(data.workspace.id,s!.id,{replace:a.id});toCalendar(s!);void renderPage();},'secondary small',{'aria-label':`Pick someone else instead of ${who}`}):null,
     a?button('Remove from session',async()=>{done();await removeAssignment(data.workspace,s!,a.id);await refresh();},'ghost small',{'aria-label':`Remove ${who} from this session`}):null,
     s?button('Details',()=>{done();if(!openSession(s))readOnlySession(s);},'ghost small'):null,
     draft&&blocking&&f.rule_id&&f.person_id&&(s||f.start)?exceptionButton(f.rule_id,f.person_id,s?.start||f.start):null,
@@ -4110,7 +4112,7 @@ function fillBox(c:FixCause,s:Row,data:WorkspaceData,again:()=>void):HTMLElement
       el('span',{class:'muted truncate'},`${s.type_snapshot?.name||'Session'} · ${formatTime(s.start,zone())}–${formatTime(s.end,zone())}`)),
     inlineFill({data,shift:s,issue,code:pid=>shortCode(find('people',pid)),
       ask:!!fixFocus?.chosen&&(!fixFocus.shift||fixFocus.shift===s.id),asked:()=>{if(fixFocus?.rota===id)focusOn(id,{...fixFocus,cause:c.id,shift:s.id,chosen:true});},
-      more:()=>{queueFill(id,s.id,undefined,issue);toCalendar(s);void redraw();},
+      more:()=>{queueFill(id,s.id,{issue});toCalendar(s);void redraw();},
       // Refused because the rota moved on: forget the draft and Fix list held, and read both again.
       stale:async()=>{scheduleCache.drafts.delete(id);fixCache.delete(id);await refresh();},
       // The reply's fix_list_delta has already said whether the session is fixed (rota-saved, above): name who on its ✓

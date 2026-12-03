@@ -45,6 +45,13 @@ def test_currency_has_one_classifier_and_fails_unknown_legacy_metadata():
     job = SimpleNamespace(input_fingerprint='current')
     projection = job_read_metadata({'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION},
                                    {'status': 'candidate_feasible', 'algorithm_version': COMPILER_VERSION})
+    from apps.api.serialization import JOB_CANDIDATE_PREPARATION
+    from packages.domain.solver_resume import preparation_semantics
+
+    assert result_stale(job, projection, 'current', None) is True
+    projection[JOB_CANDIDATE_PREPARATION] = {'key': 'frozen-preparation', 'semantics': {'format': 1}}
+    assert result_stale(job, projection, 'current', None) is True
+    projection[JOB_CANDIDATE_PREPARATION]['semantics'] = preparation_semantics()
     assert result_stale(job, projection, 'current', None) is False
     assert result_stale(job, projection, 'changed', None) is True
     bad = copy.deepcopy(projection)

@@ -133,6 +133,7 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
 
             def complete(model, callback):
                 status = native_solve(model, callback)
+                assert status in (cp_model.FEASIBLE, cp_model.OPTIMAL)
                 clock[0] += 1 if case == 'capped' else .25
                 return cp_model.UNKNOWN if case == 'capped' else status
 
@@ -184,6 +185,76 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
     assert data == before
 
 
+@pytest.mark.parametrize('failure', ['reduced_completion', 'full_improvement'])
+def test_later_model_invalid_cannot_publish_an_earlier_native_candidate(h, monkeypatch, failure):
+    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, severity='advisory')
+    typ = h.configure('assignment_types', {'name': 'Synthetic cover target', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'target': 2, 'maximum': 2}]}})['record']['id']
+    data = h.snapshot(h.shift(h.workspace(), typ=typ, people=[])['workspace'])
+    person = h.seed['people'][0]
+    data['people'] = {person: data['people'][person]}
+    data['generation_options'] = {'shortlist_width': 0, 'on_conflict': 'report'}
+    original, stages, completions, errors = SolverControl.solve, [], [], []
+
+    def solve(control, solver, model, tier):
+        if isinstance(tier, int):
+            stages.append(control.context['objective_names'][tier])
+        if (completions and (failure == 'reduced_completion' and tier is None and stages[-1] == 'desired_coverage'
+                or failure == 'full_improvement' and isinstance(tier, int) and stages[-1] == 'weighted')):
+            errors.append(stages[-1])
+            return cp_model.MODEL_INVALID
+        status = original(control, solver, model, tier)
+        if tier is None:
+            assert status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+            completions.append(stages[-1])
+        return status
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = cp_sat.generate(data, 5, deterministic=True)
+    assert completions[0] == 'coverage'
+    assert errors == ['desired_coverage' if failure == 'reduced_completion' else 'weighted']
+    assert result['status'] == 'model_invalid' and result['search_stop']['reason'] == 'failed'
+    assert result['additions'] == result['removals'] == []
+    assert result['generation_outcome']['candidate'] == 'none' and result.get('validation') is None
+
+
+def test_restored_verified_hint_does_not_hide_native_model_error_at_the_reserve(h, clock, monkeypatch):
+    from packages.domain import solver_resume
+    from .test_solver_search_budget import store_checkpoints
+
+    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, severity='advisory')
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    saved = []
+    assert cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved))['validation']['valid']
+    assert saved[0]['score_verified'] is True
+    control = SolverControl(search_control=lambda: {'stop': True})
+    original = control.solve
+    errors = []
+
+    def solve(solver, model, tier):
+        assert tier is None
+        control.reserve_seconds = 2
+        native = solver.solve
+
+        def invalid(model, callback):
+            model.proto.variables[0].domain.clear()
+            status = native(model, callback)
+            assert status == cp_model.MODEL_INVALID
+            errors.append(status)
+            clock[0] = control.stop_deadline - control.reserve_seconds
+            return status
+
+        monkeypatch.setattr(solver, 'solve', invalid)
+        return original(solver, model, tier)
+
+    monkeypatch.setattr(control, 'solve', solve)
+    result = cp_sat.generate(data, 3, resume_state=solver_resume.compress_state(saved[0]), _control=control)
+    assert errors == [cp_model.MODEL_INVALID] and result['preparation_reused']
+    assert result['status'] == 'model_invalid' and result['search_stop']['reason'] == 'failed'
+    assert result['additions'] == result['removals'] == [] and 'validation' not in result
+    assert result['generation_outcome']['candidate'] == 'none'
+
+
 @pytest.fixture
 def slow_default_completion(h, clock, monkeypatch):
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, severity='advisory')
@@ -215,17 +286,19 @@ def slow_default_completion(h, clock, monkeypatch):
 
 
 def test_slow_default_completion_preserves_stopped_incumbent(slow_default_completion):
+    # The stopped incumbent stays private for Continue; without a native witness it publishes no edits.
     data, control = slow_default_completion
     result = cp_sat.generate(data, 3, _control=control)
-    assert (result['status'], result['solver_status'], result['score_completed']) == ('candidate_feasible', 'FEASIBLE', False)
-    assert result['validation']['valid'] and result['additions']
+    assert (result['status'], result['solver_status'], result['score_completed']) == ('needs_more_time', 'UNKNOWN', False)
+    assert result['additions'] == result['removals'] == []
+    assert 'validation' not in result and result['score'] is None and not result['optimality_proven']
+    assert result['search_stop']['reason'] == 'operator_stop'
     assert control.completion_spent == 8
 
 
 def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_default_completion, clock, monkeypatch):
     from packages.contracts.schemas import PlanningSettingsDefinition
     from packages.domain import group_generation
-    from packages.domain.generation_outcome import SCORE_OPTIMISATION_UNFINISHED
     from tests.test_generation_population import scope
 
     data, control = slow_default_completion
@@ -240,12 +313,13 @@ def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_defaul
     monkeypatch.setattr(group_generation, 'evaluate', timed_evaluate)
     result = cp_sat.generate(data, 3, _control=control)
     status = result['status'], result['solver_status'], result['score_completed']
-    assert status == ('candidate_feasible', 'FEASIBLE', False), f"{len(result['additions'])} additions"
+    assert status == ('candidate_feasible', 'FEASIBLE', True), f"{len(result['additions'])} additions"
     assert result['validation']['valid'] and result['additions']
-    assert result['proof_scope'] == 'coupled_completion'
+    assert result['proof_scope'] == 'coupled_completion' and result['completion']['status'] == 'FEASIBLE'
     assert control.stopped and control.stop_deadline == 110
     assert control.completion_spent == 0 and clock[0] == 103
-    assert result['message'].count(SCORE_OPTIMISATION_UNFINISHED) == 1
+    assert result['score'] == result['summary']['score_saved']['score']
+    assert not result['optimality_proven']
 
 
 def test_summary_trials_skip_decoration_without_changing_public_reasons(h, monkeypatch):
