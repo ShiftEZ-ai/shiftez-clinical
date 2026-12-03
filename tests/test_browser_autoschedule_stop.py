@@ -20,7 +20,7 @@ from packages.contracts.rule_catalogue import FIX_LIST_WORDS
 from packages.contracts.schemas import GENERATION_CONFLICT_CHOICES, GENERATION_STOP_REASONS
 from packages.domain import cp_sat
 from packages.domain.rota_summary import generation_fix_lists
-from .test_browser import auto_setup, open_rota, open_scheduling, sign_in, wait_run_created, browser, live_server  # noqa: F401
+from .test_browser import auto_setup, navigate, open_rota, open_scheduling, sign_in, wait_run_created, browser, live_server  # noqa: F401
 from .test_browser_autoschedule_budget import confirm
 from .test_browser_autoschedule_live import STEP, rota, seen_done
 from .test_browser_cp_sat import cp_server  # noqa: F401
@@ -252,16 +252,16 @@ def test_a_stopped_run_with_a_checkpoint_continues_for_the_minutes_chosen(browse
 
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, h, view, scheme):
-    """Every reason a resumable stop can have (a proven best is said by its proposal; cancelled and conflict runs keep
-    no best-so-far card)."""
+    """The receipt names the stop once, and a model fault also shows its recovery notice."""
     w = h.shift(h.workspace(f"Stop reasons {view['width']} {scheme}"), people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         # A proven model cannot improve with more search, so it offers no best-so-far card (#34).
         for reason in sorted(set(GENERATION_STOP_REASONS) - {'optimal', 'model_proven', 'cancelled', 'conflict'}):
-            no_candidate = reason in {'failed', 'no_search'}
+            failed = reason == 'failed'
+            no_candidate = failed or reason == 'no_search'
             if no_candidate:
-                _stored(h, w, lambda _: {'status': 'model_invalid' if reason == 'failed' else 'needs_more_time',
+                _stored(h, w, lambda _: {'status': 'model_invalid' if failed else 'needs_more_time',
                     'search_stop': {'reason': reason, 'search_seconds': 0, 'detail': ''}})
             else:
                 job = _stopped(h, w, reason)
@@ -269,7 +269,11 @@ def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, 
                     _legacy_stop(h, job['id'])
             page.reload()
             open_scheduling(page)
-            open_rota(page, w['id'])
+            navigate(page, f"planner/{w['id']}", alert=failed)
+            if failed:
+                alert = page.locator('#main [role=alert]')
+                expect(alert).to_have_count(1)
+                expect(alert).to_contain_text('Auto-schedule stopped on an internal fault (model_invalid).')
             card = panel.get_by_role('region', name='Best found before it stopped')
             if no_candidate or reason == 'operator_stop':
                 expect(card).to_have_count(0)
@@ -308,6 +312,8 @@ def test_a_rules_conflict_offers_each_cause_its_smallest_fix_and_two_choices(bro
     one_a_day = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'day'}, exception=True)['id']
     cap = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})['id']
     rest = h.policy({'kind': 'min_rest', 'hours': 11})['id']
+    # The rota starts with a restriction the native strict phase must prove infeasible.
+    h.policy({'kind': 'restriction'})
     person = h.seed['people'][0]
     w = h.shift(h.workspace(f"Conflict {view['width']} {scheme}"), people=[])['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
@@ -330,7 +336,6 @@ def test_a_rules_conflict_offers_each_cause_its_smallest_fix_and_two_choices(bro
                    cause('b', 'The weekly cap leaves Monday short', [(cap, 'Weekly cap', False)], [decision('propose_cap_change', cap, second)], second),
                    cause('c', 'Rest between duties leaves Monday short', [(rest, 'Minimum rest', True)],
                          [decision('propose_cap_change', rest, second), decision('leave_open', s=second)], second)]}
-    h.policy({'kind': 'restriction'})  # The native strict phase must really prove a conflict.
     engine, claim = _claim_generation(h, w)
 
     def save(state):
