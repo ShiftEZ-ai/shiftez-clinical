@@ -19,11 +19,14 @@ import hosted_ci as hosted
 import working_policy as policy
 import canary_evidence as canaries
 import hardening
+import impact_coverage
 import make_known_failures as maker
 from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, decode_registry, utc_today
 
 TRUSTED = Path(__file__).resolve().parents[2]
-PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", "tests/test_browser_schedule_smoke.py"}
+PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
+PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE}
+TEST_SOURCE_GUARDS = {"tests/test_clock_guard.py", "tests/test_cpu_budget.py", "tests/test_timing_guard.py"}
 TOP_LEVEL_TEST = policy.re.compile(r"tests/test_[\w-]+\.py")
 
 
@@ -97,6 +100,8 @@ def pr_scope(data, git, trusted_sha, base, candidate):
             or any(label["name"] == "full-ci" for label in pr["labels"])):
         return None
     changed = pr_changed_files(base, candidate, git)
+    if not changed:
+        return None
     if any(policy.protected(path.encode()) or path.rsplit("/", 1)[-1] == "generated.ts"
            or path.startswith(("migrations/", "packages/contracts/")) or path.endswith((".lock", "-lock.json"))
            for path in changed):
@@ -128,22 +133,30 @@ def ordinary_test_module(path, before, after, inventory):
         return False
 
 
-def affected_files(changed, files):
-    required = PR_SMOKE | (changed & files)
-    # The guard scans top-level Python tests without importing them.
+def affected_files(changed, files, *, exact_base=False):
+    if not changed or not PR_SMOKE <= files:
+        return None
+    required = (PR_SMOKE - {PR_BROWSER_SMOKE}) | (changed & files)
     if any(TOP_LEVEL_TEST.fullmatch(path) for path in changed):
-        required.add("tests/test_cpu_budget.py")
+        required |= TEST_SOURCE_GUARDS
     if not required <= files:
         return None
-    if not changed:
-        return required
     try:
         selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
         owners = selector["direct_test_owners"](sorted(changed), files)
     except Exception as error:
         print("::warning::PR selector failed (" + type(error).__name__ + "); running the full suite")
         return None
-    return required | owners if isinstance(owners, set) and owners <= files else None
+    if not isinstance(owners, set) or not owners <= files:
+        return None
+    selected = required | owners
+    # The owner graph comes from the protected checkout, which must match the diff base for this decision.
+    narrow = exact_base and all(TOP_LEVEL_TEST.fullmatch(path) or
+                               (path.endswith(".md") and ("/" not in path or path.startswith("docs/")))
+                               for path in changed)
+    if not narrow or any(Path(path).name.startswith("test_browser") for path in selected):
+        selected.add(PR_BROWSER_SMOKE)
+    return selected
 
 
 def test_inventory():
@@ -187,7 +200,7 @@ def plan(base, measurement):
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         changed = pr_scope(event, policy.git, trusted_sha, base, candidate)
         if changed is not None:
-            selected_files = affected_files(changed, set(files))
+            selected_files = affected_files(changed, set(files), exact_base=trusted_sha == base)
     if selected_files is not None:
         result["selection"] = {"reason": "affected"}
         files = sorted(selected_files)
@@ -200,7 +213,8 @@ def plan(base, measurement):
             median = statistics.median(seconds.values())
             total = sum(seconds.get(path, median) for path in selected)
             count = min(count, len(selected), max(1, math.ceil(total / 120)))
-        result["suites"][suite] = {"shards": hosted.balance(selected, seconds, count),
+        shards = hosted.balance(selected, seconds, count) if count else []
+        result["suites"][suite] = {"shards": shards,
                                   "median_files": sorted(set(selected) - seconds.keys())}
     return result
 
@@ -314,6 +328,13 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
         # The parent retains the collection snapshot; the test process cannot change this in-memory copy.
         env.pop("TRUSTED_COLLECTION_OUTPUT")
         env["PW_TRACE_MODE"] = "off"
+        capture = os.getenv("CI_RECORD_TEST_IMPACT") == "true" and not partial
+        if capture:
+            coverage_data = folder / "coverage"
+            env["COVERAGE_FILE"] = str(coverage_data)
+            command += ["--cov=apps", "--cov=packages", "--cov=migrations", "--cov-context=test", "--cov-report="]
+            if suite == "browser":
+                env["CI_IMPACT_ASSET_DIR"] = str(folder)
         code = subprocess.call([*command, "-n", workers, "--dist", "worksteal", "--hosted-deselected-output=" + str(deselected),
                                 "--junitxml=" + str(raw)], env=env)
         if flags['canaries'] and code != 1:
@@ -336,6 +357,20 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
             for attribute, value in (("failures", "failed"), ("errors", "error"), ("skipped", "skipped")):
                 parent.set(attribute, str(sum(canaries.outcome(c) == value for c in cases)))
         parsed.write(report, encoding="utf-8", xml_declaration=True)
+        if capture:
+            from coverage.exceptions import CoverageException
+
+            try:
+                passed = {canaries.node(c) for c in parsed.getroot().iter("testcase") if canaries.outcome(c) == "passed"}
+                observed = set(selected)
+                impact = impact_coverage.observations(coverage_data, Path.cwd(), observed)
+                if suite == "browser":
+                    impact_coverage.add_browser_observations(impact, folder, Path.cwd(), observed,
+                                                             TRUSTED / "scripts/affected_tests.py")
+                impact["incomplete"] = sorted({node.split("::", 1)[0] for node in set(selected) - passed})
+                report.with_suffix(".impact.json").write_text(json.dumps(impact) + "\n", encoding="utf-8")
+            except (CoverageException, OSError, ValueError) as error:
+                print("::warning::Test impact data unavailable (" + type(error).__name__ + ")")
         census.write_text(json.dumps(collected) + "\n", encoding="utf-8")
         report.with_suffix(".selection.json").write_text(json.dumps(selected) + "\n", encoding="utf-8")
         filtered_deselected = [n for n in json.loads(deselected.read_text()) if not any(t in n for t in manifest.values())]
@@ -351,6 +386,9 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
 def invocation_receipt(targets, suite, report, extra, workers, base_targets, *, partial=False):
     code = invocation(targets, suite, report, extra, workers, base_targets, partial=partial)
     files = (report, report.with_suffix(".selection.json"), report.with_suffix(".deselected.json"))
+    impact = report.with_suffix(".impact.json")
+    if os.getenv("CI_RECORD_TEST_IMPACT") == "true" and impact.is_file():
+        files += (impact,)
     return {"file": report.name, "exit_code": code, "sha256": {p.name: canaries.sha(p) for p in files}}
 
 

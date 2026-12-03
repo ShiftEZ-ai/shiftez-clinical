@@ -386,16 +386,21 @@ def direct_test_owners(changed, candidate_tests):
             # Every page uses these modules, so a name match cannot find their browser consumers.
             owners |= {test for test in files if suite(test) == "browser"}
         if path in candidate_tests:
-            owners.add(path)
+            # A test module can also supply fixtures or be loaded by a literal module name.
+            module = Path(path).stem
+            literal = re.compile(r"(['\"])(?:tests\.)?" + re.escape(module) + r"\1")
+            readers = {source for source, text in texts.items()
+                       if mentions(path, source, text, names=False) or literal.search(text)}
+            owners |= (closure(reverse, {path} | readers) & files.keys()) | {path}
         if not owners:
             return None
         selected.update(owners)
     return selected
 
 
-def web_graph():
+def web_graph(root=ROOT):
     """The source dependency graph shared by browser and compiled-client readers."""
-    web = {p.resolve(): p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "apps/web/src").rglob("*.ts")}
+    web = {p.resolve(): p.read_text(encoding="utf-8", errors="replace") for p in (root / "apps/web/src").rglob("*.ts")}
     importers = {p: set() for p in web}
     for source, text in web.items():
         try:

@@ -4,7 +4,7 @@ Where this file and the code or configuration disagree, the code wins; fix this 
 
 ## Project facts
 - Repo https://github.com/ShiftEZ-ai/shiftez-clinical (main); private board https://github.com/orgs/ShiftEZ-ai/projects/2, brief in its README; release plan: milestones, never copied
-- UI project: yes. Leads: "ShiftEZ Master|Delivery|QA|Design". Environments ci, dev, staging, production (DELIVERY.md § Environments). No other repos.
+- UI project: yes. Leads: "ShiftEZ Master|Delivery|QA|Design". Environments ci, dev, release-candidate install and production. Staging is switched off (DELIVERY.md § Environments). No other repos.
 - Links: DELIVERY.md, DESIGN.md; engineering standard and orchestration skill (private; session hooks)
 
 ## Product, vision and current goal
@@ -31,6 +31,7 @@ Current goal: one ~150-person department, fast on desktop and phone: admins mana
 - `packages/contracts/schemas.py` generates `apps/web/src/generated.ts`; never copy kinds, fields, limits or `ROLE_NAMES` into the frontend. Brand strings only in `BRANDING_DEFAULTS`.
 
 ## Must-follow rules
+- Every open PR is watched by its lane; a red PR gets action within 1 h; a lane finishes or closes its open PRs before opening new ones; a PR whose issue is Done is closed.
 - PR, commit, test and finding rules: DELIVERY.md § Branching and merging, § Test policy. UI: DESIGN.md (CSP: no inline styles).
 - Only real blockers block (stopped core job, lost or exposed data, broken safety rule); record the rest. Parallelise independent work; clear file owners.
 - Follow the checkout's rules; ask only on a real scope conflict; cite official docs; challenge instructions, this file too, for user, developer and agent experience.
@@ -55,7 +56,7 @@ Product:
 - Data exposure: `apps/api/` (sign-in, permissions, encryption, personal-data read filtering, people and contact reads, calendar feeds, notifications); API shapes or queries changing what personal data a role sees; exports, prints, messages with personal data; new dependencies or install scripts; publishing anything; network or access control.
 - Approval separation: `apps/api/services/independence.py`, `apps/api/services/reviews.py`.
 - Clinical safety: `packages/domain/`, `packages/contracts/rule_catalogue.py`, `packages/contracts/schemas.py` (`SAFETY_*`, `safety_rule()`, `PERMISSIONS`).
-- Merge gates: `.github/`, `ci/`, `tests/quarantine.json`, test-runner and build configuration, `package.json` scripts, deleting, skipping or weakening a test.
+- Merge gates: `.github/`, `.githooks/`, `ci/`, `scripts/privacy_check.py`, `tests/quarantine.json`, test-runner and build configuration, `package.json` scripts, deleting, skipping or weakening a test.
 - Production: `infra/`, `apps/api/settings.py`, production deploys.
 
 ## Data safety
