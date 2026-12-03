@@ -351,7 +351,7 @@ function openFlow(run:BulkRun,s:State){
           more.addEventListener('click',()=>fixMenu(more,keys,i));
           return el('span',{class:'bulk-group-fix'},...(best?[el('span',{class:'bulk-split'},button(best.label,()=>fix(keys,best.id),'primary small'),more)]:[]),
             ...(i.resolutions.some(x=>x.id==='skip')?[button('Skip all',()=>fix(keys,'skip'),'ghost small')]:[]));}});
-      const apply=button(s.busy?'Applying…':run.governed?`Propose ${send}`:`Apply ready rows (${send}) → Results`,()=>bulkWork(applyStep),'primary',{disabled:!send||s.busy||s.stale||!!s.checking||s.preview?.cover_partial,why:s.busy?'Applying…':s.checking?'Checking…':s.stale?'The records changed: check again first.':'No ready rows to send.'});
+      const apply=button(s.busy?'Applying…':run.governed?`Propose ${send}`:`Apply ready rows (${send}) → Results`,()=>bulkWork(applyStep),'primary',{disabled:!send||s.busy||s.stale||!!s.checking||s.preview?.cover_partial===true,why:s.busy?'Applying…':s.checking?'Checking…':s.stale?'The records changed: check again first.':'No ready rows to send.'});
       if(ending()&&send)armed(apply,`Confirm ${verb().toLowerCase()} ${send}?`);
       const back=run.back?button(`← ${run.back.label}`,()=>{d.close();run.back!.run();},'secondary'):form?button('← Back',()=>go(1),'secondary'):null;
       return [el('h3',{tabindex:-1},'Preview — nothing saved yet'),
