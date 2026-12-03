@@ -252,6 +252,9 @@ and a desktop window narrowed below it gets the same rule at once.
   a reported absence → Replace, a draft's Fix list), then one quiet line naming the rest, "1 more item needs a
   desktop: Rule change", with no button into the "Best on a desktop" wall; the Rota card and New rota are
   desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
+- **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
+  Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
+  One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.
 - **Your own duties:** a Schedule view that holds only the reader's duties (staff, or My duties on)
   says "You have no duties this week" when it is empty, never "Nothing published" (the rota may be published without
   them), with **Show everyone** where the reader may read the team's duties, else **Next duty: <day>** when there is
