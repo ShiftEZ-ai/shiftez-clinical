@@ -398,6 +398,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The worker clears screenshots at the contract's `screenshot_days` limit and staged edits at the department's
   `bulk_staged_days` limit. The report or lifecycle record remains. Solver resume state expires under
   `generation_resume_days`. See `apps/worker/main.py` for cleanup.
+- When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in the same transaction as its result. Like expiring solver resume state, this derived solver output falls outside the data-safety limit.
 - Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
   (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in
