@@ -43,6 +43,12 @@ def test_live_server_keeps_sanitized_api_logs(live_server,log_dir):
     assert all(secret not in content for secret in [TEST_PASSWORD,token,*cookies,"Private synthetic request body"])
 
 
+def test_live_server_advertises_connection_close(live_server):
+    response = httpx.get(live_server + "/health/live", headers={"connection": "keep-alive"}, timeout=30)
+    assert response.status_code == 200
+    assert response.headers.get("connection") == "close"
+
+
 def test_readiness_success_retains_http_timeout_and_poll(monkeypatch,tmp_path):
     ticks=iter([0,0,.05])
     pauses,calls=[],[]

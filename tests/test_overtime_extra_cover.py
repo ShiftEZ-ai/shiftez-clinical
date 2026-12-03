@@ -8,13 +8,13 @@ from pydantic import ValidationError
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.serialization import job_outcome, job_result_metadata
+from apps.api.serialization import job_outcome, job_result_metadata, record
 from apps.api.snapshots import domain_snapshot
 from packages.contracts.schemas import TypeDefinition
 from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import allocation_settings, generate as greedy_generate
 from packages.domain.rota_summary import rota_summary
-from tests.legacy_lead import historical_type
+from tests.legacy_lead import version_historical_lead
 from packages.domain.validation import evaluate, finding_observations
 
 
@@ -28,7 +28,15 @@ def extra_type(h, unfilled='open', **definition):
         'name': 'Synthetic extra-cover duty', 'starts_on': '2020-01-01',
         'definition': {'extra_cover': True, 'extra_cover_unfilled': unfilled,
                        'requirements': [{'minimum': 1, 'maximum': 1}], **definition}}
-    return historical_type(h, value) if definition.get('lead') else h.configure('assignment_types', value)['record']
+    lead = value['definition'].pop('lead', None)
+    duty_type = h.configure('assignment_types', value)['record']
+    if lead is None:
+        return duty_type
+    # Exercise the duty floor without creating a separate lead-turn fairness rule.
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.AssignmentType, duty_type['id'])
+        version_historical_lead(db, row, lead, h.seed['identities']['admin'])
+        return record(row)
 
 
 
