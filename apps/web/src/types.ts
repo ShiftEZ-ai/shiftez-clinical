@@ -38,7 +38,7 @@ export interface Finding {code: string; message: string; severity: string; shift
   outside_rota?: boolean; window?: {start: string; end: string}; reach?: 'before' | 'after'}
 export interface Evaluation {valid: boolean; error_count: number; warning_count: number; findings: Finding[]; coverage: Row[]; fingerprint?: string; quota_report?: QuotaReport}
 export type PlannerSession = ScheduleSession & {context?: boolean};
-export interface WorkspaceData {/** Only the days in view (app.ts readWindow): never used for whole-rota work. */ partial?: boolean; workspace: Row; shifts: PlannerSession[]; current_fingerprint: string; current_input_revision: number; current_availability_revision: number; approvals: Row[]; wishes?: Row[]; review_progress: {route: {name:string;mode:string;route_id:string|null}|null;steps:Row[];pending_step:Row|null;complete:boolean;stale_inputs?:boolean};
+export interface WorkspaceData {/** Only the days in view (app.ts readWindow): never used for whole-rota work. */ partial?: boolean; /** The rota's compact health from a check or edit. */ health?: {fresh?: boolean; summary?: Row}; workspace: Row; shifts: PlannerSession[]; current_fingerprint: string; current_input_revision: number; current_availability_revision: number; approvals: Row[]; wishes?: Row[]; review_progress: {route: {name:string;mode:string;route_id:string|null}|null;steps:Row[];pending_step:Row|null;complete:boolean;stale_inputs?:boolean};
   /** Schedule: a draft drawn inside the published layer. Days outside the draft are read-only context; sessions with
    *  `context: true` are published ones (grey, read-only). `published`: the days [from, until) a publication is in force. */
   context?: boolean; published?: [string,string][];
