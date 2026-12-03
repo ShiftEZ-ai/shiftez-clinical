@@ -616,6 +616,7 @@ def test_refresh_keeps_an_advisory_conflict_without_baking_in_local_adjustments(
     assert unrelated["id"] not in changed and unrelated["name"] not in str(review)
     assert changed[newly_added["id"]]["baseline"] == [] and changed[newly_added["id"]]["department"][0]["definition"]["rule"]["maximum"] == 3
     assert changed[local["id"]]["draft"][0]["definition"]["rule"]["hours"] == 55
+    adjustments = refresh_state(h, draft)[0]["rule_adjustments"]
     result = h.command("coordinator", "workspace.baseline.refresh.apply", {
         "expected_comparison_hash": review["comparison_hash"], "decisions": {"rules": "keep"},
         "reason": "Retain the reviewed advisory limits",
@@ -626,8 +627,10 @@ def test_refresh_keeps_an_advisory_conflict_without_baking_in_local_adjustments(
     assert newly_added["id"] not in frozen and newly_added["id"] not in evaluated
     assert unrelated["id"] in frozen and unrelated["id"] not in evaluated
     assert frozen[local["id"]]["hours"] == 60 and evaluated[local["id"]]["hours"] == 55
-    assert result["workspace"]["rule_adjustments"] == draft["rule_adjustments"]
-    assert refresh_state(h, draft)[2][-1].detail["baseline_refresh"]["decisions"] == {"rules": "keep_draft"}
+    state, _, events = refresh_state(h, draft)
+    assert result["workspace"]["rule_adjustments"] == state["rule_adjustments"] == adjustments
+    assert h.detail(draft)["workspace"]["rule_adjustments"] == draft["rule_adjustments"]
+    assert events[-1].detail["baseline_refresh"]["decisions"] == {"rules": "keep_draft"}
 
 
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
@@ -714,8 +717,10 @@ def test_baseline_review_respects_sandbox_visibility_and_edit_authority(h):
     decision["expected_comparison_hash"] = review["comparison_hash"]
     saved = h.command("coordinator", "workspace.baseline.refresh.apply", decision, draft["id"], draft["revision"])
     assert saved["workspace"]["revision"] == draft["revision"] + 1
-    assert saved["workspace"]["rule_adjustments"] == draft["rule_adjustments"]
-    assert refresh_state(h, draft)[2][-1].reason == decision["reason"]
+    state, _, events = refresh_state(h, draft)
+    assert saved["workspace"]["rule_adjustments"] == state["rule_adjustments"] == before[0]["rule_adjustments"]
+    assert h.detail(draft)["workspace"]["rule_adjustments"] == draft["rule_adjustments"]
+    assert events[-1].reason == decision["reason"]
 
     private_path = f"/api/workspaces/{copied['id']}/baseline/refresh-preview"
     h.get("coordinator", private_path, status=404)

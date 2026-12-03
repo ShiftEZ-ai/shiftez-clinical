@@ -2254,7 +2254,8 @@ type ReviewedDuty={catalogue:string;name:string;draft_attributes_incompatible?:b
   labels:Record<ReviewSide,Record<string,string>>};
 type BaselineChange={source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety?:boolean;keep_unavailable?:boolean;rule_changes?:ReviewedRule[];duty_changes?:ReviewedDuty[];setting_field?:string;setting_changes?:ReviewedSetting[]};
 type BaselineRefreshPreview={workspace_id:string;revision:number;can_apply:boolean;baseline:{snapshot_hash:string;included_sources?:string[];omitted_sources?:string[]};current_hash:string;comparison_hash:string;changes:BaselineChange[];conflicts:string[];ready:boolean;captured_initial?:boolean;local_adjustments?:Row[];target_overrides?:Row[]};
-const baselineDriftCache=new Map<string,number|null>();
+type BaselineDriftFailure={error:unknown};
+const baselineDriftCache=new Map<string,number|BaselineDriftFailure|null>();
 /** A draft's baseline against current department changes: the one call for the bar's count and the review dialog. */
 // A read (maintenance's GET, 93bd145ed): it never takes the write path.
 const baselinePreviewPath=(w:Row)=>`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/refresh-preview`;
@@ -2270,9 +2271,10 @@ const baselineDriftButton=(w:Row,changes:number)=>{
 /** D-053: a failed drift check says so with Retry (never nothing on the bar, which reads as "no department changes"). */
 const baselineDriftFailed=(e:unknown,retry:()=>void)=>{const n=failedNote('Couldn’t check department changes.',e,retry);
   n.classList.add('baseline-drift');n.querySelector('button')?.setAttribute('aria-label','Retry checking department changes');return n;};
-function requestBaselineDrift(w:Row,landed?:(count:number)=>void,failed?:(n:HTMLElement)=>void){
+function requestBaselineDrift(w:Row,landed?:(count:number)=>void,failed?:(n:HTMLElement)=>void,retry?:BaselineDriftFailure){
   if(!w.baseline)return;
-  const key=baselineDriftKey(w);if(baselineDriftCache.has(key))return;
+  const key=baselineDriftKey(w),previous=baselineDriftCache.get(key);
+  if(previous!==undefined&&previous!==retry)return;
   baselineDriftCache.set(key,null);
   void background<BaselineRefreshPreview>(baselinePreviewPath(w)).then(preview=>{
     if(baselineDriftCache.get(key)!==null)return;
@@ -2286,10 +2288,11 @@ function requestBaselineDrift(w:Row,landed?:(count:number)=>void,failed?:(n:HTML
     landed?.(changes.length);
   }).catch(e=>{
     if(sessionChanged(e)||baselineDriftCache.get(key)!==null)return;
-    baselineDriftCache.delete(key);
-    const retry=()=>requestBaselineDrift(w,landed,failed),bar=driftBar(w,key);
-    if(bar){bar.querySelector('.baseline-drift')?.remove();(bar.querySelector(':scope>.rota-status')||bar.firstElementChild)?.after(baselineDriftFailed(e,retry));}
-    failed?.(baselineDriftFailed(e,retry));
+    // Redraws keep the failure until a retry or a newer set of department inputs.
+    const failure={error:e};baselineDriftCache.set(key,failure);
+    const tryAgain=()=>requestBaselineDrift(w,landed,failed,failure),bar=driftBar(w,key);
+    if(bar){bar.querySelector('.baseline-drift')?.remove();(bar.querySelector(':scope>.rota-status')||bar.firstElementChild)?.after(baselineDriftFailed(e,tryAgain));}
+    failed?.(baselineDriftFailed(e,tryAgain));
   });
 }
 /** The planner bar showing this draft at this baseline, if any. */
@@ -2645,7 +2648,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const keptDrafts=draftsPicker(),keptQuery=keptDrafts?.querySelector<HTMLInputElement>('.picker-search')?.value||'';
   if(keptDrafts)queueMicrotask(()=>{if(switcher.isConnected&&!draftsPicker())openDrafts(keptQuery);});
   const workflow=el('div',{class:'actions rota-decisions'});
-  let undoButton:HTMLButtonElement|null=null,redoButton:HTMLButtonElement|null=null,rotaHealth:HTMLElement|null=null,statusPill:HTMLElement|null=null,auto:HTMLButtonElement|null=null,help:HTMLButtonElement|null=null,tools:HTMLButtonElement|null=null,driftButton:HTMLButtonElement|null=null;
+  let undoButton:HTMLButtonElement|null=null,redoButton:HTMLButtonElement|null=null,rotaHealth:HTMLElement|null=null,statusPill:HTMLElement|null=null,auto:HTMLButtonElement|null=null,help:HTMLButtonElement|null=null,tools:HTMLButtonElement|null=null,driftButton:HTMLElement|null=null;
   const currentAuto=()=>document.querySelector<HTMLButtonElement>('.auto-button');
   const closeAuto=()=>{schedulingSettings.open=schedulingSettings.editing=false;const panel=document.getElementById('auto-panel');if(panel)panel.hidden=true;currentAuto()?.setAttribute('aria-expanded','false');};
   const returnFromAuto=()=>{closeAuto();currentAuto()?.focus();};
@@ -2653,7 +2656,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     close:returnFromAuto,dismiss:closeAuto});
   const autoOpen=draft&&schedulingSettings.open;
   if(w){const data=whole;
-    const drift=baselineDriftFor(w);driftButton=draft&&drift?hold(baselineDriftButton(w,drift)):null;
+    const drift=baselineDriftFor(w);
+    if(draft&&drift)driftButton=typeof drift==='number'?hold(baselineDriftButton(w,drift)):
+      baselineDriftFailed(drift.error,()=>requestBaselineDrift(w,undefined,undefined,drift));
     // Drafts check themselves after every change (autoCheck). When that could not run or is outdated, the footer's
     // "Needs a check" pill runs it; no separate Check rota button.
     const validate=el('button',{type:'button',class:'health-pill warn','data-tip':'The rota or its rules changed since the last check · select to check now'},icon('clock'),el('span',{class:'label'},TERMS.needsCheck));
@@ -5866,10 +5871,13 @@ function draftHealth(policy:Row):HTMLElement{
     void draftMap(found.chosen).then(map=>{
     const entry=map.rules.find(r=>r.id===policy.id),draft=draftOf(found);
     // A failure is drawn in this section (never a page refresh: a lasting 500 would refresh for good).
-    requestBaselineDrift(draft,count=>{if(count||health.querySelector('.baseline-drift.read-failed'))void refresh();},n=>{const actions=health.querySelector('.rl-sec-actions');
-      actions?.querySelector('.baseline-drift')?.remove();actions?.prepend(n);});
-    const drift=baselineDriftFor(draft),driftAction=drift?button(departmentChanges(drift),
-      ()=>void refreshDraftBaseline(draft,refresh).catch(reportError),'secondary small',{'aria-label':driftName(drift)}):'';
+    const landed=(count:number)=>{if(count||health.querySelector('.baseline-drift.read-failed'))void refresh();};
+    const failed=(n:HTMLElement)=>{const actions=health.querySelector('.rl-sec-actions');
+      actions?.querySelector('.baseline-drift')?.remove();actions?.prepend(n);};
+    requestBaselineDrift(draft,landed,failed);
+    const drift=baselineDriftFor(draft),driftAction=!drift?'':typeof drift==='number'?button(departmentChanges(drift),
+      ()=>void refreshDraftBaseline(draft,refresh).catch(reportError),'secondary small',{'aria-label':driftName(drift)}):
+      baselineDriftFailed(drift.error,()=>requestBaselineDrift(draft,landed,failed,drift));
     // Asked for: the loading section is always replaced by a result (never left loading), so only a closed page stops here.
     if(!health.isConnected)return;
     const pick=found.drafts.length>1?select('Draft',found.drafts.map(w=>({value:w.id,label:labelOf(w)})),found.chosen):null;

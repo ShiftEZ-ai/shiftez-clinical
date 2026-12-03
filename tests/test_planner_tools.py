@@ -107,6 +107,18 @@ def test_new_session_uses_setup_added_after_draft_capture(request, database, sta
     assert [row['person_id'] for row in shift['participants']] == ([person_id] if staffed else [])
     after = h.get('coordinator', drift_path)
     assert after['baseline']['snapshot_hash'] == drift['baseline']['snapshot_hash']
+    if not preview_only:
+        duties, = [row for row in drift['changes'] if row['source'] == 'duties']
+        booked_ids = {row['id'] for row in (place_type, place, duty, service)}
+        booked = [row for row in duties['duty_changes'] if row['id'] in booked_ids]
+        assert {row['id'] for row in booked} == booked_ids
+        # Booking these new inputs changes their effective draft values, not their captured versions.
+        for row in booked:
+            for field in row['fields']:
+                assert 'baseline' not in field and 'draft' not in field
+                field['draft'] = field['department']
+            assert row['labels']['draft'] == {}
+            row['labels']['draft'] = row['labels']['department']
     assert after['changes'] == drift['changes']
 
 

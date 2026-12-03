@@ -389,19 +389,25 @@ def test_planner_can_reconcile_saved_series_values_after_a_type_change(browser, 
 
 
 def test_failed_department_change_read_can_be_retried(browser, live_server, h):
+    draft = h.workspace("Retry a comparison")
+    h.policy({"kind": "max_hours", "hours": 50, "window": "week"}, severity="advisory")
     context, page = sign_in(browser, live_server, "coordinator")
     try:
-        draft = h.workspace("Retry a comparison")
-        h.policy({"kind": "max_hours", "hours": 50, "window": "week"}, severity="advisory")
-        path = f"**/api/workspaces/{draft['id']}/baseline/refresh-preview"
-        page.route(path, lambda route: route.fulfill(status=500, json={"error": {
+        path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+        reads = []
+        page.on("request", lambda read: reads.append(read.url) if read.url.endswith(path) else None)
+        page.route("**" + path, lambda route: route.fulfill(status=500, json={"error": {
             "code": "SERVER_ERROR", "message": "Unable to check changes"}}), times=1)
         navigate(page, f"schedule/week/{draft['starts_on']}?edit={draft['id']}", alert=True)
         retry = page.get_by_role("button", name="Retry checking department changes", exact=True)
         expect(retry).to_be_visible()
-        with page.expect_response(lambda reply: reply.url.endswith(path.removeprefix("**")) and reply.status == 200):
+        navigate(page, f"schedule/month/{draft['starts_on']}?edit={draft['id']}", alert=True)
+        expect(retry).to_be_visible()
+        assert len(reads) == 1
+        with page.expect_response(lambda reply: reply.url.endswith(path) and reply.status == 200):
             retry.click()
         expect(retry).to_have_count(0)
         expect(page.get_by_role("button", name="1 department change since this draft was created", exact=True)).to_be_visible()
+        assert len(reads) == 2
     finally:
         context.close()
