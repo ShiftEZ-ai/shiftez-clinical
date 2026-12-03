@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from apps.api import models as m
 from apps.api.db import make_engine, retry_write, transaction
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, job_result_projection
+from apps.api.services.generation_resume import requeue_conflicted_generation
 from apps.worker.generation_preparation import candidate_evidence_for_followup
 from apps.worker.main import claim_job, finish_job
 from migrations import safety
@@ -156,6 +157,45 @@ def test_worker_completion_binds_evidence_under_its_lease(request, backend):
         assert list(db.scalars(stored)) == rows
     page = h.get('coordinator', f'/api/jobs/{job_id}/evidence?shift_id=clinic')
     assert page['candidates'] == rows and page['total'] == 2 and page['eligible'] == 1
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_worker_replaces_clash_evidence_on_second_finish(request, backend):
+    h = request.getfixturevalue(backend)
+    job_id = generation_job(h)
+    engine = h.app.state.engine
+    first_claim = retry_write(engine, claim_job)
+    first_rows = [{'shift_id': 'clinic', 'person_id': person, 'exclusions': []}
+                  for person in ('first', 'second')]
+    clash = {'status': 'requirements_conflict', 'input_fingerprint': first_claim['input_fingerprint'],
+             'candidate_evidence': first_rows}
+    assert retry_write(engine, lambda db: finish_job(db, first_claim, clash, None))
+
+    with transaction(engine, write=True) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'succeeded' and job.result['status'] == 'requirements_conflict'
+        snapshot = {**job.input_snapshot, 'diagnostic_proposal': True}
+        snapshot.pop('generation_manifest')
+        requeue_conflicted_generation(job, snapshot, job.search_control, prepared=None, checkpoint=None)
+    second_claim = retry_write(engine, claim_job)
+    assert second_claim['id'] == first_claim['id'] and second_claim['attempt'] > first_claim['attempt']
+    evidence = m.JobCandidateEvidence
+    stored = select(evidence.payload).where(evidence.job_id == job_id).order_by(evidence.ordinal)
+    with transaction(engine) as db:
+        assert db.scalars(stored).all() == first_rows
+
+    second_rows = [{'shift_id': 'clinic', 'person_id': 'replacement', 'exclusions': []}]
+    result = {'status': 'candidate_with_gaps', 'input_fingerprint': second_claim['input_fingerprint'],
+              'diagnostic_proposal': True, 'additions': [], 'removals': [], 'candidate_evidence': second_rows}
+    assert retry_write(engine, lambda db: finish_job(db, second_claim, result, None))
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'succeeded' and job.error_code is None
+        assert db.scalars(stored).all() == second_rows
+        assert job.result[CANDIDATE_EVIDENCE_REF] == {
+            'version': CANDIDATE_EVIDENCE_VERSION, 'count': len(second_rows), 'digest': digest(second_rows)}
+    page = h.get('coordinator', f'/api/jobs/{job_id}/evidence')
+    assert page['total'] == len(second_rows) and page['candidates'] == second_rows
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
