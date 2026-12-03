@@ -199,12 +199,13 @@ def test_xlsx_1904_epoch_and_multi_sheet_file_summary():
 
 def test_fuzzy_matching_normalizes_aliases_but_never_confidently_accepts_typoes():
     ident = str(uuid4())
-    candidates = [{'id': ident, 'display_name': 'Maple Example', 'rota_aliases': ['S Ex']}]
-    upper = candidates[0]['display_name'].upper().replace(' ', '  ')
-    accented = upper.replace('A', 'A\u0301', 1)
+    label, alias = 'Sample Record', 'S Rec'
+    candidates = [{'id': ident, 'display_name': label, 'rota_aliases': [alias]}]
+    upper = label.upper().replace(' ', '  ')
+    accented = f'{upper[0]}\u0301{upper[1:]}'
     assert parser.match_score_check_label(f' {accented} ', candidates)['confidence'] == 1
-    assert parser.match_score_check_label('S Ex', candidates)['suggested_id'] == ident
-    fuzzy = parser.match_score_check_label('Maple Exampl', candidates)
+    assert parser.match_score_check_label(alias, candidates)['suggested_id'] == ident
+    fuzzy = parser.match_score_check_label(label[:-1], candidates)
     assert fuzzy['suggested_id'] == ident and 0 < fuzzy['confidence'] < .9
     assert 'confirm' in fuzzy['reason']
     assert parser.match_score_check_label('Unrelated', candidates)['suggested_id'] is None

@@ -1282,6 +1282,11 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return home_service.rota_strip(db, actor_for(request, db), start, end, limit, offset)
 
+    @app.get('/api/home/expiring-credentials', response_model=s.HomeExpiringCredentials)
+    def home_expiring_credentials(request: Request):
+        with transaction(engine) as db:
+            return home_service.expiring_credentials(db, actor_for(request, db))
+
     @app.get("/api/integrations/github", response_model=s.GithubIntegrationStatus)
     def github_integration_status(request: Request):
         from .services import github_integrations

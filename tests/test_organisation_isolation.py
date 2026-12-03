@@ -4,10 +4,11 @@ The fixture keeps the seeded organisation, adds a second department inside it th
 adds a second organisation with its own department, people, sign-ins and catalogue. On PostgreSQL the API runs as
 the production-shaped non-owner role from infra/database-roles.sql; setup and the side-effect digest use the owner.
 """
-from datetime import date
+from datetime import date, timedelta
 import hashlib
 import json
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,6 +23,7 @@ from apps.api.services.leave_types import seed as seed_leave_types
 from apps.api.services.scoring_defaults import seed as seed_scoring_defaults
 from apps.api.settings import new_department_session_limits
 from packages.contracts.schemas import TypeDefinition
+from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .test_department_create import name_test_administrators, payload, token
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
@@ -34,8 +36,10 @@ KNOWN_GAPS = (
 )
 ROLES = ("admin", "coordinator", "approver", "staff", "auditor", "operator")
 OTHER = "b_"  # sign-in prefix of the second organisation
-READS = ("/api/me", "/api/home", "/api/workspaces", "/api/jobs", "/api/directory", "/api/content", "/api/requests",
-         "/api/requests/all", "/api/access", "/api/audit", "/api/notifications", "/api/calendar", "/api/publications",
+EXPIRING_CREDENTIALS_PATH = "/api/home/expiring-credentials"
+READS = ("/api/me", "/api/home", EXPIRING_CREDENTIALS_PATH, "/api/workspaces", "/api/jobs", "/api/directory",
+         "/api/content", "/api/requests", "/api/requests/all", "/api/access", "/api/audit", "/api/notifications",
+         "/api/calendar", "/api/publications",
          "/api/swaps", "/api/wishes", "/api/availability", "/api/catalogues", "/api/policies", "/api/rotation-board",
          "/api/schedule/sessions", "/api/events?once=true")
 EFFECTIVE = {"starts_on": date(2020, 1, 1), "active": True}
@@ -126,6 +130,60 @@ def tenants(request):
         other = second_organisation(db, password_hash)
     h.seed["identities"].update(other["identities"])
     return h, owner, other, create_sibling_department(h)
+
+
+def test_home_expiring_credentials_is_bounded_and_department_scoped(tenants, monkeypatch):
+    h, owner, other, sibling = tenants
+    now = freeze_clock(monkeypatch)
+    dept, people = h.seed['department_id'], h.seed['people']
+    clinic, skill = h.seed['services'][0], h.seed['capability']
+    with transaction(owner, write=True) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        today = now.astimezone(ZoneInfo(org.timezone)).date()
+        dates = {'starts_on': today - timedelta(days=5), 'department_id': dept}
+        for n in range(1, 7):
+            db.add(m.Eligibility(**dates, person_id=people[0], service_id=clinic, ends_on=today + timedelta(days=n)))
+        db.add(m.Eligibility(**dates, person_id=people[1], service_id=clinic, ends_on=today + timedelta(days=1)))
+        db.add(m.Eligibility(**dates, person_id=people[2], service_id=clinic, ends_on=today + timedelta(days=1),
+                             withdrawn=True))
+        for n, revoked in ((0, False), (2, False), (3, True), (31, False), (32, False)):
+            db.add(m.CapabilityGrant(**dates, person_id=people[0], capability_id=skill,
+                                     granted_by=h.seed['identities']['credentialer'], evidence='Synthetic evidence',
+                                     ends_on=today + timedelta(days=n), revoked=revoked))
+        other_org = db.get(m.Organisation, other['organisation_id'])
+        other_today = now.astimezone(ZoneInfo(other_org.timezone)).date()
+        db.add(m.Eligibility(department_id=other['department_id'], person_id=other['people'][0],
+                             service_id=other['service'], starts_on=other_today - timedelta(days=1),
+                             ends_on=other_today + timedelta(days=1)))
+    path = EXPIRING_CREDENTIALS_PATH
+    h.get('staff', path, status=403)
+    h.get('coordinator', path, status=403)
+    result = h.get('credentialer', path)
+    assert h.get('admin', path) == result
+    assert result['count'] == 9
+    assert result['groups'] == [
+        {'kind': kind, 'item_id': item_id, 'last_day': (today + timedelta(days=n)).isoformat(),
+         'count': count, 'person_id': person_id}
+        for kind, item_id, n, count, person_id in (
+            ('clinic', clinic, 0, 2, None),
+            ('clinic', clinic, 1, 1, people[0]),
+            ('skill', skill, 1, 1, people[0]),
+            ('clinic', clinic, 2, 1, people[0]),
+            ('clinic', clinic, 3, 1, people[0]),
+            ('clinic', clinic, 4, 1, people[0]),
+        )
+    ]
+    assert h.get(OTHER + 'admin', path) == {'count': 1, 'groups': [
+        {'kind': 'clinic', 'item_id': other['service'], 'last_day': other_today.isoformat(),
+         'count': 1, 'person_id': other['people'][0]},
+    ]}
+    with TestClient(h.app, base_url=h.settings.public_origin) as sibling_admin:
+        login = sibling_admin.post('/auth/login', headers={'origin': h.settings.public_origin},
+                                   json={'username': 'admin', 'password': TEST_PASSWORD, 'department_id': sibling['id']})
+        assert login.status_code == 200, login.text
+        response = sibling_admin.get(path)
+        assert response.status_code == 200, response.text
+        assert response.json() == {'count': 0, 'groups': []}
 
 
 def content(h, prefix, service, location, typ, person, marker):
