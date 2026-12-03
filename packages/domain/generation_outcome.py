@@ -11,6 +11,13 @@ def provisional_checkpoint(result):
     return bool(result and result.get('checkpointed') is True and result.get('checkpoint_validated') is not True)
 
 
+def bound_strict_conflict(conflict, fingerprint):
+    return (isinstance(fingerprint, str) and bool(fingerprint) and isinstance(conflict, dict)
+            and conflict.get('strict_status') == 'INFEASIBLE'
+            and conflict.get('implementation_error') is False
+            and conflict.get('input_fingerprint') == fingerprint)
+
+
 def solver_status(result):
     """Return the literal solver status retained on every generation result."""
     explicit = result.get('solver_status')

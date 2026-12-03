@@ -451,22 +451,12 @@ def _proposal_has_unexpected_errors(data, observations, kept_finding, locked_sup
                for f in observations)
 
 
-def checkpoint_has_unexpected_errors(candidate, validation, preparation, diagnostic_proposal):
+def checkpoint_has_unexpected_errors(candidate, validation, prepared, diagnostic_proposal):
     """Use the frozen translator baseline for a compact proposal with canonical errors."""
-    from .solver_resume import decompress_state, unpack
-
-    try:
-        saved = decompress_state(preparation)['prepared']['mapping']
-        policies = unpack(saved['data']['mapping']['policies'], None)
-        tolerated, gap_before, locked_staffing = (
-            unpack(saved[field], None) for field in ('tolerated', 'gap_before', 'locked_staffing'))
-    except (AttributeError, EOFError, KeyError, OSError, TypeError, ValueError):
-        return None  # Reclaim must defer to the native path if the comparison baseline is unavailable.
-    del saved
-    data = {**candidate, 'policies': policies}
-    _, _, kept_finding = _proposal_checks(data, (), tolerated, gap_before)
+    data = {**candidate, 'policies': prepared['data']['policies']}
+    _, _, kept_finding = _proposal_checks(data, (), prepared['tolerated'], prepared['gap_before'])
     return _proposal_has_unexpected_errors(data, finding_observations(validation), kept_finding,
-                                           _locked_supervision_keys(locked_staffing), diagnostic_proposal)
+                                           _locked_supervision_keys(prepared['locked_staffing']), diagnostic_proposal)
 
 
 def rejected_proposal(result):
@@ -1820,6 +1810,92 @@ def _diagnostic_mode(prepared, enabled):
         prepared['result'].pop('diagnostic_objective_order', None)
 
 
+def _translate_participants(data, shift, people, participants, pairs, overtime, leads, counted):
+    sid = shift['id']
+    old = {p['person_id']: p for p in shift['participants']}
+    named = {}
+    if counted is not None:
+        trainees, capacities, _ = counted
+        selected = set(people)
+        room = {pid: cap for pid, cap in sorted(capacities.items()) if pid in selected}
+        waiting = []
+        for pid in trainees:
+            if pid not in selected:
+                continue
+            current = old.get(pid, {}).get('supervisor_person_id')
+            if room.get(current, 0) > 0:
+                named[sid, pid] = current
+                room[current] -= 1
+            else:
+                waiting.append(pid)
+        for pid in waiting:
+            supervisor = max(room, key=lambda person: (room[person], person))
+            named[sid, pid] = supervisor
+            room[supervisor] -= 1
+
+    proposed, additions = [], []
+    for pid in people:
+        original = old.get(pid)
+        if original and protects_existing(data, shift, original):
+            proposed.append(old.pop(pid))
+            continue
+        key = (sid, pid)
+        participant = participants[key].copy()
+        if key in overtime:
+            participant['overtime'] = bool(overtime[key])
+        if supervisor := named.get(key) or pairs.get(key):
+            participant['supervisor_person_id'] = supervisor
+        if key in leads:
+            participant['team_lead'] = bool(leads[key])
+        same = original and all(original.get(k) == participant.get(k) for k in
+            ('start', 'end', 'participation', 'overtime', 'supervisor_person_id')) and (
+            bool(original.get('team_lead')) == bool(participant.get('team_lead')))
+        same = same and (original.get('segments') or []) == (participant.get('segments') or [])
+        proposed.append(original if same else participant)
+        if same:
+            del old[pid]
+        else:
+            additions.append(participant)
+    return proposed, additions, old
+
+
+def checkpoint_assignments(prepared, values):
+    return [[sid, pid] for (sid, pid), variable in sorted(prepared['choices'].items())
+            if sid in prepared['selected'] and values[variable.index]]
+
+
+def checkpoint_candidate(snapshot, prepared, values, assignments):
+    pairs = {(sid, pid): supervisor for (sid, pid, supervisor), variable in sorted(prepared['pairings'].items())
+             if values[variable.index]}
+    overtime, leads = ({key: values[variable.index] for key, variable in prepared[field].items()}
+                       for field in ('overtime_choices', 'lead_vars'))
+    selected = {tuple(pair) for pair in assignments}
+    additions, removals = [], []
+    for shift in prepared['data']['shifts']:
+        sid = shift['id']
+        if sid not in prepared['editable']:
+            continue
+        people = [pid for pid in prepared['by_shift'][sid] if (sid, pid) in selected]
+        _, added, removed = _translate_participants(prepared['data'], shift, people, prepared['participants'],
+            pairs, overtime, leads, prepared['counted_shifts'].get(sid))
+        additions.extend({'shift_id': sid, 'participant': copy.deepcopy(participant)} for participant in added)
+        removals.extend({'shift_id': sid, 'assignment_id': participant['id'], 'person_id': pid}
+                        for pid, participant in removed.items())
+    return {'status': 'candidate_with_gaps', 'checkpointed': True,
+            'input_fingerprint': snapshot['fingerprint'], 'algorithm_version': COMPILER_VERSION,
+            'additions': additions, 'removals': removals, **scope_receipt(snapshot)}
+
+
+def _domain_contains(domain, value):
+    return type(value) is int and any(domain[i] <= value <= domain[i + 1] for i in range(0, len(domain), 2))
+
+
+def valid_decision_prefix(model, hint, size):
+    variables = model.proto.variables
+    return (isinstance(hint, (list, tuple)) and len(hint) == size <= len(variables)
+            and all(_domain_contains(variables[index].domain, value) for index, value in enumerate(hint)))
+
+
 def _generate(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
               deterministic=False, _on_model=None, _on_objectives=None, resume_state=None, checkpoint=None, _diagnostic_continuation=False, _candidate_evidence=None):
     from .solver_resume import checkpoint_strict_conflict, resume_key, prepared_state, restore, decompress_state
@@ -1909,20 +1985,6 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
 
     last_checkpoint = [None]
 
-    def checkpoint_candidate(selected_pairs):
-        """Build a small, applyable incumbent envelope without running the validator."""
-        selected_set = set(selected_pairs)
-        original = {(shift['id'], participant['person_id']): participant
-                    for shift in snapshot['shifts'] for participant in shift['participants']
-                    if shift['id'] in prepared['selected']}
-        additions = [{'shift_id': sid, 'participant': copy.deepcopy(prepared['participants'][sid, pid])}
-                     for sid, pid in selected_pairs if (sid, pid) not in original and (sid, pid) in prepared['participants']]
-        removals = [{'shift_id': sid, 'assignment_id': participant['id'], 'person_id': pid}
-                    for (sid, pid), participant in sorted(original.items()) if (sid, pid) not in selected_set]
-        return {'status': 'candidate_with_gaps', 'checkpointed': True,
-                'input_fingerprint': snapshot['fingerprint'], 'algorithm_version': COMPILER_VERSION,
-                'additions': additions, 'removals': removals, **scope_receipt(snapshot)}
-
     def keep_hint(values, *, score_verified=False):
         # Score arithmetic is completed outside the search budget before a proposal is validated.
         hint = values[:prepared['score_variable_start']]
@@ -1930,14 +1992,13 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         state['hint'] = hint
         state['has_solution'] = True
         state['score_verified'] = score_verified or verified
-        selected_pairs = [(sid, pid) for (sid, pid), variable in sorted(prepared['choices'].items())
-            if sid in prepared['selected'] and values[variable.index]]
-        state['checkpoint_assignments'] = [list(pair) for pair in selected_pairs]
-        state['result'] = checkpoint_candidate(selected_pairs)
         state['search_elapsed_seconds'] = control.timings()['search_seconds']
         now = time.monotonic()
         if checkpoint is not None and (score_verified and not verified
                 or last_checkpoint[0] is None or now - last_checkpoint[0] >= CHECKPOINT_INTERVAL_SECONDS):
+            assignments = checkpoint_assignments(prepared, hint)
+            state['checkpoint_assignments'] = assignments
+            state['result'] = checkpoint_candidate(snapshot, prepared, hint, assignments)
             checkpoint(state)
             last_checkpoint[0] = now
 
@@ -2102,7 +2163,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             domain = variable.domain
             if len(domain) == 2 and domain[0] == domain[1] == value:
                 continue
-            if not any(domain[i] <= value <= domain[i + 1] for i in range(0, len(domain), 2)):
+            if not _domain_contains(domain, value):
                 return None, cp_model.INFEASIBLE, None
             domain.clear()
             domain.extend([value, value])
@@ -2515,61 +2576,16 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 'model_invalid' if status == cp_model.MODEL_INVALID else 'unknown_time_limit' if feasibility_only else 'needs_more_time'}
     chosen_pairs = {(s, person): supervisor for (s, person, supervisor), chosen in sorted(pairs.items()) if chosen}
 
-    def name_pairs(sid, old, values):
-        """Name a supervisor for each trainee of a counted shift: keep the current one where it
-        still fits, then the supervisor with most room. The model guarantees enough capacity."""
-        trainees, caps, _ = counted_shifts[sid]
-        room = {pid: cap for pid, cap in sorted(caps.items()) if values[sid, pid]}
-        named, waiting = {}, []
-        for pid in trainees:
-            if not values[sid, pid]:
-                continue
-            current = old.get(pid, {}).get('supervisor_person_id')
-            if room.get(current, 0) > 0:
-                named[sid, pid] = current
-                room[current] -= 1
-            else:
-                waiting.append(pid)
-        for pid in waiting:
-            supervisor = max(room, key=lambda s: (room[s], s))
-            named[sid, pid] = supervisor
-            room[supervisor] -= 1
-        return named
-
     original_findings = None
     for shift in shifts:
         control.check()
         sid = shift['id']
         if sid not in editable:
             continue
-        old = {p['person_id']: p for p in shift['participants']}
-        proposed = []
-        if sid in counted_shifts:
-            chosen_pairs.update(name_pairs(sid, old, values))
-        for pid in by_shift[sid]:
-            if not values[sid, pid]:
-                continue
-            p = participants[sid, pid]
-            if pid in old and protects_existing(data, shift, old[pid]):
-                proposed.append(old.pop(pid))
-                continue
-            if (sid, pid) in overtime_values:
-                p['overtime'] = bool(overtime_values[sid, pid])
-            pair = chosen_pairs.get((sid, pid))
-            if pair:
-                p['supervisor_person_id'] = pair
-            if (sid, pid) in lead_values:
-                p['team_lead'] = bool(lead_values[sid, pid])
-            original = old.get(pid)
-            same = original and all(original.get(k) == p.get(k) for k in
-                ('start', 'end', 'participation', 'overtime', 'supervisor_person_id')) and (
-                bool(original.get('team_lead')) == bool(p.get('team_lead')))
-            same = same and (original.get('segments') or []) == (p.get('segments') or [])
-            proposed.append(original if same else p)
-            if same:
-                del old[pid]
-            else:
-                result['additions'].append({'shift_id': sid, 'participant': p, **duty_labels(data, shift)})
+        people = [pid for pid in by_shift[sid] if values[sid, pid]]
+        proposed, added, old = _translate_participants(data, shift, people, participants, chosen_pairs,
+                                                       overtime_values, lead_values, counted_shifts.get(sid))
+        result['additions'].extend({'shift_id': sid, 'participant': p, **duty_labels(data, shift)} for p in added)
         if old and original_findings is None:
             original_findings = defaultdict(list)
             for f in finding_observations(original_validation or evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False)):

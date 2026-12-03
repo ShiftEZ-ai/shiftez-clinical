@@ -249,6 +249,43 @@ def test_checkpoint_rejects_a_worker_that_no_longer_owns_an_authorised_attempt(h
         assert saved_state(db.get(m.Job, job_id)) == (state if lost_ownership == 'new_attempt' else None)
 
 
+def test_late_checkpoint_cannot_take_away_continue_after_cancel(budget_h):
+    from .test_autoschedule_budget_api import start
+
+    h = budget_h
+    _, job = start(h)
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    kept = {}
+
+    class CheckpointSaved(Exception):
+        pass
+
+    def save(state):
+        assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+        if state.get('score_verified') is True:
+            kept.update(state)
+            raise CheckpointSaved
+
+    with pytest.raises(CheckpointSaved):
+        cp_sat.generate(claim['input'], 3, deterministic=True, checkpoint=save)
+    cancelled = h.command('coordinator', 'job.cancel', {'reason': 'Cancel this test run'}, job['id'])['job']
+    assert cancelled['status'] == 'cancelled' and cancelled['result'] is None
+    pending = {**kept, 'search_elapsed_seconds': kept['search_elapsed_seconds'] + 1}
+    assert not retry_write(engine, lambda db: worker.checkpoint_job(db, claim, pending))
+    with transaction(engine) as db:
+        row = db.get(m.Job, job['id'])
+        assert row.result is None and row.resume_checkpoint['hint'] == kept['hint']
+        spent = row.search_control['spent_seconds']
+        assert spent == kept['search_elapsed_seconds']
+    current = h.command('coordinator', 'job.continue', {'reason': 'Continue the saved search'}, job['id'])['job']
+    assert current['status'] == 'queued' and current['continuation']['previous_search_seconds'] == spent
+    with transaction(engine) as db:
+        previous, continued = db.get(m.Job, job['id']), db.get(m.Job, current['id'])
+        assert previous.resume_state is None and previous.resume_checkpoint is None
+        assert continued.resume_state['key'] == kept['key'] and continued.resume_checkpoint['hint'] == kept['hint']
+
+
 @pytest.mark.parametrize('has_checkpoint', [True, False])
 def test_exhausted_worker_recovery_keeps_saved_work_as_a_resumable_result(h, has_checkpoint):
     job_id = generation_job(h)
@@ -439,6 +476,67 @@ def test_native_worker_compresses_preparation_once_outside_write_transactions(h,
         assert len(row.resume_state['data']) < 5000
         assert saved_state(row)['hint'] == [1]
         assert saved_state(row)['model'] == 'x' * 200_000
+
+
+@pytest.mark.parametrize('saved', ['current', 'wrong_edits', 'wrong_attendance', 'unusable_model'])
+def test_compact_recovery_uses_the_native_lead_decision(budget_h, saved):
+    from copy import deepcopy
+    from packages.domain.proposal_reconciliation import overlay
+    from packages.domain.validation import evaluate
+    from .test_team_lead import END, START, lead_type
+
+    h = budget_h
+    lead, fixed = h.seed['people'][:2]
+    workspace = h.shift(h.workspace(), typ=lead_type(h), people=[lead, {
+        'person_id': fixed, 'start': START, 'end': END, 'fixed': True}])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
+                    'generation_options': {'mode': 'fill_gaps'}}, revision=workspace['revision'])['job']
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+
+    class CheckpointSaved(Exception):
+        pass
+
+    def save(state):
+        assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+        if state.get('score_verified') is True:
+            raise CheckpointSaved
+
+    snapshot = deepcopy(claim['input'])
+    with pytest.raises(CheckpointSaved):
+        cp_sat.generate(claim['input'], 3, deterministic=True, checkpoint=save)
+    assert claim['input'] == snapshot
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job['id'])
+        checkpoint = deepcopy(row.resume_checkpoint)
+        [added], [removed] = checkpoint['result']['additions'], checkpoint['result']['removals']
+        assert added['participant']['person_id'] == removed['person_id'] == lead
+        assert added['participant']['team_lead'] is True
+        assert {person for _, person in checkpoint['checkpoint_assignments']} == {lead, fixed}
+        if saved == 'wrong_edits':
+            [shift] = [shift for shift in snapshot['shifts'] if shift['id'] == added['shift_id']]
+            original = next(p for p in shift['participants'] if p['person_id'] == fixed)
+            checkpoint['result']['additions'] = [{**added, 'participant': {**original, 'team_lead': True}}]
+            checkpoint['result']['removals'] = [{**removed, 'assignment_id': original['id'], 'person_id': fixed}]
+            assert evaluate(overlay(snapshot, checkpoint['result'], [0], [0]))['valid']
+        if saved == 'wrong_attendance':
+            checkpoint['checkpoint_assignments'].pop()
+        if saved == 'unusable_model':
+            row.resume_state = {'key': checkpoint['key'], 'model': 'unusable native model', 'prepared': {}}
+        row.resume_checkpoint = checkpoint
+
+    # Exercise the guarded finish and the public reads for the current envelope and stale variants.
+    with transaction(engine) as db:
+        result = worker.needs_more_time(db.get(m.Job, job['id']))
+    assert retry_write(engine, lambda db: worker.finish_job(db, claim, result, None))
+    result = h.get('coordinator', f"/api/jobs/{job['id']}?full=true")['job']['result']
+    if saved == 'current':
+        assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        assert result['additions'] == [added] and result['removals'] == [removed]
+    else:
+        assert result['status'] == 'needs_more_time' and result['resume_available']
+        assert not result.get('additions') and not result.get('removals')
 
 
 def test_completed_proposal_clears_private_resume_state_atomically(h):

@@ -10,6 +10,7 @@ from datetime import timedelta
 import logging
 import time
 import threading
+import zlib
 from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 import httpx
@@ -28,7 +29,7 @@ from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings
 from apps.api.schema import require_current_schema
-from apps.api.serialization import JOB_CANDIDATE_PREPARATION, JOB_RESULT_VISIBILITY, job_progress_record, job_read_metadata
+from apps.api.serialization import JOB_CANDIDATE_PREPARATION, job_progress_record, job_read_metadata
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.services.generation_resume import (RESUMABLE_GENERATION_RESULTS,
@@ -568,7 +569,8 @@ def saved_generation_candidate(job, *, compact=False):
             if preparation.get('key') != generation_preparation_key(snapshot):
                 return None
         return coerce_diagnostic_candidate(snapshot, result)
-    if not compact or snapshot.get('generation_engine') != 'cp_sat':
+    if (not compact or snapshot.get('generation_engine') != 'cp_sat'
+            or snapshot.get('fingerprint') != job.input_fingerprint):
         return None
     checkpoint = job.resume_checkpoint or {}
     result = checkpoint.get('result')
@@ -580,33 +582,46 @@ def saved_generation_candidate(job, *, compact=False):
     if (job.resume_state or {}).get('key') != key or checkpoint.get('key') != key:
         return None
 
+    from packages.domain.cp_sat import (_diagnostic_mode, checkpoint_assignments, checkpoint_candidate,
+                                       checkpoint_has_unexpected_errors, rejected_proposal, valid_decision_prefix)
     from packages.domain.generation_scope import scope_receipt
     from packages.domain.proposal_reconciliation import overlay
+    from packages.domain.solver_resume import decompress_state, restore
 
     scope = scope_receipt(result)
-    if scope != scope_receipt(snapshot):
+    if scope != scope_receipt(snapshot) or result.get('algorithm_version') != snapshot.get('compiler_version'):
         return None
     diagnostic = bool(snapshot.get('diagnostic_proposal') or checkpoint.get('diagnostic_proposal'))
+    try:
+        prepared = restore(decompress_state(job.resume_state), key)
+        if prepared is None:
+            return None
+        _diagnostic_mode(prepared, diagnostic)
+        hint = checkpoint.get('hint')
+        if not valid_decision_prefix(prepared['model'], hint, prepared['score_variable_start']):
+            return None
+        assignments = checkpoint_assignments(prepared, hint)
+        expected = checkpoint_candidate(snapshot, prepared, hint, assignments)
+        if assignments != checkpoint['checkpoint_assignments'] or any(
+                result.get(field) != expected[field] for field in ('additions', 'removals')):
+            return None
+    except (AttributeError, EOFError, IndexError, KeyError, OSError, TypeError, ValueError, zlib.error):
+        return None
+
     # A checkpoint has a native incumbent but no terminal solver receipt or objective proof.
-    result = {key: result[key] for key in ('checkpointed', 'input_fingerprint', 'algorithm_version',
-                                          'additions', 'removals') if key in result}
+    result = expected
     if diagnostic:
         result['diagnostic_proposal'] = True
-    additions = list(range(len(result.get('additions') or [])))
-    removals = list(range(len(result.get('removals') or [])))
+    additions = list(range(len(result['additions'])))
+    removals = list(range(len(result['removals'])))
     candidate = overlay(snapshot, result, additions, removals)
     validation = evaluate(candidate)
-    if not validation.get('valid') or validation.get('error_count'):
-        from packages.domain.cp_sat import checkpoint_has_unexpected_errors, rejected_proposal
-
-        unexpected = checkpoint_has_unexpected_errors(candidate, validation, job.resume_state, diagnostic)
-        if unexpected is None:
-            return None
-        if unexpected:
-            receipt = rejected_proposal({**needs_more_time(job), **scope})
-            receipt['search_stop'] = {'reason': 'failed', 'search_seconds': receipt['search_elapsed_seconds'],
-                                      'detail': receipt['message']}
-            return retain_checkpoint_strict_conflict(job, receipt)
+    if (not validation.get('valid') or validation.get('error_count')) and checkpoint_has_unexpected_errors(
+            candidate, validation, prepared, diagnostic):
+        receipt = rejected_proposal({**needs_more_time(job), **scope})
+        receipt['search_stop'] = {'reason': 'failed', 'search_seconds': receipt['search_elapsed_seconds'],
+                                  'detail': receipt['message']}
+        return retain_checkpoint_strict_conflict(job, receipt)
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
@@ -1033,8 +1048,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
         result = {'status': 'refused', 'error': error_detail}
     if feasibility_projection is not None and not error:
         metadata, job.result_summary = feasibility_projection
-        job.read_metadata = {**(job.read_metadata or metadata), 'result': metadata['result'],
-                             JOB_RESULT_VISIBILITY: True}
+        job.read_metadata = {**(job.read_metadata or metadata), 'result': metadata['result']}
     elif generation:
         error = finalize_generation_result(db, job, result, error, days=resume_days(db, claim), expired=cache_expired)
     else:
@@ -1109,11 +1123,15 @@ def checkpoint_job(db, claim, state, *, prepared=None):
     """Commit the current authorised attempt's preparation and evidence until it finishes."""
     job = db.get(m.Job, claim['id'], with_for_update=True, populate_existing=True, options=[load_only(
         m.Job.status, m.Job.attempts, m.Job.requested_by, m.Job.department_id, m.Job.kind, m.Job.resume_checkpoint,
-        m.Job.workspace_id, m.Job.input_fingerprint, m.Job.search_control, m.Job.result, m.Job.read_metadata, m.Job.worker_id)])
+        m.Job.workspace_id, m.Job.input_fingerprint, m.Job.search_control, m.Job.result, m.Job.read_metadata, m.Job.worker_id,
+        m.Job.created_at, m.Job.completed_at, m.Job.error_code)])
     if not job or job.attempts != claim['attempt'] or job.worker_id != WORKER_ID:
         return False
     if job.status != 'running':
-        if job.status in {'cancelled', 'failed'}:
+        # A terminal command owns the retained checkpoint. Recheck its authority before cleanup.
+        if job.status in {'cancelled', 'failed'} and not (
+                job.completed_at is not None and has_generation_checkpoint(job)
+                and generation_resume_available(db, job, days=resume_days(db, claim), error=job.error_code)):
             clear_generation_resume(db, job_id=job.id)
         return False
     candidate = state.get('result')

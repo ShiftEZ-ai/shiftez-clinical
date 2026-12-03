@@ -3627,7 +3627,7 @@ def create_app(settings: Settings | None = None, engine=None):
             retained = metadata(job, load_legacy=False, legacy_results=legacy)
             if job.id in legacy:
                 result = legacy[job.id]
-            elif retained.get(JOB_RESULT_VISIBILITY) is False:
+            elif (retained['result'] or {}).get(JOB_RESULT_VISIBILITY) is False:
                 result = retained['result']
             else:
                 if full:
@@ -3637,7 +3637,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                   else job_result_projection(job.kind, job.result))
                     # Apply the current read projection to summaries retained by older workers too.
                     result = job_detail_result(job.kind, (projection or {}).get('result'))
-                result = public_generation_result(job_result_with_reconciliation(job, result))
+                result = public_generation_result(job_result_with_reconciliation(job, result),
+                                                  input_fingerprint=job.input_fingerprint)
             include_events = job.kind == 'generation' and job.status == 'running'
             if include_events:
                 snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(

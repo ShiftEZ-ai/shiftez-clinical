@@ -9,7 +9,7 @@ from packages.domain.time import aware
 from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
 from packages.domain.generation_scope import selected_session_ids
-from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS, provisional_checkpoint
+from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS, bound_strict_conflict, provisional_checkpoint
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope')
@@ -259,33 +259,48 @@ def candidate_evidence_count(reference):
     return None
 
 
-def public_generation_result(result, *, can_resume=False):
+def public_generation_result(result, *, can_resume=False, input_fingerprint=None):
     if not provisional_checkpoint(result):
         return result
-    # A historical checkpoint can carry an independent strict proof or stop receipt. Its candidate is private.
-    stop = result.get('search_stop') or {}
+    # Older receipts can contain independent stop facts and a strict proof alongside private edits.
+    stop = result.get('search_stop')
+    stop = stop if isinstance(stop, dict) else {}
+    legacy_reasons = {'target_gap': 'gap', 'target_score': 'score', 'stop_by': 'clock', 'slice_limit': 'time_limit'}
     reason = stop.get('reason')
-    conflict = result.get('conflict') or {}
+    outer = result.get('stop_reason')
+    if not isinstance(outer, str):
+        outer = None
+    normalized_outer = legacy_reasons.get(outer, outer)
+    reason = legacy_reasons.get(reason, reason) if isinstance(reason, str) else None
+    if reason not in GENERATION_STOP_REASONS:
+        reason = normalized_outer
     status = result.get('status')
+    fingerprint = result.get('input_fingerprint')
     terminal_error = status in GENERATION_RUN_ERROR_RESULTS
-    strict = (status == 'requirements_conflict' and conflict.get('strict_status') == 'INFEASIBLE'
-              and conflict.get('implementation_error') is not True)
-    if not (strict or terminal_error) and (
-            reason not in GENERATION_STOP_REASONS or reason in {'optimal', 'model_proven', 'conflict', 'cancelled'}):
+    strict = (status == 'requirements_conflict' and (input_fingerprint is None or fingerprint == input_fingerprint)
+              and bound_strict_conflict(result.get('conflict'), fingerprint))
+    stopped = reason in GENERATION_STOP_REASONS and reason not in {'optimal', 'model_proven', 'conflict', 'cancelled'}
+    if not (strict or terminal_error or stopped):
         return None
     resumable = can_resume and not terminal_error and reason not in {'failed', 'no_search'}
-    value = {'status': status if strict or terminal_error else 'needs_more_time' if resumable else None}
+    if not (strict or terminal_error):
+        status = 'failed' if reason == 'failed' else 'needs_more_time' if resumable else 'stopped'
+    value = {'status': status}
     if result.get('algorithm_version'):
         value['algorithm_version'] = result['algorithm_version']
     if strict:
         value['conflict'] = {'strict_status': 'INFEASIBLE'}
     if resumable:
         value['resume_available'] = True
-    if reason in GENERATION_STOP_REASONS:
+    if reason in GENERATION_STOP_REASONS and (reason != 'conflict' or strict):
         from .services.generation_resume import search_seconds
-        value['search_stop'] = {'reason': reason, 'search_seconds': search_seconds(stop.get('search_seconds')),
-                                'detail': ''}
-        value['stop_reason'] = result.get('stop_reason') or reason
+        seconds = search_seconds(stop.get('search_seconds'))
+        value['search_stop'] = {'reason': reason, 'search_seconds': seconds, 'detail': ''}
+        value['search_elapsed_seconds'] = seconds
+        outer_reason = {'gap': 'target_gap', 'score': 'target_score', 'clock': 'stop_by'}.get(reason, reason)
+        if outer_reason in {'optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',
+                            'operator_stop', 'conflict'}:
+            value['stop_reason'] = outer if normalized_outer == reason and outer in legacy_reasons else outer_reason
     return value
 
 
@@ -350,7 +365,7 @@ def job_result_metadata(result, *, include_error_detail=False):
     value = {'status': result.get('status')}
     if include_error_detail and (error_detail := job_error_detail(result)) is not None:
         value['error_detail'] = error_detail
-    for key in ('solver_status', 'search_stop', 'score_completed'):
+    for key in ('solver_status', 'search_stop', 'score_completed', 'search_elapsed_seconds'):
         if key in result:
             value[key] = deepcopy(result[key])
     if 'solver_status' in result and 'score' in result:
@@ -396,6 +411,17 @@ def job_result_metadata(result, *, include_error_detail=False):
     return value
 
 
+def indexed_job_result(result, manifest, *, input_fingerprint=None):
+    public = public_generation_result(result, input_fingerprint=input_fingerprint)
+    value = job_result_metadata(public, include_error_detail=True)
+    if manifest is not None:
+        value = {**(value or {}), 'generation_manifest': deepcopy(manifest)}
+    if value is not None:
+        # Classify the projection itself. Older writers replace it while copying outer metadata.
+        value[JOB_RESULT_VISIBILITY] = not provisional_checkpoint(result)
+    return value
+
+
 def job_read_metadata(snapshot, result):
     # Always recorded (None when not recoverable), so a detail read never reloads the frozen input to find it again.
     snapshot = {**snapshot, 'run_context': job_run_context(snapshot) if 'workspace' in snapshot else None}
@@ -403,14 +429,10 @@ def job_read_metadata(snapshot, result):
         snapshot['input_manifest'] = {key: snapshot['input_manifest'][key] for key in (
             'format', 'token', 'components', 'dirty_hint') if key in snapshot['input_manifest']}
         snapshot.setdefault('currency_hint', snapshot['input_manifest'].get('dirty_hint'))
-    result_value = job_result_metadata(result, include_error_detail=True)
-    if snapshot.get('generation_manifest') is not None and not provisional_checkpoint(result):
-        result_value = {**(result_value or {}), 'generation_manifest': deepcopy(snapshot['generation_manifest'])}
     value = {'input_snapshot': {key: snapshot[key] for key in JOB_INPUT_FIELDS if key in snapshot
                                 and (snapshot[key] is not None or key in ('generation_engine', 'run_context'))},
-             'result': result_value}
-    if result is not None:
-        value[JOB_RESULT_VISIBILITY] = not provisional_checkpoint(result)
+             'result': indexed_job_result(result, snapshot.get('generation_manifest'),
+                                          input_fingerprint=snapshot.get('fingerprint'))}
     if snapshot.get('_deferred_generation'):
         # The request token is an internal lease value until the worker freezes the inputs.
         value['input_fingerprint'] = None
@@ -624,7 +646,7 @@ def job_outcome(status, result):
         return 'partial'
     if result.get('status') == 'candidate_feasible' or validation.get('valid') is True:
         return 'complete'
-    if result.get('status') is None and result.get('search_stop'):
+    if result.get('status') in {None, 'stopped'} and result.get('search_stop'):
         return 'needs_more_time'
     return 'needs_more_time' if result.get('status') in RESUMABLE_GENERATION_RESULTS else 'failed'
 
@@ -670,7 +692,7 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
         result = job_result_with_reconciliation(row, result)
     if row.kind == 'generation':
         from .services.generation_resume import generation_search_receipt
-        result = public_generation_result(result)
+        result = public_generation_result(result, input_fingerprint=row.input_fingerprint)
         _, continuation = generation_search_receipt(snapshot, result, (row.search_control or {}).get('spent_seconds'))
         if continuation is not None:
             value['continuation'] = continuation
@@ -694,6 +716,8 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
                 manifest = None
                 if result == {'status': None}:
                     result = value['result'] = None
+            elif result.get('status') is None:
+                result['status'] = row.status
         retained = manifest.get('result') if isinstance(manifest, dict) else None
         if isinstance(retained, dict):
             if (count := candidate_evidence_count(retained.get(CANDIDATE_EVIDENCE_REF))) is not None:

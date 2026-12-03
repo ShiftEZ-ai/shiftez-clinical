@@ -215,6 +215,55 @@ def generation_views(h, workspace_id, job_id):
             h.get('coordinator', path + '/status')['job'], next(row for row in history if row['id'] == job_id))
 
 
+@pytest.mark.parametrize('binding', ['matching', 'different_input', 'missing_error_flag'])
+def test_legacy_conflict_reads_and_continue_use_the_same_input_proof(budget_h, binding):
+    from sqlalchemy import update
+    from apps.api import models as m
+    from apps.api.db import retry_write, transaction
+    from apps.api.serialization import JOB_RESULT_VISIBILITY
+    from apps.worker import main as worker
+
+    h = budget_h
+    h.policy({'kind': 'restriction'})
+    workspace, job = start(h, {'on_conflict': 'report'})
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+
+    def save(state):
+        assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+
+    result = cp_sat.generate(claim['input'], 3, deterministic=True, checkpoint=save)
+    assert result['status'] == 'requirements_conflict'
+    assert retry_write(engine, lambda db: worker.finish_job(db, claim, result, None))
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job['id'])
+        assert row.resume_state and row.resume_checkpoint['strict_conflict']
+        conflict = dict(result['conflict'])
+        if binding == 'different_input':
+            conflict['input_fingerprint'] = 'different input'
+        if binding == 'missing_error_flag':
+            conflict.pop('implementation_error')
+        stop = result['search_stop'] if binding == 'matching' else {
+            'reason': 'operator_stop', 'search_seconds': 1, 'detail': 'Private staged notes'}
+        raw = {**row.result, 'checkpointed': True, 'conflict': conflict, 'search_stop': stop}
+        indexed = {key: value for key, value in row.read_metadata['result'].items() if key != JOB_RESULT_VISIBILITY}
+        db.execute(update(m.Job).where(m.Job.id == row.id).values(
+            result=raw, read_metadata={**row.read_metadata, 'result': indexed}, revision=m.Job.revision + 1))
+
+    expected = 'requirements_conflict' if binding == 'matching' else 'needs_more_time'
+    for view in generation_views(h, workspace['id'], job['id']):
+        assert view['result']['status'] == expected
+        assert view['result']['resume_available']
+        assert view['search_stop']['reason'] == ('conflict' if binding == 'matching' else 'operator_stop')
+    current = h.command('coordinator', 'job.continue', {'reason': 'Continue from search evidence'}, job['id'])['job']
+    with transaction(engine) as db:
+        row = db.get(m.Job, current['id'])
+        assert bool(row.input_snapshot.get('diagnostic_proposal')) is (binding == 'matching')
+        assert row.input_snapshot['generation_options']['on_conflict'] == (
+            'continue_flagged' if binding == 'matching' else 'report')
+        assert row.resume_state['key'] == row.resume_checkpoint['key']
+
+
 def assert_no_proposal(views, status):
     for view in views:
         assert view['status'] == status
@@ -649,7 +698,8 @@ def test_worker_reclaim_checks_native_score_evidence_when_finish_is_lost(budget_
                                        'optimality_proven': False}}
             db.execute(update(m.Job).where(m.Job.id == job_id).values(
                 result=legacy, result_summary={'result': legacy},
-                read_metadata={**row.read_metadata, 'result': retained}, revision=m.Job.revision + 1))
+                read_metadata={**row.read_metadata, '_result_visible': True, 'result': retained},
+                revision=m.Job.revision + 1))
 
         retry_write(engine, install_legacy_projection)
         assert_no_proposal(generation_views(h, workspace['id'], job_id), 'running')

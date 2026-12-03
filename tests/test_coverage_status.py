@@ -253,7 +253,7 @@ def test_job_api_preserves_final_outcome_separately_from_strict_proof(h):
     assert history['result']['generation_outcome']['status'] == 'INFEASIBLE'
     with transaction(h.app.state.engine) as db:
         from apps.api.services.job_reads import status_metadata
-        assert status_metadata(db, job_id)['result']['generation_outcome']['status'] == 'INFEASIBLE'
+        assert status_metadata(db, db.get(m.Job, job_id))['result']['generation_outcome']['status'] == 'INFEASIBLE'
         assert db.get(m.Job, job_id).result == raw
 
 

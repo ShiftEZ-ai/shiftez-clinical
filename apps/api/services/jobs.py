@@ -20,7 +20,7 @@ from .generation_resume import (clear_generation_resume, generation_created_at, 
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
                                 generation_resume_days, generation_search_receipt)
 from packages.domain.generation import assignment_fixed, keep_assignment
-from packages.domain.generation_outcome import provisional_checkpoint
+from packages.domain.generation_outcome import bound_strict_conflict, provisional_checkpoint
 from packages.domain.generation_scope import population_allows, selected_session_ids
 from apps.api.workspace_baselines import baseline_reference, generation_manifest
 from .generation_scope import require_generation_sessions_in_scope
@@ -552,7 +552,8 @@ def continue_generation(db, actor, command, settings):
     from .planning_groups import guard_frozen_generation, guard_job_control
     guard_job_control(db, actor, previous)
     checkpoint_candidate = has_generation_checkpoint(previous)
-    resumable_result = (previous.result or {}).get('status') in RESUMABLE_GENERATION_RESULTS
+    result = previous.result or {}
+    resumable_result = not provisional_checkpoint(result) and result.get('status') in RESUMABLE_GENERATION_RESULTS
     require(previous.kind == 'generation' and previous.status in {'succeeded', 'failed', 'cancelled'}
             and (resumable_result or checkpoint_candidate),
             'JOB_STATE', 'Continue an auto-schedule run that has a saved checkpoint', 409)
@@ -587,7 +588,13 @@ def continue_generation(db, actor, command, settings):
         'max_search_minutes': baseline_defaults.max_search_minutes}
     if value.minutes is not None:
         snapshot['generation_options']['search_minutes'] = value.minutes
-    if (previous.result or {}).get('status') == 'requirements_conflict' and has_generation_checkpoint(previous):
+    expired = resume_expired(previous, settings.generation_resume_days)
+    prepared = None if expired else previous.resume_state
+    checkpoint = None if expired else previous.resume_checkpoint
+    has_strict_result = result.get('status') == 'requirements_conflict'
+    strict = (has_strict_result and result.get('input_fingerprint') == previous.input_fingerprint
+              and bound_strict_conflict(result.get('conflict'), previous.input_fingerprint))
+    if strict and checkpoint_candidate and (prepared or {}).get('key') == key and (checkpoint or {}).get('key') == key:
         # This is the explicit "Continue anyway" transition: retain the
         # prepared model and tell the worker to enter least-breaks mode.
         snapshot['diagnostic_proposal'] = True
@@ -606,15 +613,14 @@ def continue_generation(db, actor, command, settings):
                                 'search_seconds': 0,
                                 'total_search_seconds': previous_spent}
     guard_frozen_generation(db, actor, workspace, snapshot)
-    expired = resume_expired(previous, settings.generation_resume_days)
-    prepared = None if expired else previous.resume_state
-    checkpoint = None if expired else previous.resume_checkpoint
-    if checkpoint and 'result' in checkpoint:
-        # Continue inherits native hints. A recoverable receipt must be staged by the new run.
-        checkpoint = {name: item for name, item in checkpoint.items() if name != 'result'}
-    if checkpoint and 'strict_conflict' in checkpoint and (
-            (prepared or {}).get('key') != key or not checkpoint_strict_conflict(checkpoint, key, previous.input_fingerprint)):
-        checkpoint = {name: item for name, item in checkpoint.items() if name != 'strict_conflict'}
+    if checkpoint:
+        # Continue inherits native hints. The new run must stage its own recoverable receipt.
+        discard = {'result'}
+        if (prepared or {}).get('key') != key or not checkpoint_strict_conflict(checkpoint, key, previous.input_fingerprint):
+            discard.add('strict_conflict')
+        if has_strict_result and not strict and options.on_conflict == 'report' and checkpoint.get('diagnostic_proposal'):
+            discard.update({'diagnostic_proposal', 'hint', 'has_solution', 'score_verified'})
+        checkpoint = {name: item for name, item in checkpoint.items() if name not in discard}
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
         kind='generation', input_fingerprint=previous.input_fingerprint, input_snapshot=snapshot,
         resume_state=prepared, resume_checkpoint=checkpoint,

@@ -1,5 +1,5 @@
 """Read projections leave immutable job inputs and detailed solver evidence in storage."""
-from sqlalchemy import Integer, JSON, and_, case, cast, column, func, literal, select, true, tuple_, type_coerce
+from sqlalchemy import Integer, JSON, and_, case, cast, column, func, literal, or_, select, true, tuple_, type_coerce
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 
 from apps.api import models as m
@@ -31,30 +31,48 @@ def legacy_generation_results(db, versions):
         return {}
     job, raw = m.Job, m.Job.result
     stop, conflict = raw['search_stop'], raw['conflict']
+    checkpoint = job.resume_checkpoint
+    if db.get_bind().dialect.name == 'sqlite':
+        explicit_no_error = func.json_type(raw, '$.conflict.implementation_error') == 'false'
+    else:
+        error = conflict['implementation_error']
+        explicit_no_error = and_(func.json_typeof(error) == 'boolean',
+                                 conflict['implementation_error'].as_string() == 'false')
     rows = db.execute(select(job.id, raw['status'].as_string(), raw['algorithm_version'].as_string(),
-        provisional_result_column(),
+        job.input_fingerprint, raw['input_fingerprint'].as_string(), provisional_result_column(),
         raw['stop_reason'].as_string(), stop['reason'].as_string(), stop['search_seconds'].as_float(),
-        conflict['strict_status'].as_string(), conflict['implementation_error'].as_boolean().is_(True),
+        conflict['strict_status'].as_string(), explicit_no_error,
+        conflict['input_fingerprint'].as_string(),
         and_(raw['resume_available'].as_boolean().is_(True), job.resume_state.is_not(None),
-             job.resume_checkpoint.is_not(None), job.status.in_(['succeeded', 'failed'])))
+             job.status.in_(['succeeded', 'failed']),
+             or_(checkpoint['has_solution'].as_boolean().is_(True),
+                 checkpoint['hint', 0].as_string().is_not(None),
+                 checkpoint['checkpoint_assignments', 0, 0].as_string().is_not(None),
+                 and_(checkpoint['strict_conflict', 'strict_status'].as_string() == 'INFEASIBLE',
+                      checkpoint['strict_conflict', 'implementation_error'].as_boolean().is_(False),
+                      checkpoint['strict_conflict', 'input_fingerprint'].as_string() == job.input_fingerprint))))
         .where(tuple_(job.id, job.revision).in_(versions), job.kind == 'generation',
-               job.read_metadata[JOB_RESULT_VISIBILITY].as_boolean().is_(None))).all()
+               job.read_metadata['result', JOB_RESULT_VISIBILITY].as_boolean().is_(None))).all()
     # If the row moved between statements, its old projection cannot authorize disclosure.
     overrides = dict.fromkeys(job_id for job_id, _ in versions)
-    for job_id, status, algorithm, provisional, stopped, reason, seconds, strict, error, can_resume in rows:
+    for (job_id, status, algorithm, fingerprint, result_fingerprint, provisional, stopped, reason, seconds,
+         strict, no_error, conflict_fingerprint, can_resume) in rows:
         if not provisional:
             if status:
                 overrides.pop(job_id)
             continue
         overrides[job_id] = public_generation_result({'checkpointed': True, 'status': status,
-            'algorithm_version': algorithm, 'stop_reason': stopped, 'search_stop': {'reason': reason, 'search_seconds': seconds},
-            'conflict': {'strict_status': strict, 'implementation_error': error}}, can_resume=can_resume)
+            'algorithm_version': algorithm, 'input_fingerprint': result_fingerprint, 'stop_reason': stopped,
+            'search_stop': {'reason': reason, 'search_seconds': seconds},
+            'conflict': {'strict_status': strict, 'implementation_error': False if no_error else None,
+                         'input_fingerprint': conflict_fingerprint}},
+            can_resume=can_resume, input_fingerprint=fingerprint)
     return overrides
 
 
 def legacy_projection_versions(jobs):
     return [(job.id, job.revision) for job in jobs if job.kind == 'generation' and job.read_metadata
-            and job.read_metadata.get('result') and job.read_metadata.get(JOB_RESULT_VISIBILITY) is None]
+            and (result := job.read_metadata.get('result')) and result.get(JOB_RESULT_VISIBILITY) is None]
 
 
 def metadata(job, *, load_legacy=True, legacy_results=None):
@@ -63,7 +81,10 @@ def metadata(job, *, load_legacy=True, legacy_results=None):
         projection = job_read_metadata(job.input_snapshot, job_result_with_reconciliation(job, job.result)) if load_legacy else {'input_snapshot': {}, 'result': None}
     result = projection['result']
     if legacy_results and job.id in legacy_results:
+        manifest = (result or {}).get('generation_manifest')
         result = job_result_metadata(legacy_results[job.id])
+        if manifest is not None and (manifest.get('result') or {}).get('status') is None:
+            result = {**(result or {}), 'generation_manifest': manifest}
     # Missing retained context is unknown, not a request to reload the frozen input blob.
     return {**projection, 'input_snapshot': {'run_context': None, **projection['input_snapshot']}, 'result': result}
 
@@ -73,7 +94,8 @@ def status_metadata(db, job):
     from apps.api.serialization import JOB_INPUT_FIELDS, JOB_SUMMARY_FIELDS
     inputs = [key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest'}]
     paths = [('generation_outcome',), ('status',), ('algorithm_version',), ('diagnostic_proposal',), ('change_count',),
-             ('solver_status',), ('score',), ('search_stop',), ('score_completed',), ('stop_reason',), ('continuation',), ('on_conflict',),
+             ('solver_status',), ('score',), ('search_stop',), ('score_completed',), ('stop_reason',),
+             ('search_elapsed_seconds',), ('continuation',), ('on_conflict',),
              ('planning_group_version_id',), ('planning_context',), ('lookahead',), ('proof_scope',), ('completion',),
              ('error_detail',), ('generation_scope',), ('generation_scope_source',), ('resume_available',),
              *[('validation', key) for key in ('valid', 'error_count', 'warning_count')],
@@ -85,7 +107,7 @@ def status_metadata(db, job):
         *[m.Job.read_metadata[('result', *path)] for path in paths], engine_type,
         m.Job.read_metadata['input_fingerprint'].as_string(), m.Job.input_fingerprint,
         m.Job.read_metadata.is_(None), m.Job.read_metadata[JOB_CANDIDATE_PREPARATION],
-        m.Job.read_metadata[JOB_RESULT_VISIBILITY].as_boolean()).where(m.Job.id == job.id)).one()
+        m.Job.read_metadata['result', JOB_RESULT_VISIBILITY].as_boolean()).where(m.Job.id == job.id)).one()
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
     engine_index = len(inputs) + len(paths)
     if values[engine_index] == 'null':

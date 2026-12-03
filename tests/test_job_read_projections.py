@@ -95,7 +95,10 @@ def test_job_projections_preserve_inputs_results_and_full_detail(both):
     assert h.get('approver', '/api/jobs/' + job_id)['job']['result']['status'] == 'inconclusive'
 
 
-@pytest.mark.parametrize('shape', ['current', 'legacy_public', 'legacy_stop', 'legacy_conflict', 'legacy_private'])
+@pytest.mark.parametrize('shape', ['current', 'legacy_public', 'legacy_stop', 'legacy_conflict', 'legacy_private',
+                                   'legacy_stale_marker', 'legacy_wrong_input', 'legacy_wrong_run',
+                                   'legacy_missing_input', 'legacy_missing_error_flag', 'legacy_alias',
+                                   'legacy_no_search', 'legacy_failed', 'legacy_empty_hint'])
 def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpoint_edits(both, shape):
     h = both
     workspace = h.shift(h.workspace(), people=[])['workspace']
@@ -108,24 +111,42 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
            'reconciliation': {'id': 'staged', 'changed_facts': [{'detail': canary}] * 600}}
     indexed = job_read_metadata(snapshot, raw)
     detail_index = job_result_projection('generation', raw)
-    private = shape in {'legacy_stop', 'legacy_conflict', 'legacy_private'}
-    if shape in {'legacy_stop', 'legacy_conflict'}:
-        reason = 'operator_stop' if shape == 'legacy_stop' else 'conflict'
-        raw.update(stop_reason=reason, search_stop={'reason': reason, 'search_seconds': 42, 'detail': canary})
-    if shape == 'legacy_conflict':
-        raw.update(status='requirements_conflict', conflict={'strict_status': 'INFEASIBLE',
-                   'implementation_error': False, 'causes': [{'message': canary}]})
+    private = shape not in {'current', 'legacy_public'}
     if private:
         raw['checkpointed'] = True
+    if private and shape not in {'legacy_private', 'legacy_stale_marker'}:
+        reason = {'legacy_conflict': 'conflict', 'legacy_alias': 'gap', 'legacy_no_search': 'no_search',
+                  'legacy_failed': 'failed'}.get(shape, 'operator_stop')
+        raw.update(stop_reason=reason if shape in {'legacy_stop', 'legacy_conflict'} else canary,
+                   search_stop={'reason': reason, 'search_seconds': 42, 'detail': canary})
+    conflicts = {'legacy_conflict', 'legacy_wrong_input', 'legacy_wrong_run',
+                 'legacy_missing_input', 'legacy_missing_error_flag'}
+    if shape in conflicts:
+        raw.update(status='requirements_conflict', input_fingerprint=snapshot['fingerprint'],
+                   conflict={'strict_status': 'INFEASIBLE', 'implementation_error': False,
+                             'input_fingerprint': snapshot['fingerprint'], 'causes': [{'message': canary}]})
+        if shape == 'legacy_wrong_input':
+            raw['conflict']['input_fingerprint'] = 'a different input'
+        elif shape == 'legacy_wrong_run':
+            raw['input_fingerprint'] = raw['conflict']['input_fingerprint'] = 'a different run'
+        elif shape == 'legacy_missing_input':
+            raw['conflict'].pop('input_fingerprint')
+        elif shape == 'legacy_missing_error_flag':
+            raw['conflict'].pop('implementation_error')
+    if shape == 'legacy_empty_hint':
+        raw['resume_available'] = True
     with transaction(h.app.state.engine, write=True) as db:
         job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
                     requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
-                    input_fingerprint=snapshot['fingerprint'], input_snapshot=snapshot, result=raw)
+                    input_fingerprint=snapshot['fingerprint'], input_snapshot=snapshot, result=raw,
+                    **({'resume_state': {}, 'resume_checkpoint': {}} if shape == 'legacy_empty_hint' else {}))
         db.add(job)
         db.flush()
         job_id = job.id
         if shape != 'current':
-            indexed.pop(JOB_RESULT_VISIBILITY)
+            indexed['result'].pop(JOB_RESULT_VISIBILITY)
+            if shape == 'legacy_stale_marker':
+                indexed[JOB_RESULT_VISIBILITY] = True  # An older writer copied the outer metadata.
             db.execute(update(m.Job).where(m.Job.id == job_id).values(read_metadata=indexed, result_summary=detail_index))
 
     statements = []
@@ -157,11 +178,19 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
     assert 'proposal' not in rota
     for view in (history, detail, status, full):
         result = view['result']
-        if shape == 'legacy_private':
+        if shape in {'legacy_private', 'legacy_stale_marker'}:
             assert result is None and view['outcome'] is None
         else:
-            assert result['search_stop'] == {'reason': raw['stop_reason'], 'search_seconds': 42, 'detail': ''}
-            assert view['outcome'] == ('infeasible' if shape == 'legacy_conflict' else 'needs_more_time')
+            from packages.contracts.schemas import JobResult
+            assert result['search_stop'] == {'reason': reason, 'search_seconds': 42, 'detail': ''}
+            expected = {'legacy_conflict': ('requirements_conflict', 'infeasible'),
+                        'legacy_failed': ('failed', 'failed')}.get(shape, ('stopped', 'needs_more_time'))
+            assert (result['status'], view['outcome']) == expected
+            outer = {'gap': 'target_gap', 'failed': None, 'no_search': None}.get(reason, reason)
+            assert result.get('stop_reason') == outer
+            if shape != 'legacy_conflict':
+                assert 'conflict' not in result
+                assert JobResult.model_validate(result).status == expected[0]
             assert (result.get('generation_outcome') or {}).get('candidate', 'none') == 'none'
             assert 'resume_available' not in result
             assert not {'change_count', 'additions', 'removals', 'reconciliation', 'validation'} & result.keys()

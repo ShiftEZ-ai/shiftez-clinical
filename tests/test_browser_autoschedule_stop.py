@@ -83,7 +83,8 @@ def _legacy_stop(h, job_id):
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job_id)
         assert row.resume_state and row.resume_checkpoint
-        metadata = {key: value for key, value in row.read_metadata.items() if key != JOB_RESULT_VISIBILITY}
+        metadata = {**row.read_metadata, 'result': {
+            key: value for key, value in row.read_metadata['result'].items() if key != JOB_RESULT_VISIBILITY}}
         raw = {key: value for key, value in row.result.items() if key != 'checkpoint_validated'}
         db.execute(update(m.Job).where(m.Job.id == job_id).values(result=raw, read_metadata=metadata))
 
