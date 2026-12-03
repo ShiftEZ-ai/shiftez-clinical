@@ -230,6 +230,10 @@ jobs:
           ${{ inputs.suite == 'browser' && (github.event_name == 'pull_request' && format('{0}/ui-coverage', runner.temp) ||
               (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' ||
                github.event_name == 'push' && github.ref == 'refs/heads/main') && '.run/reports/ui-coverage') || '' }}
+        CI_RECORD_TEST_IMPACT: >-
+          ${{ github.run_attempt == 1 && inputs.measurement == 'false'
+          && (github.event_name == 'push' || github.event_name == 'schedule')
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       run: python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
     - name: Retain first-attempt reports and failure evidence
       id: evidence
