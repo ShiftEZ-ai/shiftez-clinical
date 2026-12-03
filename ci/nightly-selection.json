@@ -1,0 +1,80 @@
+{
+  "tests/test_browser_export_display.py": {
+    "queue_seconds": 811.612,
+    "nodes": [
+      "tests/test_browser_export_display.py::test_week_prints_whole_words_whole_counts_and_few_pages[case-jjgplebloiklppimphfgnffoaobbfpbomkknlklgmcckpnndhfakleobdgookoff]"
+    ]
+  },
+  "tests/test_browser_fairness_dashboard.py": {
+    "queue_seconds": 645.278,
+    "nodes": [
+      "tests/test_browser_fairness_dashboard.py::test_big_department_renders_quickly"
+    ]
+  },
+  "tests/test_browser_live_refresh_memory.py": {
+    "queue_seconds": 0.0,
+    "nodes": [
+      "tests/test_browser_live_refresh_memory.py::test_live_refreshes_after_changes_elsewhere_keep_the_heap_bounded"
+    ]
+  },
+  "tests/test_browser_overflow_roles.py": {
+    "queue_seconds": 195.084,
+    "nodes": [
+      "tests/test_browser_overflow_roles.py::test_department_scale"
+    ]
+  },
+  "tests/test_browser_person_labels.py": {
+    "queue_seconds": 180.641,
+    "nodes": [
+      "tests/test_browser_person_labels.py::test_department_person_label_names_people_and_keeps_its_history[case-adkhnjjbgnaldfggdcbobghdhlgpipcmkoofnccfphilphoeialkdbbjcjgekhgi]",
+      "tests/test_browser_person_labels.py::test_department_person_label_names_people_and_keeps_its_history[case-fafhokilnpmncacpebkoadpfhdcacglobekgjkalpbgnmhbchnfpcilbpbhppgcn]",
+      "tests/test_browser_person_labels.py::test_duty_team_shows_the_label_and_says_the_full_names[case-adkhnjjbgnaldfggdcbobghdhlgpipcmkoofnccfphilphoeialkdbbjcjgekhgi]",
+      "tests/test_browser_person_labels.py::test_duty_team_shows_the_label_and_says_the_full_names[case-fafhokilnpmncacpebkoadpfhdcacglobekgjkalpbgnmhbchnfpcilbpbhppgcn]",
+      "tests/test_browser_person_labels.py::test_home_today_names_people_on_duty_with_the_label[case-adkhnjjbgnaldfggdcbobghdhlgpipcmkoofnccfphilphoeialkdbbjcjgekhgi]",
+      "tests/test_browser_person_labels.py::test_home_today_names_people_on_duty_with_the_label[case-fafhokilnpmncacpebkoadpfhdcacglobekgjkalpbgnmhbchnfpcilbpbhppgcn]",
+      "tests/test_browser_person_labels.py::test_people_list_shows_the_label_and_keeps_the_full_name[case-adkhnjjbgnaldfggdcbobghdhlgpipcmkoofnccfphilphoeialkdbbjcjgekhgi]",
+      "tests/test_browser_person_labels.py::test_people_list_shows_the_label_and_keeps_the_full_name[case-fafhokilnpmncacpebkoadpfhdcacglobekgjkalpbgnmhbchnfpcilbpbhppgcn]",
+      "tests/test_browser_person_labels.py::test_request_list_links_the_person_with_the_full_name_in_its_accessible_name[case-adkhnjjbgnaldfggdcbobghdhlgpipcmkoofnccfphilphoeialkdbbjcjgekhgi]",
+      "tests/test_browser_person_labels.py::test_request_list_links_the_person_with_the_full_name_in_its_accessible_name[case-fafhokilnpmncacpebkoadpfhdcacglobekgjkalpbgnmhbchnfpcilbpbhppgcn]",
+      "tests/test_browser_person_labels.py::test_where_is_everyone_rows_show_the_label[case-adkhnjjbgnaldfggdcbobghdhlgpipcmkoofnccfphilphoeialkdbbjcjgekhgi]",
+      "tests/test_browser_person_labels.py::test_where_is_everyone_rows_show_the_label[case-fafhokilnpmncacpebkoadpfhdcacglobekgjkalpbgnmhbchnfpcilbpbhppgcn]"
+    ]
+  },
+  "tests/test_browser_redesign_acceptance.py": {
+    "queue_seconds": 289.406,
+    "nodes": [
+      "tests/test_browser_redesign_acceptance.py::test_compact_and_comfortable_team_names_recover_by_hover_focus_and_open[case-jhoeiaogjbedkflkhehlpclcfdegbccbjmammgeoopgaenfbiglmjfoobagjanjl]",
+      "tests/test_browser_redesign_acceptance.py::test_compact_and_comfortable_team_names_recover_by_hover_focus_and_open[case-kljfloblomgpmhhiidjnligafgeoledjeldchdbgbofnljconmmkiacfacmjheji]"
+    ]
+  },
+  "tests/test_browser_schedule.py": {
+    "queue_seconds": 763.799,
+    "nodes": [
+      "tests/test_browser_schedule.py::test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark[case-bnicpobgkhmpefbcccmnkpedmmpkdcpmjpmoegenigmjlamehbohdodcmkmmghmn]",
+      "tests/test_browser_schedule.py::test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark[case-ddfmgnegbonindjepalpamcmiodnjclmdggmdncgmkgppelgpbpelhddheahfghn]",
+      "tests/test_browser_schedule.py::test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark[case-dmjeoknniaijehelfcolhlcdnongmnncjnpimgihedpakojngebapfmigmmgoedh]",
+      "tests/test_browser_schedule.py::test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark[case-kheacfcgnimhopoidahehcjdkbgljfdkjcemnmlcnjgkcpdonlmkmoieakogofed]",
+      "tests/test_browser_schedule.py::test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark[case-mcmookmjkjjmjldndkdjnfjhkeoopeikcjaadbpmlleimfiockjpgpbokbnbfoah]",
+      "tests/test_browser_schedule.py::test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark[case-pdbefpiolnnfbknjigapecejmllhjfokpeobndgjnllnaeolefopnohfajfkclme]"
+    ]
+  },
+  "tests/test_bulk_draft_session_performance.py": {
+    "queue_seconds": 36.784,
+    "nodes": [
+      "tests/test_bulk_draft_session_performance.py::test_bulk_session_creation_checks_the_draft_once[case-bnpcalmbkkbnhlphkggibpdppcjhfjcdddomahjacjgfambpdebegfhimafjhogp]",
+      "tests/test_bulk_draft_session_performance.py::test_bulk_session_creation_checks_the_draft_once[case-klbfegapmmlnbmghnepgofhfgldplngllbojedfegcholhbaljpongfdmonfbhjd]"
+    ]
+  },
+  "tests/test_fairness_history_scale.py": {
+    "queue_seconds": 159.344,
+    "nodes": [
+      "tests/test_fairness_history_scale.py::test_three_years_of_department_history_streams_once_and_prorates_new_joiner[case-ocofehdiofigecikijcfophfoniabdbgemolhhdolcoapbddcnkcalfhdnlojkhi]"
+    ]
+  },
+  "tests/test_generation_profile.py": {
+    "queue_seconds": 0.0,
+    "nodes": [
+      "tests/test_generation_profile.py::test_generation_profile_at_department_scale"
+    ]
+  }
+}

@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -252,7 +253,8 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
                  "suites": {"unit": {"shards": [{"files": [path]}]}}}
     calls = []
 
-    def invocation(targets, suite, report, extra, workers, base_targets, *, partial):
+    def invocation(targets, suite, report, extra, workers, base_targets, *, partial, nightly_nodes):
+        assert not nightly_nodes
         calls.append((targets, workers))
         nodes = [red, listed, quarantined, new_flake] if targets == [path] else targets
         cases = ET.Element("testsuite")
@@ -321,6 +323,63 @@ def test_scoped_shard_accepts_only_verified_deselection(tmp_path, monkeypatch):
     trusted_ci.canaries.verify_directory(tmp_path, partial=True)
     with pytest.raises(ValueError, match="Reported node set differs"):
         trusted_ci.canaries.verify_directory(tmp_path)
+
+
+def test_nightly_selection_is_bound_to_merge_groups_and_contains_no_documented_checks(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    selection = trusted_ci.nightly_selection()
+    protected = set(re.findall(r"tests/[\w/-]+\.py", (trusted_ci.TRUSTED / "AGENTS.md").read_text(encoding="utf-8")))
+    assert not (protected & selection.keys())
+    nodes = sorted(node for row in selection.values() for node in row["nodes"])
+    assert nodes
+    monkeypatch.chdir(trusted_ci.TRUSTED)
+    monkeypatch.setattr(trusted_ci.maker, "context", lambda base: {"replicas": [1]})
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    queue = trusted_ci.plan(trusted_ci.hosted.git("rev-parse", "HEAD"), measurement=False)
+    assert trusted_ci.verify_nightly_selection(queue, merge_group=True) == set(nodes)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    nightly = trusted_ci.plan(queue["base_sha"], measurement=False)
+    assert "nightly_nodes" not in nightly
+    assert trusted_ci.verify_nightly_selection(nightly, merge_group=False) == set()
+    with pytest.raises(ValueError, match="differs from protected policy"):
+        trusted_ci.verify_nightly_selection({"nightly_nodes": nodes[1:]}, merge_group=True)
+    with pytest.raises(ValueError, match="differs from protected policy"):
+        trusted_ci.verify_nightly_selection({"nightly_nodes": nodes}, merge_group=False)
+
+
+def test_nightly_node_executes_in_the_full_suite_and_has_a_queue_representative(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    source = "tests/test_sample.py"
+    (tmp_path / "tests").mkdir()
+    (tmp_path / source).write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('value', [1, 2])\n"
+        "def test_a(value):\n"
+        "    assert value == 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_RUN_ID", "fixture")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: "a" * 40)
+    deferred = source + "::test_a[2]"
+    queued = trusted_ci.canonical_node(deferred)
+    queue_report = tmp_path / "queue.xml"
+    queue = trusted_ci.invocation_receipt([source], "unit", queue_report, [], "0", None, nightly_nodes=[queued])
+    assert queue["exit_code"] == 0
+    assert json.loads(queue_report.with_suffix(".selection.json").read_bytes()) == [source + "::test_a[1]"]
+    assert json.loads(queue_report.with_suffix(".deselected.json").read_bytes()) == [deferred]
+    nightly_report = tmp_path / "nightly.xml"
+    nightly = trusted_ci.invocation_receipt([source], "unit", nightly_report, [], "0", None)
+    assert trusted_ci.canaries.failed_nodes(trusted_ci.canaries.report_cases(nightly_report, nightly)) == [deferred]
+    with pytest.raises(ValueError, match="absent from the candidate collection"):
+        trusted_ci.nightly_deselections([source + "::test_a[1]"], {queued}, ())
 
 
 @pytest.mark.parametrize("private,counts", [

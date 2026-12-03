@@ -63,10 +63,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the PR base, a change confined to ordinary test modules or Markdown may yield no browser tests. In that case
   Checks skips browser setup and the gate independently verifies the empty browser selection against the diff and
   the committed test inventory. The protected affected-unit pilot verifies a qualifying unit fixture change and its node coverage
-  without the static or browser jobs. Merge groups and release-branch pushes run the full unit and browser suites.
+  without the static or browser jobs. Merge groups collect both full suites and defer the measured extended cases in
+  [the nightly selection](ci/nightly-selection.json). Release-branch pushes and the scheduled Unit and Browser jobs
+  run both full suites, including every deferred case. The nightly selection lists exact nodes and the remaining
+  per-file execution weight used to balance merge groups.
   A queue push to `main` reuses the successful merge-group reports only after verifying the exact commit, tree, base,
-  full test coverage and protected CI controls. Checks seals one UTC allowance date into the shard plan. Reuse
-  requires the merge-group gate to have started on that date and its plan to carry the same date. A push without
+  committed test inventory, reviewed nightly selection and protected CI controls. Checks seals one UTC allowance
+  date into the shard plan. Reuse requires the merge-group gate to have started on that date and its plan to carry
+  the same date. A push without
   that proof runs both suites using the date from Checks. Consumers accept only today or yesterday in UTC,
   including when a rerun retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
