@@ -1,8 +1,10 @@
 """Golden witnesses for the advisory score of qualified team leads."""
 import copy
+from datetime import timedelta
 
 from packages.domain.allocation_score import SCALE, allocation_score_items
 from packages.domain.conditions import active_rules
+from packages.domain.fairness import local_day
 from packages.domain.generation import generate as greedy
 from packages.domain.rule_lines import expand
 from packages.domain.score import schedule_score
@@ -124,12 +126,11 @@ def check_least_used_lead(data, ids, spec):
 
     # A strong first-duty target makes the ordinary fair-share choice observable.
     preferred_by_score = ids[expected['weighted_control']]
-    pressure = policy({'metric': 'lead_turns', 'period': 'rota', 'aim': 'target', 'amount': 1,
+    first_day = local_day(shift(data, first)['start'], data['organisation']['timezone'])
+    pressure = policy({'metric': 'lead_turns', 'period': 'custom', 'aim': 'target', 'amount': 1,
+                       'starts_on': first_day, 'ends_on': first_day + timedelta(days=1),
                        'weight': 100, 'tolerance_units': 0, 'tolerance_percent': 0},
-                      {'conditions': {'conditions': [
-                          {'field': 'person_ids', 'values': [preferred_by_score]},
-                          {'field': 'date', 'op': 'is', 'value': shift(data, first)['start'][:10]},
-                      ]}})
+                      {'person_ids': [preferred_by_score]})
     pressure.update(id=_id('golden-lead-rotation', 'weighted-turn-target'),
                     department_id=data['workspace']['department_id'])
     pressure['definition']['strength'] = 'critical'
