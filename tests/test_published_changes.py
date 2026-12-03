@@ -1,10 +1,10 @@
 """Issued evidence stays frozen while changes, staff reports and independent reviews remain usable."""
 import copy
-from datetime import timedelta
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event as sql_event, insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -13,6 +13,8 @@ from apps.api.services.leave_disclosure import PLANNING_ROLES, leave_wording
 from packages.contracts.schemas import ABSENCE_REPORTER_CATEGORIES, ROLE_NAMES
 from packages.domain.validation import evaluate
 from .governance_support import identity
+from .test_email_delivery import configuration
+from .test_pwa_push import ready
 from .test_timestamp_contract import assert_same_instant
 
 pytestmark = pytest.mark.postgres
@@ -45,6 +47,132 @@ def change(h, pub, sh, **values):
         'kind': 'replace', 'shift_id': sh['id'], 'assignment_id': sh['participants'][0]['id'],
         'person_id': h.seed['people'][2], 'reason': 'Arrange cover for a published duty', **values},
         target=pub, revision=pending['revision'] if pending else None)
+
+
+def stage_cancellation(h, pub, shift, revision=None):
+    return h.command('coordinator', 'publication.change', {
+        'kind': 'cancel', 'shift_id': shift['id'], 'reason': 'Cancel this session'}, target=pub, revision=revision)
+
+
+def reach_subscription(db, h, role, department, **state):
+    installation = m.PushInstallation(identity_id=h.seed['identities'][role], department_id=department.id,
+                                      installation_hint=m.uid())
+    db.add(installation)
+    db.flush()
+    db.add(m.PushEnrollment(installation_id=installation.id, department_id=department.id))
+    subscription = m.PushSubscriptionVersion(installation_id=installation.id, endpoint_digest=m.uid(),
+        endpoint_ciphertext='synthetic endpoint', p256dh_ciphertext='synthetic key', auth_ciphertext='synthetic auth',
+        vapid_key_id=h.settings.vapid_key_id, **state)
+    db.add(subscription)
+    db.flush()
+    return subscription.id
+
+
+def test_pending_change_reach_uses_each_publication_audience_and_only_projects_counts(ready):
+    h = ready
+    pub, shifts = issued(h)
+    first = stage_cancellation(h, pub, shifts[0])
+    second = stage_cancellation(h, pub, shifts[1], first['workspace']['revision'])
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        another = m.Department(organisation_id=department.organisation_id, name='Other fixture department')
+        db.add(another)
+        db.flush()
+        accepted = m.now() - timedelta(minutes=5)
+        reach_subscription(db, h, 'staff', department, last_accepted_at=accepted)
+        expired = reach_subscription(db, h, 'approver', department, last_accepted_at=accepted,
+                                     browser_expiration_at=m.now() - timedelta(seconds=1))
+        reach_subscription(db, h, 'admin', another, last_accepted_at=accepted)
+
+    path = f'/api/publications/{pub}/pending-changes'
+    counts = {row['id']: row['reach'] for row in h.get('coordinator', path)['changes']}
+    assert counts == {
+        first['change']['id']: {'outside': 1, 'inbox_only': 1, 'unknown': 1},
+        second['change']['id']: {'outside': 0, 'inbox_only': 2, 'unknown': 1},
+    }
+    assert counts == {row['id']: row['reach'] for row in h.get('admin', path)['changes']}
+    assert all('reach' not in row for row in h.get('approver', path)['changes'])
+
+    with transaction(h.app.state.engine, write=True) as db:
+        subscription = db.get(m.PushSubscriptionVersion, expired)
+        subscription.state, subscription.revoked_reason = 'expired', 'provider_expired'
+        subscription.browser_expiration_at = None
+    assert counts == {row['id']: row['reach'] for row in h.get('coordinator', path)['changes']}
+
+
+def test_pending_change_reach_checks_email_opt_out_and_push_freshness(ready):
+    h = ready
+    pub, shifts = issued(h)
+    stage_cancellation(h, pub, shifts[0])
+    configuration(h)
+    department_id = h.seed['department_id']
+    email_preference = h.command('admin', 'notification.preferences.update', {
+        'department_id': department_id, 'event_overrides': {'publication': {'email': 'on'}},
+        'reason': 'Enable fixture email'}, revision=1)
+    h.command('approver', 'notification.preferences.update', {
+        'department_id': department_id, 'event_overrides': {'publication': {'push': 'off'}},
+        'reason': 'Disable fixture push'}, revision=1)
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, department_id)
+        db.add(m.Account(identity_id=h.seed['identities']['admin'], username='reach-fixture', email='reach@example.test'))
+        reach_subscription(db, h, 'approver', department, last_accepted_at=m.now())
+        subscription_id = reach_subscription(db, h, 'staff', department, last_accepted_at=m.now() - timedelta(
+            days=h.settings.push_acceptance_max_age_days, seconds=1))
+    path = f'/api/publications/{pub}/pending-changes'
+    expected = {'outside': 1, 'inbox_only': 1, 'unknown': 1}
+    assert h.get('coordinator', path)['changes'][0]['reach'] == expected
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.PushSubscriptionVersion, subscription_id).last_accepted_at = None
+    assert h.get('coordinator', path)['changes'][0]['reach'] == expected
+    h.command('admin', 'notification.preferences.update', {
+        'department_id': department_id, 'event_overrides': {'publication': {'email': 'off'}},
+        'reason': 'Disable fixture email'}, revision=email_preference['revision'])
+    assert h.get('coordinator', path)['changes'][0]['reach'] == {'outside': 0, 'inbox_only': 2, 'unknown': 1}
+
+
+def test_pending_change_reach_uses_the_net_effect_of_changes_that_must_be_sent_together(h):
+    identity(h, 'cover_fixture', ['staff'], h.seed['people'][2])
+    pub, shifts = issued(h)
+    replacement = change(h, pub, shifts[0])
+    before = h.get('coordinator', f'/api/publications/{pub}/pending-changes')['changes']
+    assert [row['reach']['inbox_only'] for row in before] == [4]
+    stage_cancellation(h, pub, shifts[0], replacement['workspace']['revision'])
+    after = h.get('coordinator', f'/api/publications/{pub}/pending-changes')['changes']
+    assert [row['reach']['inbox_only'] for row in after] == [3, 3]
+
+
+def test_pending_change_reach_query_count_is_constant_as_the_audience_grows(h):
+    pub, shifts = issued(h)
+    stage_cancellation(h, pub, shifts[0])
+    h.client('coordinator')
+    path = f'/api/publications/{pub}/pending-changes'
+
+    def read():
+        statements = []
+
+        def count(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        sql_event.listen(h.app.state.engine, 'before_cursor_execute', count)
+        try:
+            counts = h.get('coordinator', path)['changes'][0]['reach']
+        finally:
+            sql_event.remove(h.app.state.engine, 'before_cursor_execute', count)
+        assert sum('push_subscription_versions' in statement for statement in statements) == 1
+        return len(statements), counts
+
+    before, counts = read()
+    assert counts == {'outside': 0, 'inbox_only': 3, 'unknown': 0}
+    with transaction(h.app.state.engine, write=True) as db:
+        label = db.get(m.Identity, h.seed['identities']['approver']).display_name
+        identities = [{'id': m.uid(), 'issuer': 'reach-scale', 'subject': str(i), 'display_name': label}
+                      for i in range(147)]
+        db.execute(insert(m.Identity), identities)
+        db.execute(insert(m.RoleBinding), [{'identity_id': ident['id'], 'department_id': h.seed['department_id'],
+            'role': 'approver', 'starts_on': date(2020, 1, 1)} for ident in identities])
+    after, counts = read()
+    assert counts == {'outside': 0, 'inbox_only': 150, 'unknown': 0}
+    assert after == before
 
 
 def drift(h):

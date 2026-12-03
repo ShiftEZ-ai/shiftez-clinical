@@ -17,7 +17,7 @@ import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,nameText,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
-import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction} from './generated.js';
+import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
 import {reportAbsence,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
@@ -93,10 +93,10 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(primary&&!phone&&can(CAPABILITY.COORDINATOR)){const gap=missingSetupWords(ctx);if(gap&&alive(primary))
     primary.replaceWith(el('span',{class:'muted home-missing'},gap+(can(CAPABILITY.ADMIN)?'':' · An admin sets these up')));}
   const status=footerStatus('');
-  // One line: on a narrow footer it ends in "…" with the whole status as its tooltip. A card's own status (the rota a
+  // One line: on a narrow footer it ends in "…" with the whole status in the shared tip. A card's own status (the rota a
   // planner drafts) says it even when the counts failed (H-14).
   let said=false;
-  const say=(text:string)=>{if(text){said=true;status.replaceChildren(el('span',{class:'truncate',title:text},text));}};
+  const say=(text:string)=>{if(text){said=true;status.replaceChildren(el('span',{class:'truncate'},text));}};
   const main=el('div',{class:'home-main'}),side=el('div',{class:'home-side'});
 
   // Get the app, then Turn on alerts: offered on a phone until Not now, on this device only (P1–P3, D31).
@@ -105,7 +105,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(duties?.hero)main.append(duties.hero);
   // Whoever watches the service keeps its health one click away, healthy or not.
   const needs=needsCard(ctx,hooks,phone,reading,!phone&&grants(me.roles,'system.operations')?link('Service health',()=>ctx.navigate('system/operations')):null,
-    text=>{if(!said)status.replaceChildren(el('span',{class:'truncate',title:text},text));},review=>{
+    text=>{if(!said)status.replaceChildren(el('span',{class:'truncate'},text));},review=>{
       hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[]);});
   main.append(needs.node);
   // A staff sign-in without a staff profile: say why no duties or requests show, and who links it (SCA-02); after Needs
@@ -120,7 +120,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(rota)main.append(rota.node);
   if(showToday)main.append(todayTable(ctx,today,phone));
   // One useful card for the roles whose Home was nearly empty (UX review H-04).
-  if(!phone&&can(CAPABILITY.CREDENTIALER))main.append(expiringCard(ctx,today));
+  if(!phone&&can(CAPABILITY.CREDENTIALER))main.append(expiringCard(ctx));
   if(!phone&&can(CAPABILITY.APPROVER)&&!can(CAPABILITY.COORDINATOR)&&hooks.allowed('requests'))main.append(decidedCard(ctx));
   const recent=el('div',{class:'home-slot'}),mine=el('div',{class:'home-slot'});
   if(!phone)main.append(recent);
@@ -789,7 +789,7 @@ function acknowledgeNotice(item:Row,after=()=>{}){
 function noticesCard(pending:(rows:Row[])=>void){
   const node:HTMLElement=card('notices','Notices',async()=>{
     // One page of the server's largest size: Home shows four, but every pending acknowledgement and "Show all" need the rest.
-    const items=(await get<{items:Row[]}>(`/api/content?page_size=${CONTENT_PAGE_SIZE}`)).items;
+    const items=(await get<DepartmentContentPage>(`/api/content?page_size=${CONTENT_PAGE_SIZE}`)).items;
     node.hidden=!items.length;
     const waiting=()=>pending(items.filter(item=>item.acknowledgement_required&&!item.receipt?.acknowledged_at));waiting();
     // Notices that must be acknowledged come first (the API orders them); the badge says which ask for it (H-17).
@@ -809,24 +809,22 @@ function noticesCard(pending:(rows:Row[])=>void){
   return node;
 }
 
-/** A credentialer's Home: eligibility and skill grants whose last day falls in the next 30 days, soonest first, from the
- *  department lists (read once). ends_on is exclusive: the last day is the day before. */
-function expiringCard(ctx:Context,today:string){
-  const until=addDays(today,31);
+/** Clinic permissions and skills expiring soon, grouped in the bounded Home read. */
+function expiringCard(ctx:Context){
   return card('expiring','Expiring in 30 days',async aside=>{
-    await ctx.ready();
-    const c=ctx.catalogues,name=(kind:string,id:string)=>(c[kind]||[]).find(r=>r.id===id)?.name||(c[kind]||[]).find(r=>r.id===id)?.display_name||'';
-    const soon=(r:Row)=>r.ends_on&&r.ends_on>today&&r.ends_on<=until&&!r.revoked;
-    const rows=[...(c.eligibilities||[]).filter(soon).map(r=>({r,what:`Can work at ${name('services',r.service_id)||'a clinic'}`})),
-      ...(c.grants||[]).filter(soon).map(r=>({r,what:name('capabilities',r.capability_id)||'A skill'}))].sort((a,b)=>a.r.ends_on.localeCompare(b.r.ends_on));
-    // A count only when something ends (H-08). L14: one row per last day and clinic or skill, with how many people (a
-    // name only when it is one person), never a department-scale list of names.
-    if(rows.length)aside.append(`${rows.length} ending`,' ',link('Open People',()=>ctx.navigate('people')));
-    if(!rows.length)return [emptyLine('Nothing ends in the next 30 days.',null,'home-none')];
-    const groups=new Map<string,{r:Row;what:string;n:number}>();
-    for(const x of rows){const k=x.r.ends_on+'|'+x.what,g=groups.get(k);if(g)g.n++;else groups.set(k,{...x,n:1});}
-    return [el('ul',{class:'home-request-list'},...[...groups.values()].slice(0,6).map(({r,what,n})=>el('li',{},
-      needText(what,n===1?name('people',r.person_id)||'Someone':plural(n,'person','people'),{cls:'muted'}),el('small',{},'Last day '+formatDate(addDays(r.ends_on,-1))))))];
+    const {count,groups}=await get<HomeExpiringCredentials>('/api/home/expiring-credentials');
+    if(!count)return [emptyLine('Nothing ends in the next 30 days.',null,'home-none')];
+    aside.replaceChildren(count+' ending',' ',link('Open People',()=>ctx.navigate('people')));
+    const c=ctx.catalogues;
+    const name=(kind:string,id:string|null)=>{
+      const row=(c[kind]||[]).find(r=>r.id===id);
+      return row?.name||row?.display_name||'';
+    };
+    return [el('ul',{class:'home-request-list'},...groups.map(group=>{
+      const what=group.kind==='clinic'?'Can work at '+(name('services',group.item_id)||'a clinic'):name('capabilities',group.item_id)||'A skill';
+      return el('li',{},needText(what,group.count===1?name('people',group.person_id)||'Someone':plural(group.count,'person','people'),{cls:'muted'}),
+        el('small',{},'Last day '+formatDate(group.last_day)));
+    }))];
   });
 }
 
@@ -835,7 +833,7 @@ function expiringCard(ctx:Context,today:string){
 function decidedCard(ctx:Context){
   const zone=ctx.me.organisation.timezone;
   return card('decided','Decided requests',async()=>{
-    const page=await get<{items:Row[]}>('/api/requests/all?type=leave,other&status=approved,declined&sort_by=decided&sort_direction=desc&limit=20');
+    const page=await get<RequestListPage>('/api/requests/all?type=leave,other&status=approved,declined&sort_by=decided&sort_direction=desc&limit=20');
     const decided=page.items.filter(r=>r.source==='request'&&r.decided_by).slice(0,5);
     if(!decided.length)return [emptyLine('No recent decisions to show.',null,'home-none')];
     return [el('ul',{class:'home-request-list'},...decided.map(r=>el('li',{},needText([...(r.person_name?[nameText(r.person_id,r.person_name),' · ']:[]),requestTitle(r)],requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)))))];

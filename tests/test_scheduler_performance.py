@@ -15,7 +15,7 @@ import pytest
 
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
-from tests.scheduler_departments import apply, assert_no_mandatory_single_addition, department
+from tests.scheduler_departments import apply, assert_no_mandatory_single_addition, department, weekly_supervision_department
 
 
 @pytest.fixture
@@ -350,6 +350,40 @@ def test_weighted_objective_is_bounded_for_150_people_and_532_sessions(weighted_
 def test_weighted_department_150_people_532_sessions_cpu_budget(weighted_department_measurement):
     _, evidence = weighted_department_measurement
     assert evidence['timings']['cpu_seconds'] < _budget(180), evidence
+
+
+@pytest.fixture(scope='module')
+def weekly_supervision_measurement(scale_harness):
+    data = weekly_supervision_department(scale_harness('h'))
+    assert len(data['people']) == 150
+    assert len(data['shifts']) == 532
+    began, cpu = time.perf_counter(), time.process_time()
+    result = generate(data, 240, workers=2, feasibility_only=True)
+    return data, result, time.process_time() - cpu, time.perf_counter() - began
+
+
+def test_department_month_solves_with_weekly_supervision(weekly_supervision_measurement):
+    data, result, _, _ = weekly_supervision_measurement
+    assert result['solver_status'] in {'OPTIMAL', 'FEASIBLE'}, result['status']
+    assert result['status'] == 'candidate_feasible'
+    size = result['model_size']
+    candidate_entries = len(data['people']) * len(data['shifts'])
+    assert 0 < size['variables'] < candidate_entries, size
+    assert 0 < size['constraints'] < 3 * candidate_entries, size
+    assert any(row['participant'].get('supervisor_person_id') for row in result['additions'])
+    assert evaluate(apply(data, result))['error_count'] == 0
+
+
+@pytest.mark.cpu_budget
+def test_department_weekly_supervision_cpu_budget(weekly_supervision_measurement):
+    _, _, cpu, _ = weekly_supervision_measurement
+    assert cpu < _budget(180), cpu
+
+
+@pytest.mark.wall_benchmark
+def test_department_weekly_supervision_wall_budget(weekly_supervision_measurement):
+    _, _, _, wall = weekly_supervision_measurement
+    assert wall < 240, wall
 
 
 def test_fractional_hours_amount_dial_compiles_at_department_scale(h):

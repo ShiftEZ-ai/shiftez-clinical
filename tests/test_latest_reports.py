@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import subprocess
 
 import pytest
 import yaml
@@ -334,20 +335,100 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
                             assert name == prefix + attempt
     assert names == {"ci-plan-", "ci-dependencies-", "ci-browser-", "ci-web-"}
     steps = ci["ci-gate"]["steps"]
-    downloads = {step["with"]["pattern"]: step for step in steps if "pattern" in step.get("with", {})}
-    assert downloads["ci-test-*"]["with"]["merge-multiple"] == "false"
     run_verdict = "steps.producers.outputs.run_verdict == 'true'"
     ordinary = f"{run_verdict} && needs.checks.outputs.queue_run == ''"
-    assert downloads["ci-test-*"]["if"] == f"{ordinary} && steps.reports.outputs.mixed_attempts == 'true'"
-    assert downloads["ci-test-${{ github.run_attempt }}-*"]["if"] == f"{ordinary} && steps.reports.outputs.mixed_attempts != 'true'"
     detect = next(step for step in steps if step.get("id") == "reports")
-    assert "test -f .trusted-verdict/.github/scripts/latest_reports.py" in detect["run"]
+    download = next(step for step in steps if "artifact-ids" in step.get("with", {}))
+    verify = next(step for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
+    assert detect["if"] == download["if"] == verify["if"] == ordinary
+    assert download["with"] == {"artifact-ids": "${{ steps.reports.outputs.ids }}",
+                                "path": "${{ steps.reports.outputs.path }}", "merge-multiple": "false"}
+    assert verify["env"]["EXPECTED_NAMES"] == "${{ steps.reports.outputs.names }}"
     seal = next(step for step in steps if "Plan seal differs" in step.get("run", ""))
     verdict = next(step for step in steps if "trusted_verdict.py" in step.get("run", ""))
     reuse = next(step for step in steps if step.get("name") == "Verify reused merge-group reports")
     assert seal["if"] == run_verdict
-    assert steps.index(seal) < steps.index(detect) < steps.index(verdict)
+    assert steps.index(seal) < steps.index(detect) < steps.index(download) < steps.index(verify) < steps.index(verdict)
     assert steps.index(seal) < steps.index(reuse)
     verdict_run = verdict["run"]
     assert verdict_run.index("python3 -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")
     assert verdict_run.index("--plan .candidate-evidence/plan/shard-plan.json") < verdict_run.index("trusted_verdict.py")
+
+
+@pytest.fixture
+def download_steps(tmp_path, monkeypatch):
+    steps = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]["steps"]
+    select = next(step["run"] for step in steps if step.get("id") == "reports")
+    verify = next(step["run"] for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
+    monkeypatch.setenv("GITHUB_RUN_ID", "10")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    def select_artifacts(names):
+        artifacts = [{"id": i, "name": name, "expired": False} for i, name in enumerate(names, 1)]
+        def list_artifacts(command):
+            assert command == ["gh", "api", "--paginate", "--slurp",
+                               "repos/example/project/actions/runs/10/artifacts?per_page=100"]
+            return json.dumps([{"artifacts": artifacts[:1]}, {"artifacts": artifacts[1:]}])
+        monkeypatch.setattr(subprocess, "check_output", list_artifacts)
+        exec(select, {})
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        monkeypatch.setenv("EXPECTED_NAMES", values["names"])
+        return values
+
+    return select_artifacts, verify
+
+
+@pytest.mark.parametrize("red", [False, True])
+def test_single_download_retains_provider_identity_and_test_outcome(download_steps, tmp_path, plan, current, red):
+    select, verify = download_steps
+    name = "ci-test-1-unit-1-1"
+    values = select(["ci-plan-1", name])
+    root = Path(".candidate-evidence/test-results")
+    assert values["ids"] == "2" and Path(values["path"]) == root / name
+    plan["suites"]["unit"]["shards"] = plan["suites"]["unit"]["shards"][:1]
+    # Model the pinned action extracting the single archive directly into its destination.
+    source = write_shard(tmp_path / "upload", plan, 1, 1, red=red)
+    destination = Path(values["path"])
+    destination.mkdir(parents=True)
+    source.rename(destination / "reports")
+    exec(verify, {})
+    latest_reports.keep_latest(root, plan)
+    latest_reports.validate_selected_reports(plan, root)
+    runs = maker.collect_reports(plan, root, "10", "1")
+    assert node_census.base_nodes(plan, root, plan["base_sha"], "10", "1", maker.canonical_node,
+                                  {"tests/test_a.py"}) == set(runs[0])
+    if red:
+        with pytest.raises(ValueError, match="New failures outside"):
+            maker.evaluate(current, current, runs)
+    else:
+        assert maker.evaluate(current, current, runs)
+
+
+def test_download_inventory_binds_all_attempts_and_refuses_partial_or_extra_directories(download_steps):
+    select, verify = download_steps
+    trusted = Path(".trusted-verdict/.github/scripts/latest_reports.py")
+    trusted.parent.mkdir(parents=True)
+    trusted.touch()
+    names = ["ci-test-1-unit-1-1", "ci-test-2-unit-1-1"]
+    values = select(names)
+    root = Path(".candidate-evidence/test-results")
+    assert values["ids"] == "1,2" and Path(values["path"]) == root
+    (root / names[0]).mkdir(parents=True)
+    with pytest.raises(SystemExit, match="differ"):
+        exec(verify, {})
+    (root / names[1]).mkdir()
+    exec(verify, {})
+    (root / "unexpected").touch()
+    with pytest.raises(SystemExit, match="differ"):
+        exec(verify, {})
+
+
+@pytest.mark.parametrize("names", [[], ["ci-test-1-../unit"], ["ci-test-1-unit-1-1"] * 2])
+def test_download_inventory_refuses_invalid_provider_metadata(download_steps, names):
+    select, _ = download_steps
+    with pytest.raises(SystemExit):
+        select(names)

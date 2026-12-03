@@ -25,10 +25,15 @@ def checks_steps():
 
 def test_checks_prepares_one_image_bound_apt_bundle():
     steps = checks_steps()
-    download = steps["Download browser system packages"]
-    archive = steps["Archive the shared downloads"]
+    download = steps["Build web assets and compiled client modules"]
+    archive = steps["Archive the browser downloads"]
     script = download["run"]
-    assert download["if"] == archive["if"] == "steps.affected-scope.outputs.scope == ''"
+    prepared = "steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'"
+    assert archive["if"] == steps["Prepare the locked Chromium bundle"]["if"] == prepared
+    assert download["if"] == "steps.affected-scope.outputs.scope == ''"
+    assert download["env"]["BROWSER_COUNT"] == "${{ steps.plan.outputs.browser_count }}"
+    assert download["run"].index('if [ "$BROWSER_COUNT" = 0 ]') < download["run"].index("apt_work=")
+    assert steps["Archive the shared downloads"]["if"] == "steps.affected-scope.outputs.scope == ''"
     assert "apt_retry install --download-only -y --no-install-recommends" in script
     assert "mirror+file:" in script and script.count("https://") >= 3
     assert "arch=amd64" in script and 'Acquire::Languages "none"' in script
@@ -42,21 +47,50 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     assert 'ci-browser.tar" public-ci-playwright public-ci-apt' in archive["run"]
 
 
-def run_script(tmp_path, stand_ins, script):
+def run_script(tmp_path, stand_ins, script, *, expected=0):
     path = tmp_path / "step.sh"
     path.write_text(stand_ins + "\n" + script, encoding="utf-8", newline="\n")
     run = subprocess.run(["bash", "-e", "-o", "pipefail", "./step.sh"], cwd=tmp_path,
                          capture_output=True, text=True, timeout=60)
-    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.returncode == expected, run.stdout + run.stderr
     return run.stdout.splitlines()
 
 
-def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False):
+@pytest.mark.parametrize("matching_lock", [True, False])
+def test_checks_reuses_only_python_already_verified_for_the_same_runtime_lock(tmp_path, matching_lock):
+    candidate = tmp_path / "requirements"
+    protected = tmp_path / ".trusted-controls" / "requirements"
+    guard = tmp_path / "policy-guard" / "runtime-archives"
+    for directory in (candidate, protected, guard):
+        directory.mkdir(parents=True)
+    (candidate / "ci-runtimes.json").write_text("candidate", encoding="utf-8")
+    (protected / "ci-runtimes.json").write_text("candidate" if matching_lock else "other", encoding="utf-8")
+    (guard / "python.tar").write_bytes(b"verified archive")
+    stand_ins = """
+    RUNNER_TEMP=$PWD
+    GITHUB_WORKSPACE=$PWD
+    GITHUB_PATH=$PWD/runtime-path
+    POLICY_PYTHON=$PWD/python3
+    python3() { printf '%s\n' "${@: -1}"; }
+    """
+    output = run_script(tmp_path, stand_ins, checks_steps()["Install the committed runtime pins"]["run"])
+    archive = tmp_path / "runtime-archives" / "python.tar"
+    assert output == (["node"] if matching_lock else ["python", "node"])
+    assert archive.is_file() == matching_lock
+    if matching_lock:
+        assert archive.read_bytes() == b"verified archive"
+        assert (tmp_path / "runtime-path").read_text().splitlines() == [str(tmp_path)]
+
+
+def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False, build_status=0):
     (tmp_path / "playwright-plan").write_text(plan, encoding="utf-8", newline="\n")
     stand_ins = f"""
     RUNNER_TEMP=$PWD
     ImageVersion=matching
+    BROWSER_COUNT=1
     python() {{
+      if [ "$*" = 'scripts/build_web.py' ]; then return {build_status}; fi
+      if [ "$*" = 'scripts/compiled_client.py stamp' ]; then touch "$RUNNER_TEMP"/web-stamped; return; fi
       test "$*" = '-m playwright install-deps --dry-run chromium' || return 2
       test -f "$APT_CONFIG" && test -f "$RUNNER_TEMP/indexes" || return 2
       cat "$RUNNER_TEMP/playwright-plan"
@@ -86,7 +120,9 @@ def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_updat
       esac
     }}
     """
-    output = run_script(tmp_path, stand_ins, checks_steps()["Download browser system packages"]["run"])
+    script = checks_steps()["Build web assets and compiled client modules"]["run"]
+    output = run_script(tmp_path, stand_ins, script, expected=build_status)
+    assert (tmp_path / "web-stamped").is_file() == (build_status == 0)
     apt_bundle = tmp_path / "public-ci-apt"
     assert (apt_bundle / "image-version").read_text(encoding="utf-8") == "matching\n"
     return output, sorted(deb.name for deb in apt_bundle.glob("*.deb"))
@@ -118,6 +154,10 @@ def test_checks_uses_the_next_single_mirror_after_a_stalled_update(tmp_path):
 
 def test_checks_keeps_only_the_image_when_every_package_is_installed(tmp_path):
     assert run_checks_download(tmp_path, "All system dependencies are installed.\n", 0) == (["apt update"], [])
+
+
+def test_a_failed_parallel_web_build_fails_checks_even_when_browser_setup_succeeds(tmp_path):
+    run_checks_download(tmp_path, "All system dependencies are installed.\n", 0, build_status=19)
 
 
 @pytest.mark.parametrize("plan, status", [
@@ -255,7 +295,22 @@ def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
     jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
     step = next(step for step in jobs["static"]["steps"] if step.get("name") == "Pipeline tests under the merge-group event")
     assert step["if"] == "github.event_name == 'pull_request'"
-    assert "GITHUB_EVENT_NAME=merge_group python -m pytest" in step["run"]
-    pattern = step["run"].split("grep -lE '", 1)[1].split("'", 1)[0]
+    assert "GITHUB_EVENT_NAME=merge_group python" in step["run"]
+    assert '"-m", "pytest"' in step["run"]
+    assert step["env"]["AFFECTED_UNIT_FILES"] == "${{ needs.checks.outputs.affected_unit_files }}"
+    assert 'if affected else glob.glob("tests/test_*.py")' in step["run"]
+    pattern = step["run"].split('re.compile(rb"', 1)[1].split('"', 1)[0]
     for module in ("make_known_failures", "trusted_ci", "trusted_verdict", "canary_evidence", "latest_reports", "working_policy"):
         assert module in pattern.split("|")
+
+
+def test_an_identical_pr_census_base_reuses_the_verified_checkout():
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    steps = workflow["jobs"]["tests"]["steps"]
+    checkout = next(step for step in steps if step.get("with", {}).get("path") == ".base-census")
+    reuse = next(step for step in steps if step.get("name") == "Reuse the verified commit for the PR base census")
+    assert "inputs.census_base_sha != inputs.trusted_sha" in checkout["if"]
+    assert "inputs.census_base_sha == inputs.trusted_sha" in reuse["if"]
+    assert "github.event_name == 'pull_request'" in reuse["if"]
+    assert 'test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"' in reuse["run"]
+    assert 'git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"' in reuse["run"]

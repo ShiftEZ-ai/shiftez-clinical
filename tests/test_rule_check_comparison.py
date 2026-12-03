@@ -4,6 +4,7 @@ import copy
 import pytest
 
 from packages.domain.feasibility import compare_findings
+from packages.domain.input_manifest import digest
 
 
 START = '2026-10-04T08:00:00+02:00'
@@ -15,6 +16,82 @@ def finding(**changes):
             'person_id': 'person', 'rule_id': 'rest-rule', 'start': START, 'end': END,
             'detail': {'required_hours': 24, 'actual_hours': 16, 'rule_severity': 'mandatory'},
             'message': 'Requires 24 hours of rest', **changes}
+
+
+def supervision_caps():
+    shared = {'shift_id': 'duty', 'person_id': 'supervisor', 'start': START, 'end': END,
+              'supervision_population': digest(['trainee-a', 'trainee-b', 'trainee-c'])}
+    duty = finding(**shared, code='SUPERVISOR_CAPACITY', rule_id=None,
+                   detail={'maximum': 2, 'scheduled': 3})
+    scoped = finding(**shared, code='SUPERVISOR_SCOPED_CAPACITY', rule_id='scope',
+                     detail={'maximum': 2, 'scheduled': 3, 'rule_severity': 'mandatory',
+                             'rule_strength': 'medium', 'slot': 'max', 'line': 0, 'line_id': 'scope-line'})
+    return duty, scoped
+
+
+@pytest.mark.parametrize('protect_intervals', [False, True])
+@pytest.mark.parametrize('retain_duty_cap', [False, True])
+def test_equivalent_supervision_caps_match_with_both_citations(protect_intervals, retain_duty_cap):
+    duty, scoped = supervision_caps()
+    baseline = phase(findings=[duty])
+    proposed = phase(findings=[duty, scoped] if retain_duty_cap else [scoped])
+    original = copy.deepcopy((baseline, proposed))
+
+    result = compare_findings(baseline, proposed, protect_intervals=protect_intervals)
+
+    assert result['comparison_complete'] and result['no_new_problems']
+    assert result['new_or_worse_findings'] == []
+    assert result['unchanged_existing_count'] == 1 + retain_duty_cap
+    [citation] = result['recited']
+    assert (citation['code'], citation['rule_id_before'], citation['rule_id_after']) == (
+        'SUPERVISOR_CAPACITY', None, 'scope')
+    assert citation['shift_id'] == 'duty' and citation['line_id_after'] == 'scope-line'
+    assert (baseline, proposed) == original
+
+
+@pytest.mark.parametrize('protect_intervals', [False, True])
+@pytest.mark.parametrize('changes,detail', [
+    ({}, {'maximum': 1}),
+    ({}, {'scheduled': 4}),
+    ({'shift_id': 'other-duty'}, {}),
+    ({'person_id': 'other-supervisor'}, {}),
+    ({'start': '2026-10-04T09:00:00+03:00'}, {}),
+    ({'supervision_population': digest(['trainee-a', 'trainee-b', 'trainee-d'])}, {}),
+    ({'supervision_population': None}, {}),
+    ({}, {'count_bucket': [['rank', 'synthetic-rank']]}),
+], ids=['stricter-cap', 'changed-load', 'different-duty', 'different-supervisor',
+        'different-window', 'different-population', 'missing-population', 'different-scope'])
+def test_different_supervision_caps_remain_new(changes, detail, protect_intervals):
+    duty, scoped = supervision_caps()
+    scoped = {**scoped, **changes, 'detail': {**scoped['detail'], **detail}}
+    result = compare_findings(phase(findings=[duty]), phase(findings=[duty, scoped]),
+                              protect_intervals=protect_intervals)
+
+    assert result['comparison_complete'] and not result['no_new_problems']
+    assert result['new_or_worse_findings'] == [{**scoped, 'change': 'new'}]
+    assert result['unchanged_existing_count'] == 1 and result['recited'] == []
+
+
+def test_supervision_cap_equivalence_uses_the_permitted_maximum():
+    duty, scoped = supervision_caps()
+    scoped['detail'].update(maximum=1, permitted_extra=1, permitted_maximum=2, supervisor_person_id='supervisor')
+    result = compare_findings(phase(findings=[duty]), phase(findings=[scoped]))
+    assert result['no_new_problems'] and len(result['recited']) == 1
+
+    scoped['detail'].update(permitted_extra=0, permitted_maximum=1)
+    result = compare_findings(phase(findings=[duty]), phase(findings=[scoped]))
+    assert result['new_or_worse_findings'] == [{**scoped, 'change': 'new'}]
+
+
+def test_same_source_supervision_comparison_keeps_improvements_and_distinct_rules():
+    _, scoped = supervision_caps()
+    baseline = phase(findings=[scoped])
+    deeper = {**scoped, 'detail': {**scoped['detail'], 'scheduled': 4}}
+    assert compare_findings(phase(findings=[deeper]), baseline)['no_new_problems']
+
+    another = {**scoped, 'rule_id': 'other-rule'}
+    result = compare_findings(baseline, phase(findings=[scoped, another]))
+    assert result['new_or_worse_findings'] == [{**another, 'change': 'new'}]
 
 
 def shortage(**changes):

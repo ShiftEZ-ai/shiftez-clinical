@@ -170,6 +170,11 @@ class DefaultBranchTests(unittest.TestCase):
         ci = yaml.load((self.REPO / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertNotIn("branches", ci["on"]["pull_request"])
         self.assertEqual(ci["on"]["merge_group"], {"types": ["checks_requested"]})
+        self.assertNotIn("paths", ci["on"]["pull_request"])
+        self.assertNotIn("paths-ignore", ci["on"]["pull_request"])
+        for suite in ("unit", "browser"):
+            self.assertIn(f"needs.checks.outputs.{suite}_count != '0'", ci["jobs"][suite]["if"])
+        self.assertNotIn("browser_count", ci["jobs"]["unit"]["if"])
         for job in ("unit", "browser"):
             self.assertEqual(ci["jobs"][job]["uses"], "./.github/workflows/ci-tests.yml")
             for sha in ("base_sha", "census_base_sha", "candidate_sha", "trusted_sha"):

@@ -7,7 +7,7 @@ from playwright.sync_api import expect
 from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result
 from apps.api.main import create_app
 from apps.worker.main import process_one
-from packages.contracts.schemas import GENERATION_WEIGHT_PRESETS
+from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
 from .test_browser_rule_catalogue import shot as _shot
 from .test_browser_rule_checks import adds_label, no_new_label
 
@@ -937,13 +937,11 @@ def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_s
         open_scheduling(page)
         open_rota(page, w['id'])
         review = _review(page, h, w)
-        labels = {'autoschedule_scoped': 'Auto-schedule these', 'clash': 'See the clash', 'open_line': 'Change the rule…',
-                  'review_targets': 'Review targets', 'rebalance': 'Rebalance', 'choose_cover': 'Choose cover',
-                  'adjust_rota': 'Allow for this rota…', 'add_sessions': 'Add sessions', 'open_eligibility': 'Who can work it'}
         must = [c for c in _job(h, w)['result']['fix_list_after']['causes'] if c['level'] == 'must']
         assert must
         _expect_still(review, must)  # D76: the top cause is the one next step, with its one action
-        expect(_still(review).get_by_role('button', name=labels[must[0]['action']['kind']], exact=True)).to_be_visible()
+        action_label = FIX_ACTION_LABELS[must[0]['action']['kind']]
+        expect(_still(review).get_by_role('button', name=action_label, exact=True)).to_be_visible()
         assert not h.detail(w)['workspace'].get('rule_adjustments')  # reading the result changed no rule
         panel = page.locator('#auto-panel')
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
