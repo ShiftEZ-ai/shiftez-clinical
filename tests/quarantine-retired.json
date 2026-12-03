@@ -100,5 +100,6 @@
   "tests/test_browser_recurring_sessions.py::test_inline_days_times_and_status_save_together_with_one_undo",
   "tests/test_browser_uiux_navigation.py::test_admin_overview_zero_active_setup_is_honest_and_links_to_configuration[case-encibpahokhpnfnfecahjogkljbelhbedldcfhinchbloopjooadmjcbdnjenhlf]",
   "tests/test_browser_uiux_navigation.py::test_admin_overview_zero_active_setup_is_honest_and_links_to_configuration[case-jcdnihnbbnhlkabfkmfiipknaeahblodckilcnkhokaaojjmdnilmlbooaoildae]",
-  "tests/test_browser_autoschedule_state.py::test_failed_auto_check_is_said_once"
+  "tests/test_browser_autoschedule_state.py::test_failed_auto_check_is_said_once",
+  "tests/test_browser_cp_sat.py::test_auto_schedule_use_suggested_person_and_allow_an_exception"
 ]

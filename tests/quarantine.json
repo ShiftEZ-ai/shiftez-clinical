@@ -760,16 +760,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_cp_sat.py::test_auto_schedule_use_suggested_person_and_allow_an_exception",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 960,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_cp_sat.py::test_capped_proposal_shows_footer_score_and_legacy_delta_through_apply_and_undo[case-ciepcdmlhfmbohaigngdfndddigllkgoliaeblelplecnjfhedceoghjadbkpngn]",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
