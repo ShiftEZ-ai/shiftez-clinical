@@ -982,9 +982,12 @@ def snapshot_department_ids(db, organisation_id):
     return cache[organisation_id]
 
 
+SNAPSHOT_WINDOW_PADDING = timedelta(days=32)
+
+
 def snapshot_window(workspace, timezone):
-    return (local_midnight(workspace.starts_on, timezone) - timedelta(days=32),
-            local_midnight(workspace.ends_on, timezone) + timedelta(days=32))
+    return (local_midnight(workspace.starts_on, timezone) - SNAPSHOT_WINDOW_PADDING,
+            local_midnight(workspace.ends_on, timezone) + SNAPSHOT_WINDOW_PADDING)
 
 
 def event_local_date_for_hint(db, workspace, organisation, *, now=None):
@@ -1164,15 +1167,18 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_dr
     return publications, query
 
 
-def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current):
-    # A shift update writes only its own draft. Each preparation transaction holds a consistent
-    # read of issued sessions, even while the edited shift and workspace revision change.
+def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources):
+    # A shift update writes only its own draft; external duties can be reused inside the same transaction.
     import pickle
     preparation = db.info.get('_planning_preparation') or {}
-    shared = (preparation.get('kind') == 'shift.update' and not preparation['replay'] and previous is None)
     context = current.get('context_draft')
-    if shared:
-        memo = db.info.setdefault('_prepared_external_schedule', {})
+    memo = None
+    if previous is None:
+        if preparation.get('kind') == 'shift.update' and not preparation['replay']:
+            memo = db.info.setdefault('_prepared_external_schedule', {})
+        elif edit_sources is not None:
+            memo = edit_sources.setdefault('external', {})
+    if memo is not None:
         key = (workspace.id, workspace.base_publication_id, workspace.replaces_publication_id, workspace.starts_on,
                tuple(department_ids), lo, hi, zone, limit, tuple(context.values()) if context else None)
         if key in memo:
@@ -1182,7 +1188,7 @@ def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, lim
     external = _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit)
     if external is None:
         external = shift_records(db, db.scalars(query if limit is None else query.limit(limit)))
-    if shared:
+    if memo is not None:
         memo[key] = publications, pickle.dumps(external, protocol=pickle.HIGHEST_PROTOCOL)
     return publications, external
 
@@ -1314,7 +1320,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     }
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline)
+                                              validity_baseline=validity_baseline, operational=operational)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -1789,7 +1795,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     result.update(context_draft_hint(db, workspace))
     publications, external = _snapshot_external_schedule(
         db, workspace, department_ids, lo, hi, org.timezone, MAX_SHIFTS + 1 if quota_policies else None,
-        external_snapshot, result)
+        external_snapshot, result, _edit_sources)
     if context_shifts is not None:
         from .errors import require
         context = result.get('context_draft')
@@ -1914,7 +1920,7 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
 def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     """Reuse detached preparation inputs only after checking current relational currency."""
     if edit_sources is not None:
-        # One stamped assignment shares inputs only within its writer transaction.
+        # One assignment edit shares inputs only within its writer transaction.
         db.flush()
         return _domain_snapshot(db, workspace, *args, _edit_sources=edit_sources, **kwargs)
     import pickle
@@ -1979,6 +1985,7 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
 
 def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_shifts: list[dict] | None = None,
                          data: dict | None = None) -> dict:
+    from .auth import department_person
     result = {"workspace": record(workspace, exclude=("validation", "submitted_fingerprint")),
               "shifts": workspace_shifts(db, workspace.id) if own_shifts is None else own_shifts}
     org = db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)
@@ -2034,7 +2041,8 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result["input_revision"] = org.input_revision
     person_ids = {a["person_id"] for s in result["shifts"] for a in s["participants"]}
     result["people"] = {pid: {"id": pid, "display_name": name} for pid, name in db.execute(
-        select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids)))}
+        select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids),
+            department_person(org.id, workspace.department_id)))}
     # Keep issued evidence on the checked catalogue basis and scoped to this rota.
     from packages.domain.validation import ancestor_ids, place_capacity_inputs
     location_ids = {ident for shift in result['shifts'] for ident in ancestor_ids(data, shift['location_id'])}

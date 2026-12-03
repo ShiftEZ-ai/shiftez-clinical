@@ -23,7 +23,9 @@ import make_known_failures as maker
 from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, decode_registry, utc_today
 
 TRUSTED = Path(__file__).resolve().parents[2]
-PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", "tests/test_browser_schedule_smoke.py"}
+PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
+PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE}
+TEST_SOURCE_GUARDS = {"tests/test_clock_guard.py", "tests/test_cpu_budget.py", "tests/test_timing_guard.py"}
 TOP_LEVEL_TEST = policy.re.compile(r"tests/test_[\w-]+\.py")
 
 
@@ -97,6 +99,8 @@ def pr_scope(data, git, trusted_sha, base, candidate):
             or any(label["name"] == "full-ci" for label in pr["labels"])):
         return None
     changed = pr_changed_files(base, candidate, git)
+    if not changed:
+        return None
     if any(policy.protected(path.encode()) or path.rsplit("/", 1)[-1] == "generated.ts"
            or path.startswith(("migrations/", "packages/contracts/")) or path.endswith((".lock", "-lock.json"))
            for path in changed):
@@ -128,22 +132,30 @@ def ordinary_test_module(path, before, after, inventory):
         return False
 
 
-def affected_files(changed, files):
-    required = PR_SMOKE | (changed & files)
-    # The guard scans top-level Python tests without importing them.
+def affected_files(changed, files, *, exact_base=False):
+    if not changed or not PR_SMOKE <= files:
+        return None
+    required = (PR_SMOKE - {PR_BROWSER_SMOKE}) | (changed & files)
     if any(TOP_LEVEL_TEST.fullmatch(path) for path in changed):
-        required.add("tests/test_cpu_budget.py")
+        required |= TEST_SOURCE_GUARDS
     if not required <= files:
         return None
-    if not changed:
-        return required
     try:
         selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
         owners = selector["direct_test_owners"](sorted(changed), files)
     except Exception as error:
         print("::warning::PR selector failed (" + type(error).__name__ + "); running the full suite")
         return None
-    return required | owners if isinstance(owners, set) and owners <= files else None
+    if not isinstance(owners, set) or not owners <= files:
+        return None
+    selected = required | owners
+    # The owner graph comes from the protected checkout, which must match the diff base for this decision.
+    narrow = exact_base and all(TOP_LEVEL_TEST.fullmatch(path) or
+                               (path.endswith(".md") and ("/" not in path or path.startswith("docs/")))
+                               for path in changed)
+    if not narrow or any(Path(path).name.startswith("test_browser") for path in selected):
+        selected.add(PR_BROWSER_SMOKE)
+    return selected
 
 
 def test_inventory():
@@ -187,7 +199,7 @@ def plan(base, measurement):
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         changed = pr_scope(event, policy.git, trusted_sha, base, candidate)
         if changed is not None:
-            selected_files = affected_files(changed, set(files))
+            selected_files = affected_files(changed, set(files), exact_base=trusted_sha == base)
     if selected_files is not None:
         result["selection"] = {"reason": "affected"}
         files = sorted(selected_files)
@@ -200,7 +212,8 @@ def plan(base, measurement):
             median = statistics.median(seconds.values())
             total = sum(seconds.get(path, median) for path in selected)
             count = min(count, len(selected), max(1, math.ceil(total / 120)))
-        result["suites"][suite] = {"shards": hosted.balance(selected, seconds, count),
+        shards = hosted.balance(selected, seconds, count) if count else []
+        result["suites"][suite] = {"shards": shards,
                                   "median_files": sorted(set(selected) - seconds.keys())}
     return result
 
@@ -370,29 +383,36 @@ def registry_at_revision(revision):
             start = separators.match(text, end).end()
             _, end = decoder.raw_decode(text, start)
             entries[node] = (row, text[start:end])
-        return entries
+        return raw, entries
     except (OSError, subprocess.CalledProcessError):
         raise ValueError("Cannot read trusted quarantine registry: " + QUARANTINE) from None
     except (ValueError, RecursionError) as error:
         raise ValueError(f"Invalid quarantine registry {QUARANTINE}: {error}") from None
 
 
-def quarantine_policy(base, candidate, known_before, known_after):
-    base_raw, base_retired = policy.retired_at_revision(base)
+def quarantine_policy(base, candidate, known_before, known_after, *,
+                      allow_new_flakes, repository, check_history=True):
+    base_retired_raw, base_retired = policy.retired_at_revision(base)
     retired = set(base_retired)
     if candidate != base:
-        _, candidate_retired = policy.retired_at_revision(candidate, allow_legacy=base_raw is None)
+        _, candidate_retired = policy.retired_at_revision(candidate, allow_legacy=base_retired_raw is None)
         retired.update(candidate_retired)
-    entries = registry_at_revision(candidate)
+    after_raw, entries = registry_at_revision(candidate)
     current = policy.known_failure_classes(known_after)
     overlap = current.keys() & entries.keys()
     if overlap:
         raise ValueError("Known-failure and quarantine entries must be disjoint: " + ", ".join(sorted(overlap)))
-    before = entries if base == candidate else registry_at_revision(base)
+    before_raw, before = (after_raw, entries) if base == candidate else registry_at_revision(base)
     moved = policy.moved_failure_classes(known_before, current)
+    new_flakes = set()
+    if (allow_new_flakes and entries.keys() - before.keys()
+            and pr_changed_files(base, candidate, policy.git) == {QUARANTINE}):
+        new_flakes = policy.quarantine_change(before_raw, after_raw, known_before, known_after,
+                                             retired=retired, repository=repository, check_history=check_history)
     honoured = {node: row for node, (row, source) in entries.items()
                 if node not in retired and ((node in before and source == before[node][1])
-                                            or moved.get(node) == row["reason"].split(":", 1)[0].strip())}
+                                            or moved.get(node) == row["reason"].split(":", 1)[0].strip()
+                                            or node in new_flakes)}
     return {node: row for node, (row, _) in entries.items()}, honoured
 
 

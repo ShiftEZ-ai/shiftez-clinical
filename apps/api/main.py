@@ -21,6 +21,7 @@ from dateutil.relativedelta import relativedelta
 from anyio.to_thread import current_default_thread_limiter
 from fastapi.exceptions import RequestValidationError
 from fastapi import BackgroundTasks, Depends, FastAPI, Request, Query
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
@@ -42,7 +43,7 @@ from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, keep_alive, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
-                   session_event, session_cookie_max_age, identifier_method, rotate_session)
+                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import DatabaseWriteTimeout, allow_long_idle, make_engine, transaction, retry_write, liveness_write, request_db_time_ms
 from .version import __version__, build
@@ -1044,7 +1045,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     return
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
-    @app.get("/api/calendar")
+    # These read models describe the wire contract. Return the existing projections without model serialization.
+    @app.get("/api/calendar", response_model=s.CalendarResponse)
     def calendar_view(request: Request, start: s.date, end: s.date, workspace_id: str | None = None,
                       programme_id: str | None = None, category_id: str | None = None, person_id: str | None = None,
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
@@ -1095,24 +1097,26 @@ def create_app(settings: Settings | None = None, engine=None):
         response.headers["ETag"] = tag
         return body
 
-    @app.get("/api/schedule/sessions")
-    def schedule_sessions(request: Request, response: Response, start: s.date, end: s.date, exclude: str | None = None,
-                          collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
+    @app.get("/api/schedule/sessions", response_model=s.ScheduleWindow)
+    def schedule_sessions(request: Request, start: s.date, end: s.date, exclude: str | None = None,
+                          session_id: s.ID | None = None, collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
         """Published sessions in force in a window (the layer under a draft, or the published schedule); staff: own duties.
-        `exclude`: publication or rota ids to leave out (the rota a draft amends)."""
+        `exclude`: publication or rota ids to leave out (the rota a draft amends).
+        `session_id`: keep only the matching visible session in the window."""
         from .services import schedule_view
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
-            require(start < end and (end - start).days <= 92, "VALUE_INVALID", "Ask for 1 to 92 days (end is the day after the last)")
+            require(start < end and (end - start).days <= s.SCHEDULE_SESSIONS_MAX_DAYS, "VALUE_INVALID",
+                    f"Ask for 1 to {s.SCHEDULE_SESSIONS_MAX_DAYS} days (end is the day after the last)")
             tag, body = schedule_view.sessions(db, actor, start, end, {i for i in (exclude or "").split(",") if i},
-                                               request.headers.get("if-none-match"), collection_filter=collection_filter)
+                                               request.headers.get("if-none-match"), collection_filter=collection_filter,
+                                               session_id=session_id)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
-        response.headers["ETag"] = tag
-        return body
+        return JSONResponse(jsonable_encoder(body), headers={"ETag": tag})
 
-    @app.get("/api/content")
+    @app.get("/api/content", response_model=s.DepartmentContentPage)
     def department_content(request: Request, page: int = Query(default=1, ge=1, le=100000),
                            page_size: int = Query(default=4, ge=1, le=s.CONTENT_PAGE_SIZE)):
         from zoneinfo import ZoneInfo
@@ -1139,10 +1143,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.AnnouncementReceipt.content_id.in_([r.id for r in items]),
                 m.AnnouncementReceipt.identity_id == actor.identity_id))}
             counts = announcements.counts(db, actor, items) if actor.permits('admin', 'coordinator') else {}
-            return {"items": [{**record(r), "receipt": receipts.get(r.id),
+            body = {"items": [{**record(r), "receipt": receipts.get(r.id),
                                "acknowledgement_required": r.kind == 'announcement' and r.importance == 'must_acknowledge',
                                **({"receipts": counts[r.id]} if r.id in counts else {})} for r in items],
                     "page": page, "page_size": page_size, "total": total}
+        return JSONResponse(jsonable_encoder(body))
 
     @app.get('/api/email/settings')
     def email_configuration(request: Request):
@@ -1371,7 +1376,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 return policy_versions(db, actor, [record(row) for row in rows])
             return [record(row) for row in rows]
         query = select(cls.id, cls.heading, cls.cancelled) if kind == 'events' else select(cls)
-        query = query.where(cls.organisation_id == actor.organisation_id if cls is m.Person else cls.department_id == actor.department_id)
+        query = query.where(department_person(actor.organisation_id, actor.department_id) if cls is m.Person
+                            else cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
         query = query.where(catalogue_scope(db, actor, kind, cls))
         limit = s.MAX_CATALOGUE_ROTATIONS if kind == "rotations" else 2000
@@ -1463,7 +1469,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     m.AnnouncementReceipt.content_id.in_(select(m.DepartmentContent.id).where(
                         m.DepartmentContent.department_id == actor.department_id)))).one())
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v2", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       (catalogue_revision, input_revision, organisation_revision, availability_revision,
@@ -1635,16 +1641,17 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return profile(db, actor_for(request, db))
 
-    @app.get("/api/directory")
+    @app.get("/api/directory", response_model=s.DirectoryResponse)
     def directory(request: Request):
         """Active people, with the same field visibility as the people catalogue."""
         with transaction(engine) as db:
             actor = actor_for(request, db)
+            require_role(actor, *s.ROLE_NAMES)
             from .services.independence import today
             from .services.people import active_people_on, current_people, visible_people
             day = today(db, actor.department_id)
             rows = list(db.execute(select(m.Person.id, *(getattr(m.Person, f) for f in DIRECTORY_FIELDS)).where(
-                m.Person.organisation_id == actor.organisation_id, active_people_on(day)).order_by(
+                department_person(actor.organisation_id, actor.department_id), active_people_on(day)).order_by(
                 m.Person.directory_order, m.Person.display_name, m.Person.id).limit(2001)))
             require(len(rows) <= 2000, "CATALOGUE_LIMIT", "This directory exceeds the current bounded UI; pagination upgrade required", 409)
             current = current_people(db, actor, day,
@@ -1652,7 +1659,8 @@ def create_app(settings: Settings | None = None, engine=None):
             people = visible_people(db, actor, [{**dict(zip(("id", *DIRECTORY_FIELDS), r)),
                               'title': current.get(r.id, {}).get('display_title', r.title)} for r in rows], directory=True)
             allowed = DIRECTORY_PUBLIC_FIELDS | {row['legacy_field'] for row in s.DEFAULT_CONTACT_TYPES if row['legacy_field']} | {'contacts'}
-            return {"people": [{key: value for key, value in person.items() if key in allowed} for person in people]}
+            body = {"people": [{key: value for key, value in person.items() if key in allowed} for person in people]}
+        return JSONResponse(jsonable_encoder(body))
 
     @app.get('/api/department/display/versions')
     def display_versions(request: Request, response: Response, limit: int = Query(50, ge=1, le=200),
@@ -2312,7 +2320,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     row = db.get(m.Identity, identity_id)
                     names[identity_id] = row.display_name if row else "Unknown"
                 return names[identity_id]
-            people = {p.id: p.display_name for p in db.scalars(select(m.Person).where(m.Person.organisation_id == actor.organisation_id))}
+            people = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
+                department_person(actor.organisation_id, actor.department_id))).all())
 
             def view(shift):
                 if shift is None:
@@ -2848,7 +2857,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def pending_publication_changes(publication_id: s.ID, request: Request):
         from .services.published_changes import pending
         with transaction(engine) as db:
-            return pending(db, actor_for(request, db), publication_id)
+            return pending(db, actor_for(request, db), publication_id, settings=settings)
 
     @app.get('/api/absence-report-settings')
     def absence_report_settings(request: Request):
@@ -2913,8 +2922,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(bool(visible), "NOT_FOUND", "Publication not found", 404)
             from .services.read_projections import cached, input_stamp
             from packages.domain.input_manifest import digest
-            stamp = digest([input_stamp(db, workspace), pub.id, pub.revision, json_value(pub.effective_until),
-                            org.revision, department.revision])
+            stamp = digest([input_stamp(db, workspace), tag])
             result = dict(cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp},
                 lambda _: evaluate(domain_snapshot(db, workspace, operational=True)))[workspace.id])
             if own_only:
@@ -3033,8 +3041,8 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             return availability.list_requests(db, actor, status)
 
-    @app.get("/api/requests/all")
-    def requests_all(request: Request, response: Response, type: str | None = Query(None, pattern="^(leave|weekly|wish|swap|other)(,(leave|weekly|wish|swap|other))*$"),
+    @app.get("/api/requests/all", response_model=s.RequestListPage | s.RequestListDetail)
+    def requests_all(request: Request, type: str | None = Query(None, pattern="^(leave|weekly|wish|swap|other)(,(leave|weekly|wish|swap|other))*$"),
                      status: str | None = Query(None, pattern="^(waiting|reply|accepted|open|approved|declined|withdrawn|expired)(,(waiting|reply|accepted|open|approved|declined|withdrawn|expired))*$"),
                      person_id: str | None = None, id: str | None = None,
                      limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0, le=100000),
@@ -3054,18 +3062,14 @@ def create_app(settings: Settings | None = None, engine=None):
                               sort_by, sort_direction, decided, for_me,
                               collection_filter.model_dump(mode="json") if collection_filter else None]
             if id:
-                # History permissions changed, and dated programme authority can expire without a write.
                 representation.append("request-history-v2")
-                if actor.permits("programme_lead"):
-                    representation.append(independence.today(db, actor.department_id).isoformat())
             tag = availability.requests_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
-            response.headers.update(cached)
             db.info['_request_parents'] = {}
             from .services.read_projections import cached_department
-            return cached_department(
+            body = cached_department(
                 db, actor, 'requests', tag,
                 lambda: availability.list_all(
                     db, actor, (type or "").split(",") if type else (),
@@ -3073,6 +3077,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     sort_by=sort_by, sort_direction=sort_direction, collection_filter=collection_filter,
                     decided=decided, for_me=for_me),
                 audience_values=('requests', representation))
+        return JSONResponse(jsonable_encoder(body), headers=cached)
 
     @app.get("/api/availability")
     def availability_list(request: Request):
@@ -4021,16 +4026,20 @@ def create_app(settings: Settings | None = None, engine=None):
                 query = query.where(m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE)
             bindings = list(db.scalars(query))
             # Include sign-ins without bindings so authorized role managers can select them.
-            from .services.access import sign_in_identities
-            identities = list(db.scalars(select(m.Identity).where(sign_in_identities(actor, settings))))
-            if not full_access:
+            from .services.access import ROLE_TARGET_IDENTITY_FIELDS, sign_in_identities
+            identities_query = select(m.Identity).where(sign_in_identities(actor, settings))
+            if not actor.permits("admin"):
+                columns = (getattr(m.Identity, field) for field in ROLE_TARGET_IDENTITY_FIELDS)
                 return {"bindings": [record(r) for r in bindings], "identities": [
-                    {"id": i.id, "display_name": i.display_name, "disabled": i.disabled} for i in identities]}
+                    dict(row) for row in db.execute(identities_query.with_only_columns(*columns)).mappings()]}
             from .services import accounts
             from .identity_store import store_for
+            identities = list(db.scalars(identities_query))
+            provider = auth_configuration.current(db, settings)
             return {"bindings": [record(r) for r in bindings], "identities": [record(i, exclude=("password_hash",)) for i in identities],
                     "accounts": accounts.account_rows(db, [i.id for i in identities]),
                     "accounts_enabled": store_for(settings) is not None,
+                    "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
 
     @app.get("/api/operations")
