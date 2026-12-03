@@ -311,7 +311,7 @@ def hold_calendar_reply(page, kind):
     def release():
         [(route, response)] = held
         route.fulfill(response=response)
-        page.wait_for_function('window.calendarSettled')  # command callbacks have returned to the event loop
+        page.wait_for_function('() => window.calendarSettled')  # command callbacks have returned to the event loop
 
     return release
 
@@ -335,7 +335,7 @@ def test_delayed_creation_shows_private_link_only_in_its_own_visit(browser, live
         navigate(page, 'insights/exports')
         release = hold_calendar_reply(page, 'calendar_feed.create')
         page.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
-        page.wait_for_function('window.calendarCommitted')
+        page.wait_for_function('() => window.calendarCommitted')
         saved = h.get('staff', '/api/calendar-feed')
         assert saved['active']
         reopen_calendar(page, later_visit)
@@ -364,7 +364,7 @@ def test_delayed_privacy_reply_preserves_more_recent_status(browser, live_server
         navigate(page, 'insights/exports')
         release = hold_calendar_reply(page, 'calendar_feed.settings')
         page.get_by_role('radio', name='Generic', exact=True).click()
-        page.wait_for_function('window.calendarCommitted')
+        page.wait_for_function('() => window.calendarCommitted')
         saved = h.get('staff', '/api/calendar-feed')
         assert saved['detail'] == 'generic'
         target = h.command('staff', 'calendar_feed.create', {}) if replace else saved
@@ -401,7 +401,7 @@ def test_calendar_accepts_only_confirmed_privacy_evidence(browser, live_server, 
         release = hold_calendar_reply(page, 'calendar_feed.settings')
         generic = page.get_by_role('radio', name='Generic', exact=True)
         generic.click()
-        page.wait_for_function('window.calendarCommitted')
+        page.wait_for_function('() => window.calendarCommitted')
         saved = h.get('staff', '/api/calendar-feed')
         assert saved['detail'] == 'generic'
         reopen_calendar(page, False)
@@ -434,7 +434,7 @@ def test_calendar_accepts_only_confirmed_privacy_evidence(browser, live_server, 
             expect(reload_settings).to_be_visible()
         else:
             page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
-            page.wait_for_function('window.newerStatusHeld')
+            page.wait_for_function('() => window.newerStatusHeld')
         with page.expect_response(failed_read):
             release()
         if stale_edit:
@@ -466,7 +466,7 @@ def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_s
         page.get_by_role('button', name='More link actions', exact=True).click()
         page.get_by_role('menuitem', name='Stop sharing', exact=True).click()
         page.get_by_role('menuitem', name='Confirm? Stop sharing', exact=True).click()
-        page.wait_for_function('window.calendarCommitted')
+        page.wait_for_function('() => window.calendarCommitted')
         assert not h.get('staff', '/api/calendar-feed')['active']
         replacement = h.command('staff', 'calendar_feed.create', {})
         assert replacement['id'] != first['id']
@@ -484,7 +484,7 @@ def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_s
 
             page.route('**/api/calendar-feed', status)
             page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
-            page.wait_for_function('window.replacementHeld')
+            page.wait_for_function('() => window.replacementHeld')
             with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.status == 500):
                 release()
             expect(page.get_by_role('button', name='Reload calendar settings')).to_be_visible()
@@ -545,7 +545,7 @@ def test_undelivered_subscribe_cannot_reverse_a_confirmed_stop(browser, live_ser
 
         page.route('**/api/commands', hold)
         page.get_by_role('button', name='Subscribe in my calendar').click()
-        page.wait_for_function('window.heldSubscribe === 1')
+        page.wait_for_function('() => window.heldSubscribe === 1')
         if not discover_before_loss:
             held[0].abort('failed')
             expect(page.get_by_role('button', name='Reload calendar settings')).to_be_visible()
@@ -569,7 +569,7 @@ def test_undelivered_subscribe_cannot_reverse_a_confirmed_stop(browser, live_ser
         expect(page.get_by_text('Calendar link stopped.', exact=True)).to_be_visible()
         stopped = h.get('staff', '/api/calendar-feed')
         assert not stopped['active'] and stopped['binding_revision'] > before['binding_revision']
-        page.wait_for_function('window.heldSubscribe >= 2')
+        page.wait_for_function('() => window.heldSubscribe >= 2')
         delayed = held[1]
         assert held[0].request.headers['idempotency-key'] == delayed.request.headers['idempotency-key']
         assert delayed.request.headers['idempotency-key'] != installed.value.request.headers['idempotency-key']
@@ -634,7 +634,7 @@ def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server,
             page.get_by_role('radio', name='Event and date', exact=True).click()
         else:
             page.get_by_role('button', name='Undo', exact=True).click()
-        page.wait_for_function('window.calendarWriteHeld')
+        page.wait_for_function('() => window.calendarWriteHeld')
         route = requests[0]
         if newer:
             assert route_fetch(route).ok
@@ -642,18 +642,18 @@ def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server,
         panel = page.locator('#main .subscription')
         panel.evaluate("n => n.dataset.originalPanel = 'true'")
         page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
-        page.wait_for_function('window.calendarReadHeld')
+        page.wait_for_function('() => window.calendarReadHeld')
         delayed, reply = snapshots[0]
         assert reply.json()['revision'] == (before['revision'] + 1 if newer else before['revision'])
         if not newer and action != 'not-applied':
             assert route_fetch(route).ok
         current = h.get('staff', '/api/calendar-feed')
         route.abort('failed')
-        page.wait_for_function('window.checkingCalendar')
+        page.wait_for_function('() => window.checkingCalendar')
         with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.status == 500):
             page.clock.set_system_time(page.evaluate('Date.now()') + 181_000)
             page.evaluate("window.dispatchEvent(new Event('online'))")
-        page.wait_for_function("window.calendarFailure === 'SAVE_UNCONFIRMED'")
+        page.wait_for_function("() => window.calendarFailure === 'SAVE_UNCONFIRMED'")
         assert len(requests) >= 2 and len({r.request.headers['idempotency-key'] for r in requests}) == 1
         reload_settings = page.get_by_role('button', name='Reload calendar settings', exact=True)
         expect(reload_settings).to_be_visible()
