@@ -2560,36 +2560,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_overtime_extra_cover.py::test_empty_extra_cover_type_floors_follow_unfilled_choice[case-ipgfjmnehhofjfdlbhmdeociimefipmcglpalaboifkbakmojeagjnkpchoeohci]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 780,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_overtime_extra_cover.py::test_empty_extra_cover_type_floors_follow_unfilled_choice[case-lpbfakhmengcjlbcneimjkpgihbkbcpdjekfbdjcpgiflgilhjjfodmdpfmgeomj]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 780,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_overtime_extra_cover.py::test_empty_open_extra_cover_folds_type_floors_without_a_headcount_gap[case-cfnpaobgcpkokhefpkjbogfjohanlogamakmpcmckdabccdceabfjhpkpngkfgbj]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 780,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_overtime_offered_contracts.py::test_catalogue_suggests_new_overtime_lines_without_changing_ordinary_defaults[case-eghcjfmgadijoencnddlejghkckaoelngeeaphbjkamnfihfcdhjpigobgoopnpf]",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
