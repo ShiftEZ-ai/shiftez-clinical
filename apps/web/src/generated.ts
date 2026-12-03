@@ -149,6 +149,27 @@ export type AllocationPreference = {
   "balance_target_share"?: number;
 };
 
+export type AllocationQualityReceipt = {
+  "policy_id": string;
+  "policy_revision": number;
+  "policy_name": string;
+  "line_id": string;
+  "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends";
+  "apply_max_deficit": number;
+  "worst_deficit": number | null;
+  "scope"?: "person_window";
+  "worst_row": AllocationQualityScope | null;
+  "decision": "passed" | "over_limit" | "missing_measurement";
+};
+
+export type AllocationQualityScope = {
+  "person_id": string;
+  "starts_on": string;
+  "ends_on": string;
+  "comparison": "minimum" | "maximum" | "target";
+  "count_bucket"?: Array<Array<string>> | null;
+};
+
 export type AssignmentTypeInput = {
   "starts_on": string;
   "ends_on"?: string | null;
@@ -2832,6 +2853,7 @@ export type JobResult = {
   "declined_wishes"?: Array<DeclinedWish>;
   "applied"?: GenerationApplied | null;
   "reconciliation"?: ProposalReconciliation | null;
+  "allocation_quality"?: Array<AllocationQualityReceipt> | null;
   "conflict"?: SolverConflictExplanation | null;
   "on_conflict"?: "report" | "continue_flagged";
   "stop_reason"?: "optimal" | "time_limit" | "plateau" | "target_gap" | "target_score" | "stop_by" | "slice_limit" | "operator_stop" | "conflict" | null;
@@ -4177,7 +4199,8 @@ export type PromoteAdjustmentSeed = {
 
 export type ProposalReconciliation = {
   "id": string;
-  "status": "ready" | "partial" | "content_conflict" | "unresolved" | "applied" | "revalidation_required" | "undone";
+  "status": "ready" | "partial" | "content_conflict" | "unresolved" | "applied" | "revalidation_required" | "undone" | "allocation_quality_held";
+  "allocation_quality"?: Array<AllocationQualityReceipt> | null;
   "format"?: number;
   "job_id"?: string | null;
   "source_fingerprint"?: string | null;
@@ -5292,6 +5315,7 @@ export interface RuleLine extends Record<string, unknown> {
   "ends_on"?: string | null;
   "calendar_entry_id"?: string | null;
   "note"?: string;
+  "apply_max_deficit"?: number | null;
   "source_bindings"?: Record<string, RuleSourceBinding>;
   "source_default"?: RuleLine | null;
   "mode"?: "count" | "no_duties" | null;
