@@ -86,7 +86,10 @@ def check_line_proration(data, ids, expected, person, rule, observed):
         [policy] = [p for p in candidate['policies'] if p['id'] == rule]
         [line] = policy['definition']['rule']['lines']
         line['numbers']['min']['value'] = amount
-        line['settings']['block_quota'] = settings
+        # Swap only the proration choice; the stored line keeps its measure and other settings.
+        kept = {key: value for key, value in line['settings']['block_quota'].items()
+                if key not in ('proration_basis', 'proration_weekdays')}
+        line['settings']['block_quota'] = {**kept, **settings}
         return candidate
 
     def leave(candidate, intervals):
