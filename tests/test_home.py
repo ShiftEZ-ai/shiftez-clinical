@@ -4,6 +4,7 @@ import random
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import coverage
 import pytest
@@ -69,6 +70,42 @@ def test_roles_see_only_their_work(h):
     admin = h.get('admin', '/api/home')['attention']
     assert len({i['key'] for i in admin}) == len(admin)
     assert 'requests' in {i['key'] for i in admin} and {i['key'] for i in admin} & {'unchecked', 'blocking'}
+
+
+def test_home_expiring_credentials_is_bounded_and_department_scoped(h):
+    dept, people = h.seed['department_id'], h.seed['people']
+    clinic, skill = h.seed['services'][0], h.seed['capability']
+    with transaction(h.app.state.engine, write=True) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        today = m.now().astimezone(ZoneInfo(org.timezone)).date()
+        dates = {'starts_on': today - timedelta(days=5), 'department_id': dept}
+        for n in range(1, 7):
+            db.add(m.Eligibility(**dates, person_id=people[0], service_id=clinic, ends_on=today + timedelta(days=n)))
+        db.add(m.Eligibility(**dates, person_id=people[1], service_id=clinic, ends_on=today + timedelta(days=1)))
+        db.add(m.Eligibility(**dates, person_id=people[2], service_id=clinic, ends_on=today + timedelta(days=1),
+                             withdrawn=True))
+        for n, revoked in ((0, False), (2, False), (3, True), (31, False), (32, False)):
+            db.add(m.CapabilityGrant(**dates, person_id=people[0], capability_id=skill,
+                                     granted_by=h.seed['identities']['credentialer'], evidence='Synthetic evidence',
+                                     ends_on=today + timedelta(days=n), revoked=revoked))
+    path = '/api/home/expiring-credentials'
+    h.get('staff', path, status=403)
+    h.get('coordinator', path, status=403)
+    result = h.get('credentialer', path)
+    assert h.get('admin', path) == result
+    assert result['count'] == 9
+    assert result['groups'] == [
+        {'kind': kind, 'item_id': item_id, 'last_day': (today + timedelta(days=n)).isoformat(),
+         'count': count, 'person_id': person_id}
+        for kind, item_id, n, count, person_id in (
+            ('clinic', clinic, 0, 2, None),
+            ('clinic', clinic, 1, 1, people[0]),
+            ('skill', skill, 1, 1, people[0]),
+            ('clinic', clinic, 2, 1, people[0]),
+            ('clinic', clinic, 3, 1, people[0]),
+            ('clinic', clinic, 4, 1, people[0]),
+        )
+    ]
 
 
 def test_self_approved_row_opens_decisions_the_reader_may_read(h):
