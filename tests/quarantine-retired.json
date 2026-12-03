@@ -136,5 +136,7 @@
   "tests/test_browser_fe_c12.py::test_a_run_stopped_by_an_incompatible_rule_says_which_and_opens_rules",
   "tests/test_browser_view_settings.py::test_toolbar_order_and_saved_view_journey",
   "tests/test_solver_rule_checks.py::test_capability_metadata_readers_do_not_gain_unsaved_policy_check_permission[case-hebibgoofehanmlbhoebkjkhpkfblijoondplpmlkaebljfgmegkdmlommhlging]",
-  "tests/test_tags.py::test_fairness_filters_and_announcement_audiences_read_tags_as_members"
+  "tests/test_tags.py::test_fairness_filters_and_announcement_audiences_read_tags_as_members",
+  "tests/test_browser_fe_c3.py::test_the_approvers_home_names_an_amendment_with_its_changes",
+  "tests/test_fe_c3_amendment_facts.py::test_the_approvers_home_says_the_rota_to_review_is_an_amendment_with_its_reasons"
 ]

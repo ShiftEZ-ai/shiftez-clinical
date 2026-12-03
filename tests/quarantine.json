@@ -410,16 +410,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_be5_governance.py::test_home_shows_own_rule_and_rota_only_with_current_self_review_permission",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-04",
-    "issue": 736,
-    "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_a11y.py::test_toolbar_fitting_observers_are_released_when_pages_change",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
@@ -740,16 +730,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_fe_c3.py::test_the_approvers_home_names_an_amendment_with_its_changes",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-04",
-    "issue": 721,
-    "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_fe_c9.py::test_a_rank_that_has_not_started_is_withdrawn_and_its_end_defaults_to_its_start",
     "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
     "owner": "maintainers",
@@ -1016,26 +996,6 @@
     "added": "2026-11-19",
     "expires": "2026-12-03",
     "issue": 975,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_p2_groups.py::test_a_private_draft_is_created_from_the_rota_shared_one_way_and_view_only_for_others",
-    "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-04",
-    "issue": 976,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_p2_groups.py::test_a_rota_coordinator_makes_a_shared_draft_the_rota",
-    "reason": "unstable: Red in only some observations of runs 44114266718 and 44131154009; see ci/bootstrap-union-evidence.json.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-04",
-    "issue": 976,
     "milestone": "v0.2.0",
     "blocker": false
   },
@@ -1517,16 +1477,6 @@
     "expires": "2026-12-13",
     "issue": 730,
     "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_terms.py::test_coordinator_follows_the_setup_guide_without_admin_actions",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-04",
-    "issue": 91,
-    "milestone": "v0.1.0",
     "blocker": false
   },
   {
@@ -2116,16 +2066,6 @@
     "added": "2026-11-19",
     "expires": "2026-12-11",
     "issue": 53,
-    "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_fe_c3_amendment_facts.py::test_the_approvers_home_says_the_rota_to_review_is_an_amendment_with_its_reasons",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-04",
-    "issue": 721,
     "milestone": "v0.1.0",
     "blocker": false
   },
