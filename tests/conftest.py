@@ -337,8 +337,11 @@ def pytest_generate_tests(metafunc):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items):
-    """Mark PostgreSQL dependencies before pytest applies either marker spelling."""
+    """Mark browser files and PostgreSQL dependencies before pytest applies marker filters."""
     for item in items:
+        # Hosted CI assigns browser files by this prefix.
+        if item.path.name.startswith('test_browser') and item.get_closest_marker('browser') is None:
+            item.add_marker(pytest.mark.browser)
         callspec = getattr(item, 'callspec', None)
         parameters = getattr(callspec, 'params', {})
         if (any(item.get_closest_marker(name) is not None for name in ('postgres', 'postgresql'))
