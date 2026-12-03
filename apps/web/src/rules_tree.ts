@@ -514,9 +514,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // An Applies number reads as its mode alone ("next day combination", "no duties"), never "applies · …".
     const mode=l.numbers.apply&&e.modes&&!e.measures?unitText(e,l,settingsOf(e)):'';
     const noDuties='apply' in (l.numbers||{})&&appliesWord(e)==='no duties';
-    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':appliesWord(e)),undefined,appliedOf(e)?.[l.id]);
-    // 11: the number and its measure are one unbroken phrase; a strength follows the measure words, and only when the
-    // rule's lines differ in strength (an inherited strength the live read does not resolve says nothing).
+    const reached=e.reach[l.id],applied=reached===0?undefined:appliedOf(e)?.[l.id];
+    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':appliesWord(e)),undefined,applied);
+    // Put strength after the measure in a mixed-strength rule. Candidate strengths for a line that reaches nobody
+    // stay available on its rule page and in the pack.
     const levels=[...num.querySelectorAll<HTMLElement>('.rc-level')];for(const b of levels){if(b.previousSibling?.textContent===' ')b.previousSibling.remove();b.remove();}
     // Measure and period read in the unit words ("duties per calendar week"), not columns of their own.
     // shortcut: the unit shown is the in-force rule's, so a draft that changes the unit shows the old unit here (its page shows the new); upgrade when the catalogue sends each line's effective unit (a server field).
@@ -531,7 +532,6 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // every condition the resolver applies (a restriction's days, hours, window around leave) reads here.
     const dayWords=whenWords(e,l,settingsOf(e)),when:Child[]=[dayWords!==everyDay?dayWords:'',l.starts_on||l.ends_on?validNode(l):''].filter(Boolean);
     // Reach only when it is not a plain count: No one, Starts later, Ended.
-    const reached=e.reach[l.id];
     return el('li',{class:'rt-ln'+(state?' rc-changed':''),'data-line':l.id},
       canEdit?box(`Select line ${n+1} of ${e.name}`,['l:'+l.id],!editable(e)):el('span',{}),
       el('span',{class:'rt-n','aria-label':`Line ${n+1}`},String(n+1)),

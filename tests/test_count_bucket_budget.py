@@ -177,8 +177,10 @@ def test_saved_proposal_tag_growth_keeps_catalogue_readable_with_a_budget_issue(
                                            'reason': 'Synthetic tag growth'})
     members['services'] = [f'c{n}' for n in range(501)]
     entry = next(e for e in h.get('coordinator', '/api/rules/catalogue')['entries'] if e['id'] == 'people_per_session')
-    [issue] = entry['proposed']['check']['issues']
+    proposed_check = entry['proposed']['check']
+    [issue] = proposed_check['issues']
     assert issue['code'] == 'INVALID_RULE_DEFINITION' and line['id'] in issue['message'] and 'at least 501' in issue['message']
+    assert proposed_check['applied_strengths'] == {}
 
 
 @pytest.fixture(scope='module')

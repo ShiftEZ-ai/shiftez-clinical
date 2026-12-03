@@ -161,7 +161,7 @@ def test_open_editor_updates_inherited_strength_after_moving_a_line_past_its_don
         with page.expect_request(lambda req: req.method == 'POST' and req.url.endswith('/workload_limit/check')
                                  and any(row['id'] == child and row.get('starts_on') == next_day
                                          for row in req.post_data_json['lines'])) as checked:
-            panel.get_by_label('From', exact=True).fill(next_day)
+            panel.get_by_role('group', name='Valid', exact=True).get_by_label('From', exact=True).fill(next_day)
         assert checked.value.post_data_json['day'] == day
         expect(chip).to_have_text('↰ Mandatory')
         expect(panel.locator('.rc-says')).to_contain_text('(mandatory)')

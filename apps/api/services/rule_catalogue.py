@@ -348,7 +348,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
     return would, held
 
 
-def _strength_projection(db, actor, data, by_policy, a, b):
+def _strength_projection(db, actor, data, by_policy, a, b, *, people_bounds=None):
     """Resolve each copy on the read day or its effective start, with one shared context budget."""
     from packages.domain.conditions import INHERITED_LEVEL, has_session_lines
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
@@ -359,8 +359,10 @@ def _strength_projection(db, actor, data, by_policy, a, b):
     from .policies import people_data
 
     zone = data['organisation']['timezone']
-    first, last = a.astimezone(ZoneInfo(zone)).date(), b.astimezone(ZoneInfo(zone)).date()
-    fact_first, fact_last, wider_people = first, last, False
+    first = a.astimezone(ZoneInfo(zone)).date()
+    people_first, people_last = (bound.astimezone(ZoneInfo(zone)).date() for bound in (people_bounds or (a, b)))
+    fact_first, fact_last = people_first, people_last
+    reload_people = False
     dated = {}
     for policy_id, copies in by_policy.items():
         dated[policy_id] = on_days = []
@@ -378,16 +380,17 @@ def _strength_projection(db, actor, data, by_policy, a, b):
             on_days.append((copy, day))
             if not has_session_lines(definition['scope'].get('conditions'), {INHERITED_LEVEL}):
                 continue
-            wider_people = wider_people or day != first
+            reload_people = reload_people or not people_first <= day < people_last
             fact_first, fact_last = min(fact_first, day), max(fact_last, day + timedelta(days=1))
             if quota and rule.get('ends_on'):
                 start, end = date.fromisoformat(rule['starts_on']), date.fromisoformat(rule['ends_on'])
                 if (end - start).days <= s.BLOCK_QUOTA_MAX_DAYS:
                     fact_first, fact_last = min(fact_first, start), max(fact_last, end)
-    if wider_people:
+    if reload_people:
         data = people_data(db, actor, fact_first, last=fact_last)[0]
-    elif (fact_first, fact_last) != (first, last):
+    elif (fact_first, fact_last) != (people_first, people_last):
         data = {**data, **period_records(db, actor.department_id, fact_first, fact_last)}
+    wider_people = reload_people or (people_last - people_first).days > 1
     data = {**data, '_person_rows': index_person_rows(data), '_person_dates_cache': {}, '_condition_contexts': {}}
     fact_bounds = local_midnight(fact_first, zone), local_midnight(fact_last, zone)
     budget = [MAX_SUBJECT_CONTEXTS]
@@ -1179,10 +1182,25 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                         and (catalogue_id is None or p['definition']['rule']['id'] == catalogue_id)}
                        if capture is None else None)
     would, reach = _reach(data, list(tagged.values()), a, b, strength_copies=strength_copies)
+    waiting_by_entry = {}
+    for row in rows:
+        if row['status'] == 'proposed':
+            waiting_by_entry.setdefault(row['definition']['rule'].get('id'), row)
+    waiting_checks = {}
+    for entry in registry:
+        if catalogue_id is not None and entry['id'] != catalogue_id:
+            continue
+        waiting = waiting_by_entry.get(entry['id'])
+        if waiting:
+            # Show approvers the same check as the proposer, before expanding the waiting version's strengths.
+            waiting_checks[entry['id']] = _check(db, actor, entry, {
+                **waiting['definition']['rule'],
+                'balance_between_people': waiting['definition'].get('balance_between_people', True)}, people,
+                policy_ends_on=waiting.get('ends_on'), stored=True)
     if strength_copies is not None:
         strength_copies.update(_display_copies(data, [
-            row for row in rows if row['status'] == 'proposed' and row['definition']['rule'].get('id') in entry_ids
-            and (catalogue_id is None or row['definition']['rule'].get('id') == catalogue_id)]))
+            waiting_by_entry[key] for key, found in waiting_checks.items()
+            if not found['issues'] and not found['duplicates']]))
     strengths = (_strength_projection(db, actor, data, strength_copies, a, b)
                  if strength_copies is not None else None)
     live_definitions = _catalogue_definitions(rows) if capture is None else {}
@@ -1192,13 +1210,10 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         if catalogue_id is not None and entry['id'] != catalogue_id:
             continue
         rule = next((p for p in active if p["definition"]["rule"]["id"] == entry["id"]), None)
-        waiting = next((p for p in rows if p["status"] == "proposed" and p["definition"]["rule"].get("id") == entry["id"]), None)
+        waiting = waiting_by_entry.get(entry['id'])
         overlaps = _line_overlaps(tagged[rule["id"]], would) if rule else {}
         lines = rule["definition"]["rule"]["lines"] if rule else []
-        # What an approver sees on the waiting version: the same check its proposer saw (overlaps and warnings today).
-        found = waiting and _check(db, actor, entry, {**waiting["definition"]["rule"],
-            'balance_between_people': waiting['definition'].get('balance_between_people', True)}, people,
-            policy_ends_on=waiting.get('ends_on'), stored=True)
+        found = waiting_checks.get(entry['id'])
         diff = waiting and _diff(rule and rule["definition"]["rule"], waiting["definition"]["rule"])
         if waiting and rule and rule['definition'].get('balance_between_people', True) != waiting['definition'].get('balance_between_people', True):
             diff['balance_between_people'] = waiting['definition'].get('balance_between_people', True)
@@ -1210,7 +1225,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                                                                          'created_by_name': authors.get(waiting.get('created_by')),
                                                                          "check": {
                                                                              **{k: found[k] for k in ("duplicates", "overlaps", "warnings", "issues", "counting_attention")},
-                                                                             **({'applied_strengths': strengths[waiting['id']]}
+                                                                             **({'applied_strengths': strengths.get(waiting['id'], {})}
                                                                                 if strengths is not None else {})},
                                                                          "line_specificity": found.get('line_specificity', {}),
                                                                          'relations': found.get('relations', {}),
@@ -1365,7 +1380,7 @@ def _catalogue_stamp(db, actor):
             m.RuleAcknowledgement.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v7', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v8', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements))
 
@@ -1642,18 +1657,15 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
     require_role(actor, "admin", "coordinator", "approver")
     entry = catalogue_entry(catalogue_id, body.get("catalogue_version", 1))
     require(entry is not None, "NOT_FOUND", "Not a rule in the catalogue", 404)
-    strength_day = None
-    if display_strengths:
-        context = s.RuleCatalogueCheckContext.model_validate({'day': body.get('day')})
-        strength_day = context.day or independence.today(db, actor.department_id)
+    strength_context = s.RuleCatalogueCheckContext.model_validate({'day': body.get('day')}) if display_strengths else None
     if catalogue_id == 'team_leads' and body.get('legacy_effective_on'):
         from .leadership import conversion_plan
         preview = conversion_plan(db, actor, s.LegacyLeadCheckInput.model_validate(
             {'legacy_effective_on': body['legacy_effective_on']}).legacy_effective_on)
         found = _check(db, actor, entry, {**body, 'lines': preview['lines']}, reach_preview=True,
-                       strength_day=strength_day)
+                       strength_context=strength_context)
         return {**found, **preview}
-    result = _check(db, actor, entry, body, reach_preview=True, strength_day=strength_day)
+    result = _check(db, actor, entry, body, reach_preview=True, strength_context=strength_context)
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
         current = catalogue_version(db, actor, catalogue_id, 'active')
@@ -1671,15 +1683,15 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
 
 
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
-           strength_day=None):
+           strength_context=None):
     from pydantic import ValidationError
     from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, outranking, outranking_by_number, tier, when
     from packages.domain.solver_rules import definition_issues
     from . import independence
-    from .policies import people_data
     catalogue_id = entry["id"]
     from packages.domain.rule_lines import default_line_strengths, line_relations
     today = independence.today(db, actor.department_id)
+    strength_day = (strength_context.day or today) if strength_context is not None else None
     # Only new omitted levels acquire defaults; sparse historical lines keep their stored meaning.
     current = catalogue_version(db, actor, catalogue_id, 'active')
     previous = {line['id']: line for line in current.definition['rule'].get('lines') or []} if current else {}
@@ -1791,11 +1803,10 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             from packages.domain.time import local_midnight
             zone = data['organisation']['timezone']
             start, end = local_midnight(strength_day, zone), local_midnight(strength_day + timedelta(days=1), zone)
-            display_data = people_data(db, actor, strength_day)[0] if (a, b) != (start, end) else people_inputs
             draft = {**row, 'definition': definition, 'starts_on': current.starts_on if current else today,
                      'ends_on': current.ends_on if current else None}
-            copies = _display_copies(display_data, [draft])
-            strengths = _strength_projection(db, actor, display_data, copies, start, end)[draft['id']]
+            copies = _display_copies(people_inputs, [draft])
+            strengths = _strength_projection(db, actor, people_inputs, copies, start, end, people_bounds=(a, b))[draft['id']]
         from packages.contracts.rule_catalogue import slot_for_number, staffing_pool_message
         for n, line in enumerate(lines):
             minimum = line['numbers'].get('min') or {}
