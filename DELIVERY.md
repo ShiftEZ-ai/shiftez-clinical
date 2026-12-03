@@ -41,6 +41,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Every pull request has one owner until it is merged or closed. The owner watches its run and fixes any failure or
   conflict. A pull request dropped from the queue is fixed at its root cause and queued again; never retry an
   unchanged deterministic failure. A cancelled or skipped check is not a pass.
+- Every open PR is watched by its lane; a red PR gets action within 1 h; a lane finishes or closes its open PRs before opening new ones; a PR whose issue is Done is closed.
+- For the board check, run `python scripts/pr_hygiene.py <owner/repo>` under the repository App helper locally or with
+  `GITHUB_TOKEN` in CI. It lists open PRs with a red result on the current head for over 1 h and no later push.
 - Issues and pull requests are used normally and are public. Outside issues are answered by role, never with private
   facts. Outside pull requests are closed with: "Thank you. We close outside pull requests: the licence is
   proprietary and there is no contributor agreement."
@@ -51,6 +54,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the full diff, merge base to exact head. Record the verdict on the pull request against its exact head before
   arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict. For
   other pushes, record the new head and the diff covered by the existing verdict before arming again.
+- Post every independent review result on its PR as one comment line, `VERDICT: GO <40-char head sha>` or
+  `VERDICT: NO_GO <40-char head sha>`, alongside the public verdict text so review time can be counted.
 - A re-cut that only merges `main` keeps the earlier verdict when the publisher confirms a clean merge (same tree
   replay, same patch). No review for a same-tree re-cut, a rebase, or a test-only change that keeps every assertion.
 - The clinical safety paths leave the critical list, CI-only, once the golden scenarios cover every safety rule kind
@@ -107,6 +112,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
+- Full first-attempt default-branch push and nightly shards can record per-test-file Python and browser coverage in their
+  receipts. After the normal verdict, the gate retains a combined test-impact artifact when the entire shard
+  inventory has verified coverage receipts. Browser coverage follows assets requested by the test and their TypeScript
+  dependencies. The artifact records unattributed source and incomplete test observations.
+  Pull requests still use the existing protected selector. Main pushes that reuse merge-group proof use its retained reports.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
 - `python scripts/generate_contracts.py` must leave no diff.
 - The standard-client agent check runs on every pull request whose diff can affect it and in the full merge-group
