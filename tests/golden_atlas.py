@@ -68,6 +68,16 @@ def check_first_place_choices(data, ids, spec):
     prefer = policy(base, ids['prefer_first'])['definition']
     prefer['scope']['person_ids'] = [ranked]
 
+    filtered = deepcopy(base)
+    line, = policy(filtered, ids['order'])['definition']['rule']['lines']
+    settings = line['settings']['allocation_preference']
+    settings.pop('supervisor_ids')
+    settings['supervisor_conditions'] = {
+        'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [other]}],
+    }
+    [place_report] = evaluate(filtered)['trainee_places']
+    assert place_report['filled'] == 0
+
     repeat = deepcopy(base)
     capacity(repeat, first, 2, 3)
     place(repeat, first, [initial[0], initial[2]])
