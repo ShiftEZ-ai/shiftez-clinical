@@ -94,7 +94,7 @@ def quota_shortfalls(data):
             for policy in supervision_limit_policies(data, shift, pid, a, b):
                 rule = policy['definition']['rule']
                 if rule['mode'] == 'capacity':
-                    bound = supervision_capacity(data, rule, paired, a, b, supervisor_id=pid)
+                    bound, _ = supervision_capacity(data, rule, paired, a, b, supervisor_id=pid)
                     if bound['scheduled'] == len(paired):
                         cap = min(cap, bound.get('permitted_maximum', bound['maximum']))
             places += cap
