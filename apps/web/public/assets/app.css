@@ -1336,6 +1336,9 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .pchip-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .pchip.absent{text-decoration:line-through;text-decoration-color:var(--err)}
 .pchip.gap{background:var(--warn-soft);color:var(--warn-text);border:1px dashed var(--warn);font-weight:600}
+/* Its words end in … inside the dashed box, never over the marker or the selection box beside it. */
+.pchip.gap{overflow:hidden;text-overflow:ellipsis}
+.pchip.gap>.pchip-text{flex:1 1 auto;white-space:nowrap}
 .pchip.empty{background:transparent;color:var(--muted);font-style:italic}
 .pchip.closed{background:var(--sub);color:var(--muted);font-weight:500}
 .pchip.proposed-add{border:1.5px dashed var(--ok);background:var(--ok-soft);color:var(--ok-text);cursor:default}

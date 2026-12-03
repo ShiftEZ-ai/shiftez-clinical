@@ -416,6 +416,10 @@ def test_two_pass_group_preserves_supervisor_fields_and_normal_review_guards(bro
         expect(panel.get_by_label('Keep existing assignments', exact=True)).to_be_checked()
         run_pass(page, h, w)
         shot(page, 'combined-population-first-pass', full_page=False)
+        # The narrow cell's open place keeps its words inside its dashed box, ending in … (#2270).
+        gap = page.locator('#schedule-view .wk-grid .pchip.gap').first
+        expect(gap).to_be_visible()
+        assert gap.evaluate("g => {const s = getComputedStyle(g); return s.overflowX === 'hidden' && s.textOverflow === 'ellipsis';}")
         apply_pass(page, h)
         current = h.detail(w)
         original = deepcopy(current['shifts'][0]['participants'])
