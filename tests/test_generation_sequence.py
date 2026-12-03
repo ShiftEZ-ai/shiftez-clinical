@@ -129,11 +129,16 @@ def test_undo_while_next_step_waits_stops_the_sequence(cp_sat_engine, after_free
 
 
 @pytest.mark.parametrize('outcome, expected', [
-    ('unknown', 'inconclusive'), ('stale-feasible', 'stale'), ('stale-conflict', 'stale'), ('stale-unknown', 'stale'),
+    ('unknown', 'inconclusive'), ('stale', 'stale'), ('stale-conflict', 'stale'), ('stale-unknown', 'stale'),
     ('held', 'held'), ('cancel', 'cancelled'), ('cancel-running', 'cancelled'), ('coverage', 'failed'), ('access', 'failed'),
     ('revoked-during-conflict', 'failed'), ('proposal-changed-during-unknown', 'stale'),
 ])
 def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, outcome, expected):
+    stale_proofs = {
+        'stale': ('feasible', 'FEASIBLE'),
+        'stale-conflict': ('requirements_conflict', 'INFEASIBLE'),
+        'stale-unknown': ('inconclusive', 'UNKNOWN'),
+    }
     h = cp_sat_engine
     first, later = linked(h)
     sequence = begin(h, [first, later])
@@ -150,10 +155,8 @@ def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, ou
         if outcome == 'unknown':
             monkeypatch.setattr(generation_reconciliation, 'solve_continuation',
                                 lambda *_args, **_kw: ('inconclusive', 'UNKNOWN'))
-        elif outcome.startswith('stale-'):
-            status, proof = {'stale-feasible': ('feasible', 'FEASIBLE'),
-                             'stale-conflict': ('requirements_conflict', 'INFEASIBLE'),
-                             'stale-unknown': ('inconclusive', 'UNKNOWN')}[outcome]
+        elif outcome in stale_proofs:
+            status, proof = stale_proofs[outcome]
 
             def change_next(*_args, **_kw):
                 h.lifecycle(h.detail(later)['workspace'], 'undo')
@@ -206,7 +209,7 @@ def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, ou
         work(h)
         stopped = detail(h, sequence)
         assert stopped['status'] == expected, stopped
-        if outcome.startswith('stale-'):
+        if outcome in stale_proofs:
             assert stopped['error_code'] == 'STALE_REVISION'
         if outcome == 'proposal-changed-during-unknown':
             assert stopped['error_code'] == 'STALE_INPUTS'
