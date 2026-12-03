@@ -254,6 +254,30 @@ def test_print_presets_round_trip_reference_visible_planner_views_and_undo(datab
     create(h, 'schedule_print', scope='department', definition={'print': {'view_id': private['id']}}, status=422)
 
 
+def test_print_groups_round_trip_with_undo_and_name_only_visible_schedule_views(h):
+    shared = create(h, 'planner', scope='department')['view']
+    mine = create(h, 'planner')['view']
+    groups = {'view_ids': [shared['id'], mine['id']], 'everyone_else': True}
+    preset = create(h, 'schedule_print', definition={'print': {'format': 'png', 'groups': groups}})['view']
+    stored = next(v for v in listing(h, 'schedule_print', 'coordinator')['views'] if v['id'] == preset['id'])
+    assert stored['definition']['print']['groups'] == groups
+    changed = h.command('coordinator', 'table_view.update', {'table_key': 'schedule_print', 'name': 'Changed',
+        'definition': {'print': {'format': 'png'}}}, preset['id'], preset['revision'])
+    assert 'groups' not in changed['view']['definition']['print']
+    restored = h.command('coordinator', 'table_view.update', changed['previous_view'], preset['id'],
+                         changed['view']['revision'])['view']
+    assert restored['definition']['print']['groups'] == groups
+    # Another person's view, a missing one, a list that is not the Schedule or a private filter on a shared preset is
+    # refused, as for the view printed; groups are for images only.
+    create(h, 'schedule_print', role='staff', definition={'print': {'format': 'png', 'groups': groups}}, status=404)
+    for ref, status in ((create(h)['view']['id'], 409), (str(uuid.uuid4()), 404)):
+        create(h, 'schedule_print', definition={'print': {'format': 'png', 'groups': {'view_ids': [ref]}}}, status=status)
+    private = create(h, 'planner', definition={'planner': {'person_id': h.seed['people'][0]}})['view']
+    create(h, 'schedule_print', scope='department',
+           definition={'print': {'format': 'png', 'groups': {'view_ids': [private['id']]}}}, status=422)
+    create(h, 'schedule_print', definition={'print': {'format': 'print', 'groups': {'view_ids': [shared['id']]}}}, status=422)
+
+
 def test_a_schedule_view_keeps_its_last_print_settings_with_undo(h):
     layout = {'planner': {'rows': 'tag', 'columns': 'month', 'group_by': 'type'}}
     mine = create(h, 'planner', role='staff', definition=layout)['view']
