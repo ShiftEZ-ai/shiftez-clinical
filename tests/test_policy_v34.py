@@ -143,9 +143,13 @@ class ImporterV34Tests(unittest.TestCase):
             ('pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full),
             ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
             ('merge group', 'merge_group', 'refs/heads/queue', True, {}, full),
+            ('release merge group', 'merge_group', 'refs/heads/queue', True, {}, full),
             ('preview push', 'push', 'refs/heads/preview', True, {}, full),
             ('release branch push', 'push', 'refs/heads/release/v1.2.3', True, {}, full),
             ('default branch push', 'push', 'refs/heads/dev', True, {}, full),
+            ('failed browser', 'push', 'refs/heads/dev', True, {'browser': 'failure'}, full),
+            ('skipped browser without queue proof', 'push', 'refs/heads/dev', True,
+             {'browser': 'skipped'}, full - {'browser'}),
             ('dispatch', 'workflow_dispatch', 'refs/heads/dev', True, {}, full),
             ('admitted nightly', 'schedule', 'refs/heads/dev', True, {}, full | {'nightly-budget'}),
             ('declined nightly', 'schedule', 'refs/heads/dev', False, {}, {'nightly-budget', 'ci-gate'}),
@@ -161,6 +165,9 @@ class ImporterV34Tests(unittest.TestCase):
             queue_run = label == 'queue landing' and default == 'main'
             if label == 'queue landing' and not queue_run:
                 expected = full
+            merge_base = 'refs/heads/release/v1.2.3' if label == 'release merge group' else 'refs/heads/' + default
+            if default == 'main' and label in {'queue landing', 'merge group', 'default branch push'}:
+                expected = expected | {'browser-coverage'}
             with self.subTest(case=label, default=default):
                 results, ancestors = {}, {}
 
@@ -182,6 +189,12 @@ class ImporterV34Tests(unittest.TestCase):
 
                     values = {
                         "github.event_name == 'schedule'": event == 'schedule',
+                        "github.event_name == 'push'": event == 'push',
+                        "github.event_name == 'merge_group'": event == 'merge_group',
+                        "github.event.merge_group.base_ref == 'refs/heads/main'": (
+                            event == 'merge_group' and merge_base == 'refs/heads/main'
+                        ),
+                        "github.ref == 'refs/heads/main'": ref == 'refs/heads/main',
                         "github.event_name != 'schedule'": event != 'schedule',
                         "vars.HOSTED_CI_ENABLED == 'true'": True,
                         "github.event.repository.private": False,
@@ -191,6 +204,9 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs['nightly-budget'].outputs.admitted == 'true'": admitted,
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
                         "needs.checks.outputs.queue_run == ''": not queue_run,
+                        "needs.checks.outputs.queue_run != ''": queue_run,
+                        "needs.browser.result == 'success'": results.get('browser') == 'success',
+                        "needs.browser.result == 'skipped'": results.get('browser') == 'skipped',
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
                         "needs.checks.outputs.browser_count != '0'": label != 'no affected browsers',
                     }
