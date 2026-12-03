@@ -108,9 +108,9 @@ def test_substance_keeps_obligation_context(field, value):
 @pytest.mark.parametrize('field,value', [
     ('amount', 0), ('actual', 3), ('slot', 'min'), ('metric', 'hours'),
     ('count_bucket', [['where.0', 'clinic']]), ('capability_id', 'skill'),
-    ('quota_bound', 'scoped-bound'),
     ('rule_strength', 'high'), ('rule_severity', 'advisory'), ('exception_id', 'exception'),
     ('required', 3), ('maximum', 4), ('affected_shift_ids', ['session-a', 'session-b']),
+    ('quota_bound', 'scoped-bound'),
 ])
 def test_substance_keeps_numbers_and_constraint_dimensions(field, value):
     original = finding()
