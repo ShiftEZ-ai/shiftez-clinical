@@ -651,7 +651,8 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     if 'supervision_baseline' not in index:
         # Share the whole-rota safety and non-quota findings across supervised proposals.
         baseline_data = {**data, 'quota_subjects': ()} if quota_scope is not None else data
-        baseline = evaluate(baseline_data, session_cache=cache, explain_findings=False, trial_cache=trial_cache)
+        baseline = evaluate({**baseline_data, '_staffing_baseline': 'supervision_baseline'},
+                            session_cache=cache, explain_findings=False, trial_cache=trial_cache)
         if quota_scope is not None:
             baseline = {**baseline, 'findings': [row for row in finding_observations(baseline) if not _quota_finding(row)],
                         '_plain_findings': True}

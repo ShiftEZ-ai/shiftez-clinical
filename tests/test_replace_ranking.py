@@ -80,7 +80,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
     quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
     assigned = {p['person_id'] for p in kept} | ({replaced['person_id']} if replaced else set())
     ref_index = staffing.people_index(source)
-    from packages.domain.validation import PERSON_ROWS
+    from packages.domain.validation import NOT_PERSON_RULES, PERSON_ROWS
     rows_of = {name: {} for name in PERSON_ROWS}
     for name in PERSON_ROWS:
         for row in source.get(name, []):
@@ -94,6 +94,17 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
     baseline = {'_plain_findings': True, 'findings': [f for f in finding_observations(saved) if not is_quota(f)]}
     has_balance_goals = any(p['definition']['rule']['kind'] == 'balance_goal'
                             and p['definition']['rule']['metric'] != 'workload' for p in full['policies'])
+
+    outgoing_delta = []
+    if replaced and len({row['id'] for row, _ in duties.get(replaced['person_id'], ())}) > 1 and any(
+            rule['definition']['rule']['kind'] not in NOT_PERSON_RULES for rule in full['_counted_policies']):
+        def personal_findings(shifts):
+            checked = evaluate({**full, 'shifts': shifts, '_partial': {'shifts': set(), 'people': outgoing},
+                                'quota_subjects': ()}, explain_findings=False)
+            return {'findings': [f for f in checked['person_findings'] if f['person_id'] in outgoing]}
+
+        without_seat = [dict(row, participants=kept) if row['id'] == shift['id'] else row for row in full['shifts']]
+        outgoing_delta = new_findings(personal_findings(full['shifts']), personal_findings(without_seat))
 
     def standalone_goal(finding):
         return finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and not is_quota(finding)
@@ -129,6 +140,10 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
             else:
                 yield row
 
+    def quota_baseline(subjects):
+        return evaluate({**full, 'quota_subjects': subjects, 'quota_dates': (quota_lo, quota_hi)},
+                        quota_only=True, quota_goals=True, explain_findings=False)
+
     def reason(finding, pid):
         row = {key: finding.get(key) for key in ('code', 'severity', 'rule_id', 'message', 'detail', 'start', 'end')}
         if finding.get('person_id') != pid or is_quota(finding) or standalone_goal(finding):
@@ -157,12 +172,13 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
         people = {pid} | {p['person_id'] for row in keep for p in row['participants']}
         candidate = {**slot, 'person_id': pid, 'fixed': False, 'supervisor_person_id': None, 'team_lead': False,
                      'id': 'candidate-' + pid, 'shift_id': shift['id']}
+        subjects = {pid} | outgoing
         # Keep ranking and reduced checks naive; named pairing belongs to the shared manual-supervision owner.
-        planned = staffing.supervision_plan(ref_index, shift, kept, candidate, info,
-                                            require_proposal=best)
+        planned = staffing.supervision_plan(ref_index, shift, kept, candidate, info, require_proposal=best,
+                                            quota_scope={'quota_subjects': subjects, 'quota_dates': (quota_lo, quota_hi)},
+                                            check_quota_baseline=quota_baseline)
         if planned is not None:
             return planned
-        subjects = {pid} | outgoing
         reduced = {**full, 'focus_ids': [shift['id'], *before, *after], 'quota_subjects': subjects,
                    'person_rule_subjects': {pid}, 'skip_coverage': True,
                    'quota_dates': (quota_lo, quota_hi),
@@ -178,8 +194,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
                        _workload_normalization_cache={}, _distribution_cache={}, _allocation_match_cache={}, _policy_applies_cache={},
                        _staffing_selection_cache={})
         # Use the complete before/after duty lists and dated facts, with no assignment or contribution index.
-        base_quota = evaluate({**full, 'quota_subjects': subjects, 'quota_dates': (quota_lo, quota_hi)},
-                              quota_only=True, quota_goals=True, explain_findings=False)
+        base_quota = quota_baseline(subjects)
         proposal = dict(shift, participants=kept + [candidate])
         quota_source = {**{name: full[name] for name in PERSON_ROWS if name in full}, '_person_rows': full['_person_rows'],
                         'shifts': [proposal if row['id'] == shift['id'] else row for row in full['shifts']]}
@@ -196,6 +211,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
                       if f['severity'] == 'error' and is_quota(f) and f['code'] not in {
                           'QUOTA_BELOW_MINIMUM', 'QUOTA_ABOVE_MAXIMUM'}}
         new = new_findings(baseline, {'findings': list(delta_quota(base_quota, trial)), '_plain_findings': True})
+        new.extend(f for f in outgoing_delta if f not in new)
         new = [*unresolved.values(), *(f for f in new if not is_quota(f) or quota_key(f) not in unresolved)]
         reasons = [reason(f, pid) for f in new]
         status = 'blocked' if any(f['severity'] == 'error' for f in new) else 'warn' if new else 'ok'
@@ -740,12 +756,15 @@ def test_a_50_issue_replace_ranks_once_per_preview_within_budget(replace_ranking
         filled = sum(r['replacement_id'] is not None for r in rows)
         assert filled == sum(r['replacement_id'] is not None for r in expected) > 40
         assert indexes == [1], 'the rota is indexed once per preview, not once per place'
-        assert 0 < sizes.count('baseline') <= targets, \
+        ordinary, supervised = sizes.count('baseline'), sizes.count('supervision_baseline')
+        assert 0 < ordinary <= targets, \
             'the reduced safety baseline runs at most once per pair that reaches a trial'
         assert sizes.count('covered_baseline') <= targets, \
             'the covered safety baseline never runs more than once per pair'
-        assert 0 < sizes.count('quota_baseline') <= sizes.count('baseline'), \
-            'quota baselines are current for each assignment state and candidate set'
+        assert supervised <= targets, \
+            'named supervision uses at most one whole-rota safety baseline per pair'
+        assert 0 < sizes.count('quota_baseline') <= min(targets, ordinary + supervised), \
+            'quota baselines are current for each pair that reaches an ordinary or named supervision trial'
 
 
 @pytest.mark.cpu_budget

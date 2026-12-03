@@ -147,7 +147,8 @@ def test_ordinary_replacement_checks_the_outgoing_persons_remaining_duties(h, bl
 
     expected = [(outgoing, 'error', travel['id'], first['shift_id'], last['shift_id'], 1, 1.5)] if blocked else []
     assert travel_evidence(evaluate(source)) == []
-    assert travel_evidence(evaluate(trial)) == expected
+    trial_check = evaluate(trial)
+    assert travel_evidence(trial_check) == expected
     for response in (options(h, w, target, replace_assignment_id=seat['id']),
                      completed_options(h, w, target, replace_assignment_id=seat['id'])):
         [row] = [r for r in response['candidates'] if r['person_id'] == incoming]
@@ -163,7 +164,10 @@ def test_ordinary_replacement_checks_the_outgoing_persons_remaining_duties(h, bl
     result = h.command('coordinator', 'shift.update', edit, revision=w['revision'], status=422 if blocked else 200)
     if blocked:
         assert result['error']['code'] == 'EDIT_INVALID'
-        assert travel_evidence(result['error']['details']) == expected
+        [wanted] = [f for f in finding_observations(trial_check) if f['code'] == 'TRAVEL_BUFFER']
+        [refusal] = [f for f in result['error']['details']['findings'] if f['code'] == 'TRAVEL_BUFFER']
+        keys = ('code', 'severity', 'rule_id', 'person_id', 'shift_id', 'start', 'end')
+        assert {key: refusal[key] for key in keys} == {key: wanted[key] for key in keys}
     else:
         assert result['shift_id'] == target
 
@@ -319,7 +323,9 @@ def test_pair_fair_share_compares_each_partners_deficit(h):
     anchor = h.shift(h.workspace(), people=[candidate, first])
     w = h.shift(anchor['workspace'], '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
                 people=[candidate, second])['workspace']
-    added = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[first])
+    typ = h.configure('assignment_types', {'name': 'Pair exposure session', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']['id']
+    added = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[first], typ=typ)
     w, sid = added['workspace'], added['shift_id']
     source = h.snapshot(w)
     target = next(shift for shift in source['shifts'] if shift['id'] == sid)
@@ -1060,7 +1066,9 @@ def companion_case(h, *, minimum=1, pooled=False):
              **({'service_id': h.seed['services'][0]} if pooled else {})}
     policy = h.cover_target(minimum, scope, settings={'when_person_ids': [trigger],
                              'aggregation': 'service_group' if pooled else 'assignment'})
-    w = h.shift(h.workspace(), people=[trigger])['workspace']
+    typ = h.configure('assignment_types', {'name': 'Companion cover session', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': minimum + 1}]}})['record']['id']
+    w = h.shift(h.workspace(), people=[trigger], typ=typ)['workspace']
     shift = h.detail(w)['shifts'][0]
     finding = next(f for f in w['validation']['findings'] if f['rule_id'] == policy['id'])
     return w, shift, finding

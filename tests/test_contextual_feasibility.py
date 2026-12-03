@@ -481,7 +481,9 @@ def test_quota_metadata_and_changed_external_inputs_are_distinguished(h, monkeyp
     result = feasibility.check({'baseline': baseline, 'proposed': proposed,
                                 'check_seconds': 10, 'bindings': [], 'fingerprint': baseline['fingerprint']})
     assert result['full_feasibility_established']
-    assert result['new_or_worse_findings'] == []
+    expected = [('QUOTA_SCOPE_LIMIT', 'error', None, None)] if context.get('limit_exceeded') else []
+    assert [(f['code'], f['severity'], f['person_id'], f['shift_id'])
+            for f in result['new_or_worse_findings']] == expected
     complete = context['complete'] and not context.get('limit_exceeded') and not external_data_changed
     assert result['comparison_complete'] is bool(complete)
     assert result['no_new_problems'] is bool(complete)

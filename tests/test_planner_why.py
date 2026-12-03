@@ -305,6 +305,8 @@ def test_why_score_trials_recheck_only_simultaneous_sessions(h, monkeypatch, cas
     selected, supervisor, alternative = h.seed['people']
     if case == 'supervision':
         selected, supervisor = supervisor, selected
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 2,
+              'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, severity='advisory')
     w = h.shift(h.workspace(), people=[selected])['workspace']
     source = h.snapshot(w)
     target = source['shifts'][0]
@@ -321,9 +323,8 @@ def test_why_score_trials_recheck_only_simultaneous_sessions(h, monkeypatch, cas
         source['shifts'].append(row)
         if name != 'context':
             source['focus_ids'].append(row['id'])
+    assert source['quota_context']['complete']
     rules = [({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, 'advisory'),
-             ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 2,
-               'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, 'advisory'),
              ({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}, 'advisory')]
     if case in {'service', 'service_group'}:
         rules.append(({'kind': 'maximum_participants', 'maximum': 1, 'aggregation': case}

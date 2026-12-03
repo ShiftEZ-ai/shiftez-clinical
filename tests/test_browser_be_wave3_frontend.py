@@ -42,7 +42,9 @@ def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, l
 
     w, sid, candidate, _, _ = clipped_reasons_rota(h)
     result = options(h, w, sid)
-    name = next(r['display_name'] for r in result['candidates'] if r['person_id'] == candidate)
+    selected = next(r for r in result['candidates'] if r['person_id'] == candidate)
+    name = selected['display_name']
+    assert (selected['findings'][0]['code'], selected['findings'][0]['severity']) == ('MAXIMUM_PARTICIPANTS', 'error')
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         page.evaluate("""async result => {
@@ -54,7 +56,7 @@ def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, l
           candidateList({result,list,search:document.createElement('input'),code:()=>'',replace:false,assign:()=>{}});
         }""", result)
         row = page.locator('#fill-reasons-fixture .wk-blocked li').filter(has_text=name)
-        expect(row.locator('.wk-blocked-cause')).to_have_text('More people are scheduled than allowed')
+        expect(row.locator('.wk-blocked-cause')).to_have_text('Scheduled participation exceeds the configured maximum')
         expect(row.get_by_text('11 more reasons', exact=True)).to_be_visible()
         expect(row.get_by_role('button', name=f'Break rule and assign {name}', exact=True)).to_have_count(0)
     finally:

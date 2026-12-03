@@ -125,7 +125,10 @@ def check_quota_proration(data, ids, spec):
     extra_sessions = []
     for sid in sessions:
         original = shift(converging, sid)
+        # These duties vary quota counts without independently adding or clearing a headcount gap.
+        typ = original['type_snapshot']
         extra = {**original, 'id': f'extra-{sid}', 'participants': [],
+                 'type_snapshot': {**typ, 'definition': {**typ['definition'], 'requirements': []}},
                  **{key: (aware(original[key]) + timedelta(days=1)).isoformat() for key in ('start', 'end')}}
         converging['shifts'].append(extra)
         converging['focus_ids'].append(extra['id'])
