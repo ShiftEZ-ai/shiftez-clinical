@@ -93,8 +93,8 @@ def _required_coverage_deficit(validation):
 
 def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, cancelled=None, feasibility_only=False, diagnostic_proposal=False,
              deterministic=False, _on_model=None, _on_objectives=None,
-             resume_state=None, checkpoint=None, search_control=None, _diagnostic_continuation=False, _candidate_evidence=None,
-             _control=None):
+             resume_state=None, checkpoint=None, search_control=None, close_search=None,
+             _diagnostic_continuation=False, _candidate_evidence=None, _control=None):
     """`deterministic`: the budget is CP-SAT deterministic time (work units, about seconds on a reference machine) instead
     of wall-clock seconds, and the plateau stop is off, so a run gives the same schedule whatever else the machine is
     doing. For reproducible checks (tests, benchmarks); department runs keep the wall clock people wait on.
@@ -102,7 +102,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     generation option, and `model_ready` does not claim a feasible schedule.
     `_diagnostic_continuation`: live generation jobs reuse this preparation for a diagnostic proposal after a proof
     of infeasibility; direct solver and rule-proof callers retain strict results by default."""
-    control = _control or SolverControl(progress, cancelled, search_control=search_control)
+    control = _control or SolverControl(progress, cancelled, search_control=search_control, close_search=close_search)
     control.context['diagnostic_proposal'] = diagnostic_proposal
     from packages.contracts.schemas import GenerationOptions, AUTO_SCHEDULE_LIMITS
     options = GenerationOptions.model_validate(snapshot.get('generation_options', {}))
@@ -193,9 +193,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     result['solver_status'] = solver_status(result)
     result['score'] = score_value(result)
     outcome = generation_outcome(result)
-    final_stop_reason = control.stop_reason
-    if control.stopped and result.get('status') != 'cancelled':
-        final_stop_reason = 'optimal' if result.get('optimality_proven') else 'operator_stop'
+    final_stop_reason = 'optimal' if result.get('optimality_proven') else control.stop_reason
     if result.get('status') == 'requirements_conflict':
         search_stop_reason = 'conflict'
         search_stop_detail = (result.get('conflict') or {}).get('message', 'The strict requirements conflict.')
@@ -2222,6 +2220,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         if control.stopped:
             return 0
         return remaining_search()
+
+    def search_extended(extension_after):
+        control.check()
+        open_search = control.search_open()
+        if open_search and control.search_budget > extension_after:
+            return True
+        if control.close_search is None:
+            return False
+        control.close_search(extension_after if open_search else float('inf'), control.search_spent)
+        control.check()
+        return control.search_open() and control.search_budget > extension_after
     strict_constraint_count = len(model.proto.constraints)
     names = ['feasibility'] if feasibility_only else objective_order
     warning_keys = set()
@@ -2477,7 +2486,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             control.check()
             remaining = available_search()
             if remaining <= 0:
-                break
+                if shortlist or deterministic or feasibility_only or not search_extended(control.search_spent):
+                    if control.search_open():
+                        control.mark_stop('time_limit')
+                    break
+                remaining = available_search()
             # Every priority left in this pass gets a fair share of the time, so the last ones are always reached;
             # time a priority does not need (a proven optimum, no better schedule for a while) goes to the rest.
             open_tiers = [t for t in searched if not outcome.get(t, {}).get('proven_optimal')]
@@ -2553,6 +2566,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 # the largest observed time to a first incumbent. This estimate includes initial search.
                 if (values is not None and not deterministic
                         and min(budget, control.remaining(control.reserve_seconds)) < control.incumbent_latency_seconds):
+                    if control.search_open():
+                        control.mark_stop('time_limit')
                     status = cp_model.UNKNOWN
                     break
                 solver = trial_solver
@@ -2566,7 +2581,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     control.phase_timings['strict_probe_attempts'] = [
                         *control.phase_timings['strict_probe_attempts'],
                         {'candidates': control.context['candidates'], 'core': core,
-                         'seconds': attempt_ended - attempt_started, 'status': solver.status_name(status)}]
+                         'seconds': attempt_ended - attempt_started, 'status': solver.status_name(status),
+                         **({'stop_reason': control.stop_reason} if control.stop_reason else {})}]
                 if deterministic:
                     spent[0] += control.last_solve_deterministic_time
                 if names[tier] == 'coverage' and values is not None and status in (cp_model.UNKNOWN, cp_model.INFEASIBLE):
@@ -2595,8 +2611,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 if status != cp_model.UNKNOWN or values is not None:
                     break
                 if (first_candidate_wall and not shortlist and not trials and control.last_search_budget is not None
-                        and available_search() > protected and control.search_budget > control.last_search_budget
-                        and not control.clock_stop_due()):
+                        and search_extended(max(control.last_search_budget, control.search_spent + protected))):
                     # A bounded confirmation cannot use a later extension. Offer that time to unrestricted search.
                     trials.append(False)
             if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):

@@ -1,4 +1,5 @@
 """Saved preparation and incumbent hints belong to the durable job, not a worker process."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from dataclasses import replace
 import threading
@@ -7,12 +8,13 @@ from types import SimpleNamespace
 from weakref import ref
 
 import pytest
+from ortools.sat.python import cp_model
 from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import DatabaseWriteTimeout, make_engine, retry_write, transaction
 from apps.worker import main as worker
-from packages.domain import cp_sat
+from packages.domain import cp_sat, solver_control
 from packages.domain.solver_rules import COMPILER_VERSION
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.domain.solver_resume import decompress_state
@@ -148,6 +150,118 @@ def test_running_search_observes_added_time_and_stop_from_heartbeat(h, monkeypat
     assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'))
     with transaction(engine) as db:
         assert db.get(m.Job, job_id).result['status'] == 'candidate_feasible'
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('extension_first', [True, False])
+def test_add_time_and_exhaustion_share_the_job_lock(budget_h, monkeypatch, extension_first):
+    h = budget_h
+    duty = h.configure('assignment_types', {'name': 'Required cover', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
+    workspace = h.shift(h.workspace(), typ=duty, people=[])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
+        'generation_options': {'search_minutes': 1, 'shortlist_width': 0, 'on_conflict': 'report'}},
+        revision=workspace['revision'])['job']
+    job_id, engine = job['id'], h.app.state.engine
+    assert engine.dialect.name == 'postgresql'
+    confirmation, heartbeat_read, heartbeat_held = threading.Event(), threading.Event(), threading.Event()
+    release_confirmation, release_heartbeat, closed = threading.Event(), threading.Event(), threading.Event()
+    extended_search = threading.Event()
+    heartbeat_job, close_generation_search = worker.heartbeat_job, worker.close_generation_search
+    native = cp_model.CpSolver.solve
+    elapsed, calls = [0.0], []
+    clock = SimpleNamespace(monotonic=lambda: elapsed[0], thread_time=solver_control.time.thread_time)
+
+    def record_heartbeat(db, claim, progress):
+        alive = heartbeat_job(db, claim, progress)
+        if alive and progress.get('stage') == 'finding' and confirmation.is_set() and not heartbeat_read.is_set():
+            control = db.get(m.Job, claim['id']).search_control
+            assert control['minutes'] == 1
+            heartbeat_read.set()
+        return alive
+
+    def hold_heartbeat(*args, **kwargs):
+        if heartbeat_read.is_set():
+            heartbeat_held.set()
+            release_heartbeat.wait()
+
+    def record_close(db, claim, progress, extension_after):
+        controls = close_generation_search(db, claim, progress, extension_after)
+        if not extension_first and controls is not None:
+            event.listen(db, 'after_commit', lambda _: closed.set(), once=True)
+        return controls
+
+    def solve(solver, model, callback):
+        if len(calls) >= 4:
+            return native(solver, model, callback)
+        core, presolve = 'core' in solver.parameters.subsolvers, solver.parameters.cp_model_presolve
+        calls.append((core, presolve))
+        call = len(calls)
+        if call <= 3:
+            native(solver, cp_model.CpModel(), None)
+        if call == 3:
+            confirmation.set()
+            assert release_confirmation.wait(15), 'The command and confirmation were not ordered'
+        elapsed[0] += (30, 5, 25, 35)[call - 1]
+        if call == 2:
+            return cp_model.INFEASIBLE
+        if call <= 3:
+            return cp_model.UNKNOWN
+        assert extension_first
+        status = native(solver, model, callback)
+        extended_search.set()
+        return status
+
+    monkeypatch.setattr(cp_sat, 'time', clock)
+    monkeypatch.setattr(solver_control, 'time', clock)
+    monkeypatch.setattr(cp_model.CpSolver, 'solve', solve)
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
+    monkeypatch.setattr(worker, 'heartbeat', hold_heartbeat)
+    monkeypatch.setattr(worker, 'heartbeat_job', record_heartbeat)
+    monkeypatch.setattr(worker, 'close_generation_search', record_close)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        ran = pool.submit(worker.process_one, engine, settings=h.settings, kinds={'generation'})
+        try:
+            assert heartbeat_held.wait(15), 'The next heartbeat did not wait after reading the old allowance'
+            if not extension_first:
+                release_confirmation.set()
+                assert closed.wait(15), 'Exhaustion did not close search under the job lock'
+            reply = h.command('coordinator', 'job.add_time', {'minutes': 1, 'reason': 'Allow more search'},
+                              job_id, status=200 if extension_first else 409)
+            if extension_first:
+                assert reply['job']['search_control']['minutes'] == 2
+                release_confirmation.set()
+                assert extended_search.wait(15), 'The accepted minute was not used with heartbeat delivery held'
+            else:
+                assert reply['error']['code'] == 'JOB_STATE'
+                with transaction(engine) as db:
+                    row = db.get(m.Job, job_id)
+                    assert row.status == 'running' and row.search_control['minutes'] == 1
+        finally:
+            release_confirmation.set()
+            release_heartbeat.set()
+        assert ran.result(timeout=15)
+
+    initial_calls = [(True, True), (False, True), (False, False)]
+    assert calls == ([*initial_calls, (False, True)] if extension_first else initial_calls)
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.attempts == 1
+        result = row.result
+        charged = [attempt['seconds'] for attempt in result['phase_timings']['strict_probe_attempts']]
+        assert charged == ([30, 30, 35] if extension_first else [30, 30])
+        assert row.search_control['spent_seconds'] == result['search_elapsed_seconds'] == (95 if extension_first else 60)
+        assert result['time_limit_seconds'] == (120 if extension_first else 60)
+        assert 'conflict' not in result
+        if extension_first:
+            assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+            assert len(result['additions']) == 1
+        else:
+            assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+            assert result['additions'] == result['removals'] == []
+        assert len(list(db.scalars(select(m.AuditEvent.id).where(
+            m.AuditEvent.action == 'job.add_time', m.AuditEvent.target_id == job_id)))) == int(extension_first)
 
 
 @pytest.mark.postgres

@@ -24,7 +24,8 @@ class StopGraceExpired(TimeLimit):
 class SolverControl:
     SCORE_INTERVAL_SECONDS = 2
 
-    def __init__(self, progress=None, cancelled=None, *, search_control=None, checkpoint_solution=None):
+    def __init__(self, progress=None, cancelled=None, *, search_control=None, checkpoint_solution=None,
+                 close_search=None):
         self.has_progress = progress is not None
         self.progress = progress or (lambda update: None)
         self.cancelled = cancelled or (lambda: False)
@@ -46,6 +47,7 @@ class SolverControl:
         # Shown with every update: search budget, when the search began, which objective is being improved.
         self.context = {}
         self.search_control = search_control or (lambda: {})
+        self.close_search = close_search
         self.checkpoint_solution = checkpoint_solution
         self.search_budget = None
         self.search_spent = float((self.search_control() or {}).get('spent_seconds', 0))
@@ -119,8 +121,16 @@ class SolverControl:
         return None
 
     def mark_stop(self, reason):
-        if reason == 'operator_stop' or self.stop_reason is None or (self.stop_reason == 'optimal' and reason != 'optimal'):
+        if reason == 'operator_stop' or not self.stopped:
             self.stop_reason = reason
+
+    def search_open(self):
+        if self.stopped:
+            return False
+        if self.clock_stop_due():
+            self.mark_stop('stop_by')
+            return False
+        return True
 
     def publish_score(self, sequence, score, *, final=False):
         if (not final and sequence != self.improvements_found) or self.cancelled():
@@ -321,6 +331,8 @@ class SolverControl:
         slice_seconds = solver.parameters.max_time_in_seconds if managed else None
         if managed:
             if self.remaining() <= 0:
+                if self.search_open():
+                    self.mark_stop('time_limit')
                 return cp_model.UNKNOWN
             if extend_slice:
                 self.last_search_budget = self.search_budget
@@ -406,7 +418,8 @@ class SolverControl:
                 if control.stopped:
                     self.stop_search()
                 elif target_reason:
-                    control.mark_stop(target_reason)
+                    if not stopped_by:
+                        stopped_by.append(target_reason)
                     self.stop_search()
                 elif control.cancelled():
                     self.stop_search()
@@ -425,32 +438,27 @@ class SolverControl:
                     solver.stop_search()
                 elif self.stopped and (tier is not None or grace_remaining <= 0):
                     solver.stop_search()
+                elif searching and control.clock_stop_due():
+                    if not stopped_by:
+                        stopped_by.append('stop_by')
+                    solver.stop_search()
                 elif tier == 'diagnostics' and self.diagnostic_deadline is not None and time.monotonic() >= self.diagnostic_deadline:
                     solver.stop_search()
                 elif (managed or self.search_budget is None and tier is not None) and self.remaining(self.reserve_seconds) <= 0:
                     if not stopped_by:
-                        reason = 'operator_stop' if self.stopped else 'time_limit'
-                        stopped_by.append(reason)
-                        control.mark_stop(reason)
+                        stopped_by.append('operator_stop' if self.stopped else 'time_limit')
                     solver.stop_search()
                 elif managed and time.monotonic() - solve_started >= slice_seconds + (
                         max(0, self.search_budget - initial_budget) if extend_slice else 0):
                     if not stopped_by:
                         stopped_by.append('slice_limit')
-                        control.mark_stop('slice_limit')
                     solver.stop_search()
                 elif completion_seconds is not None and time.monotonic() - solve_started >= completion_seconds:
-                    solver.stop_search()
-                elif searching and control.clock_stop_due():
-                    if not stopped_by:
-                        stopped_by.append('stop_by')
-                        control.mark_stop('stop_by')
                     solver.stop_search()
                 elif stall_seconds and found and control.on_plateau(found, time.monotonic() - stall_seconds, fairness):
                     self.stalled = True
                     if not stopped_by:
                         stopped_by.append('plateau')
-                        control.mark_stop('plateau')
                     solver.stop_search()
                 if managed and time.monotonic() - last_progress >= 1:
                     last_progress = time.monotonic()
@@ -462,13 +470,16 @@ class SolverControl:
                         'phase_timings': self.timings(), 'shared_validation_passed': False})
                 wait = min(.1, grace_remaining) if grace_remaining > 0 else .1
 
+        callback = Incumbent()
+        if searching and not self.search_open():
+            return cp_model.UNKNOWN
         solve_started = time.monotonic()
         if managed:
             self._solve_started = solve_started
         watcher = threading.Thread(target=interrupt, daemon=True)
         watcher.start()
         try:
-            status = solver.solve(model, Incumbent())
+            status = solver.solve(model, callback)
             response = getattr(solver, 'response_proto', None)
             self.last_solve_deterministic_time += getattr(response, 'deterministic_time', 0.0)
         finally:
@@ -487,6 +498,10 @@ class SolverControl:
             raise
         if completion_grace_remaining() <= 0:
             return cp_model.UNKNOWN
+        if searching:
+            reason = ('optimal' if status == cp_model.OPTIMAL else stopped_by[0] if stopped_by else
+                      'time_limit' if status in (cp_model.FEASIBLE, cp_model.UNKNOWN) else None)
+            self.mark_stop(reason)
         if searching and self.fairness_plateau:
             ended = time.monotonic()
             def last_gain(rows):
@@ -502,22 +517,13 @@ class SolverControl:
             fair_age = ended - fair_gains[-1] if fair_gains else None
             notice_window = self.fairness_stall_seconds or self.stall_seconds
             self.last_search = {
-                'stop_reason': 'optimal' if status == cp_model.OPTIMAL else
-                    stopped_by[0] if stopped_by else 'time_limit',
+                'stop_reason': reason or 'time_limit',
                 'objective_improvement_age_seconds': age, 'objective_improvements': gains,
                 'fairness_improvement_age_seconds': fair_age,
                 'fairness_penalty': fairness[-1][1] if fairness else None,
                 'fairness_improving': bool(fair_gains and fairness[-1][1] > 0 and fair_changes[-1][1] < 0
                     and notice_window and fair_age < notice_window),
             }
-        if status == cp_model.OPTIMAL:
-            self.mark_stop('optimal')
-        elif stopped_by:
-            self.mark_stop(stopped_by[0])
-        elif searching and status in (cp_model.FEASIBLE, cp_model.UNKNOWN):
-            # A native FEASIBLE/UNKNOWN return without a watcher callback is
-            # still a bounded search stop.  Do not leave the run's reason blank.
-            self.mark_stop('time_limit')
         if first_incumbent:
             self.incumbent_latency_seconds = max(self.incumbent_latency_seconds, first_incumbent[0])
         return status

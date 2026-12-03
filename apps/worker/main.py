@@ -1018,7 +1018,19 @@ def elapsed_progress(progress, since_report):
 
 
 def heartbeat_job(db, claim, progress):
-    job = lease_job(db, claim["id"])
+    return _renew_locked_job(db, claim, lease_job(db, claim["id"]), progress)
+
+
+def close_generation_search(db, claim, progress, extension_after):
+    """Close search under the Add time lock, or hand its accepted extension to the solver."""
+    job = lease_job(db, claim['id'])
+    controls = dict(job.search_control or {}) if job is not None else {}
+    if controls.get('stop') or controls.get('minutes', 0) * 60 <= extension_after:
+        progress = {**progress, 'stage': 'validating'}
+    return dict(job.search_control or {}) if _renew_locked_job(db, claim, job, progress) else None
+
+
+def _renew_locked_job(db, claim, job, progress):
     if not job or job.status != "running" or job.attempts != claim["attempt"] or job.worker_id != WORKER_ID:
         return False
     identity = db.get(m.Identity, job.requested_by)
@@ -1641,6 +1653,22 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         def search_control():
             with control_lock:
                 return dict(search_controls)
+        def close_search(extension_after, search_seconds):
+            nonlocal lease_deadline, search_controls
+            # Keep an older heartbeat from replacing the controls returned by the closing write.
+            with checkpoint_write_lock:
+                with progress_lock:
+                    current_progress = {**elapsed_progress(progress, time.monotonic() - progress_reported_at),
+                                        'search_elapsed_seconds': search_seconds}
+                renewed_at = time.monotonic()
+                controls = retry_write(engine, lambda db: close_generation_search(
+                    db, claim, current_progress, extension_after), deadline=lease_deadline)
+                if controls is None:
+                    stopped.set()
+                else:
+                    lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
+                    with control_lock:
+                        search_controls = controls
         def renew(db, snapshot):
             with progress_lock:
                 current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
@@ -1651,7 +1679,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             controls = db.scalar(select(m.Job.search_control).where(m.Job.id == claim['id'])) if alive else None
             return time.monotonic(), alive, dict(controls or {})
         def maintain_lease():
-            nonlocal lease_deadline
+            nonlocal lease_deadline, search_controls
             while not finished.wait(min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()))):
                 if time.monotonic() >= lease_deadline:
                     stopped.set()
@@ -1665,14 +1693,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             lambda db: renew(db, snapshot), deadline=lease_deadline)
                         if alive and snapshot is not None:
                             clear_checkpoint(snapshot[0])
-                    if alive:
-                        lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
-                        with control_lock:
-                            search_controls.clear()
-                            search_controls.update(controls)
-                    else:
-                        stopped.set()
-                        return
+                        if alive:
+                            lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
+                            with control_lock:
+                                search_controls = controls
+                        else:
+                            stopped.set()
+                            return
                 except DatabaseWriteDeferred:
                     continue  # Keep liveness independent of the writer without extending an unrenewed lease.
                 except DatabaseWriteTimeout:
@@ -1713,6 +1740,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 result = (scheduler(claim["input"], progress=report, cancelled=stopped.is_set,
                                     **({'workers': solver_workers, 'resume_state': claim.get('resume_state'),
                                         'checkpoint': checkpoint, 'search_control': search_control,
+                                        'close_search': close_search,
                                         '_diagnostic_continuation': diagnostic_continuation,
                                         '_candidate_evidence': candidate_evidence} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
