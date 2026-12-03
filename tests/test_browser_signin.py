@@ -783,7 +783,9 @@ def return_to_recovery(page, events):
 @pytest.mark.parametrize("method", ["password", "provider", "provider-department", "focus"])
 @pytest.mark.parametrize("account", ["same", "different"])
 def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_server, method, account):
-    context, page = sign_in(browser, live_server, "admin")
+    # The form records the username in this tab, including when the signed-in read does not supply it.
+    open_editor = sign_in if method == "focus" else sign_in_with_form
+    context, page = open_editor(browser, live_server, "admin")
     next_account = "admin" if account == "same" else "staff"
     provider = "https://idp.test/sign-in"
     started = []
@@ -838,9 +840,13 @@ def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_se
             assert return_to_recovery(page, events) == 1
         else:
             link = recovery.get_by_role("link", name=re.compile(r"^Continue with institution"))
+            recovery.get_by_role("button", name="Use another account", exact=True).click()
+            recovery.get_by_label("Username or email", exact=True).fill(next_account)
             recovery.get_by_label("Remember me", exact=True).check()
             # The identifier step also leaves the original document in place and focuses the same link.
-            recovery.get_by_role("button", name="Continue", exact=True).click()
+            with page.expect_request("**/auth/identify") as identified:
+                recovery.get_by_role("button", name="Continue", exact=True).click()
+            assert identified.value.post_data_json == {"identifier": next_account}
             expect(link).to_be_focused()
             with context.expect_page() as opened:
                 link.click()

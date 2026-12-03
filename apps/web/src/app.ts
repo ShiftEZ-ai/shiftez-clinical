@@ -767,10 +767,10 @@ async function showLogin(reason='',resume=''){
   catch(e){
     if(!resume)bootFailure(e,()=>void showLogin(reason));
     else if(stillRecovering()){
-      const retry=button('Retry',()=>{stopSigninRecovery();shade.close();shade.remove();void showLogin(reason,resume);},'primary');
-      const card=el('div',{class:'login-form'},brandRow(),el('h1',{},'Sign in'),note('Couldn’t load sign-in. Try again.','error',e),retry);
+      const error=readFailed('sign-in',e,()=>{stopSigninRecovery();shade.close();shade.remove();void showLogin(reason,resume);});
+      const card=el('div',{class:'login-form'},brandRow(),el('h1',{},'Sign in'),error);
       const shade=showResumeDialog(card,resume);
-      retry.focus();
+      error.querySelector('button')?.focus();
     }
     return;
   }
