@@ -58,7 +58,7 @@ def test_saved_staffing_reports_actual_shortfalls_when_wider_search_times_out(h,
             pressure = model.clone()
             counters = [pressure.get_int_var_from_proto_index(index)
                         for index, variable in enumerate(pressure.proto.variables)
-                        if variable.name in {'unfilled_coverage', 'desired_cover'} and variable.domain[-1] > 0]
+                        if variable.name in {'unfilled_coverage', 'desired_cover'} and list(variable.domain)[-1] > 0]
             assert len(counters) == 2
             # Ask for maximal slack so this test catches any counter that still admits an inflated value.
             pressure.maximize(sum(counters))
