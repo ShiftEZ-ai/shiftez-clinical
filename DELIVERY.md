@@ -203,7 +203,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Dev and production use the same [Compose definition](infra/compose.yml). Shared Resources publishes it with
   per-environment inputs for image digests, credentials, storage, resource limits and private ingress. The deploy
   wrapper pulls the pinned images and waits for the services to be healthy when starting them. Migration checks
-  use the operations profile. Schema changes run through the approved migration entry.
+  use the operations profile. Schema changes run through the approved migration entry. Provision the per-install
+  identity volume with the managed users file before starting the API. Run account setup through the API service
+  so it uses the same identity store as sign-in. Preserve the existing users file when moving an installed service.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's data (database, backups, exports, files) into another, and never copy test

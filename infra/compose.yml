@@ -64,7 +64,9 @@ services:
       ROTA_ENV: production
       DATABASE_URL_FILE: /run/runtime-inputs/database-url
       FORWARDED_ALLOW_IPS: ${EDGE_IPV4:?required}
+      ROTA_IDENTITY_USERS_FILE: /var/lib/rota-identity/users
     volumes:
+      - identity:/var/lib/rota-identity:rw
       - type: bind
         source: ${API_INPUT_DIR:?required}
         target: /run/runtime-inputs
@@ -189,3 +191,6 @@ volumes:
   edge:
     external: true
     name: ${EDGE_VOLUME:?required}
+  identity:
+    external: true
+    name: ${IDENTITY_VOLUME:?required}

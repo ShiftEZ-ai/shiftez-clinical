@@ -68,10 +68,24 @@ def test_migration_is_explicit_and_runtime_roles_have_separate_inputs():
         assert service["read_only"] and service["cap_drop"] == ["ALL"]
         assert service["depends_on"] == {"db": {"condition": "service_healthy"}}
         assert service["environment"]["ROTA_ENV"] == "production"
-        mount, = service["volumes"]
+        mount, = (mount for mount in service["volumes"] if isinstance(mount, dict))
         assert service["environment"]["DATABASE_URL_FILE"].startswith(mount["target"] + "/")
         input_dirs.add(mount["source"])
     assert len(input_dirs) == 3
+
+
+def test_only_api_mounts_the_writable_managed_identity_volume():
+    config = compose()
+    assert config["volumes"]["identity"] == {"external": True, "name": "${IDENTITY_VOLUME:?required}"}
+    mounts = [
+        (name, mount)
+        for name, service in config["services"].items()
+        for mount in service["volumes"]
+        if isinstance(mount, str) and mount.split(":")[0] == "identity"
+    ]
+    assert mounts == [("api", "identity:/var/lib/rota-identity:rw")]
+    api = config["services"]["api"]
+    assert api["environment"]["ROTA_IDENTITY_USERS_FILE"] == "/var/lib/rota-identity/users"
 
 
 def test_edge_uses_a_fixed_private_address_and_mounts_tls_files():
