@@ -7,6 +7,7 @@ from pathlib import Path
 import resource
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 
@@ -46,11 +47,16 @@ def main():
         parser.error('Expected the canonical snapshot written by the fixture')
     sys.path.insert(0, str(checkout))
     import ortools
+    from ortools.sat.python import cp_model
     from packages.domain import cp_sat
     from packages.domain.solver_resume import pack
-    if (Path(cp_sat.__file__).resolve() != checkout / 'packages/domain/cp_sat.py' or
-            ortools.__version__ != '9.15.6755'):
-        parser.error('Imported compiler or OR-Tools identity does not match')
+    if Path(cp_sat.__file__).resolve() != checkout / 'packages/domain/cp_sat.py':
+        parser.error('Imported compiler does not match the checkout')
+    locked_versions = [line.split()[0].removeprefix('ortools==')
+                       for line in (checkout / 'requirements/runtime.lock').read_text(encoding='utf-8').splitlines()
+                       if line.startswith('ortools==')]
+    if locked_versions != [ortools.__version__]:
+        parser.error('Installed OR-Tools does not match the runtime lock')
 
     samples, captures = [], []
     prepare = cp_sat._prepare
@@ -75,8 +81,13 @@ def main():
         parser.error(f'Expected one valid build, got {result["status"]}, {len(samples)} build calls')
     [sample], [(model, tiers)] = samples, captures
     peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    proto = str(model.proto).encode()
-    objectives = [(name, tolerance, pack(sum(penalties))) for name, penalties, tolerance in tiers]
+    with TemporaryDirectory() as directory:
+        model_file = Path(directory) / 'model.pb'
+        if not model.export_to_file(str(model_file)):
+            parser.error('Could not export the prepared model')
+        proto = model_file.read_bytes()
+    objectives = [(name, tolerance, pack(cp_model.LinearExpr.sum(penalties)))
+                  for name, penalties, tolerance in tiers]
     cgroups = {}
     for name in ('cpu.max', 'memory.max'):
         path = Path('/sys/fs/cgroup') / name
@@ -84,13 +95,13 @@ def main():
     print(json.dumps({'commit': args.commit, 'tree': args.tree, 'file_sha256': digest,
         'snapshot_sha256': canonical, 'status': result['status'], 'model_sha256': sha256(proto),
         'objective_sha256': sha256(json.dumps(objectives, separators=(',', ':')).encode()),
-        'model_text_bytes': len(proto), 'variables': len(model.proto.variables),
+        'model_proto_bytes': len(proto), 'variables': len(model.proto.variables),
         'constraints': len(model.proto.constraints), 'model_stats': model.model_stats(),
         'workers': 2, 'allowance_seconds': 300, 'options': result['effective_options'],
         'python': sys.version.split()[0], 'ortools': ortools.__version__, 'hash_seed': 0,
         'cgroups': cgroups, 'visible_cpus': len(os.sched_getaffinity(0)),
         'visible_memory_bytes': os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES'),
-        'peak_rss_kib': peak_rss,
+        'process_peak_rss_through_build_kib': peak_rss,
         'preparation': sample}, sort_keys=True))
 
 

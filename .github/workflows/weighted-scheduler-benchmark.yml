@@ -25,7 +25,7 @@ permissions:
 
 concurrency:
   group: weighted-scheduler-benchmark
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   measure:
@@ -33,7 +33,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      HOSTED_KIND: ${{ runner.environment }}
       BASE_SHA: ${{ inputs.baseline_sha }}
       BASE_TREE: ${{ inputs.baseline_tree }}
       CANDIDATE_SHA: ${{ inputs.candidate_sha }}
@@ -47,6 +46,8 @@ jobs:
           submodules: false
           lfs: false
       - name: Verify and check out both source trees
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
         run: |
           test "$HOSTED_KIND" = github-hosted
           for object in "$BASE_SHA" "$BASE_TREE" "$CANDIDATE_SHA" "$CANDIDATE_TREE"; do
@@ -90,7 +91,6 @@ jobs:
           chmod a-w "$RUNNER_TEMP/weighted-snapshot.json"
           echo "SNAPSHOT_SHA256=$digest" >> "$GITHUB_ENV"
       - name: Measure three serial pairs and verify model equivalence
-        id: measure
         run: |
           results="$RUNNER_TEMP/weighted-build-results.jsonl"
           for side in base candidate candidate base base candidate; do
@@ -117,7 +117,6 @@ jobs:
               raise SystemExit('Pair rejected: frozen input, model, options, or runtime differ')
           PY
       - name: Upload synthetic measurement results
-        if: ${{ !cancelled() && steps.measure.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: weighted-build-${{ github.run_attempt }}
