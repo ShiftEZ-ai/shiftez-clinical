@@ -552,7 +552,8 @@ function drawPanel(focus=false){
     // Its title holds the keyboard while the rules load, so Esc closes the panel rather than reaching the page behind.
     const h=aside.querySelector<HTMLElement>('h2');
     if((focus||had)&&h&&!aside.contains(document.activeElement)){h.tabIndex=-1;h.focus({preventScroll:true});}
-    drawWhenReady(state,focus);
+    // Only a focus request that could not land (for example, on a detached panel) is still pending.
+    drawWhenReady(state,focus&&!aside.contains(document.activeElement));
     return;
   }
   loadSentences();
@@ -658,10 +659,14 @@ function drawPanel(focus=false){
     // redraw (the rules' sentences arriving, a live refresh) never drops the keyboard to the page behind the panel.
     const said=(n:Element)=>n.getAttribute('aria-label')||n.textContent,again=had?[...aside.querySelectorAll<HTMLElement>('button,[role=tab],input,select')].find(n=>n.tagName===had.tagName&&said(n)===said(had)):null;
     if(again)again.focus({preventScroll:true});
-    // Now, so a key pressed before the next frame (Esc) reaches the panel, not the page behind it; again on that frame
-    // when what opened it took the focus back meanwhile (a menu closing after its action).
-    else if(focus||had){const into=()=>{if(aside.isConnected&&!aside.contains(document.activeElement))(aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
-      into();requestAnimationFrame(into);}
+    // Focus now. If the panel is still being mounted, finish the move only while focus stays at its starting point.
+    else if(focus||had){
+      const from=document.activeElement;
+      const into=()=>{const active=document.activeElement;if(aside.isConnected&&!aside.contains(active)&&(active===from||active===document.body))
+        (aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
+      into();
+      if(!aside.contains(document.activeElement))requestAnimationFrame(into);
+    }
   }
   // The rules' sentences arriving draw the list again in place: the panel, its tabs and its key stay the same elements,
   // so nothing holding them (focus, a screen reader, a reader of the key) is left with a detached one.
@@ -739,8 +744,8 @@ function drawWhenReady(state:object,focus:boolean){
   // request settling later, above all failing, must not draw over it.
   const asked=keyOf(dataNow),mine=()=>answerApplies(pinned,state,dataNow,asked);
   const shown=()=>host?.querySelector<HTMLElement>(':scope>.rk-panel');
-  // Opening it still moves focus in once its rules arrive, unless the person has gone elsewhere meanwhile.
-  loadRuleMap(dataNow).then(()=>{if(mine())drawPanel(focus&&(document.activeElement===document.body||document.activeElement===opener?.deref()||!!shown()?.contains(document.activeElement)));})
+  // Complete an opening focus move that could not land. A redraw otherwise preserves the current focus.
+  loadRuleMap(dataNow).then(()=>{if(mine())drawPanel(focus&&(document.activeElement===document.body||document.activeElement===opener?.deref()));})
     .catch(e=>{if(mine())shown()?.querySelector('.rk-body')?.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>drawPanel(),'secondary small'));});
 }
 /** Whether a rule-map answer asked for rota version `asked` by the pinned panel `state` may still draw: the same pin is

@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, pick_view, press_escape, planner_tool  # noqa: F401
+from .test_browser import browser, live_server, sign_in, pick_view, press_escape, planner_tool, wait_held  # noqa: F401
 from .test_browser_rules_in_planner import rota, open_planner, synthetic_rules
 from .test_rule_templates import propose
 from .rules_support import rule_action, rule_row
@@ -62,6 +62,36 @@ def test_an_empty_cell_opens_its_details_and_all_rules_shows_the_rotas(browser, 
         page.keyboard.press('Escape')  # nothing selected: the rota's rules, not only here
         expect(rule_row(page.get_by_role('dialog', name='Rules in this rota'), 'Review clinic hours')).to_be_visible()
         expect(cell).not_to_have_class(re.compile(r'\brk-selected\b'))
+    finally:
+        context.close()
+
+
+def test_returning_focus_to_the_grid_survives_the_rules_panel_loading_and_opening(browser, live_server, h):
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    held = []
+    try:
+        page.route(re.compile(r'.*/rule-map$'), lambda route: held.append(route))
+        open_planner(page, w)
+        day = page.locator('.wk-day[data-rk*="2026-10-05"]').first
+        day.focus()
+        day.click()
+        wait_held(page, held)
+        panel = page.locator('.rk-panel')
+        expect(panel.get_by_role('heading', level=2)).to_be_focused()
+        day.focus()
+        expect(day).to_be_focused()
+        for route in held:
+            route.continue_()
+        expect(panel.get_by_role('tab', name=re.compile('^Rules'))).to_be_visible()
+        expect(day).to_be_focused()
+
+        # Once loaded, return focus before the opening frame's deferred focus handler can run.
+        day.evaluate('async day => {day.click(); day.focus(); await new Promise(requestAnimationFrame);}')
+        expect(day).to_be_focused()
+        press_escape(page)
+        expect(page.get_by_role('dialog', name='Rules in this rota')).to_be_visible()
+        expect(page.locator('.rk-selected')).to_have_count(0)
     finally:
         context.close()
 
