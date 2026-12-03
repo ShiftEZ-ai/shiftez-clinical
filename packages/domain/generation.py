@@ -21,6 +21,7 @@ from .validation import attached_to, evaluate, finding_observations, index_perso
 from .validation import coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, trainee_intervals, named_people, session_matches, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
+from .conditions import eligible_supervisors, supervisor_condition
 from .supervision_levelling import levelled_order, session_spread_policies
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
@@ -186,10 +187,12 @@ def _allocation_policy_matches(data, policy, shift, pid):
     return union_hours(windows) >= duration_hours(a, b) - 1e-9
 
 
+def has_supervisor_preference(rule):
+    return supervisor_condition(rule) is not None or rule.get('supervisor_relationship') == 'mentor'
+
+
 def preferred_supervisors(data, rule, shift, pid, supervisors):
-    eligible = set(supervisors)
-    if rule.get('supervisor_ids'):
-        eligible &= set(rule['supervisor_ids'])
+    eligible = eligible_supervisors(data, rule, shift, supervisors)
     if rule.get('supervisor_relationship') == 'mentor':
         eligible &= set(attached_to(data, pid, shift, aware(shift['start']), aware(shift['end'])))
     return eligible
@@ -220,8 +223,10 @@ def preference_load(data, policy, shift, pid, supervisors, history=None):
             continue
         if not scope_intervals(data, policy['definition']['scope'], pid, a, b):
             continue
-        if rule['balance_by'] == 'supervisor_group' and participant.get('supervisor_person_id') not in rule['supervisor_ids']:
-            continue
+        if rule['balance_by'] == 'supervisor_group':
+            supervisor = participant.get('supervisor_person_id')
+            if not supervisor or not eligible_supervisors(data, rule, old, {supervisor}):
+                continue
         key = participant.get('supervisor_person_id') if rule['balance_by'] == 'supervisor' else None
         if key in counts:
             counts[key].add(old['id'])
@@ -474,10 +479,9 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
         if not allocation_policy_matches(data, policy, shift, pid):
             continue
         if rule['kind'] == 'allocation_preference':
-            selected = set(rule.get('supervisor_ids', []))
             present = {p['person_id'] for p in shift['participants'] if allocation_supervisor_present(data, shift, p, a, b)}
             eligible = preferred_supervisors(data, rule, shift, pid, present & {supervisor_id} if supervisor_id else present)
-            if (selected or rule.get('supervisor_relationship') == 'mentor') and not eligible:
+            if has_supervisor_preference(rule) and not eligible:
                 continue
             weight = allocation_weight(policy, strengths)
             if priority_field != 'session_priority':
@@ -1450,8 +1454,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         p['status'] == 'active' and (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly'} or
                             p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
                             p['definition']['rule']['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
-                                or p['definition']['rule'].get('supervisor_relationship') == 'mentor'
-                                or p['definition']['rule'].get('supervisor_ids')))
+                                or has_supervisor_preference(p['definition']['rule'])))
                         for p in data['policies']))
                 if needs_pair or order_trainee:
                     pairings = sorted(p['person_id'] for p in shift['participants'] if all(

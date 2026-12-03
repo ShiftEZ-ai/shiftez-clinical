@@ -6,9 +6,11 @@ from itertools import groupby
 from math import lcm
 
 from . import leadership
+from .conditions import eligible_supervisors
 from .generation import (allocation_policy_matches, allocation_overtime_allowed, allocation_supervisor_present,
-                         lead_preference_rules, lead_priority_weight, preference_window, preferred_supervisors,
-                         assignment_fixed, can_promote_usual_assignee, least_used_lead_goals, least_used_lead_groups)
+                         has_supervisor_preference, lead_preference_rules, lead_priority_weight, preference_window,
+                         preferred_supervisors, assignment_fixed, can_promote_usual_assignee, least_used_lead_goals,
+                         least_used_lead_groups)
 from .generation_scope import protects_existing
 from .time import aware
 from .validation import attached_to, named_people, policy_applies, session_matches, supervision_commitments
@@ -163,8 +165,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         check()
         paired[sid, pid][supervisor] = pair
     supervisors = {}
-    needs_supervisors = any(p['definition']['rule'].get('supervisor_ids')
-                            or p['definition']['rule'].get('supervisor_relationship') == 'mentor'
+    needs_supervisors = any(has_supervisor_preference(p['definition']['rule'])
                             or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'} for p in policies)
 
     def participant(sid, pid):
@@ -210,7 +211,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
     def active_preference(policy, sid, pid):
         choice = choices.get((sid, pid), 0)
         rule = policy['definition']['rule']
-        if not (rule.get('supervisor_ids') or rule.get('supervisor_relationship') == 'mentor'):
+        if not has_supervisor_preference(rule):
             return choice
         options = supervisor_terms(sid, pid)
         possible = supervisors[sid]
@@ -283,11 +284,10 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                     choice = choices.get((sid, pid), 0)
                     basis = rule['balance_by']
                     if basis in {'supervisor', 'supervisor_group'}:
-                        available = supervisors[sid]
+                        available = (eligible_supervisors(data, rule, shift, supervisors[sid])
+                                     if basis == 'supervisor_group' else supervisors[sid])
                         terms = supervisor_terms(sid, pid)
                         for supervisor in sorted(available):
-                            if basis == 'supervisor_group' and supervisor not in rule['supervisor_ids']:
-                                continue
                             groups[supervisor if basis == 'supervisor' else None].append(terms.get(supervisor, 0))
                     elif basis == 'service_mode':
                         known = {data['services'][s].get('mode') for s in shift['service_ids']}
