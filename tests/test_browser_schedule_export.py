@@ -2,10 +2,12 @@
 shared, defaults) and page settings; PDF through the print window on the chosen paper, PNG and CSV. Light colours in
 either theme. See docs/design/schedule-views.md (Export) and docs/design/view-defaults-and-print-presets.md."""
 import csv
+from datetime import date, timedelta
 import io
 import os
 from pathlib import Path
 import re
+from urllib.parse import parse_qs, urlparse
 import zipfile
 
 import pypdfium2
@@ -14,7 +16,9 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, planner_tool, pick_view  # noqa: F401
 from packages.contracts import schemas as s
-from .test_browser_qa_planner import checked_rota, settled
+from .test_browser_qa_planner import checked_rota, clinic, settled
+from .governance_support import identity
+from .test_leave_disclosure import setting
 
 pytestmark = pytest.mark.browser
 
@@ -32,6 +36,26 @@ def dates(dialog, label, first, last):
     for field, day in (('First day', first), ('Last day', last)):
         group.get_by_label(field, exact=True).fill(day)
         group.get_by_label(field, exact=True).press('Tab')
+
+
+def sessions_reads(page):
+    """The [start, end) of every published sessions read the page makes from now on."""
+    spans = []
+
+    def seen(request):
+        if '/api/schedule/sessions?' in request.url:
+            q = parse_qs(urlparse(request.url).query)
+            spans.append((q['start'][0], q['end'][0]))
+    page.on('request', seen)
+    return spans
+
+
+def later(day, days):
+    return (date.fromisoformat(day) + timedelta(days=days)).isoformat()
+
+
+def within_one_read(spans):
+    assert spans and all((date.fromisoformat(b) - date.fromisoformat(a)).days <= s.SCHEDULE_SESSIONS_MAX_DAYS for a, b in spans)
 
 
 def preset(page, dialog, name):
@@ -311,13 +335,122 @@ def test_several_views_and_date_ranges_save_one_zip_with_its_contents(browser, l
         context.close()
 
 
-# One draw per set when pages do not break by week or month: CSV always, images with Page break None.
+def group_rota(h):
+    """A published week with two people on one duty, and a People view whose filter is those two."""
+    a, b, _ = h.seed['people']
+    h.publish(h.shift(h.workspace('Group export'), people=[a, b])['workspace'])
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Pair group', 'definition': {
+        'planner': {'mode': 'person', 'range': 'week', 'week_start': 0, 'filters': {'person_ids': [a, b]}}}})
+
+
+def people_export(browser, live_server, role):
+    """The People view of the published week, in Print or export as an image."""
+    context, page = sign_in(browser, live_server, role)
+    navigate(page, 'schedule/people/2026-10-04?edit=none'); settled(page)
+    dialog, preview = open_export(page)
+    dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+    return context, page, dialog, preview
+
+
+def test_each_group_saves_one_zip_of_people_images_by_group(browser, live_server, h):
+    group_rota(h)
+    context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
+    try:
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+        save = dialog.get_by_role('button', name='Save images', exact=True)
+        expect(dialog.get_by_role('status')).to_contain_text('Add a group or choose Everyone else.')
+        expect(save).to_be_disabled()
+        dialog.get_by_role('button', name=re.compile('^Add group')).click()
+        page.locator('.picker').get_by_role('option', name=re.compile('^Pair group')).check()
+        page.keyboard.press('Escape')
+        dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+        groups = dialog.get_by_role('list', name='Groups', exact=True).get_by_role('listitem')
+        expect(groups).to_have_count(1)
+        expect(groups.first).to_contain_text('Pair group')
+        expect(groups.first).to_contain_text('2 people')
+        expect(dialog.get_by_role('status')).to_contain_text('Published schedule · 2 groups')
+        expect(dialog.get_by_role('status')).not_to_contain_text('without leave')
+        # One page at a time, by group: its members alone, rebuilt from what a group image may show.
+        expect(dialog.get_by_label('Group and page', exact=True)).to_contain_text('Pair group · page 1 of')
+        expect(preview.locator('.export-body .person-group')).to_have_count(2)
+        expect(preview.locator('.export-body :is([data-session],[data-person],[data-row-person],.pg-open-row,.pg-bar,.pg-more)')).to_have_count(0)
+        with page.expect_download() as download:
+            save.click()
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            names = bundle.namelist()
+            assert names[0] == '00 Contents.csv'
+            rows = list(csv.DictReader(io.StringIO(bundle.read(names[0]).decode('utf-8-sig'))))
+            assert [r['File'] for r in rows] == names[1:]
+            assert list(dict.fromkeys(r['Group'] for r in rows)) == ['Pair group', 'Everyone else']
+            assert {r['Status'] for r in rows} == {'Published'}
+            for n, (name, row) in enumerate(zip(names[1:], rows), 1):
+                assert name.startswith(f'{n:02d} {row["Group"]} · {row["View"]} · ')
+                assert bundle.read(name)[:8] == b'\x89PNG\r\n\x1a\n'
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
+# Leave is drawn for the roles the server gives colleagues' leave (coordinator or approver; an administrator holds
+# coordinator). A team reader without them, staff on top included, reads only its own: the images say they are without leave.
+@pytest.mark.parametrize('roles,offered,drawn', [(['staff'], False, False), (['admin'], True, True), (['admin', 'staff'], True, True),
+                                                 (['programme_lead', 'staff'], True, False), (['auditor', 'staff'], True, False)])
+def test_each_group_is_for_team_readers_and_says_when_leave_is_not_drawn(browser, live_server, h, roles, offered, drawn):
+    group_rota(h)
+    role = '_'.join(roles)
+    if len(roles) > 1:
+        identity(h, role, roles, h.seed['people'][0])
+    context, page, dialog, _ = people_export(browser, live_server, role)
+    try:
+        images_for = dialog.get_by_role('radiogroup', name='Images for')
+        if not offered:  # a staff reader sees their own and paired duties only: never a whole group
+            expect(images_for).to_have_count(0)
+            return
+        images_for.get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+        status = dialog.get_by_role('status')
+        expect(status).to_contain_text('Published schedule · 1 group')
+        if drawn:
+            expect(status).not_to_contain_text('without leave')
+        else:
+            expect(status).to_contain_text('without leave')
+    finally:
+        context.close()
+
+
+# Whatever the department shows planners of leave, a group image says Away alone: never the type or the reason.
+@pytest.mark.parametrize('mode', ['type', 'details'])
+def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browser, live_server, h, mode):
+    group_rota(h)
+    setting(h, mode)
+    kind = next(t for t in h.get('admin', '/api/catalogues')['leave_types'] if t.get('counts_as_unavailable', True))
+    reason = 'Synthetic leave note'
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
+              'leave_type_id': kind['id'], 'start': '2026-10-04T14:00:00+03:00', 'end': '2026-10-04T20:00:00+03:00',
+              'private_reason': reason})
+    context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
+    try:
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+        expect(dialog.get_by_role('status')).not_to_contain_text('without leave')
+        leave = preview.locator('.export-body .pg-cell.leave')
+        expect(leave).to_have_count(1)
+        expect(leave).to_have_attribute('aria-label', 'Away')
+        labels = preview.locator('[aria-label]').evaluate_all('els => els.map(e => e.getAttribute("aria-label"))')
+        for word in (kind['name'], reason):
+            expect(preview).not_to_contain_text(word)
+            assert not [x for x in labels if word in x]
+    finally:
+        context.close()
+
+
+# One draw per set when pages do not break by week or month (CSV always, images with Page break None): a set longer than
+# one read of the sessions is read in pieces within the limit, and saved.
 @pytest.mark.parametrize('format_label,save,page_break', [('Data (CSV)', 'Save CSV (.zip)', None), ('Image (PNG)', 'Save images (.zip)', 'none')])
-def test_a_set_longer_than_one_read_is_not_drawn_and_nothing_is_saved(browser, live_server, h, format_label, save, page_break):
+def test_a_set_longer_than_one_read_is_read_in_pieces_and_saved(browser, live_server, h, format_label, save, page_break):
     checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
-    downloads = []
-    page.on('download', lambda download: downloads.append(download))
+    reads = sessions_reads(page)
     try:
         navigate(page, 'planner'); settled(page)
         dialog, _ = open_export(page)
@@ -331,16 +464,98 @@ def test_a_set_longer_than_one_read_is_not_drawn_and_nothing_is_saved(browser, l
         sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
         expect(sets).to_have_count(2)
         expect(sets.nth(1)).to_contain_text('120 days')
+        with page.expect_download() as download:
+            dialog.get_by_role('button', name=save, exact=True).click()
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            rows = list(csv.DictReader(io.StringIO(bundle.read('00 Contents.csv').decode('utf-8-sig'))))
+        assert {(r['First day'], r['Last day']) for r in rows} == {('2026-10-05', '2026-10-11'), ('2026-10-05', '2027-02-01')}
+        cut = later('2026-10-05', s.SCHEDULE_SESSIONS_MAX_DAYS)
+        assert {('2026-10-05', cut), (cut, '2027-02-02')} <= set(reads)
+        within_one_read(reads)
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
+# A set whose read fails (here the second piece of the long set, with no connection, in every draw of it, Save's too):
+# nothing is saved, the set is Not drawn and says why, and Save waits for a set that can be drawn.
+@pytest.mark.parametrize('format_label,save,page_break', [('Data (CSV)', 'Save CSV (.zip)', None), ('Image (PNG)', 'Save images (.zip)', 'none')])
+def test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser, live_server, h, format_label, save, page_break):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    downloads = []
+    page.on('download', lambda download: downloads.append(download))
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, _ = open_export(page)
+        cut = later('2026-10-05', s.SCHEDULE_SESSIONS_MAX_DAYS)
+        page.route(re.compile(rf'/api/schedule/sessions\?start={cut}&'), lambda route: route.abort())
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=format_label, exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-05', '2027-02-01')  # 120 days: two reads of the sessions
+        if page_break:
+            dialog.get_by_label('Page break', exact=True).select_option(page_break)
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(2)
+        expect(sets.nth(1)).to_contain_text('120 days')
         sets.nth(0).click()
         expect(dialog.get_by_role('button', name=save, exact=True)).to_be_enabled()
         dialog.get_by_role('button', name=save, exact=True).click()
         expect(dialog.get_by_role('status')).to_contain_text('Nothing saved · set 2 of 2 could not be drawn')
         expect(sets.nth(0)).to_contain_text('Ready')
         expect(sets.nth(1)).to_contain_text('Not drawn')
-        expect(sets.nth(1)).to_contain_text(f'Choose up to {s.SCHEDULE_SESSIONS_MAX_DAYS} days')
+        expect(sets.nth(1)).to_contain_text('Couldn’t load the published sessions')
         # The preview of that set says the same, and Save waits for a set that can be drawn.
-        expect(dialog.get_by_role('img', name='Preview of the pages', exact=True)).to_contain_text(f'Choose up to {s.SCHEDULE_SESSIONS_MAX_DAYS} days')
+        expect(dialog.get_by_role('img', name='Preview of the pages', exact=True)).to_contain_text('Couldn’t load the published sessions')
         expect(dialog.get_by_role('button', name=save, exact=True)).to_be_disabled()
+        assert downloads == []
+    finally:
+        context.close()
+
+
+# This rota is the rota's own days, not from its week start: here the longest rota (93 days) from a Wednesday, more
+# than one read of the sessions, read in pieces and saved.
+def test_this_rota_is_its_own_days_read_in_pieces(browser, live_server, h):
+    typ = clinic(h)
+    w = h.workspace('Long rota', '2026-10-07', '2027-01-08')
+    for day, person in (('2026-10-07', 0), ('2027-01-07', 1)):
+        w = h.shift(w, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[h.seed['people'][person]], typ=typ)['workspace']
+    h.lifecycle(w, 'validate')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    reads = sessions_reads(page)
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, _ = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('rota')
+        expect(dialog.get_by_role('status')).to_contain_text(re.compile(r'\d+ rows? · columns as in the List'))
+        cut = later('2026-10-07', s.SCHEDULE_SESSIONS_MAX_DAYS)
+        assert {('2026-10-07', cut), (cut, '2027-01-08')} <= set(reads)
+        within_one_read(reads)
+        with page.expect_download() as download:
+            dialog.get_by_role('button', name='Save CSV', exact=True).click()
+        assert download.value.suggested_filename.endswith('.csv')
+    finally:
+        context.close()
+
+
+# A failed read inside an export draw (here the rota's own read, with no connection) fails the set with that read's
+# words: never the page kept on screen, the failure note or a programming error.
+def test_a_draw_whose_rota_read_fails_says_why_and_cannot_be_saved(browser, live_server, h):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    downloads = []
+    page.on('download', lambda download: downloads.append(download))
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        page.route(re.compile(r'/api/workspaces/[^/?]+\?view=schedule'), lambda route: route.abort())
+        # CSV draws the List, which reads the rota whole again.
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()
+        expect(preview).to_contain_text('Couldn’t load the schedule')
+        expect(dialog.get_by_role('button', name='Save CSV', exact=True)).to_be_disabled()
         assert downloads == []
     finally:
         context.close()

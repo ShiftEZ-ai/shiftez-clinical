@@ -1,10 +1,13 @@
 """Uncapped named supervision: both schedulers and the draft check read one resolved trainee cap."""
 from copy import deepcopy
 
+from packages.contracts.schemas import PolicyDefinition
 from packages.domain.generation import generate as basic_generate
+from packages.domain.input_manifest import digest
+from packages.domain.rule_effects import observed_effect
 from packages.domain.validation import evaluate, finding_observations
 from tests.golden_checks import disabled, feasible, register_check, shift, solve
-from tests.golden_safety import resolve, witness
+from tests.golden_safety import policy, resolve, witness
 from tests.scheduler_departments import apply
 
 
@@ -65,6 +68,28 @@ def check_uncapped_supervision(data, ids, spec):
     unqualified = deepcopy(boundary)
     unqualified['grants'] = [row for row in unqualified['grants'] if row['person_id'] != supervisor]
     errors(unqualified, safety['unqualified']['finding'])
+
+    capped_boundary = with_cap(boundary, tid, capped['trainees_per_supervisor'])
+    scoped_boundary = deepcopy(capped_boundary)
+    scoped = policy(scoped_boundary, rid)
+    scoped['kind'] = 'catalogue'
+    scoped['definition'] = PolicyDefinition.model_validate({
+        'rule': {'kind': 'catalogue', 'id': 'supervision', 'catalogue_version': 2,
+            'lines': [{'id': rid, **safety['equivalent_scoped_cap'],
+                       'numbers': {'max': {'value': capped['trainees_per_supervisor'], 'level': 'mandatory'}}}]},
+    }).model_dump(mode='json')
+    before, after = evaluate(capped_boundary), evaluate(scoped_boundary)
+    capacities = [row for row in after['findings']
+                  if row['code'] in {'SUPERVISOR_CAPACITY', 'SUPERVISOR_SCOPED_CAPACITY'}]
+    assert {(row['code'], row['rule_id']) for row in capacities} == {
+        ('SUPERVISOR_CAPACITY', None), ('SUPERVISOR_SCOPED_CAPACITY', rid)}
+    counted = digest(sorted(row['person_id'] for row in trainees(capped_boundary, sid)))
+    assert {row['supervision_population'] for row in capacities} == {counted}
+    effect = observed_effect(before, after)
+    assert effect['status'] == 'ready' and effect['mandatory'] == {'adds': 0, 'clears': 0}
+    [recited] = effect['recited']
+    assert recited['shift_id'] == sid and recited['rule_id_before'] is None and recited['rule_id_after'] == rid
+    assert recited['line_number_after'] == 1
 
     bound = {'limit': set(), 'duty_type': set()}
     capped_data = with_cap(data, tid, capped['trainees_per_supervisor'])
