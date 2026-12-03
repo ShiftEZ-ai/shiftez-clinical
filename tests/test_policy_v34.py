@@ -210,7 +210,10 @@ class ImporterV34Tests(unittest.TestCase):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         pr_only = "${{ github.event_name == 'pull_request' }}"
         expected = {
-            'ci.yml': {'group': '${{ github.workflow }}-${{ github.ref }}', 'cancel-in-progress': pr_only},
+            'ci.yml': {
+                'group': "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+                'cancel-in-progress': pr_only,
+            },
             'working-policy.yml': {
                 'group': 'working-policy-${{ github.head_ref || github.run_id }}', 'cancel-in-progress': pr_only,
             },

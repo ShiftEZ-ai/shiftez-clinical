@@ -11,7 +11,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the exact head; the queue's run on the combined tree squash-merges it. No human approval click, no merge train or
   batch gate. Workflow job limits and the merge queue control concurrency.
 - Use the lane publisher for App pushes and pull requests. It runs the protected copy of the hook on every
-  App push through that path and returns refusals directly to the caller.
+  App push through that path and returns refusals directly to the caller. Owner-login pushes follow the
+  protected release procedure. API commands use an environment with the GitHub credential helper disabled.
 - For an early local warning, set `git config --local core.hooksPath .githooks` once per clone and set
   `shiftez.privateChecker` to the configured absolute path. This setting runs the current worktree's hook
   wherever that checkout includes it.
@@ -408,6 +409,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   resources.
 - Compare PR feedback and merge-queue wall time with the engineering standard's targets using the timing
   sample linked under Checks.
-- **The one admission rule (fair share):** the CI workflow groups runs by ref and cancels superseded pull request
-  runs. Matrix limits cap the test jobs within each run, and GitHub queues excess jobs. Re-measure when runner
-  capacity, jobs per run or pickup time changes, and at least once per release. Track the job-pickup p95 against 30 s.
+- **The one admission rule (fair share):** the CI workflow groups runs by pull request to cancel superseded
+  runs. Other events have individual run groups. Matrix limits cap the test jobs within a run, and GitHub
+  queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least once
+  per release. Track the job-pickup p95 against 30 s.
