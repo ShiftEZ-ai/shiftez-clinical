@@ -98,6 +98,9 @@ def _store(db, audience, kind, values, stamps, seen):
         return
     from sqlalchemy.dialects.postgresql import insert
     key = (C.audience == audience, C.kind == kind)
+    if engine.get_execution_options().get('postgresql_readonly'):
+        # A read-only reader's engine carries its options to this separate store connection; the store must write.
+        engine = engine.execution_options(postgresql_readonly=False, isolation_level=engine.dialect.default_isolation_level)
     try:
         with engine.begin() as connection:
             # Bound the only possible wait (a concurrent insert of the same new row) like a command lock wait.
