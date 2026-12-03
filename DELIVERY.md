@@ -34,6 +34,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Every pull request has one owner until it is merged or closed. The owner watches its run and fixes any failure or
   conflict. A pull request dropped from the queue is fixed at its root cause and queued again; never retry an
   unchanged deterministic failure. A cancelled or skipped check is not a pass.
+- Every open PR is watched by its lane; a red PR gets action within 1 h; a lane finishes or closes its open PRs before opening new ones; a PR whose issue is Done is closed.
+- For the board check, run `python scripts/pr_hygiene.py <owner/repo>` under the repository App helper locally or with
+  `GITHUB_TOKEN` in CI. It lists open PRs with a red result on the current head for over 1 h and no later push.
 - Issues and pull requests are used normally and are public. Outside issues are answered by role, never with private
   facts. Outside pull requests are closed with: "Thank you. We close outside pull requests: the licence is
   proprietary and there is no contributor agreement."
@@ -44,6 +47,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the full diff, merge base to exact head. Record the verdict on the pull request against its exact head before
   arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict. For
   other pushes, record the new head and the diff covered by the existing verdict before arming again.
+- Post every independent review result on its PR as one comment line, `VERDICT: GO <40-char head sha>` or
+  `VERDICT: NO_GO <40-char head sha>`, alongside the public verdict text so review time can be counted.
 - A re-cut that only merges `main` keeps the earlier verdict when the publisher confirms a clean merge (same tree
   replay, same patch). No review for a same-tree re-cut, a rebase, or a test-only change that keeps every assertion.
 - The clinical safety paths leave the critical list, CI-only, once the golden scenarios cover every safety rule kind
