@@ -19,6 +19,7 @@ from apps.api.main import create_app
 from .governance_support import developer, identity
 from .test_browser_operator_governance_actions import command_response
 from .test_browser import browser, live_server, sign_in, navigate, open_config, department_tab, route_fetch, expect_loaded  # noqa: F401
+from .test_browser import holding, reconnect, wait_held
 from .test_score_check_benchmark import imported
 from .test_score_check_frontend_api import upload as seed_upload
 from .test_score_check_provider import _pdf as synthetic_pdf
@@ -285,11 +286,26 @@ def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_i
         row = main.get_by_role('row', name=re.compile('^Synthetic provider'))
         expect(row).to_contain_text('Saved')
         assert TEST_API_KEY not in page.content()  # the key is never sent back
-        with page.expect_response(command_response('ai_provider.test')) as queued:
-            row.get_by_role('button', name='Test').click()
-        assert queued.value.ok, queued.value.text()
-        with transaction(h.app.state.engine) as db:  # the queued, audited test job
-            assert db.query(m.ScoreCheckExtractionJob).filter_by(kind='test').count() == 1
+        job_status = '**/api/score-extraction-jobs/*'
+        refresh = '**/api/ai-providers'
+        with holding(page) as held:
+            held.hold(job_status)
+            with page.expect_response(command_response('ai_provider.test')) as queued:
+                row.get_by_role('button', name='Test').click()
+            assert queued.value.ok, queued.value.text()
+            with transaction(h.app.state.engine) as db:  # the queued, audited test job
+                assert db.query(m.ScoreCheckExtractionJob).filter_by(kind='test').count() == 1
+            wait_held(page, held[job_status])
+            held.hold(refresh)
+            reconnect(page)
+            wait_held(page, held[refresh])
+            old = main.locator('.ai-provider').element_handle()
+            held.release(refresh)
+            page.wait_for_function('old => !old.isConnected', arg=old)
+            # The in-flight poll sees a queued job, so the result must come from a poll after the redraw.
+            with page.expect_response(job_status) as pending:
+                held.release(job_status)
+            assert pending.value.json()['state'] == 'queued'
         run_worker(h)
         expect(page.get_by_role('status').filter(has_text='Synthetic provider answered.')).to_be_visible(timeout=10000)
         # Read the page again (navigate() to the address already shown draws nothing): Recent AI calls lists the test.
