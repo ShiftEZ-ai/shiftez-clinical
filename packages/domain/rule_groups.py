@@ -23,6 +23,7 @@ from datetime import date
 
 from packages.contracts.schemas import LINE_KINDS, LINE_SETTINGS, PER_PERSON_FIELD, PER_PERSON_KINDS, PolicyDefinition, PolicyInput, line_field
 from .conditions import INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, _requirements, absolute_values, active_rules, effective_severity, has_each, has_session_lines, level_selector, source_index
+from .conditions import supervisor_condition
 from .quotas import window_blocks
 
 MAX_LINES = 2000        # per_person max_length
@@ -1115,13 +1116,12 @@ def goal_conversions(policies, services=None):
                 was.append(f"each person's duties aimed at {rule['balance_target_share']:.0%} {rule['balance_target_mode']}")
                 now.append(f"{rule['balance_target_mode']} duties shared fairly between people")
             elif rule['balance_by'] in ('supervisor', 'supervisor_group'):
-                goal.update(metric='pair_exposure', aim='min_per_pair', amount=1, pairing='supervised',
-                            **({'partners': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': rule['supervisor_ids']}]}}
-                               if rule['supervisor_ids'] else {}))
-                if not rule['supervisor_ids']:
+                partners = supervisor_condition(rule)
+                if partners is None:
                     continue  # a goal names its partners
-                was.append('fewer repeated duties with the same supervisor' + (' of the named group' if rule['balance_by'] == 'supervisor_group' else ''))
-                now.append('each person is supervised at least once by each named supervisor')
+                goal.update(metric='pair_exposure', aim='min_per_pair', amount=1, pairing='supervised', partners=partners)
+                was.append('fewer repeated duties with the same supervisor' + (' of the selected group' if rule['balance_by'] == 'supervisor_group' else ''))
+                now.append('each person is supervised at least once by each selected supervisor')
             else:
                 was.append('fewer repeated duties per person (a rising cost for the 2nd, 3rd and 4th)')
                 now.append('each person’s duties aim for their fair share of the days they are available')
@@ -1313,7 +1313,7 @@ def _with_settings(members, ctx, keys, field, rule, always=False, number=None):
         if rows is None:
             return None
         mine = m['definition']['rule']
-        own = {k: mine[k] for k in keys if mine.get(k) not in (None, [], 0) or mine.get(k) != rule.get(k)}
+        own = {k: mine.get(k) for k in keys if mine.get(k) not in (None, [], 0) or mine.get(k) != rule.get(k)}
         for line, span, n in rows:
             line = dict(line)
             settings = {**own, **line.pop('settings', {})}
@@ -1457,7 +1457,12 @@ def _order(pool, ctx):
 
         def number(m, n):
             return n if m is order else m['definition']['rule']['priority'] + m['definition']['rule']['session_priority']
-        payload = _with_settings(members, ctx, ['supervisor_ids'], 'session_priority', d['rule'], always=True, number=number)
+        base = d['rule']
+        if base.get('supervisor_conditions') is not None:
+            # Each line carries its selector so that an unrestricted source inherits no filter.
+            base = {**base, 'supervisor_conditions': None}
+        payload = _with_settings(members, ctx, LINE_SETTINGS['allocation_preference'], 'session_priority',
+                                 base, always=True, number=number)
         if payload:
             payload['name'] = order['name']
             yield members, payload, extra, _sentence(was or ['separate preferences']), _sentence(now or ['lines of the allocation order'])
