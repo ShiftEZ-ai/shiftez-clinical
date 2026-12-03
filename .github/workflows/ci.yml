@@ -1,11 +1,8 @@
 name: CI
 permissions:
   contents: read
-# Measured budget (22 Nov audit: 177 jobs running at peak with 100 more queued): Delivery's admission lock keeps
-# Unit and Browser jobs in flight at or below 155 and gives the owner first priority.
-# Manual pushes are rare and only from the owner account.
 concurrency:
-  group: ci-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   PYTHON_VERSION: 3.13.5
@@ -389,7 +386,7 @@ jobs:
       && needs.checks.outputs.quota_scope == ''
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 10 }}
+      max-parallel: ${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 10 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -419,7 +416,7 @@ jobs:
       && needs.checks.outputs.browser_count != '0'
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 8 }}
+      max-parallel: ${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 8 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -759,12 +756,7 @@ jobs:
         else
           set -- "$GROUP_BASE" "$GROUP_HEAD"
         fi
-        if test -f "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py"; then
-          python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py" "$@"
-        else
-          # shortcut: transitional until the pull request that adds the checker lands; remove in the next CI window.
-          python3 -I scripts/privacy_check.py "$@"
-        fi
+        python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py" "$@"
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       with:
         name: ci-dependencies-${{ needs.checks.outputs.artifact_attempt }}
