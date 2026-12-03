@@ -269,7 +269,7 @@ class SolverControl:
         initial_budget = self.search_budget
         started = self.search_spent if strict_probe_end is not None else time.monotonic()
         status = self._solve_once(solver, model, tier)
-        if status != cp_model.INFEASIBLE or tier is None and self.stopped:
+        if status != cp_model.INFEASIBLE:
             return status
         # OR-Tools 9.15 may falsely reject even an assumption model with default probing.
         # Deterministic confirmation uses work units; wall-clock calls retain their slice and 10-second cap.
@@ -290,7 +290,7 @@ class SolverControl:
                 remaining = min(remaining, self.stop_deadline - time.monotonic() - self.reserve_seconds)
         deterministic_remaining = deterministic_limit - self.last_solve_deterministic_time
         if remaining <= 0 or deterministic_remaining <= 0:
-            return status if tier is None else cp_model.UNKNOWN
+            return cp_model.UNKNOWN
         presolve = parameters.cp_model_presolve
         try:
             parameters.cp_model_presolve = False
@@ -300,9 +300,9 @@ class SolverControl:
                 confirmed = self._solve_once(solver, model, tier, extend_slice=False)
             except StopGraceExpired:
                 if tier is None:
-                    return status
+                    return cp_model.UNKNOWN
                 raise
-            return status if tier is None and confirmed == cp_model.UNKNOWN else confirmed
+            return confirmed
         finally:
             parameters.cp_model_presolve = presolve
             parameters.max_time_in_seconds = wall_limit
@@ -493,10 +493,13 @@ class SolverControl:
         try:
             self.check()
         except StopGraceExpired:
-            if tier is None or (
-                    searching and not self.checkpoint_provisional and status in (cp_model.FEASIBLE, cp_model.OPTIMAL)):
+            if tier is None:
+                return cp_model.UNKNOWN
+            if searching and not self.checkpoint_provisional and status in (cp_model.FEASIBLE, cp_model.OPTIMAL):
                 return status
             raise
+        if completion_grace_remaining() <= 0:
+            return cp_model.UNKNOWN
         if searching and self.fairness_plateau:
             ended = time.monotonic()
             def last_gain(rows):

@@ -1,5 +1,6 @@
 """maintenance: cold reads, after-edit currency, and final-write preparation boundaries."""
 import os
+import re
 import subprocess
 import sys
 
@@ -151,8 +152,9 @@ def test_status_reads_are_metadata_only_and_full_result_stays_available(backend,
     history = h.get('coordinator', f'/api/jobs?workspace_id={w["id"]}')['jobs']
     assert next(row for row in history if row['id'] == jid)['result']['change_count'] == changes
     job_reads = [s for s in statements if 'FROM jobs' in s]
+    whole_json = re.compile(r'(?m)(?:^SELECT|,)\s*jobs\.(?:result|input_snapshot)\s*(?:,|^FROM)')
     assert len(job_reads) <= 2  # One scoped job row and one indexed scalar projection, independent of evidence size.
-    assert all('jobs.result,' not in s and 'jobs.input_snapshot,' not in s for s in job_reads)
+    assert not any(whole_json.search(s) for s in job_reads)
     assert 'jobs.read_metadata' not in job_reads[0]  # The other SELECT extracts scalar JSON paths.
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(m.Job.__table__.update().where(m.Job.id == jid).values(read_metadata=None))
@@ -163,7 +165,7 @@ def test_status_reads_are_metadata_only_and_full_result_stays_available(backend,
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', sql)
     assert legacy['result'] is None and legacy['outcome'] is None
-    assert all('jobs.result,' not in s and 'jobs.input_snapshot,' not in s for s in statements if 'FROM jobs' in s)
+    assert not any(whole_json.search(s) for s in statements if 'FROM jobs' in s)
     assert h.get('coordinator', f'/api/jobs/{jid}')['job']['result']['additions'] == result['additions']
     h.get('approver', f'/api/jobs/{jid}/status', status=403)
 

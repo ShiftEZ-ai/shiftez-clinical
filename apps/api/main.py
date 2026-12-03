@@ -3671,7 +3671,7 @@ def create_app(settings: Settings | None = None, engine=None):
             job = scoped(db, m.Job, job_id, actor, options=status_options)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
-            projection = status_metadata(db, job)
+            projection = status_metadata(db, job.id)
             snapshot = projection['input_snapshot']
             include_events = events and job.kind == 'generation' and job.status == 'running'
             if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')

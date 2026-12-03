@@ -2,8 +2,8 @@
 from copy import deepcopy
 import pytest
 
-from packages.domain import cp_sat
-from packages.domain import solver_resume
+from packages.contracts.schemas import GenerationOptions
+from packages.domain import cp_sat, solver_resume
 from packages.domain.rota_summary import rota_summary
 from packages.domain.solver_progress import precheck_issues
 from packages.domain.solver_control import SolverControl
@@ -97,7 +97,9 @@ def test_resumed_precheck_issues_have_the_same_global_sort_and_cap_as_fresh_chec
 
     monkeypatch.setattr(cp_sat, '_search', search)
     updates = []
-    result = cp_sat.generate({'fingerprint': 'frozen-inputs'}, 2, resume_state={'hint': []}, progress=updates.append)
+    snapshot = {'fingerprint': 'frozen-inputs'}
+    key = solver_resume.resume_key(snapshot, GenerationOptions(), False, False)
+    result = cp_sat.generate(snapshot, 2, resume_state={'key': key, 'hint': []}, progress=updates.append)
     assert result['status'] == 'needs_more_time'
     issues = updates[0]['precheck_issues']
     assert issues == expected and len(issues) == 50
@@ -106,15 +108,14 @@ def test_resumed_precheck_issues_have_the_same_global_sort_and_cap_as_fresh_chec
 
 
 def test_legacy_preparation_clears_stored_live_score_before_search(h, monkeypatch):
-    from packages.contracts.schemas import GenerationOptions
-
     data = scoring_snapshot(h)
-    prepared = cp_sat._prepare(data, 2, 1, SolverControl(),
-        GenerationOptions.model_validate(data['generation_options']), False, False)
+    options = GenerationOptions.model_validate(data['generation_options'])
+    prepared = cp_sat._prepare(data, 2, 1, SolverControl(), options, False, False)
     prepared['score_program'].pop('goal_cost_checks')
     monkeypatch.setattr(solver_resume, 'restore', lambda *args, check=None: prepared)
     updates = []
-    result = cp_sat.generate(data, 2, resume_state={'hint': []}, progress=updates.append)
+    key = solver_resume.resume_key(data, options, False, False)
+    result = cp_sat.generate(data, 2, resume_state={'key': key, 'hint': []}, progress=updates.append)
     assert result['status'] == 'candidate_feasible' and result['preparation_reused']
     assert updates[0]['stage'] == 'preparing' and 'best_score' in updates[0]
     assert updates[0]['best_score'] is None

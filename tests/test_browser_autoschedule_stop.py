@@ -289,9 +289,12 @@ def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server
     proven stage; no worker count."""
     w = h.shift(h.workspace(f"Stage receipt {view['width']} {scheme}"), people=[])['workspace']
     stage = {'value': 0, 'stopped_without_improvement': False}
-    _stored(h, w, _stopped('time_limit', workers=8, objectives=[
-        {**stage, 'tier': 0, 'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
-        {**stage, 'tier': 1, 'name': 'weighted', 'proven_optimal': False, 'search_status': 'FEASIBLE'}]), checkpoint=True)
+    _stored(h, w, lambda _: {'status': 'candidate_with_gaps', 'solver_status': 'FEASIBLE', 'solver_workers': 8,
+        'validation': {'valid': False, 'error_count': 1},
+        'stop_reason': 'time_limit', 'search_stop': {'reason': 'time_limit', 'search_seconds': 42, 'detail': ''},
+        'objectives': [
+            {**stage, 'tier': 0, 'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+            {**stage, 'tier': 1, 'name': 'weighted', 'proven_optimal': False, 'search_status': 'FEASIBLE'}]}, checkpoint=True)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         receipt = panel.locator('.solver-receipt')

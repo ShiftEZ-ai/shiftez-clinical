@@ -2,7 +2,7 @@
 from datetime import timedelta
 from math import isfinite
 
-from sqlalchemy import and_, exists, func, not_, null, or_, select, update
+from sqlalchemy import and_, exists, func, null, or_, select, update
 from sqlalchemy.orm import aliased, load_only
 
 from apps.api import models as m
@@ -145,7 +145,7 @@ def prune_generation_resume(db, *, days, limit=None):
                  m.Job.resume_checkpoint['hint'].is_not(None))),
         and_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None),
              m.Job.resume_checkpoint['strict_conflict']['strict_status'].as_string() == 'INFEASIBLE'))
-    terminal = and_(m.Job.status.not_in(['queued', 'running']), not_(checkpoint_candidate),
+    terminal = and_(m.Job.status.not_in(['queued', 'running']), checkpoint_candidate.is_not(True),
         func.coalesce(m.Job.result['status'].as_string(), '').not_in(RESUMABLE_GENERATION_RESULTS))
     # The running attempt still needs its checkpoint to finish or recover an abandoned lease.
     expired = and_(m.Job.status != 'running',

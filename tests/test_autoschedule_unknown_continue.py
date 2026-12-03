@@ -15,6 +15,7 @@ from packages.domain.solver_control import SolverControl
 from packages.domain.solver_resume import prepared_state, resume_key
 from packages.domain.time import aware
 from tests.test_autoschedule_budget_api import budget_h, exhausted, start
+from tests.test_generation_stop_grace import stop_clock  # noqa: F401
 
 
 def test_unknown_time_limit_keeps_preparation_through_finish_prune_continue_and_worker(budget_h, monkeypatch):
@@ -64,7 +65,7 @@ def test_unknown_time_limit_keeps_preparation_through_finish_prune_continue_and_
 
 
 @pytest.mark.parametrize('last_run', ['stop_during_restore', 'cancel', 'incompatible'])
-def test_three_generation_runs_bind_their_own_manifest_and_cumulative_time(budget_h, monkeypatch, last_run):
+def test_three_generation_runs_bind_their_own_manifest_and_cumulative_time(budget_h, monkeypatch, last_run, stop_clock):
     from packages.domain import solver_resume
     from packages.domain.solver_control import StopGraceExpired
     from .test_solver_diagnostic_continuation import generation_views

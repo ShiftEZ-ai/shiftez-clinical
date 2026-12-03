@@ -19,6 +19,7 @@ from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.domain.solver_resume import decompress_state
 from tests.test_autoschedule_budget_api import budget_h
+from tests.test_generation_stop_grace import stop_clock  # noqa: F401
 
 
 def generation_job(h):
@@ -106,7 +107,7 @@ def test_checkpoint_survives_worker_restart_and_is_passed_to_the_recovered_attem
 
     def resumed(snapshot, *, resume_state, checkpoint, search_control, **kwargs):
         assert resume_state['encoding'] == 'gzip' and 'model' not in resume_state
-        assert decompress_state(resume_state) == state
+        assert decompress_state(resume_state) == {**state, 'provisional': True}
         assert search_control() == {'minutes': 5, 'stop': False}
         checkpoint({'key': state['key'], 'hint': state['hint']})
         return {'status': 'needs_more_time', 'additions': [], 'removals': []}
@@ -330,7 +331,7 @@ def test_recovery_returns_the_already_validated_proposal_without_another_search_
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_h, monkeypatch):
+def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_h, monkeypatch, stop_clock):
     h = budget_h
     workspace = h.shift(h.workspace(), people=[])['workspace']
     job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
@@ -379,7 +380,8 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
         assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'} and result['additions']
         assert result['validation']['valid'] and result['score'] is not None
         assert persist(engine, claim, result, **kwargs)
-        canonical.append({key: result[key] for key in ('solver_status', 'score', 'validation', 'additions', 'removals')})
+        canonical.append({key: result[key] for key in (
+            'solver_status', 'score', 'validation', 'additions', 'removals', 'search_elapsed_seconds')})
         canonical_written.set()
         try:
             assert heartbeat_done.wait(5)
@@ -400,9 +402,7 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
         row = db.get(m.Job, job_id)
         assert row.status == 'succeeded' and row.attempts == 1 and row.error_code is None
         assert not row.result.get('checkpointed') and row.resume_state is None and row.resume_checkpoint is None
-        assert {key: row.result[key] for key in canonical[0] if key != 'search_elapsed_seconds'} == {
-            key: value for key, value in canonical[0].items() if key != 'search_elapsed_seconds'}
-        assert row.result['search_elapsed_seconds'] >= canonical[0]['search_elapsed_seconds']
+        assert {key: row.result[key] for key in canonical[0]} == canonical[0]
     public = h.get('coordinator', f'/api/jobs/{job_id}/status')['job']
     assert public['outcome'] == 'complete' and public['solver_status'] == canonical[0]['solver_status']
 
@@ -659,10 +659,14 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
             else:
                 db.add(m.Job(kind='generation', department_id=row.department_id, workspace_id=row.workspace_id,
                     requested_by=row.requested_by, input_fingerprint=row.input_fingerprint,
-                    input_snapshot=row.input_snapshot, created_at=row.created_at + timedelta(microseconds=1)))
+                    status='succeeded', input_snapshot=row.input_snapshot,
+                    created_at=row.created_at + timedelta(microseconds=1)))
     error = {'status': 'translation_error', 'optimality_proven': False, 'additions': [], 'removals': []}
     if solver_status is not None:
         error['solver_status'] = solver_status
+    with transaction(engine) as db:
+        spent = (db.get(m.Job, job_id).search_control or {}).get('spent_seconds', 0)
+    expected_error = {**error, 'search_elapsed_seconds': spent} if spent else error
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, error, None))
     recovered = checkpoint == 'valid' and not stale
     resumable = recovered and condition == 'current'
@@ -678,7 +682,7 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
                 assert row.resume_state and row.resume_checkpoint
                 assert row.resume_checkpoint['result'] == saved
         else:
-            assert result == (None if stale else error)
+            assert result == (None if stale else expected_error)
         if not resumable:
             assert row.resume_state is None and row.resume_checkpoint is None
 
@@ -731,7 +735,8 @@ def test_translation_fallback_tries_populated_provisional_after_empty_confirmed(
     def witness(attends, *, provisional):
         model = prepared['model'].clone()
         model.add(prepared['choices'][duty['id'], person] == attends)
-        solver = cp_sat.new_solver()
+        solver = cp_sat.cp_model.CpSolver()
+        solver.parameters.num_workers = 1
         assert solver.solve(model) in (cp_sat.cp_model.OPTIMAL, cp_sat.cp_model.FEASIBLE)
         hint = list(solver.response_proto.solution[:prepared['score_variable_start']])
         assignments = cp_sat.checkpoint_assignments(prepared, hint)

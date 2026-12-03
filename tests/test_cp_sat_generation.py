@@ -865,7 +865,7 @@ def test_recovered_native_incumbent_applies_balanced_supervisor_pairs(selected_s
         refused = h.command('coordinator', 'job.continue', {'reason': 'Continue checkpoint search'},
                             job['id'], status=409)
         assert refused['error']['code'] == 'STALE_SCHEDULER'
-        unchanged = next(shift['participants'] for shift in h.detail(workspace['id'])['shifts'] if shift['id'] == ids['duty'])
+        unchanged = next(shift['participants'] for shift in h.snapshot(workspace)['shifts'] if shift['id'] == ids['duty'])
         assert unchanged == original
     applied = apply(h, workspace, job)['workspace']
     assignments = next(shift['participants'] for shift in h.detail(applied['id'])['shifts'] if shift['id'] == ids['duty'])

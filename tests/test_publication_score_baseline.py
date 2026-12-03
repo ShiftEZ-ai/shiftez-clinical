@@ -16,6 +16,7 @@ from apps.worker.main import claim_job
 from packages.contracts import schemas as s
 from packages.domain.cp_sat_score import SCORE_SCALE, stability_component
 from packages.domain.score import publication_baseline, schedule_score
+from packages.domain.time import aware
 from packages.domain.validation import ENGINE_VERSION, evaluate
 from tests.test_schedule_score import data, shift
 from tests.test_score_check_benchmark import imported
@@ -74,7 +75,10 @@ def test_publication_baseline_frozen_in_empty_auto_and_unchanged_through_review(
         assert refreshed['score_baseline'] == evidence
         current = snapshots.domain_snapshot(db, db.get(m.Workspace, auto['id']))
         assert next(row for row in current['shifts'] if row['id'] == sid)['participants'][0]['person_id'] == replacement
-        assert db.get(m.Job, job['id']).input_snapshot == queued_snapshot
+        cancelled = db.get(m.Job, job['id'])
+        assert cancelled.input_snapshot == {**queued_snapshot, 'generation_manifest': {
+            **queued_snapshot['generation_manifest'], 'job': {**queued_snapshot['generation_manifest']['job'],
+                'status': 'cancelled', 'completed_at': aware(cancelled.completed_at).isoformat()}}}
     h.command('coordinator', 'job.cancel', {'reason': 'Finish deterministic review parity check'}, target=rerun['id'])
     report = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [source['id'], auto['id']]}, status=409)
     assert report['error']['code'] == 'BENCHMARK_SCOPE'

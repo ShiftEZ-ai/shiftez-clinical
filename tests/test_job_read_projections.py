@@ -105,7 +105,7 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
     raw = {'status': 'candidate_feasible', 'validation': {'valid': True},
            'additions': [{'shift_id': canary}] * 600, 'removals': [],
            'candidate_evidence': [{'person_id': canary, 'exclusions': []}] * 600,
-           'reconciliation': {'id': 'staged', 'changed_facts': [{'detail': canary}] * 600}}
+           'reconciliation': {'id': 'staged', 'status': 'ready', 'changed_facts': [{'detail': canary}] * 600}}
     indexed = job_read_metadata(snapshot, raw)
     detail_index = job_result_projection('generation', raw)
     private = shape in {'legacy_stop', 'legacy_conflict', 'legacy_private', 'null_stop'}

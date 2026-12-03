@@ -106,7 +106,7 @@ def legacy_run_context(db, job):
     return job_run_context({'workspace': {'starts_on': start, 'ends_on': end}, 'focus_ids': ids, 'shifts': shifts})
 
 
-def status_metadata(db, job):
+def status_metadata(db, job_id):
     """Select status facts only; retained reconciliation checks and manifests can be arbitrarily large."""
     from apps.api.serialization import JOB_INPUT_FIELDS, JOB_SUMMARY_FIELDS
     inputs = [key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest', 'generation_manifest'}]
@@ -124,8 +124,8 @@ def status_metadata(db, job):
         *[m.Job.read_metadata[('result', *path)] for path in paths], engine_type,
         m.Job.read_metadata['input_fingerprint'].as_string(), m.Job.input_fingerprint,
         m.Job.read_metadata['input_snapshot'].as_string().is_(None),
-        m.Job.read_metadata[JOB_RESULT_VISIBILITY].as_boolean()
-        ).where(m.Job.id == job.id)).one()
+        m.Job.read_metadata[JOB_RESULT_VISIBILITY].as_boolean(), m.Job.kind, m.Job.status, m.Job.revision
+        ).where(m.Job.id == job_id)).one()
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
     engine_index = len(inputs) + len(paths)
     if values[engine_index] == 'null':
@@ -140,9 +140,9 @@ def status_metadata(db, job):
                 result[path[0]] = value
             else:
                 result.setdefault(path[0], {})[path[1]] = value
-    metadata_fingerprint, column_fingerprint, metadata_missing, visible = values[metadata_offset:]
-    if job.kind == 'generation' and visible is None and (result or metadata_missing and job.status in {'succeeded', 'failed'}):
-        result = legacy_generation_results(db, [(job.id, job.revision)]).get(job.id, result)
+    metadata_fingerprint, column_fingerprint, metadata_missing, visible, kind, status, revision = values[metadata_offset:]
+    if kind == 'generation' and visible is None and (result or metadata_missing and status in {'succeeded', 'failed'}):
+        result = legacy_generation_results(db, [(job_id, revision)]).get(job_id, result)
     if metadata_missing or snapshot.get('_deferred_generation'):
         fingerprint = None
     elif metadata_fingerprint is not None:

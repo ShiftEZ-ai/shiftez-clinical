@@ -2115,6 +2115,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         control.check_stop_grace()
     check_resume()
     prepared_key = (resume_state or {}).get('key')
+    checkpoint_key = ((resume_state or {}).get('checkpoint') or {}).get('key', prepared_key)
     resume_state = decompress_state(resume_state, check=check_resume)
     saved_checkpoint = dict(resume_state or {})
     check_resume()
@@ -2122,7 +2123,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     check_resume()
     # The mutable checkpoint cannot relabel the immutable model with a different key.
     prepared = (restore(resume_state, key, check=check_resume)
-                if prepared_key == key and _on_model is None and _on_objectives is None else None)
+                if prepared_key == checkpoint_key == key and _on_model is None and _on_objectives is None else None)
     saved_checkpoint.pop('model', None)
     saved_checkpoint.pop('prepared', None)
     check_resume()
@@ -2428,12 +2429,6 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             control.phase('search')
         if deterministic:
             spent[0] += control.last_solve_deterministic_time
-        if completion_status == cp_model.UNKNOWN:
-            # A native response can precede an adapter's stopped return.
-            try:
-                completion_status = evaluator.response_proto.status
-            except RuntimeError:
-                pass
         if completion_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             control.full_model_witness = True
         return evaluator, completion_status
