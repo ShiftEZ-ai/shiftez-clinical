@@ -23,10 +23,21 @@ def live_roles(db, identity_id, department_id):
     return current_roles(db, identity_id, department_id) if identity and not identity.disabled else frozenset()
 
 
+def _workspace_authors(workspace):
+    return {workspace.created_by, workspace.last_edited_by}
+
+
+def _submission_events(workspace):
+    return select(m.AuditEvent).where(m.AuditEvent.department_id == workspace.department_id,
+        m.AuditEvent.target_id == workspace.id, m.AuditEvent.action == "workspace.submit")
+
+
 def contributors(db, workspace):
-    identities = {workspace.created_by}
+    identities = _workspace_authors(workspace)
     identities.update(db.scalars(select(m.ChangeSet.actor_id).where(m.ChangeSet.workspace_id == workspace.id,
         m.ChangeSet.before_snapshot['_review_action'].as_string().is_(None)).distinct()))
+    # Each successful submission counts, including a resend after a different reviewer returns the rota.
+    identities.update(db.scalars(_submission_events(workspace).with_only_columns(m.AuditEvent.actor_id).distinct()))
     identities.update(db.scalars(select(m.WorkspaceMergeProposal.actor_id).where(
         m.WorkspaceMergeProposal.target_workspace_id == workspace.id,
         m.WorkspaceMergeProposal.status == 'applied').distinct()))
@@ -45,13 +56,7 @@ def contributors(db, workspace):
 
 
 def contributed(db, workspace, identity_id):
-    # The workspace records both authors directly.  Keep this fast path free of
-    # identity lookups so callers that already know the author can classify
-    # involvement from the workspace row alone (and so an absent DB is safe in
-    # pure contract checks).
-    if identity_id in {workspace.created_by, workspace.last_edited_by}:
-        return True
-    return person_key(db, identity_id) in contributors(db, workspace)
+    return identity_id in _workspace_authors(workspace) or person_key(db, identity_id) in contributors(db, workspace)
 
 
 def route_command(db, actor, command):
@@ -211,8 +216,7 @@ def progress(db, workspace, *, current_fingerprint=None):
             started = max(aware(a.created_at) for a in approvals)
     # ME-25: what the coordinator wrote when submitting, for the approver (one indexed read; the empty default note
     # "Routine update" is not a note).
-    sent = db.scalar(select(m.AuditEvent).where(m.AuditEvent.department_id == workspace.department_id,
-        m.AuditEvent.target_id == workspace.id, m.AuditEvent.action == "workspace.submit").order_by(m.AuditEvent.created_at.desc()).limit(1))
+    sent = db.scalar(_submission_events(workspace).order_by(m.AuditEvent.created_at.desc()).limit(1))
     submission = {"note": sent.reason if sent.reason != "Routine update" else None, "by": sent.actor_id,
                   "at": aware(sent.created_at).isoformat()} if sent else None
     return {"route": snap, "steps": steps, "pending_step": pending, "complete": pending is None, "submission": submission,
@@ -367,8 +371,6 @@ def approve_step(db, actor, workspace, value, *, record_decision=True, current_f
     # A permission covers the person holding it, never someone who delegated their review to them.
     require(authority_id == actor.identity_id or person_key(db, authority_id) not in involved, "SELF_APPROVAL",
             "A delegated review cannot approve the delegating reviewer's own rota", 403)
-    require(can_review(db, actor, workspace, authority_id=authority_id), 'SELF_APPROVAL',
-            'Every contributor and swap party is excluded from independent review', 403)
     permission = independence.ensure(db, actor, "rota.approve", not keys & involved,
                                      "Every contributor and swap party is excluded from independent review", value.reason, workspace.id)
     require(not keys & used, "DUPLICATE_REVIEWER", "A person or represented principal cannot fill multiple approval seats", 409)
@@ -377,7 +379,7 @@ def approve_step(db, actor, workspace, value, *, record_decision=True, current_f
     decision = m.ReviewDecision(created_at=m.now(), workspace_id=workspace.id, content_revision=workspace.content_revision,
                                 fingerprint=fp, route_hash=snapshot_hash(workspace.review_snapshot),
                                 step_key=pending["key"], approved_by=actor.identity_id, authority_id=authority_id,
-                                authority_role=role, delegation_id=delegation_id, reason=value.reason,
+                                authority_role=role, delegation_id=delegation_id, reason=value.recorded_reason,
                                 self_approval_id=permission.id if permission else None)
     db.add(decision)
     db.flush()
@@ -385,7 +387,7 @@ def approve_step(db, actor, workspace, value, *, record_decision=True, current_f
     if complete:
         # Retain the historical summary table/API; decisions above carry actual route authority.
         db.add(m.Approval(workspace_id=workspace.id, content_revision=workspace.content_revision,
-                          fingerprint=fp, approved_by=actor.identity_id, reason=value.reason))
+                          fingerprint=fp, approved_by=actor.identity_id, reason=value.recorded_reason))
         workspace.status = "approved"
     if workspace.review_snapshot["route_id"]:
         outbox(db, actor, f"review:{workspace.id}:{workspace.content_revision}:{actor.identity_id}", "review",
