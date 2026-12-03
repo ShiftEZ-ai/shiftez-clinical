@@ -4225,6 +4225,12 @@ export type PublicationChangeInput = {
   "absence_reason"?: string;
 };
 
+export type PublicationChangeReach = {
+  "outside": number;
+  "inbox_only": number;
+  "unknown": number;
+};
+
 export type PublicationChangeUndo = {
   "reason": string;
   "change_id": string;

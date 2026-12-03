@@ -91873,6 +91873,34 @@
     "title": "PublicationAudiencePreview",
     "type": "object"
   },
+  "PublicationChangeReach": {
+    "additionalProperties": false,
+    "description": "An estimate of channel setup for a change's audience based in part on provider acceptance.",
+    "properties": {
+      "outside": {
+        "minimum": 0,
+        "title": "Outside",
+        "type": "integer"
+      },
+      "inbox_only": {
+        "minimum": 0,
+        "title": "Inbox Only",
+        "type": "integer"
+      },
+      "unknown": {
+        "minimum": 0,
+        "title": "Unknown",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "outside",
+      "inbox_only",
+      "unknown"
+    ],
+    "title": "PublicationChangeReach",
+    "type": "object"
+  },
   "ContinuationPreviewInput": {
     "$defs": {
       "GenerationApply": {
