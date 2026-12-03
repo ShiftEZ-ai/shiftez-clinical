@@ -631,3 +631,8 @@ def test_one_collator_orders_every_list_and_choices_by_name():
     assert '}).sort(byLabel);' in people and "ranks=all(ctx,'categories')" in people and 'groupOrder:at' in people
     again = [f'{p.name}:{line_of(text, m.start())}' for p, text in every for m in re.finditer(r'peopleChoices\([^)]*\)\)?[.]sort', text)]
     assert not again, again
+
+
+def test_rule_panel_has_no_unused_tab_index_map():
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
+    assert 'rulePanelIds' not in app
