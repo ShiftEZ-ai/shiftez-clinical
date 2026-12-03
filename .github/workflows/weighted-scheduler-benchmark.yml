@@ -39,6 +39,11 @@ jobs:
       CANDIDATE_TREE: ${{ inputs.candidate_tree }}
       PYTHONHASHSEED: '0'
     steps:
+      - name: Require GitHub-hosted execution
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        working-directory: .
+        run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
@@ -46,10 +51,7 @@ jobs:
           submodules: false
           lfs: false
       - name: Verify and check out both source trees
-        env:
-          HOSTED_KIND: ${{ runner.environment }}
         run: |
-          test "$HOSTED_KIND" = github-hosted
           for object in "$BASE_SHA" "$BASE_TREE" "$CANDIDATE_SHA" "$CANDIDATE_TREE"; do
             [[ "$object" =~ ^[0-9a-f]{40}$ ]] || { echo 'Full lowercase Git SHAs required'; exit 1; }
           done
