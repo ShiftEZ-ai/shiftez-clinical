@@ -253,22 +253,24 @@ def test_a_groups_last_day_is_saved_as_typed_and_the_count_follows_an_add(browse
 
 def test_a_duty_already_reported_says_reported_on_the_schedule(browser, live_server, h):
     from .test_browser_fe_c4 import my_duties
-    _, days, _ = my_duties(h)
+    _, days, assignments = my_duties(h)
+    day = days[1].isoformat()
     context, page = sign_in(browser, live_server, 'staff', DESKTOP)
+    duty = page.locator(f'#schedule-view .pchip[data-assignment="{assignments[day]}"]:visible')
     try:
-        show(page, f'schedule/week/{days[1].isoformat()}')
-        page.locator('#schedule-view .pchip:visible').nth(1).click()
+        show(page, f'schedule/week/{day}')
+        duty.click()
         panel = page.locator('.dock-panel')
         panel.get_by_role('button', name=ABSENCE_REPORT_LABEL).click()
         dialog = page.get_by_role('dialog', name=ABSENCE_REPORT_LABEL + '?')
         dialog.get_by_role('button', name='Tell the coordinator').click()
         expect(dialog).to_have_count(0)
-        page.locator('#schedule-view .pchip:visible').nth(1).click()
+        duty.click()
         panel = page.locator('.dock-panel')
         expect(panel.get_by_text('Reported', exact=True)).to_be_visible()
         expect(panel.get_by_role('button', name=ABSENCE_REPORT_LABEL)).to_have_count(0)
         page.reload()  # the server's list decides after a reload too
-        page.locator('#schedule-view .pchip:visible').nth(1).click()
+        duty.click()
         expect(page.locator('.dock-panel').get_by_text('Reported', exact=True)).to_be_visible()
         shot(page, 'SX-19-reported-duty')
     finally:

@@ -116,6 +116,10 @@ def test_report_does_not_follow_an_amendment_that_changes_the_duty_service(h):
     report_duty(h, amended, changed['participants'][0]['id'])
 
 
+def without_read_revisions(body):
+    return {key: value for key, value in body.items() if key not in {'input_revision', 'availability_revision'}}
+
+
 def frozen(h, pub):
     with transaction(h.app.state.engine) as db:
         p = db.get(m.Publication, pub)

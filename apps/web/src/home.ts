@@ -663,7 +663,7 @@ function cantMakeIt(ctx:Context,e:Row,day:string,time:string,clinic:string){
       notify(message,'success',{label:'Undo',run:()=>withdrawRequest({id:record.id,revision:record.revision},'Undo: reported by mistake')
         .then(()=>{notify('Report withdrawn.');void ctx.refresh();},(err:Error)=>notify(err.message,'error',undefined,err))});
       void offerAlertsAfterReport();
-      void ctx.refresh();};
+      await ctx.refresh();};
   },'Tell the coordinator');
 }
 

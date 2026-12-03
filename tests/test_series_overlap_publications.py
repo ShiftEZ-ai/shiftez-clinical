@@ -14,6 +14,7 @@ from packages.contracts.schemas import MAX_DUTY_DURATION_MINUTES, PERMISSIONS, R
 from packages.domain.time import aware
 from tests.governance_support import identity
 from tests.test_leave_disclosure import setting
+from tests.test_published_operational import without_read_revisions
 from tests.test_schedule_window import _big_month
 from tests.test_series_overlap_leave_flags import absence, leave_values, NOTE
 from tests.test_series_overlap_schedule import DAY
@@ -90,7 +91,10 @@ def test_publication_leave_flags_obey_the_reader_and_display_setting_without_cha
             assert flags(body['snapshot']['shifts']) == flags(h.get(role, WINDOW)['shifts'])
     for row in recorded:
         h.command('coordinator', 'availability.retract', {'reason': 'Synthetic leave cancelled'}, row['id'], row['revision'])
-    assert h.get('coordinator', path) == before
+    after = h.get('coordinator', path)
+    for key in ('input_revision', 'availability_revision'):
+        assert after[key] > before[key]
+    assert without_read_revisions(after) == without_read_revisions(before)
     with transaction(h.app.state.engine) as db:
         issued = db.get(m.Publication, publication)
         assert (issued.snapshot, issued.validation) == evidence

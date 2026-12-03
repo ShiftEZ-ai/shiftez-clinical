@@ -13,6 +13,7 @@ from packages.contracts.schemas import ABSENCE_REPORT_LABEL, FINDING_MESSAGES
 
 from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, wait_held, wait_until  # noqa: F401
 from .test_browser import choose_radio, close_popover, restart_app, route_fetch, view_settings
+from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_published_operational import issue, replace_reported_duty, report_duty
 from .test_browser_rule_catalogue import flag
@@ -344,8 +345,8 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
 
 @DUTY_DATABASES
 @pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
-def test_historical_attendance_uses_the_shorter_reservation(browser, live_server, h, viewport):
-    from sqlalchemy import select
+def test_historical_attendance_uses_the_shorter_reservation(browser, h, viewport, monkeypatch, request):
+    from apps.api.services import schedule_view
     from packages.domain.time import aware
 
     viewer, _, colleague = h.seed['people']
@@ -357,13 +358,17 @@ def test_historical_attendance_uses_the_shorter_reservation(browser, live_server
     h.publish(created['workspace'])
     shift = created['shift_id']
     reservation = {'start': at('09:00'), 'end': at('12:00')}
-    # Seed the historical row after valid publication so the browser server sees the same reservation.
-    with transaction(h.app.state.engine, write=True) as db:
-        assignment = db.scalars(select(m.Assignment).where(
-            m.Assignment.shift_id == shift, m.Assignment.person_id == viewer)).one()
-        assert (aware(assignment.start), aware(assignment.end)) == (aware(at('08:00')), aware(at('14:00')))
-        assignment.start, assignment.end = aware(reservation['start']), aware(reservation['end'])
-        assignment.segments = [reservation]
+    original_reader = schedule_view.viewer_published_shifts
+
+    def historical_reader(*args, **kwargs):
+        return [{**row, 'participants': [
+            {**person, **reservation, 'segments': [reservation]} if person['person_id'] == viewer else person
+            for person in row['participants']]} if row['id'] == shift else row
+            for row in original_reader(*args, **kwargs)]
+
+    # Start the browser server only after it can inherit the historical read projection.
+    monkeypatch.setattr(schedule_view, 'viewer_published_shifts', historical_reader)
+    live_server = request.getfixturevalue('live_server')
     before = absence(h, start=at('08:30'), end=at('09:00'))
     after = absence(h, start=at('12:00'), end=at('12:30'))
     path = '/api/schedule/sessions?start=2026-10-05&end=2026-10-06'
@@ -834,6 +839,9 @@ def test_open_coordinator_home_replace_resolves_the_original_report(browser, liv
             assert (action['publication_id'], action['shift_id'], action['assignment_id']) == (successor, duty['id'], active['id'])
             name = current['people'][viewer]['display_name']
             expect(panel.get_by_role('heading', name='Replace ' + name, exact=True)).to_be_visible()
+            if viewport == PHONE:
+                panel.get_by_role('button', name='Close panel', exact=True).click()
+                expect(panel).to_have_count(0)
             shift = duty['id']
             current_duty = page.locator('#schedule-view').locator(
                 f'.pchip[data-shift="{shift}"][data-person="{viewer}"], '
@@ -866,7 +874,7 @@ def test_notification_replace_resolves_the_current_reported_duty(browser, live_s
     assert approved['record']['details']['replace_action'] == report['details']['replace_action']
     with monkeypatch.context() as clock:
         after_grace = m.now() + timedelta(minutes=1)
-        clock.setattr(m, 'now', lambda: after_grace)
+        freeze_clock(clock, after_grace)
         with transaction(h.app.state.engine, write=True) as db:
             dispatch_batch(db)
             event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == 'request-decision:' + report['id']))

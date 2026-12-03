@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 from packages.domain.time import now, pin_clock
-from .test_published_operational import frozen, issue
+from .test_published_operational import frozen, issue, without_read_revisions
 
 
 def test_observation_time_can_change_without_changing_issued_evidence(h):
@@ -19,5 +19,7 @@ def test_observation_time_can_change_without_changing_issued_evidence(h):
     finally:
         pin_clock(moment)
     assert second['operational'].pop('as_of') > first['operational'].pop('as_of')
-    assert second == first
+    assert second['input_revision'] > first['input_revision']
+    assert second['availability_revision'] >= first['availability_revision']
+    assert without_read_revisions(second) == without_read_revisions(first)
     assert frozen(h, pub) == evidence

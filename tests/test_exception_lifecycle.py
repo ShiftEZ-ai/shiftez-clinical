@@ -14,6 +14,7 @@ from packages.contracts import schemas as s
 from packages.domain.rule_catalogue_migration import lines_of
 from packages.domain.time import now, pin_clock
 from packages.domain.validation import evaluate
+from .test_published_operational import without_read_revisions
 
 
 REASON = 'Synthetic exception lifecycle review'
@@ -27,7 +28,7 @@ def request(h, policy, starts='2026-10-04', ends='2026-10-11'):
 def issued_publication(h, publication_id):
     # `operational.as_of` is the read time of the live absence overlay (d32430440), not issued evidence.
     read = h.get('auditor', '/api/publications/' + publication_id)
-    return {**read, 'operational': {k: v for k, v in read['operational'].items() if k != 'as_of'}}
+    return {**without_read_revisions(read), 'operational': {k: v for k, v in read['operational'].items() if k != 'as_of'}}
 
 
 def row(h, role, exception):
