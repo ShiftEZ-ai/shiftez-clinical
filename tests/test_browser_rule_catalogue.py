@@ -923,3 +923,27 @@ def test_a_rule_page_discards_its_unproposed_changes(browser, live_server, h):
         expect(page.locator('.app-footer')).not_to_contain_text('not yet proposed')
     finally:
         context.close()
+
+
+def test_a_rules_pack_read_that_fails_offers_retry_and_reads_again(browser, live_server, h):
+    """#2378: a failed rules read in Print or export is an error with Retry inside it (readFailed), and Retry reads again
+    (the failed read is not kept)."""
+    flag(h)
+    weekly(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    failing = re.compile(r'/api/rules-explained\?.*rule_ids=')
+    try:
+        navigate(page, 'rules')
+        page.locator('#main').get_by_role('searchbox', name='Search rules').fill('Duties per week')  # a scoped read
+        page.route(failing, lambda route: route.fulfill(status=500, content_type='application/json',
+                                                        body='{"error":{"code":"INTERNAL","message":"Rules unavailable."}}'))
+        rules_action(page, 'Print or export…')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        failed = dialog.locator('.read-failed')
+        expect(failed).to_contain_text('Couldn’t load the rules.')
+        page.unroute(failing)
+        failed.get_by_role('button', name='Retry', exact=True).click()
+        expect(dialog.locator('.export-preview .rp-rule').filter(has_text='Duties per week')).to_have_count(1)
+        expect(failed).to_have_count(0)
+    finally:
+        context.close()
