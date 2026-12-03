@@ -3239,7 +3239,7 @@ const liveChecks=new Map<string,{key:string;read:Promise<PublicationCheck>}>();
 function liveOf(p:Row,window:DutyRevisions){
   const key=checkBasis(window);
   let held=liveChecks.get(p.id);
-  if(held?.key!==key){const read=get<PublicationCheck>('/api/publications/'+p.id+'/coverage',{quiet:true}),mine={key,read};held=mine;liveChecks.set(p.id,mine);
+  if(held?.key!==key){const read=get<PublicationCheck>('/api/publications/'+p.id+'/coverage',{quiet:true,fresh:true}),mine={key,read};held=mine;liveChecks.set(p.id,mine);
     const forget=()=>{if(liveChecks.get(p.id)===mine)liveChecks.delete(p.id);};
     void read.then(r=>{if(!matchesWindow(r,p.id,window))forget();},forget);}
   return held.read;
