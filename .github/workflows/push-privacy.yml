@@ -1,0 +1,41 @@
+name: Push privacy
+'on':
+  push:
+    branches: ['**']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  privacy:
+    name: Pushed commit privacy
+    if: github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - name: Check every new commit
+      env:
+        BEFORE: ${{ github.event.before }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        set -eu
+        case "$BEFORE" in
+          ''|*[!0-9a-f]*) exit 1 ;;
+        esac
+        test "${#BEFORE}" -eq 40
+        git init -q
+        git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+        git fetch --quiet --no-tags origin "$GITHUB_SHA" "refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+        trusted=$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH")
+        if test -z "${BEFORE//0/}"; then
+          BEFORE="$trusted"
+        fi
+        git cat-file -e "$BEFORE^{commit}" || git fetch --no-tags origin "$BEFORE"
+        git show "$trusted:scripts/privacy_check.py" > "$RUNNER_TEMP/privacy_check.py"
+        python3 -I "$RUNNER_TEMP/privacy_check.py" "$BEFORE" "$GITHUB_SHA"

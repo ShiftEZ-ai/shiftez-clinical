@@ -1,9 +1,6 @@
 name: CI
 permissions:
   contents: read
-# Measured budget (22 Nov audit: 177 jobs running at peak with 100 more queued): Delivery's admission lock keeps
-# Unit and Browser jobs in flight at or below 155 and gives the owner first priority.
-# Manual pushes are rare and only from the owner account.
 concurrency:
   group: ci-${{ github.head_ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -387,9 +384,14 @@ jobs:
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.checks.outputs.queue_run == ''
       && needs.checks.outputs.quota_scope == ''
+    # A shard shares its slot with every run and replica. Overflow shares the last slot.
+    concurrency:
+      group: ci-unit-slot-${{ matrix.shard < 32 && matrix.shard || 32 }}
+      cancel-in-progress: false
+      queue: max
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 10 }}
+      max-parallel: ${{ github.event_name == 'schedule' && 8 || github.event_name == 'push' && 10 || 32 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -417,9 +419,13 @@ jobs:
       && needs.checks.outputs.queue_run == ''
       && needs.checks.outputs.quota_scope == ''
       && needs.checks.outputs.browser_count != '0'
+    concurrency:
+      group: ci-browser-slot-${{ matrix.shard < 32 && matrix.shard || 32 }}
+      cancel-in-progress: false
+      queue: max
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 8 }}
+      max-parallel: ${{ github.event_name == 'schedule' && 10 || github.event_name == 'push' && 8 || 32 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -759,12 +765,7 @@ jobs:
         else
           set -- "$GROUP_BASE" "$GROUP_HEAD"
         fi
-        if test -f "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py"; then
-          python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py" "$@"
-        else
-          # shortcut: transitional until the pull request that adds the checker lands; remove in the next CI window.
-          python3 -I scripts/privacy_check.py "$@"
-        fi
+        python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py" "$@"
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       with:
         name: ci-dependencies-${{ needs.checks.outputs.artifact_attempt }}

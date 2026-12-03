@@ -218,6 +218,9 @@ class ImporterV34Tests(unittest.TestCase):
             'dependency-graph.yml': {
                 'group': 'dependency-graph-${{ github.ref }}', 'cancel-in-progress': 'false',
             },
+            'push-privacy.yml': {
+                'group': '${{ github.workflow }}-${{ github.run_id }}', 'cancel-in-progress': 'false',
+            },
         }
         files = sorted(workflows.glob('*.yml')) + sorted(workflows.glob('*.yaml'))
         self.assertTrue(expected.keys() <= {path.name for path in files})
@@ -460,13 +463,18 @@ class ImporterV34Tests(unittest.TestCase):
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
                 self.assertIn('.trusted-controls/.github/scripts/trusted_ci.py" plan', plan['run'])
                 limits = {
-                    'unit': "${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 10 }}",
-                    'browser': "${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 8 }}",
+                    'unit': "${{ github.event_name == 'schedule' && 8 || github.event_name == 'push' && 10 || 32 }}",
+                    'browser': "${{ github.event_name == 'schedule' && 10 || github.event_name == 'push' && 8 || 32 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')
                     self.assertEqual(jobs[shard]['with']['suite'], shard)
                     self.assertEqual(jobs[shard]['strategy'].get('max-parallel'), limit)
+                    self.assertEqual(jobs[shard]['concurrency'], {
+                        'group': 'ci-' + shard + '-slot-${{ matrix.shard < 32 && matrix.shard || 32 }}',
+                        'cancel-in-progress': 'false',
+                        'queue': 'max',
+                    })
                     count = shard + '_count'
                     self.assertEqual(jobs['checks']['outputs'][count],
                                      '${{ steps.plan.outputs.' + count + ' || steps.select.outputs.' + count + ' }}')
