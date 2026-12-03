@@ -3628,7 +3628,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.id in legacy:
                 result = legacy[job.id]
             elif (retained['result'] or {}).get(JOB_RESULT_VISIBILITY) is False:
-                result = retained['result']
+                result = {key: value for key, value in retained['result'].items() if key != JOB_RESULT_VISIBILITY}
             else:
                 if full:
                     result = full_job_result(db, job)

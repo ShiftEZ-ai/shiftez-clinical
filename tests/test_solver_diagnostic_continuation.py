@@ -211,8 +211,12 @@ def test_coverage_search_does_not_plateau_stop_with_unfilled_places(h, monkeypat
 def generation_views(h, workspace_id, job_id):
     path = f'/api/jobs/{job_id}'
     history = h.get('coordinator', f'/api/jobs?workspace_id={workspace_id}')['jobs']
-    return (h.get('coordinator', path)['job'], h.get('coordinator', path + '?full=true')['job'],
-            h.get('coordinator', path + '/status')['job'], next(row for row in history if row['id'] == job_id))
+    views = (h.get('coordinator', path)['job'], h.get('coordinator', path + '?full=true')['job'],
+             h.get('coordinator', path + '/status')['job'], next(row for row in history if row['id'] == job_id))
+    from apps.api.serialization import JOB_RESULT_VISIBILITY
+    # The internal visibility flag never leaves the API, private rows included.
+    assert all(JOB_RESULT_VISIBILITY not in (view.get('result') or {}) for view in views)
+    return views
 
 
 @pytest.mark.parametrize('binding', ['matching', 'different_input', 'missing_error_flag'])

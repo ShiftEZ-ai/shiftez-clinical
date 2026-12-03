@@ -21,11 +21,15 @@ def generation_resume_days(db):
     return (db.get_bind().get_execution_options().get('rota_write_settings') or Settings.from_env()).generation_resume_days
 
 
-def has_generation_checkpoint(job):
-    """A compact hint plus its prepared model is enough to continue any terminal run."""
+def has_generation_checkpoint(job, *, has_state=None):
+    """A compact hint plus its prepared model is enough to continue any terminal run.
+
+    has_state lets a caller that loaded only the row's columns pass whether the deferred model exists.
+    """
     result = job.result or {}
     checkpoint = job.resume_checkpoint or {}
-    return bool(job.kind == 'generation' and job.resume_state and checkpoint
+    state = job.resume_state if has_state is None else has_state
+    return bool(job.kind == 'generation' and state and checkpoint
                 and (result.get('checkpointed') or checkpoint.get('checkpoint_assignments')
                      or checkpoint.get('has_solution') or checkpoint.get('hint')
                      or checkpoint.get('strict_conflict')))

@@ -1130,7 +1130,9 @@ def checkpoint_job(db, claim, state, *, prepared=None):
     if job.status != 'running':
         # A terminal command owns the retained checkpoint. Recheck its authority before cleanup.
         if job.status in {'cancelled', 'failed'} and not (
-                job.completed_at is not None and has_generation_checkpoint(job)
+                job.completed_at is not None
+                and has_generation_checkpoint(job, has_state=db.scalar(
+                    select(m.Job.resume_state.is_not(None)).where(m.Job.id == job.id)))
                 and generation_resume_available(db, job, days=resume_days(db, claim), error=job.error_code)):
             clear_generation_resume(db, job_id=job.id)
         return False
