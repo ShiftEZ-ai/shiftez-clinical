@@ -67,6 +67,14 @@ def stage_bar(main):
     return main.locator('.stage-bar')
 
 
+def apply_reviewed(page, n):
+    """A date change can reach published cover, and a credentialer's check sees only their own duties: Preview opens
+    with that limit said, and nothing is saved until Apply."""
+    review = page.locator('.dock-panel.bulk-panel')
+    expect(review).to_contain_text('This preview can only show duties on your schedule.')
+    review.get_by_role('button', name=re.compile(rf'^Apply ready rows \({n}\)')).click()
+
+
 def test_sheet_date_filters_use_relative_last_days_and_empty_ends(browser, live_server, h):
     resolved = h.client(CRED).post('/api/conditions/resolve-operand', json={
         'field': 'ends_on', 'collection': 'eligibilities', 'table_key': 'bulk-editor-eligibilities',
@@ -133,7 +141,8 @@ def test_edit_fill_down_preview_apply_and_undo(browser, live_server, h):
         # Nothing is saved yet.
         assert all(e['ends_on'] == '2026-11-01' for e in h.get(CRED, '/api/catalogues')['eligibilities'] if e['service_id'] == service['id'])
         stage_bar(main).get_by_role('button', name='Save 3 changes').click()
-        # A clean small change applies at once (the light path) with the one Undo in the toast.
+        apply_reviewed(page, 3)
+        # Applied with the one Undo in the toast.
         toast = page.locator('#toast-tray .toast').filter(has_text='changed')
         expect(toast).to_contain_text('3 clinic permissions changed')
         expect(stage_bar(main)).to_be_hidden()
@@ -485,6 +494,7 @@ def test_fill_down_by_single_clicks_stages_what_the_fill_handle_does(browser, li
 
         assert ends() == ['2026-11-01'] * 5
         stage_bar(main).get_by_role('button', name='Save 5 changes').click()
+        apply_reviewed(page, 5)
         toast = page.locator('#toast-tray .toast').filter(has_text='changed')
         expect(toast).to_contain_text('5 clinic permissions changed')
         assert ends() == ['2026-12-16'] * 5
@@ -552,6 +562,7 @@ def test_an_ordinary_list_sheet_reads_its_rows_again_after_apply(browser, live_s
             main.get_by_label('Until (included) for Staff 01(test)').fill(typed)
             page.keyboard.press('Enter')
             stage_bar(main).get_by_role('button', name='Save 1 change').click()
+            apply_reviewed(page, 1)
             expect(page.locator('#toast-tray .toast').filter(has_text='1 clinic permission changed').last).to_be_visible()
             expect(stage_bar(main)).to_be_hidden()
             alex = [e for e in h.get(CRED, '/api/catalogues')['eligibilities'] if e['service_id'] == service['id'] and e['person_id'] == h.seed['people'][0]]

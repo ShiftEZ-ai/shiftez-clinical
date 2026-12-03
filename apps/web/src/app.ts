@@ -5767,33 +5767,45 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       const save=configurationImpact(form,()=>({kind:kind==='memberships'?'membership.end':kind==='eligibilities'?'eligibility.end':'grant.revoke',
         payload:{ends_on:day.input.value?addDays(day.input.value,1):null,reason:reason.input.value.trim()},target_id:r.id,expected_revision:r.revision}),
         undefined,undefined,reply=>{hit=Number(reply.published_impact?.count||0);});
-      return async()=>{await save();await refresh();
-        notify(`${named(r[key])} ${kind==='grants'?'revoked':'ends '+formatDate(day.input.value)}.${lostCover(hit)}`,hit?'warning':'success');};},verb),
+      // Said before the refresh is awaited: a slow read must not let the shared fallback claim this save's Undo (dom.ts notify).
+      return async()=>{await save();
+        notify(`${named(r[key])} ${kind==='grants'?'revoked':'ends '+formatDate(day.input.value)}.${lostCover(hit)}`,hit?'warning':'success');await refresh();};},verb),
       'ghost small',{'aria-label':`${verb} ${named(r[key])}`}):'';
     // DL-071: Extend is folded into Change dates (a later or empty last day), one path for a clinic's dates.
     // SW3-D-06: a rank, clinic or programme that has not started yet (added by mistake) is withdrawn, keeping its history (maintenance).
     const withdrawn:Record<string,string>={memberships:'membership.withdraw',eligibilities:'eligibility.withdraw',programme_memberships:'programme_membership.withdraw'};
     const withdrawable=(r:Row)=>can&&kind in withdrawn&&stateOf(r)==='Upcoming'&&(kind!=='programme_memberships'||programmeMembershipWritable(r));
-    const withdraw=(r:Row)=>coverConfirmation(`Withdraw ${named(r[key])}?`,'The earlier record stays in the history.','Withdraw',
+    const withdraw=(r:Row)=>coverConfirmation(`Withdraw ${named(r[key])}?`,
+      kind==='memberships'?'The rank will no longer apply. Published duties stay in place.':"It won't apply. Published rotas keep it.",'Withdraw',
       reason=>({kind:withdrawn[kind],payload:{reason},target_id:r.id,expected_revision:r.revision}),
-      async()=>{await refresh();notify(`${named(r[key])} withdrawn.`,'success');});
+      async()=>{notify(`${named(r[key])} withdrawn.`,'success');await refresh();});
     // A skill can be limited to one clinic; the clinic is part of what it says.
     const scope=(r:Row)=>kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):'All clinics'):'';
     // Change dates (M1): the start and last day, by the same command and roles the Bulk editor uses (its update_dates).
     const datesCommand=['memberships','eligibilities','grants'].includes(kind)?`${kind==='memberships'?'membership':kind==='eligibilities'?'eligibility':'grant'}.update_dates`:'';
     const changeable=(r:Row)=>!!datesCommand&&permits(...(editRoles(kind)||[]))&&!r.revoked;
-    const dates=(r:Row)=>formDialog(`Change dates ? ${named(r[key])}`,'',form=>{
+    const dates=(r:Row)=>formDialog(`Change dates · ${named(r[key])}`,'',form=>{
       const first=field('First day','date',String(r.starts_on),{required:true}),last=field('Last day (included, optional)','date',String(r.ends_on||''));
       lastDayIncluded(last.input);  // .value stays the stored end
       const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;reason.wrap.classList.add('span-2');
       form.append(dateRange('Dates',first,last),reason.wrap);
       let hit=0;
-      const save=configurationImpact(form,()=>({kind:datesCommand,target_id:r.id,expected_revision:r.revision,payload:{
+      const change=()=>({kind:datesCommand,target_id:r.id,expected_revision:r.revision,payload:{
         ...(first.input.value!==r.starts_on?{starts_on:first.input.value}:{}),
-        ...((last.input.value||null)!==(r.ends_on||null)?{ends_on:last.input.value||null}:{}),reason:reason.input.value.trim()}}),
+        ...((last.input.value||null)!==(r.ends_on||null)?{ends_on:last.input.value||null}:{}),reason:reason.input.value.trim()}});
+      const save=configurationImpact(form,change,
         undefined,undefined,reply=>{hit=Number(reply.published_impact?.count||0);});
-      return async()=>{await save();await refresh();
-        notify(`${named(r[key])} dates changed.${lostCover(hit)}`,hit?'warning':'success');};},'Save');
+      // Shortening asks again unless the current clinic preview found no published cover loss.
+      let clearPreview='';
+      form.addEventListener('impact-calculated',event=>{
+        const {noPublishedCoverLoss}=(event as CustomEvent<{noPublishedCoverLoss:boolean}>).detail;
+        clearPreview=noPublishedCoverLoss?JSON.stringify(change()):'';
+      });
+      const shortens=()=>first.input.value>String(r.starts_on)||!!last.input.value&&(!r.ends_on||last.input.value<String(r.ends_on));
+      queueMicrotask(()=>{const s=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
+        if(s)armed(s,'Confirm?',()=>shortens()&&(kind!=='eligibilities'||clearPreview!==JSON.stringify(change())));});
+      return async()=>{await save();
+        notify(`${named(r[key])} dates changed.${lostCover(hit)}`,hit?'warning':'success');await refresh();};},'Save');
     // DL-071: one visible action per row (End / Revoke); Change dates and Withdraw wait in the row's ⋯ menu.
     const more=(r:Row)=>{const what=named(r[key]),items=[...(changeable(r)?[{label:'Change dates',icon:'edit' as const,run:()=>dates(r)}]:[]),
       ...(withdrawable(r)?[{label:'Withdraw',icon:'close' as const,run:()=>withdraw(r)}]:[])];

@@ -336,15 +336,24 @@ def test_ending_an_eligibility_names_the_person_once_and_opens_every_duty(browse
     person = next(p for p in cat['people'] if p['id'] == e['person_id'])['display_name']
     sessions = [{'person': person, 'type': 'Clinical review session', 'start': f'2026-10-{d:02}T10:00:00+00:00'} for d in range(5, 18)]
     context, page = sign_in(browser, live_server, 'credentialer', DESKTOP)
+    asked = []
+
+    def preview(route):
+        asked.append(route.request.post_data_json)
+        route.fulfill(json={'preview': True, 'committed': False, 'cover_preview': True, 'partial': False,
+                            'source_fingerprint': 'synthetic',
+                            'published_impact': {'count': 13, 'sessions': sessions},
+                            'draft_impact': {'count': 1, 'sessions': [{'person': person, 'rota_name': 'December draft', 'type': 'Clinical review session',
+                                                                       'start': '2026-12-02T10:00:00+00:00'}]}})
     try:
-        page.route('**/api/eligibilities/*/published-impact', lambda route: route.fulfill(json={
-            'published_impact': {'count': 13, 'sessions': sessions},
-            'draft_impact': {'count': 1, 'sessions': [{'person': person, 'rota_name': 'December draft', 'type': 'Clinical review session',
-                                                       'start': '2026-12-02T10:00:00+00:00'}]}}))
+        page.route('**/api/catalogue/preview', preview)
         navigate(page, f"people?open={e['person_id']}")
         page.locator('.dock-panel').get_by_role('button', name=re.compile('^End ')).first.click()
         dialog = page.get_by_role('dialog', name=re.compile('^End '))
+        dialog.get_by_label('Reason', exact=True).fill('Fictional credential review')
         expect(dialog).to_contain_text(f'{person}’s 13 published duties would need cover:')
+        # The preview read is the end itself, bound to this record and its reason; nothing is saved.
+        assert {(a['kind'], a['target_id'], a['payload']['reason']) for a in asked} == {('eligibility.end', e['id'], 'Fictional credential review')}, asked
         items = dialog.locator('.impact-list').first.locator('li:not([hidden])')
         expect(items).to_have_count(11)  # ten duties and Show 3 more
         expect(items.first).not_to_contain_text(person)

@@ -403,6 +403,7 @@ def test_clinic_lifecycle_previews_only_newly_lost_cover(h, action):
         db.add(m.Assignment(shift_id=shift.id, person_id=h.seed['people'][0], start=shift.start, end=shift.end))
     cmd = lifecycle_preview_command('eligibility.' + action, credential,
         **({'ends_on': '2026-10-05'} if action != 'withdraw' else {}))
+    h.client('credentialer')  # Keep the first sign-in audit outside the preview's state comparison.
     before = state(h)
     result = preview(h, cmd, role='credentialer')
     assert_lifecycle_duties(result, duties)
@@ -483,6 +484,7 @@ def test_switching_off_a_person_previews_assigned_duties(h, bulk):
     cmd = ({'kind': 'catalogue.bulk_update', 'payload': {'catalogue': 'people', 'active': False,
         'items': [{'id': row['id'], 'revision': row['revision']}], 'reason': 'Review synthetic deactivation'}}
         if bulk else person_change(row, active=False))
+    h.client('admin')
     before = state(h)
     result = preview(h, cmd)
     assert_lifecycle_duties(result, duties)

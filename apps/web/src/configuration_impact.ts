@@ -124,7 +124,8 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       // Nothing to read: no rota checked partly, no new conflict or warning. Save may go ahead on the click that asked.
       harmless=results.every(r=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
         &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length)));
-      form.dispatchEvent(new Event('impact-calculated'));
+      const noPublishedCoverLoss=results.every(r=>r.cover_preview&&!r.cover_limited&&r.published_impact?.count===0);
+      form.dispatchEvent(new CustomEvent('impact-calculated',{detail:{noPublishedCoverLoss}}));
       output.replaceChildren();
       if(results.length===1)show(results[0],output);
       else{
