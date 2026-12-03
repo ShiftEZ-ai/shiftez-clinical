@@ -2,7 +2,7 @@ import {el,select,multiPick,iconButton,button,armed,icon,menu as openMenu,opens,
 import type {Condition,Conditions,RelativeOperand,ConditionDateParseResult} from './generated.js';
 import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE,TABLE_CONDITION_DEFINITIONS} from './generated.js';
 import {openPicker} from './picker.js';
-import {dateInput,parseDay,showDay,shiftDay} from './date_picker.js';
+import {dateInput,parseDay,showDay,lastIncludedDate} from './date_picker.js';
 import {background,request,sessionKey,sessionChanged,onSessionReset} from './api.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -57,7 +57,7 @@ export const exclusiveLastDay=(field:string,tableKey?:string)=>{const t=tableKey
   return !!(t?t.exclusive_last_day:(DEFS.get(field) as {exclusive_last_day?:boolean}|undefined)?.exclusive_last_day);};
 /** A stored exclusive end as the last day shown (once, on the row's raw value; operands are never shifted). */
 export const shownLastDay=(v:unknown)=>typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}/.test(v)?v
-  :/[T ]\d/.test(v)?toLocal(new Date(Date.parse(v)-1).toISOString(),departmentTimeZone()).slice(0,10):shiftDay(v.slice(0,10),-1);
+  :/[T ]\d/.test(v)?toLocal(new Date(Date.parse(v)-1).toISOString(),departmentTimeZone()).slice(0,10):lastIncludedDate(v);
 /** A date or date-time as its day in the department's timezone (as the server reads it). */
 const localDay=(v:unknown)=>{const s=String(v);return /[T ]\d/.test(s)?toLocal(new Date(s).toISOString(),departmentTimeZone()).slice(0,10):s.slice(0,10);};
 const NO_VALUE=new Set<string>(['empty','not_empty']);

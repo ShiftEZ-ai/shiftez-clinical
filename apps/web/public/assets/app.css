@@ -2101,6 +2101,9 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .dt-check-hit{display:inline-grid;place-items:center;min-width:var(--target-min);min-height:var(--target-min);flex:none;vertical-align:middle;cursor:pointer}
 .dt-check-hit:has(>:disabled){cursor:not-allowed}
 @media(max-width:720px){.bulk-check{width:24px;height:24px}}  /* WCAG 2.5.8 target size on phones */
+/* A group's select-all box draws the rows' square; its 24 px target (.dt-check-hit) is spaced from the group toggle
+   (WCAG 2.2 SC 2.5.8), so one column of boxes keeps one size and one left edge. */
+.dt-group .dt-check-hit{margin-inline-end:4px}
 @media print{.selection-bar,.bulk-check,.dt-check-hit{display:none}}
 
 /* Review route strip */
@@ -4565,12 +4568,13 @@ tr.is-explained>td{background:var(--accent-soft)}
 .rt-exc-who{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px}
 /* A rule's lines fit at 1440 with nothing scrolling sideways: the words-and-pills cells wrap (the numbers stay one
    phrase each); its own selector beats the shared table's nowrap cells, and only on this table. */
-[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=days],[data-col=valid],[data-col=note],[data-col=check]){white-space:normal}
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=valid],[data-col=note],[data-col=check]){white-space:normal}
 [data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]) .pill-list{flex-wrap:wrap}
 [data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=check]) :is(.rp,.badge,button.rc-overlap){white-space:normal;height:auto}
 [data-table=rule-line-db] .dt-table td[data-col=valid] .rule-valid{flex-wrap:wrap}
-/* Their plain text too (Measure, Days, Note): the shared one-line clip would hold each at 32ch and widen the table. */
-[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=days],[data-col=valid],[data-col=note],[data-col=check]) .dt-clip{white-space:normal;overflow:visible;overflow-wrap:break-word}
+/* Their plain text too (Measure, Note): the shared one-line clip would hold each at 32ch and widen the table. Days stays
+   on one line ("Sun–Sat" never breaks after its dash). */
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=valid],[data-col=note],[data-col=check]) .dt-clip{white-space:normal;overflow:visible;overflow-wrap:break-word}
 /* Its 13 columns fit beside the pinned navigation (1134px at 1440): denser cell sides, headings and Reach words wrap at
    their spaces (the numbers stay one phrase each). */
 [data-table=rule-line-db] .dt-table td:not(.dt-check){padding-inline:8px}
@@ -5319,6 +5323,20 @@ button.tl-ag-item{cursor:pointer}
 .export-set-error{grid-column:1/-1;color:var(--err-text)}
 .export-dates-row{display:flex;gap:4px;align-items:end}
 .export-dates-row>:first-child{flex:1;min-width:0}
+/* Images for › Each group: the groups in order, each with its size and Remove; the group-and-page pick above the preview. */
+.export-groups{display:flex;flex-direction:column;gap:8px}
+.export-group-list{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--r)}
+.export-group-line{display:grid;grid-template-columns:20px minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:2px 4px 2px 8px;border-top:1px solid var(--line);font-size:13px}
+.export-group-line:first-child{border-top:0}
+.export-group-n{color:var(--muted);font-variant-numeric:tabular-nums}
+.export-group-size{display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:12px}
+.export-group-size>svg{width:14px;height:14px;flex:none}
+.export-summary{display:inline-flex;align-items:center;gap:6px}
+.export-more{border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:12px}
+.export-more>summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+/* A group image: a duty the group's filter does not keep is dashed and unfilled; Away is the leave hatch alone. */
+.pg-chip.outside{background:none;border:1px dashed var(--duty-ink,var(--muted));color:var(--ink-2)}
+.view-legend .pg-chip.outside{background:none}
 /* A page: the paper's size with its margins as padding, the footer at the bottom. */
 .export-page{box-sizing:border-box;width:var(--pw);min-height:var(--ph);padding:var(--pm);display:flex;flex-direction:column;background:var(--surface);color:var(--ink);font-family:var(--font);font-size:13px;line-height:1.5;overflow-wrap:break-word;box-shadow:var(--sh-md)}
 .export-page *{animation:none!important;transition:none!important}
@@ -5404,6 +5422,10 @@ button.tl-ag-item{cursor:pointer}
 @media(max-width:720px){.export-split{flex-direction:column}.export-form{width:auto;max-height:none}.export-preview{flex:none;height:40vh}
   .export-set{grid-template-columns:minmax(0,1fr) auto;min-height:44px}.export-set-head{display:none}
   .export-left:has(>.export-set-box:not([hidden]))>.export-preview{display:none}.export-set-box{max-height:none}
+  /* Each group: the group-and-page pick replaces the set list, so the preview stays. */
+  .export-left:has(>.export-group-pick:not([hidden]))>.export-set-box{display:none}
+  .export-left:has(>.export-group-pick:not([hidden]))>.export-preview{display:block}
+  .export-group-line{min-height:44px}.export-group-line .icon-button{min-width:44px;min-height:44px}
   /* A paged export (Rules) fills the phone: pages side by side, scrolling sideways; the summary and Print stay in view. */
   .dialog:has(.export-dialog.paged){width:100%;max-width:none;height:100dvh;max-height:none;border-radius:0}
   .export-dialog.paged{padding-bottom:0}
@@ -5990,7 +6012,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .pc-route{border:0;margin:0;padding:0;min-width:0}
 .pc-route>legend{padding:0;margin-bottom:8px}
 .pc-route .sd-option-body strong .icon{width:14px;height:14px}
-.pc-why,.pc-told{margin:0;font-size:12.5px}
+.pc-why,.pc-told,.pc-reach{margin:0;font-size:12.5px}
 .pc-state{display:flex;flex-direction:column;gap:10px;padding-bottom:14px}
 .pc-state-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px}
 .pc-foot{align-items:center;margin-top:16px}
