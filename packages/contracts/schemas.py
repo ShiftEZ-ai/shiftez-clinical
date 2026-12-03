@@ -8025,6 +8025,7 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
 GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
     'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
     'transition_protection': 'Protected duties',
+    'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}

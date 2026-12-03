@@ -975,9 +975,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     data['policies'] = active_rules(raw_policies, context=data)
     data['_overtime_originals'] = {p['id']: p for p in raw_policies}
     leadership.prepare(data)
-    unsupported = [p["kind"] for p in data['policies'] if p["kind"] not in MANIFEST["supported_rule_kinds"]]
+    rule_kinds = {p['definition']['rule']['kind'] for p in data['policies']}
+    unsupported = rule_kinds.difference(MANIFEST['supported_rule_kinds'])
     if unsupported:
-        return {"status": "unsupported_rules", "unsupported": sorted(set(unsupported)), "algorithm_version": ALGORITHM_VERSION}
+        return {"status": "unsupported_rules", "unsupported": sorted(unsupported), "algorithm_version": ALGORITHM_VERSION}
     count_conflicts, _ = leadership.count_conflicts(data, shifts)
     if count_conflicts:
         return {'algorithm_version': ALGORITHM_VERSION, **safety_count_conflict(data, count_conflicts)}
