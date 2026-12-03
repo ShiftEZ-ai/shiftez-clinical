@@ -94,7 +94,11 @@ def test_double_booking_journey_warns_live_saves_with_acknowledgement_marks_both
         # Cancel one from the schedule (same-button confirm), the clash and its finding go; Undo brings both back.
         open_rota(page, workspace['id'])
         expect(marks).to_have_count(2, timeout=15000)
+        previous_mark = marks.first.element_handle()
         marks.first.click()
+        page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+        page.wait_for_function("mark => !mark.isConnected", arg=previous_mark)
+        expect(marks.first).to_have_attribute('aria-expanded', 'true')
         cancel = page.locator('.popover').get_by_role('button', name=re.compile('^Close the other session: '))
         cancel.click()
         # The message carries the Fix list's knock-on (R3, 36aea7939): the double booking was the one cause cleared.

@@ -2288,7 +2288,7 @@ function requestBaselineDrift(w:Row,landed?:(count:number)=>void,failed?:(n:HTML
     landed?.(changes.length);
   }).catch(e=>{
     if(sessionChanged(e)||baselineDriftCache.get(key)!==null)return;
-    // Redraws keep the failure until a retry or a newer set of department inputs.
+    // Redraws keep the failure until Retry or a newer input revision.
     const failure={error:e};baselineDriftCache.set(key,failure);
     const tryAgain=()=>requestBaselineDrift(w,landed,failed,failure),bar=driftBar(w,key);
     if(bar){bar.querySelector('.baseline-drift')?.remove();(bar.querySelector(':scope>.rota-status')||bar.firstElementChild)?.after(baselineDriftFailed(e,tryAgain));}
