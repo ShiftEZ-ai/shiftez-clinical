@@ -172,12 +172,17 @@ def test_proposal_uses_the_same_edit_permissions_and_excludes_locked_sessions(h)
     assert h.get('coordinator', url)['sessions'] == []
     assert h.command('coordinator', 'shift.action', {**payload, 'action': 'cancel'}, revision=w['revision'], status=409)[
         'error']['code'] == 'ASSIGNMENT_LOCKED'
-    for status in ('submitted', 'published', 'archived'):
-        with transaction(h.app.state.engine, write=True) as db:
-            row = db.get(m.Workspace, w['id'])
-            row.status = status if status != 'archived' else 'draft'
-            row.archived_at = m.now() if status == 'archived' else None
-        assert h.get('coordinator', url, status=409)['error']['code'] == 'WORKFLOW_STATE'
+    h.lifecycle(w, 'archive')
+    assert h.get('coordinator', url, status=409)['error']['code'] == 'WORKFLOW_STATE'
+
+    lifecycle = h.workspace('Synthetic lifecycle fixture', '2026-10-11', '2026-10-18')
+    lifecycle = h.shift(lifecycle, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00')['workspace']
+    url = f"/api/workspaces/{lifecycle['id']}/closure-proposal"
+    lifecycle = h.lifecycle(lifecycle, 'submit')['workspace']
+    assert h.get('coordinator', url, status=409)['error']['code'] == 'WORKFLOW_STATE'
+    lifecycle = h.lifecycle(lifecycle, 'approve', 'approver')['workspace']
+    h.lifecycle(lifecycle, 'publish')
+    assert h.get('coordinator', url, status=409)['error']['code'] == 'WORKFLOW_STATE'
 
     sandbox = private(h, role='admin', visibility='shared')
     url = f"/api/workspaces/{sandbox['id']}/closure-proposal"
