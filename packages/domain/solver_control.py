@@ -471,14 +471,15 @@ class SolverControl:
                 wait = min(.1, grace_remaining) if grace_remaining > 0 else .1
 
         callback = Incumbent()
-        if searching and not self.search_open():
-            return cp_model.UNKNOWN
         solve_started = time.monotonic()
         if managed:
             self._solve_started = solve_started
         watcher = threading.Thread(target=interrupt, daemon=True)
         watcher.start()
         try:
+            if searching and not self.search_open():
+                self._solve_started = None
+                return cp_model.UNKNOWN
             status = solver.solve(model, callback)
             response = getattr(solver, 'response_proto', None)
             self.last_solve_deterministic_time += getattr(response, 'deterministic_time', 0.0)
@@ -486,7 +487,8 @@ class SolverControl:
             finished.set()
             watcher.join()
             if managed:
-                self.search_spent += time.monotonic() - solve_started
+                if self._solve_started is not None:
+                    self.search_spent += time.monotonic() - solve_started
                 self._solve_started = None
             elif completion_seconds is not None:
                 self.completion_spent += time.monotonic() - solve_started
