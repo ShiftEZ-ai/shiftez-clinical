@@ -8,26 +8,6 @@
       "reason": "The replacement test keeps the input revision, refused over-limit request, accepted at-limit request, effective options and fingerprint assertions. Continuing uses the limit captured by the draft so a later department limit does not change its prepared run."
     },
     {
-      "node": "tests/test_autoschedule_budget_worker.py::test_exhausted_worker_recovery_keeps_saved_work_as_a_resumable_result[case-iaeolpfojahmepedhjlkkdhgfmmmgieohjbpphjckfmkcgclihcnahkbpfeimpdo]",
-      "owner": "maintainer",
-      "reason": "Issue 2518: an exhausted worker lease now fails the run and keeps the saved work privately instead of reporting a resumable success. Renamed to test_exhausted_worker_recovery_reports_loss_and_retains_private_saved_work, which runs with and without a checkpoint and refuses a stale claim."
-    },
-    {
-      "node": "tests/test_autoschedule_budget_worker.py::test_exhausted_worker_recovery_keeps_saved_work_as_a_resumable_result[case-mojafnmhhgpnfnkfdhbmeaefjfnmiemgolelnabcinibmdcjppdhkkchkgdgcbjp]",
-      "owner": "maintainer",
-      "reason": "Issue 2518: an exhausted worker lease now fails the run and keeps the saved work privately instead of reporting a resumable success. Renamed to test_exhausted_worker_recovery_reports_loss_and_retains_private_saved_work, which runs with and without a checkpoint and refuses a stale claim."
-    },
-    {
-      "node": "tests/test_autoschedule_budget_worker.py::test_revoked_final_checkpoint_preserves_proposal_if_worker_dies_before_finishing",
-      "owner": "maintainer",
-      "reason": "Issue 2518: when access is revoked during a run the saved result is now dropped, so no unpermitted read survives; the proposal is no longer preserved by design."
-    },
-    {
-      "node": "tests/test_autoschedule_unknown_continue.py::test_worker_lease_recovery_promotes_checkpoint_candidate_for_review_and_resume",
-      "owner": "maintainer",
-      "reason": "Issue 2518: a synthetic checkpoint envelope is no longer trusted as a result. Native lease-ending cases in the generation and worker tests replace it."
-    },
-    {
       "node": "tests/test_browser_audit_rules_layout.py::test_search_keeps_horizontal_scroll_and_row_actions_capture_immediate_native_scroll",
       "owner": "maintainer",
       "reason": "The Rules table is replaced by the one-row Rules list, which has no columns, column menus or sideways scroll; the list layout and fit are asserted in the Rules page layout tests."
