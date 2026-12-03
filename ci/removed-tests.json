@@ -3,11 +3,6 @@
   "removed": [],
   "removed_nodes": [
     {
-      "node": "tests/test_autosched_completion_p0.py::test_slow_default_completion_preserves_stopped_incumbent",
-      "owner": "maintainer",
-      "reason": "Issue 2432 release port: a stopped run without a native solver witness no longer keeps unproven edits, so the stopped incumbent is not preserved as a result. Renamed to test_slow_default_completion_without_a_native_witness_retains_no_edits, which asserts needs_more_time, UNKNOWN, no completed score and no edits."
-    },
-    {
       "node": "tests/test_autoschedule_budget_api.py::test_increasing_runtime_limit_preserves_preparation_fingerprint_and_continue_uses_new_limit",
       "owner": "maintainer",
       "reason": "The replacement test keeps the input revision, refused over-limit request, accepted at-limit request, effective options and fingerprint assertions. Continuing uses the limit captured by the draft so a later department limit does not change its prepared run."

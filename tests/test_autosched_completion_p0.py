@@ -285,7 +285,8 @@ def slow_default_completion(h, clock, monkeypatch):
     return data, control
 
 
-def test_slow_default_completion_without_a_native_witness_retains_no_edits(slow_default_completion):
+def test_slow_default_completion_preserves_stopped_incumbent(slow_default_completion):
+    # The stopped incumbent stays private for Continue; without a native witness it publishes no edits.
     data, control = slow_default_completion
     result = cp_sat.generate(data, 3, _control=control)
     assert (result['status'], result['solver_status'], result['score_completed']) == ('needs_more_time', 'UNKNOWN', False)
