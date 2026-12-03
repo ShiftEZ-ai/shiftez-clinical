@@ -126,9 +126,13 @@ def require_visible(db, actor, workspace):
     return access
 
 
+def can_edit_visible(actor, access):
+    return access['purpose'] != 'sandbox' or access['owner_identity_id'] == actor.identity_id
+
+
 def require_edit(db, actor, workspace):
     access = require_visible(db, actor, workspace)
-    require(access['purpose'] != 'sandbox' or workspace.created_by == actor.identity_id,
+    require(can_edit_visible(actor, access),
             'DRAFT_OWNER_ONLY', 'Only the creator can edit this sandbox; make your own copy', 403)
     if access['visibility'] == 'private':
         db.info.setdefault('private_workspace_ids', set()).add(workspace.id)

@@ -2565,12 +2565,12 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview')
     def get_workspace_baseline_refresh_preview(workspace_id: str, request: Request):
-        from .workspace_baselines import refresh_preview
+        from .commands import dispatch
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'coordinator')
-            return refresh_preview(db, actor, s.Command(kind='workspace.baseline.refresh.preview',
-                                                        target_id=workspace_id, payload={}))
+            return dispatch(db, actor, s.Command(kind='workspace.baseline.refresh.preview',
+                                                 target_id=workspace_id, payload={}), settings)
 
     @app.get("/api/workspaces/{workspace_id}/review")
     @app.get("/api/workspaces/{workspace_id}")

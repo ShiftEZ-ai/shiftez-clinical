@@ -16,6 +16,7 @@ from packages.domain.worker_contract import OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160)]
+Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Email = Annotated[str, StringConstraints(pattern=r"^[^@\s\"]+@[^@\s\"]+\.[^@\s\"]+$", max_length=254)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 # A tag's length, and how many one person carries: the person form checks them under its field (generated.ts).
@@ -5118,7 +5119,8 @@ class WorkspaceBaselineScope(Schema):
 
 class WorkspaceBaselineRefreshInput(Schema):
     """Three-way refresh decisions; unresolved conflicts stay blocked."""
-    expected_baseline_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
+    expected_baseline_hash: Sha256 | None = None
+    expected_comparison_hash: Sha256
     decisions: dict[BaselineSourceName, Literal["use_department", "keep_draft", "accept", "keep"]] = Field(default_factory=dict)
     reason: Reason | None = None
 
@@ -6638,7 +6640,6 @@ AI_PROVIDER_KINDS = get_args(AiProviderKind)
 AI_REASONING_VALUES = ('none', 'low', 'medium', 'high')
 AiReasoning = Literal['none', 'low', 'medium', 'high'] | Annotated[int, Field(ge=1, le=1_000_000, strict=True)]
 FileReference = Annotated[str, StringConstraints(min_length=1, max_length=300)]
-Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 # Raw uploads: 10 MiB/file, 20 MiB/batch; the JSON upload endpoint allows 28 MiB including base64 and metadata.
 BRANDING_IMAGE_FORMATS = {'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WEBP'}
 BRANDING_IMAGE_LIMITS = MEDIA_LIMITS

@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 import uuid
 
+from pydantic import Field, ValidationError
 from sqlalchemy import func, select, true
 from sqlalchemy.orm import defer, object_session
 
@@ -590,18 +591,8 @@ def live_department_settings(department):
 LIVE_DRIFT_KEYS = frozenset({*LIVE_OVERLAY_KEYS, "people", "exceptions", "scheduling_facts", "_baseline_availability"})
 
 
-def _drift_group_hash(payload, source):
-    """Hash only refreshable baseline inputs; live person data is never a refresh conflict."""
-    value = {key: item for key, item in group_payload(payload, source).items() if key not in LIVE_DRIFT_KEYS}
-    for key in LIVE_VALIDITY_SOURCES:
-        if key in value:
-            value[key] = {ident: {field: item for field, item in row.items()
-                                 if field not in (*LIVE_VALIDITY_FIELDS, "revision")}
-                          for ident, row in (value[key] or {}).items()}
-    if source in DEPARTMENT_SETTING_FIELDS:
-        value["departments"] = {ident: frozen_department_settings(payload, ident, [source])
-                                for ident in payload.get("departments", {})}
-    return snapshot_hash(value)
+DUTY_CATALOGUES = {key: cls.__tablename__ for key, cls, *_ in snapshot_input_specs()
+                   if key in SOURCE_KEYS["duties"] - LIVE_DRIFT_KEYS}
 
 
 def _source_revisions(payload, included):
@@ -642,6 +633,17 @@ def _provenance(db, workspace, actor_id, payload, reason=None):
 
 def _canonical(payload, included):
     return scoped_payload(payload, included)
+
+
+def _draft_catalogue_limits(key, row, before, live):
+    if key == "locations" and live:
+        return {**row, "capacity": min((before or row)["capacity"], live["capacity"])}
+    if key == "types" and before and live:
+        limits = {side: {field: value["definition"].get(field) for field in ("requirements", "supervision")}
+                  for side, value in (("captured", before), ("live", live))}
+        if limits["captured"] != limits["live"]:
+            return {**row, "draft_safety": limits}
+    return row
 
 
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
@@ -688,6 +690,54 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         result["_live_safety_departments"] = sorted_rows(current.get("departments", []))
         return result
 
+    # Time settings are live scheduling facts, including inside an existing draft.
+    live_organisation = current.get("organisation") or {}
+    result["organisation"] = {
+        **(result.get("organisation") or {}),
+        "input_revision": live_organisation.get("input_revision", organisation.input_revision),
+        "availability_revision": live_organisation.get("availability_revision", organisation.availability_revision),
+        "timezone": live_organisation.get("timezone", organisation.timezone),
+        "week_start": live_organisation.get("week_start", organisation.week_start),
+    }
+    live_departments = {row["id"]: row for row in rows(current.get("departments"))}
+    result["departments"] = {ident: {**row, **live_department_settings(live_departments.get(ident, row))}
+                             for ident, row in (result.get("departments") or {}).items()}
+    validity_changes = []
+    for key in LIVE_VALIDITY_SOURCES:
+        if key in current:
+            live = current[key]
+            captured = (validity_baseline if validity_baseline is not None else frozen).get(key) or {}
+            overlaid = {}
+            for ident, row in (result.get(key) or {}).items():
+                after = ({**row, **{field: live[ident].get(field, row.get(field)) for field in LIVE_VALIDITY_FIELDS}}
+                         if ident in live else {**row, "active": False})
+                before = captured.get(ident)
+                # Referenced rows may already come from live. Read the previous
+                # limits from the verified capture before comparing them.
+                if key in ("locations", "types"):
+                    after = _draft_catalogue_limits(key, after, before, live.get(ident))
+                overlaid[ident] = after
+                if (before and before.get("department_id") == workspace.department_id
+                        and any(before.get(field) != after.get(field) for field in LIVE_VALIDITY_FIELDS)):
+                    validity_changes.append({"catalogue": key, "record_id": ident, "name": before.get("name", ident),
+                        "before": {field: before.get(field) for field in LIVE_VALIDITY_FIELDS},
+                        "after": {field: after.get(field) for field in LIVE_VALIDITY_FIELDS}})
+            result[key] = overlaid
+    result["_live_validity_changes"] = validity_changes
+    result = _draft_rule_inputs(workspace, result, current, kinds=kinds, include_mandatory=include_mandatory,
+                                current_mandatory=current_mandatory)
+    result["people"] = {ident: dict(row) for ident, row in (current.get("people") or {}).items()}
+    result["_live_safety_staleness"] = {
+        key: sorted_rows(current.get(key, []))
+        for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
+    }
+    result["_live_safety_departments"] = sorted_rows(current.get("departments", []))
+    return result
+
+
+def _draft_rule_inputs(workspace, frozen, current, *, kinds=LIVE_SAFETY_KINDS, include_mandatory, current_mandatory=False):
+    """Materialize the same effective rules for scheduling and the planner's draft column."""
+    result = dict(frozen)
     frozen_policies = frozen.get("policies", [])
     current_policies = current.get("policies", [])
     active_current_policies = [policy for policy in current_policies
@@ -761,46 +811,6 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                                 frozen_by_id[source_id].get("definition") or {})
                             and _catalogue_destination_at_least_as_strict(frozen_by_id[source_id], policy)}
     frozen_policies = [policy for policy in frozen_policies if policy.get("id") not in converted_source_ids]
-    # Time settings are live scheduling facts, including inside an existing draft.
-    live_organisation = current.get("organisation") or {}
-    result["organisation"] = {
-        **(result.get("organisation") or {}),
-        "input_revision": live_organisation.get("input_revision", organisation.input_revision),
-        "availability_revision": live_organisation.get("availability_revision", organisation.availability_revision),
-        "timezone": live_organisation.get("timezone", organisation.timezone),
-        "week_start": live_organisation.get("week_start", organisation.week_start),
-    }
-    live_departments = {row["id"]: row for row in rows(current.get("departments"))}
-    result["departments"] = {ident: {**row, **live_department_settings(live_departments.get(ident, row))}
-                             for ident, row in (result.get("departments") or {}).items()}
-    validity_changes = []
-    for key in LIVE_VALIDITY_SOURCES:
-        if key in current:
-            live = current[key]
-            captured = (validity_baseline if validity_baseline is not None else frozen).get(key) or {}
-            overlaid = {}
-            for ident, row in (result.get(key) or {}).items():
-                after = ({**row, **{field: live[ident].get(field, row.get(field)) for field in LIVE_VALIDITY_FIELDS}}
-                         if ident in live else {**row, "active": False})
-                before = captured.get(ident)
-                # Referenced rows may already come from live. Read the previous
-                # limits from the verified capture before comparing them.
-                if key == "locations" and ident in live:
-                    after["capacity"] = min((before or row)["capacity"], live[ident]["capacity"])
-                if key == "types" and before is not None and ident in live:
-                    fields = ("requirements", "supervision")
-                    captured_safety = {field: before["definition"].get(field) for field in fields}
-                    live_safety = {field: live[ident]["definition"].get(field) for field in fields}
-                    if captured_safety != live_safety:
-                        after["draft_safety"] = {"captured": captured_safety, "live": live_safety}
-                overlaid[ident] = after
-                if (before and before.get("department_id") == workspace.department_id
-                        and any(before.get(field) != after.get(field) for field in LIVE_VALIDITY_FIELDS)):
-                    validity_changes.append({"catalogue": key, "record_id": ident, "name": before.get("name", ident),
-                        "before": {field: before.get(field) for field in LIVE_VALIDITY_FIELDS},
-                        "after": {field: after.get(field) for field in LIVE_VALIDITY_FIELDS}})
-            result[key] = overlaid
-    result["_live_validity_changes"] = validity_changes
     # Leadership qualification is a live fact. If a replacement is active, it
     # supersedes the frozen qualification; a retirement without replacement
     # retains the frozen safety obligation.
@@ -875,12 +885,6 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     result["exceptions"] += [{**row, "policy_id": alias} for row in live_exceptions
                              for alias in aliases.get((row.get("policy_id"), row.get("policy_revision")), ())]
     result["scheduling_facts"] = current.get("scheduling_facts", result.get("scheduling_facts", []))
-    result["people"] = {ident: dict(row) for ident, row in (current.get("people") or {}).items()}
-    result["_live_safety_staleness"] = {
-        key: sorted_rows(current.get(key, []))
-        for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
-    }
-    result["_live_safety_departments"] = sorted_rows(current.get("departments", []))
     return result
 
 
@@ -1171,27 +1175,405 @@ def attach(db, workspace, value, *, baseline=None):
             "snapshot_provenance": info["provenance"]}
 
 
-def _draft_payload(row, workspace):
-    payload = json_value(row.canonical_payload)
-    adjustments = workspace.rule_adjustments or []
+def _workspace_rule(row, workspace):
+    # A binding embeds the source policy. Other scheduling rows carry their own department.
+    source = row.get("source") if isinstance(row.get("source"), dict) else row
+    return (source.get("department_id") == workspace.department_id
+            and (source.get("definition") or {}).get("workspace_id") in (None, workspace.id))
+
+
+def _review_rule_inputs(payload, workspace):
+    return {key: [row for row in payload[key] if _workspace_rule(row, workspace)]
+            for key in SOURCE_KEYS["rules"] - LIVE_DRIFT_KEYS if key in payload}
+
+
+def _reviewed_rules(inputs, facts, adjustments=()):
+    from packages.domain.conditions import active_rules
+    from packages.domain.rule_lines import bound_policies
+    from .services.planning import adjusted_rules
+
+    policy_ids = {row["id"] for row in inputs.get("policies", [])}
+    converted = {row["source_policy_id"] for row in inputs.get("source_bindings", [])
+                 if row.get("status", "active") == "active" and row.get("active", True)}
+    policies = bound_policies(inputs.get("policies", []), {**inputs, "scheduling_facts": facts},
+                              inherited_targets={fact["id"] for fact in facts if fact["data"].get("goal_ref")})
     if adjustments:
-        from .services.planning import adjusted_rules
-        policies = []
-        for policy in payload.get("policies", []):
-            adjusted = adjusted_rules(policy, adjustments)
-            if adjusted is not None:
-                policies.append(adjusted)
-        payload["policies"] = policies
-    return payload
+        policies = [adjusted for policy in policies if (adjusted := adjusted_rules(policy, adjustments)) is not None]
+    reviewed = {}
+    for policy in active_rules(policies, context={"_catalogue_v2_materialized": True}):
+        if policy["id"] not in policy_ids:
+            continue  # Personal facts help resolve bindings but are never department rule changes to disclose.
+        definition = policy["definition"]
+        ident = policy.get("_source_policy_id", policy["id"])
+        reviewed.setdefault(ident, []).append({
+            "name": policy["name"], "revision": policy.get("revision"),
+            "converted": ident in converted,
+            "starts_on": policy.get("starts_on"), "ends_on": policy.get("ends_on"),
+            "definition": {key: definition[key] for key in ("rule", "scope", "severity", "strength",
+                                                            "exception_allowed", "balance_between_people")
+                           if key in definition},
+        })
+    return reviewed
+
+
+def _rule_comparison(saved, department, local, *, local_only=False):
+    def obligations(rows):
+        return [(row["starts_on"], row["ends_on"], row["definition"])
+                for row in rows if row["definition"].get("severity", "mandatory") == "mandatory"]
+
+    changes = []
+    mandatory = False
+    for ident in sorted(saved.keys() | department.keys() | local.keys()):
+        before, now, here = (side.get(ident, []) for side in (saved, department, local))
+        if now == here and (local_only or before == now):
+            continue
+        changes.append({"id": ident, "baseline": before, "department": now, "draft": here})
+        if obligations(before) != obligations(now):
+            mandatory = True
+    return changes, mandatory
+
+
+def _review_rank_labels(changes, base, current, workspace):
+    for side, inputs in (("baseline", base), ("department", current), ("draft", current)):
+        ranks = inputs.get("categories") or {}
+        for change in changes:
+            refs = {ident for value in change[side] for field in ("trainee_category_ids", "overflow_category_ids")
+                    for ident in value["definition"]["rule"].get(field) or ()}
+            if refs:
+                change.setdefault("rank_labels", {})[side] = {
+                    ident: row["name"] for ident in sorted(refs) if (row := ranks.get(ident))
+                    and row["department_id"] == workspace.department_id}
+
+
+class _DisplayDefaults(s.DisplaySettingsInput):
+    reason: str | None = Field(default=None, exclude=True)
+    autoschedule_animation: s.AutoscheduleAnimationSettings | None = None
+    generation_controls: s.GenerationControls | None = None
+
+
+def _review_settings(values, field):
+    model = s.GenerationOptions if field == "generation_defaults" else _DisplayDefaults
+    try:
+        return model.model_validate(values or {}, extra="ignore").model_dump(mode="json", exclude_unset=True)
+    except ValidationError:
+        require(False, "BASELINE_SETTINGS_INVALID", "The stored settings cannot be reviewed", 409)
+
+
+def _has_opaque(raw, shown):
+    if isinstance(raw, dict) and isinstance(shown, dict):
+        return any(key not in shown or _has_opaque(value, shown[key]) for key, value in raw.items())
+    if isinstance(raw, list) and isinstance(shown, list):
+        return len(raw) != len(shown) or any(_has_opaque(a, b) for a, b in zip(raw, shown))
+    return False
+
+
+def _kept_value(raw, shown, desired):
+    """Restore reviewed values while carrying current unrecognized siblings with their own records."""
+    if not _has_opaque(raw, shown):
+        return desired
+    if shown == desired:
+        return raw
+    if isinstance(raw, dict) and isinstance(desired, dict):
+        kept = {**desired, **{key: val for key, val in raw.items() if key not in shown and key not in desired}}
+        for key in raw.keys() & shown.keys():
+            if _has_opaque(raw[key], shown[key]):
+                child = _kept_value(raw[key], shown[key], desired.get(key))
+                if child is NotImplemented or key not in desired:
+                    return NotImplemented
+                kept[key] = child
+        return kept
+    if isinstance(raw, list) and isinstance(desired, list) and len(raw) == len(shown):
+        for key in ("key", "id"):
+            if not all(isinstance(row, dict) and isinstance(row.get(key), str) for row in (*shown, *desired)):
+                continue
+            old = {row[key]: row for row in desired}
+            if len(old) != len(desired) or len({row[key] for row in shown}) != len(shown):
+                continue
+            for item, public in zip(raw, shown):
+                if _has_opaque(item, public):
+                    ident = public[key]
+                    child = _kept_value(item, public, old.get(ident))
+                    if ident not in old or child is NotImplemented:
+                        return NotImplemented
+                    old[ident] = child
+            return list(old.values())
+    return NotImplemented  # No safe identity for the historical data.
+
+
+def _setting_changes(saved, current, raw_current, path=()):
+    changes = []
+    for key in sorted(saved.keys() | current.keys()):
+        before, after = saved.get(key), current.get(key)
+        if key in saved and key in current and before == after:
+            continue
+        field = (*path, key)
+        if ((key not in saved or isinstance(before, dict)) and (key not in current or isinstance(after, dict))
+                and (before or after)):
+            changes.extend(_setting_changes(before or {}, after or {}, (raw_current or {}).get(key), field))
+        else:
+            item = {"path": field, **({"baseline": before} if key in saved else {}),
+                    **({"department": after} if key in current else {})}
+            if _kept_value((raw_current or {}).get(key), after, before) is NotImplemented:
+                item["keep_unavailable"] = True
+            changes.append(item)
+    return changes
+
+
+def _keep_reviewed_settings(current, saved, changes):
+    # Apply the visible differences to this department only. Preserve unrelated and unrecognized settings.
+    kept = deepcopy(current or {})
+    for item in changes:
+        target, old = kept, saved or {}
+        parents = []
+        for key in item["path"][:-1]:
+            parents.append((target, key, key in old))
+            target, old = target.setdefault(key, {}), old.get(key) or {}
+        key = item["path"][-1]
+        if "baseline" in item:
+            value = _kept_value(target.get(key), item.get("department"), item["baseline"])
+            require(value is not NotImplemented, "BASELINE_KEEP_UNAVAILABLE", "Historical fields cannot be safely matched", 409)
+            target[key] = value
+        else:
+            target.pop(key, None)
+        for parent, key, was_present in reversed(parents):
+            if not was_present and not parent[key]:
+                del parent[key]
+    return kept
+
+
+def _catalogue_index(payload, key):
+    rows = payload.get(key) or {}
+    return rows if isinstance(rows, dict) else {row["id"]: row for row in rows}
+
+
+def _review_duty(key, row, types):
+    if row is None:
+        return {}
+    schema = s.CATALOGUE_SCHEMAS[DUTY_CATALOGUES[key]]
+    try:
+        value = schema.model_validate(row, extra="ignore").model_dump(mode="json", exclude_unset=True)
+        if key in LIVE_VALIDITY_SOURCES:
+            for field in LIVE_VALIDITY_FIELDS:
+                value.pop(field, None)
+        if key == "recurring_series" and (attributes := value["definition"].get("attributes")):
+            duty = types.get(row["assignment_type_id"]) or {}
+            require(duty.get("department_id") == row["department_id"], "BASELINE_CATALOGUE_INVALID",
+                    "The recurring duty fields cannot be reviewed", 409)
+            declared = (duty.get("definition") or {}).get("fields") or []
+            allowed = {}
+            for spec in declared:
+                field = s.CustomField.model_validate(spec, extra="ignore")
+                if field.key in attributes:
+                    entry = attributes[field.key]
+                    if entry not in (None, "", []):
+                        s.validate_field_value(field, entry)
+                    allowed[field.key] = entry
+            value["definition"]["attributes"] = allowed
+        return value
+    except ValueError:
+        require(False, "BASELINE_CATALOGUE_INVALID", "A stored duty or place cannot be reviewed", 409)
+
+
+def _duty_review_context(base, current, workspace):
+    from .snapshots import _draft_catalogue_refs, booked_catalogue_rows
+
+    refs = _draft_catalogue_refs(object_session(workspace), workspace)
+    rows = {key: {i: current[key][i] for i in ids if i in current.get(key, {})}
+            for key, ids in zip(("types", "locations", "services"), refs)}
+    booked = booked_catalogue_rows(rows, base, current, workspace.department_id)
+    draft_types = {**(base.get("types") or {}), **booked["types"]}
+
+    def names(payload, keys):
+        return {i: row["name"] for key in keys for i, row in _catalogue_index(payload, key).items()
+                if row.get("department_id") == workspace.department_id}
+
+    live_keys = ("categories", "capabilities", "resource_pools", "operating_calendars")
+    catalogues = (*DUTY_CATALOGUES, *live_keys)
+    labels = {"baseline": names(base, catalogues), "department": names(current, catalogues)}
+    labels["draft"] = {**names(base, DUTY_CATALOGUES), **names(current, live_keys), **names(booked, booked)}
+    return booked, draft_types, labels
+
+
+def _review_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, dict)):
+        for child in (value.values() if isinstance(value, dict) else value):
+            yield from _review_strings(child)
+
+
+def _duty_changes(base, current, workspace):
+    changes = []
+    booked = None
+    for key, kind in DUTY_CATALOGUES.items():
+        old, new = (_catalogue_index(side, key) for side in (base, current))
+        for ident in sorted(old.keys() | new.keys()):
+            before, after = old.get(ident), new.get(ident)
+            if before == after or any(row.get("department_id") != workspace.department_id for row in (before, after) if row):
+                continue
+            saved, department = (_review_duty(key, row, side.get("types") or {})
+                                 for row, side in ((before, base), (after, current)))
+            fields = _setting_changes(saved, department, after)
+            if not fields:
+                continue
+            if booked is None:
+                booked, draft_types, names = _duty_review_context(base, current, workspace)
+            effective = booked.get(key, {}).get(ident, before)
+            if effective is not None:
+                effective = _draft_catalogue_limits(key, effective, before, after)
+            incompatible = False
+            if key == "recurring_series" and effective is not None:
+                # Series stay captured. A booked duty type can already use different custom fields.
+                draft = saved
+                typ = draft_types.get(effective["assignment_type_id"]) or {}
+                if typ != (base.get("types") or {}).get(effective["assignment_type_id"]):
+                    try:
+                        s.validate_attributes(s.TypeDefinition.model_validate(typ.get("definition"), extra="ignore"),
+                                              draft["definition"].get("attributes") or {})
+                    except ValueError:
+                        incompatible = True
+            else:
+                draft = _review_duty(key, effective, draft_types)
+            for field in fields:
+                path = field["path"]
+                val = draft
+                for part in path:
+                    if not isinstance(val, dict) or part not in val:
+                        break
+                    val = val[part]
+                else:
+                    field["draft"] = val
+                if effective and "draft_safety" in effective and path[:2] in (
+                        ("definition", "requirements"), ("definition", "supervision")):
+                    field["both_limits"] = True
+            labels = {side: {ref: lookup[ref] for field in fields for ref in _review_strings(field.get(side)) if ref in lookup}
+                      for side, lookup in names.items()}
+            changes.append({"key": key, "catalogue": kind, "id": ident, "name": (after or before)["name"],
+                            "fields": fields, "labels": labels, **({"draft_attributes_incompatible": True} if incompatible else {})})
+    return changes
+
+
+def _keep_duties(merged, base, changes):
+    for key in DUTY_CATALOGUES:
+        items = [item for item in changes if item["key"] == key]
+        if not items:
+            continue
+        old, kept = _catalogue_index(base, key), _catalogue_index(merged, key).copy()
+        for item in items:
+            ident = item["id"]
+            if ident not in old:
+                del kept[ident]
+            elif ident not in kept:
+                kept[ident] = old[ident]
+            else:
+                kept[ident] = _keep_reviewed_settings(kept[ident], old[ident], item["fields"])
+                kept[ident]["revision"] = old[ident]["revision"]
+        merged[key] = list(kept.values()) if isinstance(merged[key], list) else kept
+
+
+def _display_assignees(db, actor, changes):
+    """Project only current department names for assignees in the returned review."""
+    from .auth import can_read_catalogue
+    from .services.bulk_selection import _people_query
+
+    group = next((g for g in changes if g.get("duty_changes")), None)
+    if group is None:
+        return changes
+    sides = ("baseline", "department", "draft")
+
+    def assignees(field):
+        return tuple(field["path"]) == ("definition", "default_person_ids")
+
+    ids = {i for duty in group["duty_changes"] if duty["key"] == "recurring_series"
+           for field in duty["fields"] if assignees(field) for side in sides for i in field.get(side, [])}
+    if not ids:
+        return changes
+    labels = {}
+    if can_read_catalogue(actor, "people"):
+        query = _people_query(actor).with_only_columns(m.Person.id, m.Person.display_name)
+        labels.update(db.execute(query.where(m.Person.id.in_(ids))).all())
+    by_name = {}
+    for ident in sorted(ids):
+        by_name.setdefault(labels.get(ident) or "Unavailable person", []).append(ident)
+    for name, matches in by_name.items():
+        for n, ident in enumerate(matches, 1):
+            labels[ident] = f"{name} ({n})" if len(matches) > 1 else name
+    duties = deepcopy(group["duty_changes"])
+    for duty in duties:
+        if duty["key"] == "recurring_series":
+            for field in duty["fields"]:
+                if assignees(field):
+                    for side in sides:
+                        if side in field:
+                            field[side] = [labels[i] for i in field[side]]
+    return [{**g, "duty_changes": duties} if g is group else g for g in changes]
+
+
+def _ordered_review_inputs(payload):
+    # SQL does not order every outer record collection. Leave nested operator, line and preference lists in order.
+    ordered = dict(payload)
+    lists = {key for key, _, _, _, shape, _ in snapshot_input_specs() if shape == "listed"}
+    for key in (lists | {"rotations", "scheduling_facts"}) & payload.keys():
+        ordered[key] = sorted(payload[key], key=lambda row: (row.get("created_at") or "", row.get("seq") or 0, row["id"]))
+    if "department_ids" in payload:
+        ordered["department_ids"] = sorted(payload["department_ids"])
+    return ordered
 
 
 def _diff(row, workspace, current):
-    base = verify(row)
-    draft = _draft_payload(row, workspace)
+    base = _ordered_review_inputs(verify(row))
+    current = _ordered_review_inputs(current)
     changes = []
+    settings = {}
     for source in row.included_sources or []:
-        before, department, local = (_drift_group_hash(base, source), _drift_group_hash(current, source),
-                                     _drift_group_hash(draft, source))
+        reviewed, mandatory = [], False
+        if source == "rules":
+            old_inputs, new_inputs = (_review_rule_inputs(payload, workspace) for payload in (base, current))
+            before, department = map(snapshot_hash, (old_inputs, new_inputs))
+            local = before
+            if before != department or workspace.rule_adjustments:
+                old_facts, new_facts = ([fact for fact in payload.get("scheduling_facts", []) if _workspace_rule(fact, workspace)]
+                                        for payload in (base, current))
+                saved = _reviewed_rules(old_inputs, old_facts)
+                # Personal facts stay live on the rota, even when its captured policy inputs have not changed.
+                live_draft = _reviewed_rules(old_inputs, new_facts) if old_facts != new_facts else saved
+                now = _reviewed_rules(new_inputs, new_facts) if before != department else live_draft
+                if now == live_draft:
+                    department = before  # No reviewable department change, even if storage metadata moved.
+                here = _reviewed_rules(old_inputs, new_facts, workspace.rule_adjustments) if workspace.rule_adjustments else live_draft
+                if here != live_draft:
+                    local = department if here == now else snapshot_hash(here)
+                from .snapshots import adjustment_source_policies
+                overlay = _draft_rule_inputs(workspace, base, current, include_mandatory=True)
+                effective = _review_rule_inputs(overlay, workspace)
+                admitted = adjustment_source_policies(object_session(workspace), workspace, {p["id"] for p in overlay["policies"]})
+                effective["policies"].extend(p for p in admitted if _workspace_rule(p, workspace))
+                draft = _reviewed_rules(effective, new_facts, workspace.rule_adjustments)
+                reviewed, mandatory = _rule_comparison(saved, now, draft, local_only=before == department)
+                if not reviewed:
+                    continue
+                _review_rank_labels(reviewed, base, current, workspace)
+        elif source == "duties":
+            duties = _duty_changes(base, current, workspace)
+            if not duties:
+                continue
+            before, department = (snapshot_hash([(item["id"], [(field["path"], field[side]) for field in item["fields"]
+                                                   if side in field]) for item in duties])
+                                  for side in ("baseline", "department"))
+            local = before
+        elif source in DEPARTMENT_SETTING_FIELDS:
+            field, = DEPARTMENT_SETTING_FIELDS[source]
+            if field not in settings:
+                old, new = ((side.get("departments", {}).get(workspace.department_id) or {}).get(field)
+                            for side in (base, current))
+                if old == new:
+                    continue
+                saved, now = (_review_settings(value, field) for value in (old, new))
+                settings[field] = snapshot_hash(saved), snapshot_hash(now), _setting_changes(saved, now, new)
+            before, department, fields = settings[field]
+            local = before
+        else:
+            continue  # People and calendars follow live data. Receipts have no captured inputs.
         dept_changed, draft_changed = department != before, local != before
         if not dept_changed and not draft_changed:
             status = "unchanged"
@@ -1204,39 +1586,55 @@ def _diff(row, workspace, current):
         else:
             status = "draft"
         if status != "unchanged":
-            changes.append({"source": source, "status": status, "snapshot_hash": before,
-                            "department_hash": department, "draft_hash": local,
-                            "safety": source == "rules" and bool(base.get("policies") or current.get("policies"))})
-    return base, draft, changes
-
-
-def refresh_preview(db, actor, command):
-    workspace = db.get(m.Workspace, command.target_id)
-    require(workspace is not None and workspace.department_id == actor.department_id, "NOT_FOUND", "Record not found", 404)
-    require(workspace.status == "draft" and workspace.archived_at is None, "WORKFLOW_STATE",
-            "Only an active draft can refresh its baseline", 409)
-    row = latest(db, workspace.id)
-    captured_initial = False
-    if row is None:
-        row = capture_draft_baseline(db, workspace, actor.identity_id,
-                                     reason="Captured missing draft baseline during refresh")
-        captured_initial = True
-    organisation = db.get(m.Organisation, actor.organisation_id)
-    current = scoped_payload(snapshot_inputs(db, organisation), row.included_sources)
-    base, draft, changes = _diff(row, workspace, current)
-    return {"workspace_id": workspace.id, "revision": workspace.revision,
-            "baseline": projection(row), "current_hash": snapshot_hash(current),
-            "changes": changes, "conflicts": [item["source"] for item in changes if item["status"] == "conflict"],
-            "ready": not any(item["status"] == "conflict" for item in changes),
-            "captured_initial": captured_initial,
-            "local_adjustments": deepcopy(workspace.rule_adjustments or []),
-            "target_overrides": deepcopy(workspace.target_overrides or [])}
+            change = {"source": source, "status": status, "snapshot_hash": before,
+                      "department_hash": department, "draft_hash": local, "safety": mandatory}
+            if source == "rules":
+                change["rule_changes"] = reviewed
+            elif source == "duties":
+                change["duty_changes"] = duties
+                if any(f.get("keep_unavailable") for item in duties for f in item["fields"]):
+                    change["keep_unavailable"] = True
+            elif source in DEPARTMENT_SETTING_FIELDS:
+                change.update(setting_field=field, setting_changes=fields)
+                if any(f.get("keep_unavailable") for f in fields):
+                    change["keep_unavailable"] = True
+            changes.append(change)
+    return base, current, changes
 
 
 def refresh(db, actor, command):
-    preview = refresh_preview(db, actor, command)
-    if command.kind.endswith(".preview"):
-        return preview
+    from .services.planning import draft as editable_draft
+    from .services.workspace_access import can_edit_visible, require_visible
+
+    preview_only = command.kind.endswith(".preview")
+    if preview_only:
+        workspace = db.get(m.Workspace, command.target_id)
+        require(workspace is not None and workspace.department_id == actor.department_id, "NOT_FOUND", "Record not found", 404)
+        access = require_visible(db, actor, workspace)
+        require(workspace.status == "draft" and workspace.archived_at is None, "WORKFLOW_STATE",
+                "Only an active draft can refresh its baseline", 409)
+    else:
+        workspace = editable_draft(db, actor, command.target_id, command.expected_revision)
+    row = latest(db, workspace.id)
+    require(row is not None, "BASELINE_MISSING", "This draft needs a first baseline before its changes can be reviewed", 409)
+    from .auth import require_catalogue_read
+    if "duties" in row.included_sources:
+        require_catalogue_read(actor)
+    if "rules" in row.included_sources:
+        require_catalogue_read(actor, "policies")
+    organisation = db.get(m.Organisation, actor.organisation_id)
+    base, current, changes = _diff(row, workspace, scoped_payload(snapshot_inputs(db, organisation), row.included_sources))
+    conflicts = [item["source"] for item in changes if item["status"] == "conflict"]
+    visible = _display_assignees(db, actor, changes)
+    current_hash = snapshot_hash(current)
+    comparison_hash = snapshot_hash({"baseline": row.id, "revision": workspace.revision,
+                                     "current": current_hash, "changes": visible})
+    if preview_only:
+        return {"workspace_id": workspace.id, "revision": workspace.revision, "can_apply": can_edit_visible(actor, access),
+                "baseline": projection(row), "current_hash": current_hash, "comparison_hash": comparison_hash,
+                "changes": visible, "conflicts": conflicts, "ready": not conflicts, "captured_initial": False,
+                "local_adjustments": deepcopy(workspace.rule_adjustments or []),
+                "target_overrides": deepcopy(workspace.target_overrides or [])}
     payload = dict(command.payload)
     if "snapshot_hash" in payload and "expected_baseline_hash" not in payload:
         payload["expected_baseline_hash"] = payload.pop("snapshot_hash")
@@ -1246,41 +1644,55 @@ def refresh(db, actor, command):
         require(False, "REFRESH_INPUT_INVALID", "Review the refresh decision fields", 422,
                 [{"field": ".", "message": str(error)}])
     require(value.reason is not None, "REASON_REQUIRED", "A reason is required to apply a baseline refresh", 422)
-    if preview.get("captured_initial") and not preview["changes"]:
-        workspace = db.get(m.Workspace, command.target_id)
-        return {**preview, "applied": True, "decisions": {},
-                "workspace": attach(db, workspace, record(workspace, exclude=("validation",))),
-                "snapshot_hash": preview["baseline"]["snapshot_hash"]}
-    decisions = value.decisions
-    expected_hash = value.expected_baseline_hash
-    current_hash = preview["baseline"]["snapshot_hash"]
-    require(expected_hash in (None, current_hash), "STALE_BASELINE", "Refresh this draft before applying the diff", 409,
-            {"current_baseline_hash": current_hash})
-    conflicts = set(preview["conflicts"])
-    selected = {str(key): str(choice) for key, choice in decisions.items()}
+    require(value.expected_comparison_hash == comparison_hash and value.expected_baseline_hash in (None, row.payload_hash),
+            "STALE_BASELINE", "The comparison changed. Reload it and review the changes before applying.", 409,
+            {"current_baseline_hash": row.payload_hash})
     aliases = {"accept": "use_department", "use_department": "use_department", "keep": "keep_draft", "keep_draft": "keep_draft"}
-    selected = {key: aliases.get(value, value) for key, value in selected.items()}
-    require(conflicts <= set(selected), "REFRESH_DECISION_REQUIRED", "Choose Use department or Keep this draft for each conflict", 409,
+    selected = {key: aliases[choice] for key, choice in value.decisions.items()}
+    require(set(selected) <= {item["source"] for item in changes}, "REFRESH_INPUT_INVALID",
+            "Choose an outcome only for a group in this comparison", 422)
+    require(set(conflicts) <= set(selected), "REFRESH_DECISION_REQUIRED", "Choose Use department or Keep this draft for each conflict", 409,
             {"conflicts": sorted(conflicts)})
-    require(all(value in {"use_department", "keep_draft"} for value in selected.values()), "REFRESH_DECISION_INVALID",
-            "Refresh decisions must use use_department or keep_draft", 422)
-    require(not any(selected.get(source) == "keep_draft" and next(item for item in preview["changes"] if item["source"] == source)["safety"]
-                    for source in conflicts), "SAFETY_RULE", "A mandatory safety rule cannot be kept below the department baseline", 409)
-    row = latest(db, command.target_id)
-    base = verify(row)
-    current = scoped_payload(snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id)), row.included_sources)
-    draft = _draft_payload(row, db.get(m.Workspace, command.target_id))
-    merged = deepcopy(current)
-    for source in row.included_sources or []:
+    require(not any(item["safety"] and selected.get(item["source"]) == "keep_draft"
+                    for item in changes), "SAFETY_RULE", "Use department for a changed mandatory rule", 409)
+    # Score and auto-schedule capture the same generation_defaults value on this baseline schema.
+    shared = {item["source"] for item in changes} & {"score", "auto"}
+    choices = {selected[key] for key in shared if key in selected}
+    require(len(choices) <= 1, "REFRESH_INPUT_INVALID",
+            "Score and auto-schedule share department defaults. Choose the same outcome for both.", 422)
+    if choices:
+        selected.update(dict.fromkeys(shared, choices.pop()))
+    require(not any(item.get("keep_unavailable") and selected.get(item["source"]) == "keep_draft" for item in changes),
+            "BASELINE_KEEP_UNAVAILABLE", "Historical fields cannot be safely matched. Use the department values.", 409)
+    merged = current  # Apply choices to the exact department inputs checked above.
+    kept_fields = set()
+    for item in changes:
+        source = item["source"]
         if selected.get(source) == "keep_draft":
+            if source == "duties":
+                _keep_duties(merged, base, item["duty_changes"])
+                continue
             if source in DEPARTMENT_SETTING_FIELDS:
-                for ident in merged.get("departments", {}):
-                    merged["departments"][ident].update(frozen_department_settings(draft, ident, [source]))
+                ident = workspace.department_id
+                field = item["setting_field"]
+                if field not in kept_fields:
+                    target = merged["departments"][ident]
+                    old = (base.get("departments", {}).get(ident) or {}).get(field)
+                    current_settings = target.get(field)
+                    if field == "generation_defaults":
+                        current_settings = s.GenerationOptions.legacy_fairness_window(current_settings)
+                        old = s.GenerationOptions.legacy_fairness_window(old)
+                    target[field] = _keep_reviewed_settings(current_settings, old, item["setting_changes"])
+                    if field == "display_settings" and "autoschedule_animation" in target:
+                        target["autoschedule_animation"] = s.AutoscheduleAnimationSettings.model_validate(
+                            target[field].get("autoschedule_animation") or {}).model_dump(mode="json")
+                    kept_fields.add(field)
                 continue
             for key in SOURCE_KEYS[source]:
-                if key in draft:
-                    merged[key] = deepcopy(draft[key])
-    workspace = db.get(m.Workspace, command.target_id)
+                if source == "rules" and key in base and key not in LIVE_DRIFT_KEYS and key != "type_lead_ownership":
+                    # Keep the original department inputs. The rota reapplies its adjustments separately.
+                    merged[key] = ([r for r in current.get(key) or [] if not _workspace_rule(r, workspace)] +
+                                   [r for r in base[key] if _workspace_rule(r, workspace)])
     workspace.revision += 1
     # Refreshing immutable department inputs does not edit the rota content;
     # preserve the latest Undo/Redo change-set's content revision.
@@ -1291,19 +1703,17 @@ def refresh(db, actor, command):
                                      payload=merged, workspace_revision=workspace.revision,
                                      reason="Refreshed draft baseline after reviewed source decisions")
     db.flush()
-    return {**preview, "applied": True, "decisions": selected, "workspace": attach(db, workspace, record(workspace, exclude=("validation",))),
-            "baseline": projection(new_row), "snapshot_hash": new_row.payload_hash,
-            "current_hash": new_row.payload_hash, "changes": [], "conflicts": [], "ready": True}
+    return {"workspace_id": workspace.id, "revision": workspace.revision, "applied": True,
+            "comparison_hash": comparison_hash, "reviewed_conflicts": conflicts, "decisions": selected,
+            "reason": value.reason, "workspace": attach(db, workspace, record(workspace, exclude=("validation",))),
+            "baseline": projection(new_row), "snapshot_hash": new_row.payload_hash}
 
 
 def capture_missing(db, actor, command):
     """Explicitly capture the first baseline for a legacy draft, idempotently."""
-    workspace = db.get(m.Workspace, command.target_id)
-    require(workspace is not None and workspace.department_id == actor.department_id, "NOT_FOUND", "Record not found", 404)
-    require(workspace.status == "draft" and workspace.archived_at is None, "WORKFLOW_STATE",
-            "Only an active draft can capture its baseline", 409)
-    from .services.common import expected
-    expected(workspace, command.expected_revision)
+    from .services.planning import draft
+
+    workspace = draft(db, actor, command.target_id, command.expected_revision)
     row = latest(db, workspace.id)
     if row is None:
         row = capture_draft_baseline(db, workspace, actor.identity_id,

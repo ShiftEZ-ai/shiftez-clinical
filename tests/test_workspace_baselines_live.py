@@ -183,8 +183,8 @@ def test_overlay_and_drift_share_the_effective_field_definition(h, monkeypatch):
         current["locations"][ident]["future_validity"] = "after"
         monkeypatch.setattr(baselines, "LIVE_VALIDITY_FIELDS", (*baselines.LIVE_VALIDITY_FIELDS, "future_validity"))
         result = live_safety_inputs(db, workspace, frozen, current=current)
+        assert baselines._duty_changes(frozen, current, workspace) == []
     assert result["locations"][ident]["future_validity"] == "after"
-    assert baselines._drift_group_hash(frozen, "duties") == baselines._drift_group_hash(current, "duties")
 
 
 @BACKENDS

@@ -14,6 +14,8 @@ from packages.domain.cp_sat import canonical_order, generate
 from packages.domain.score import schedule_score
 from packages.domain.validation import evaluate
 
+from .test_be18_command_latency import worker_up
+
 
 def process_cp_sat(h, **kwargs):
     """Run a CP-SAT request with matching worker settings."""
@@ -192,6 +194,7 @@ def test_run_weight_preset_steers_search_but_saved_and_review_scores_use_departm
     for key in ('score_before', 'score_saved', 'score'):
         assert result['summary'][key]['settings']['weights'] == weights
         assert 'tolerance' not in result['summary'][key]['settings']
+    worker_up(h)
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
         'reason': 'Review the preset proposal using department weights'}, revision=w['revision'], hydrate_validation=False)
     # Commands carry the compact check summary; the authoritative score stays
@@ -389,6 +392,7 @@ def test_scheduler_upgrade_rejects_old_proposals_before_mutation(h):
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
         row.input_snapshot, row.result = original_input, original_result
+    worker_up(h)
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'],
         'job_id': job['id'], 'reason': 'Review current scheduler proposal'}, revision=w['revision'], hydrate_validation=False)
     assert applied['validation']['valid']
@@ -564,6 +568,7 @@ def test_approved_lead_rule_loads_history_and_legacy_run_flags_cannot_override_i
     assert result['summary']['score_before']['score'] == h.detail(w)['workspace']['validation']['score']['score']
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Job, job['id']).input_snapshot == snapshot
+    worker_up(h)
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
         'reason': 'Review the proposed lead assignments'}, revision=w['revision'], hydrate_validation=False)
     assert 'score' not in applied['validation']
@@ -602,6 +607,7 @@ def test_run_wish_catchup_keeps_the_saved_draft_score_before_and_after_apply(h):
     run_score = schedule_score(snapshot, evaluate(snapshot), snapshot['generation_defaults'])
     # Mandatory gaps cap both shown values; the preference component still retains the department wish weights.
     assert run_score['components']['preferences'] != result['summary']['score_before']['components']['preferences']
+    worker_up(h)
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
         'reason': 'Review the catch-up proposal'}, revision=w['revision'], hydrate_validation=False)
     assert 'score' not in applied['validation']

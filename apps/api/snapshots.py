@@ -1072,6 +1072,36 @@ def _draft_location_ancestors(booked, captured, current, department_id):
     return locations
 
 
+def booked_catalogue_rows(booked, captured, current, department_id):
+    """The live records a draft uses to interpret its own booked duties."""
+    rows = dict(booked)
+    rooms = booked.get('locations') or {}
+    if rooms:
+        rows['locations'] = _draft_location_ancestors(rooms, captured.get('locations') or {},
+                                                     current.get('locations') or {}, department_id)
+        added_types = {room['location_type_id'] for room in rooms.values()} - (captured.get('location_types') or {}).keys()
+        rows['location_types'] = {key: row for key, row in (current.get('location_types') or {}).items()
+                                  if key in added_types}
+    return rows
+
+
+def adjustment_source_policies(db, workspace, stored_ids):
+    """Load the approved revisions explicitly admitted by rota adjustments after capture."""
+    admitted = {row['policy_id']: row['policy_revision'] for row in workspace.rule_adjustments or []
+                if row['policy_id'] not in stored_ids}
+    if not admitted:
+        return []
+    from .errors import require
+    H = m.DefinitionHistory
+    snapshots = [snapshot for snapshot in db.scalars(select(H.snapshot).where(
+        H.department_id == workspace.department_id, H.kind == 'policy',
+        tuple_(H.object_id, H.object_revision).in_(list(admitted.items()))).order_by(H.object_id))
+        if snapshot.get('status') == 'active' and snapshot.get('approved_by')]
+    require({snapshot['id'] for snapshot in snapshots} == set(admitted), 'BOUND_PREVIEW_CONTEXT',
+            'The approved rule version for this adjustment is unavailable', 409)
+    return snapshots
+
+
 def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_overrides,
                       current_scheduling, mandatory_rules, current_mandatory, shared_inputs,
                       scope_interval_cache, rule_map_bindings, current_goals=False, current_generation_defaults=False,
@@ -1123,15 +1153,11 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     catalogue_inputs[key] = catalogue
                 if people_ids and workspace.status not in {"draft", "submitted", "approved"}:
                     catalogue_inputs['people'] = {ident: json_value(row) for ident, row in current_people.items()}
-                for key, ids in (("types", type_ids), ("locations", location_ids), ("services", service_ids), ("people", people_ids)):
-                    saved = dict(saved_inputs.get(key) or {})
-                    current = catalogue_inputs.get(key) or {}
-                    saved.update({ident: current[ident] for ident in ids if ident in current})
-                    saved_inputs[key] = saved
+                overrides = booked_catalogue_rows(catalogue_inputs, saved_inputs, live_inputs or {}, workspace.department_id)
+                for key, current_rows in overrides.items():
+                    saved_inputs[key] = {**(saved_inputs.get(key) or {}), **current_rows}
                 if location_ids:
                     locations = saved_inputs['locations']
-                    locations.update(_draft_location_ancestors(catalogue_inputs.get('locations', {}), locations,
-                        (live_inputs or {}).get('locations', {}), workspace.department_id))
                     # Booked places need their types for validation even when the baseline predates both.
                     location_types = dict(saved_inputs.get('location_types') or {})
                     missing_types = {locations[ident]['location_type_id'] for ident in location_ids & locations.keys()}
@@ -1194,19 +1220,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             own_publication = pub
     stored_policies = {p['id']: p for p in result['policies']}
     if baseline is not None and workspace.status in ('draft', 'submitted', 'approved'):
-        # Explicit rota adjustments admit only their captured approved revision, leaving other frozen rules alone.
-        admitted = {row['policy_id']: row['policy_revision'] for row in workspace.rule_adjustments or []
-                    if row['policy_id'] not in stored_policies}
-        if admitted:
-            from .errors import require
-            H = m.DefinitionHistory
-            snapshots = [snapshot for snapshot in db.scalars(select(H.snapshot).where(
-                H.department_id == workspace.department_id, H.kind == 'policy',
-                tuple_(H.object_id, H.object_revision).in_(list(admitted.items()))).order_by(H.object_id))
-                if snapshot.get('status') == 'active' and snapshot.get('approved_by')]
-            require({snapshot['id'] for snapshot in snapshots} == set(admitted), 'BOUND_PREVIEW_CONTEXT',
-                    'The approved rule version for this adjustment is unavailable', 409)
-            result['policies'] += snapshots
+        result['policies'] += adjustment_source_policies(db, workspace, stored_policies)
     from packages.domain.fairness import SEMANTICS as fairness_semantics
     result['fairness_semantics'] = (own_publication.snapshot.get('fairness_semantics', 1)
         if own_publication and not current_scheduling else fairness_semantics)
@@ -1243,6 +1257,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                                   and p['definition']['rule'].get('id') != 'team_leads'] + json_value(evidence['policies'])
 
     overridden_ids = set()
+    checked_goals = set()
     if policy_overrides:
         from .errors import require
         replacements, replaced, simulated = {}, set(), set()
@@ -1259,6 +1274,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             if bound and policy.get('status') == 'active':
                 references = {pin['policy_id'] for line in rule.get('lines') or []
                               for pin in (line.get('source_bindings') or {}).values()}
+                checked_goals.update(references)
                 available = {binding.get('data', binding)['source_policy_id'] for binding in result['source_bindings']}
                 predecessors = set(policy['definition'].get('merged_ids') or []) | {policy['definition'].get('replaces_id')}
                 if baseline is not None and not own_publication:
@@ -1333,11 +1349,14 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     for source in manifest['sources'] if source['type_id'] not in existing]
             replacements[policy['id']] = policy
         overridden_ids = set(replacements)
+        checked_goals.update(overridden_ids | replaced)
         result['policies'] = [({**p, 'status': 'retired', 'active': False,
                                'revision': p['revision'] + (p['id'] in simulated)} if p['id'] in replaced and p['status'] == 'active' else p)
                               for p in result['policies'] if p['id'] not in replacements] + list(replacements.values())
-    if fact_overrides:
-        overrides = {r["id"]: r for r in fact_overrides}
+    overrides = {r["id"]: r for r in fact_overrides or ()}
+    if overrides:
+        checked_goals.update(pin['policy_id'] for fact in overrides.values()
+                             for pin in ((fact['data'].get('line') or {}).get('source_bindings') or {}).values())
         replaced = {r.get("replaces_id") for r in fact_overrides}
         result["scheduling_facts"] = [({**r, "status": "retired"} if r["id"] in replaced else r)
             for r in result["scheduling_facts"] if r["id"] not in overrides] + list(overrides.values())
@@ -1345,8 +1364,13 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
     # This rota's adjustments over the department rules (switch off, or another number).
     adjustments = [r for r in (workspace.rule_adjustments or []) if r['policy_id'] not in overridden_ids]
 
+    inherited_targets = set()
+    if baseline is not None and workspace.status in CAPTURED_GENERATION_STATES:
+        inherited_targets = {fact['id'] for fact in result['scheduling_facts'] if fact['id'] not in overrides
+                             and (goal := fact['data'].get('goal_ref')) and goal['policy_id'] not in checked_goals}
+
     def resolve(policies, quality):
-        policies = bound_policies(policies, result, read_quality=quality)
+        policies = bound_policies(policies, result, read_quality=quality, inherited_targets=inherited_targets)
         if adjustments:
             from .services.planning import adjusted_rules
             policies = [q for p in policies if (q := adjusted_rules(p, adjustments)) is not None]

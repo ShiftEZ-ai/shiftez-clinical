@@ -157,7 +157,7 @@ def _safety_fact(data):
                                        for binding in ((data.get('line') or {}).get('source_bindings') or {}).values())
 
 
-def _native_facts(policies, facts):
+def _native_facts(policies, facts, *, inherited_targets):
     """Personal Fair-share amounts amend their exact approved goal, never create another goal."""
     policies = list(policies)
     positions = {p['id']: n for n, p in enumerate(policies)}
@@ -187,6 +187,9 @@ def _native_facts(policies, facts):
             policies.append(fact_policy(fact))
             continue
         position = positions.get(goal['policy_id'])
+        # A draft can pair captured goals with live facts for a later approved version.
+        if fact.get('id') in inherited_targets and (position is None or policies[position].get('revision', 1) != goal['revision']):
+            continue
         if position is None:
             raise ValueError('Personal Fair-share target has no active source goal')
         policy = deepcopy(policies[position])
@@ -409,9 +412,9 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
     return completed
 
 
-def bound_policies(policies, context=None, *, read_quality=None):
+def bound_policies(policies, context=None, *, read_quality=None, inherited_targets=()):
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
-    result = _bound_policies(policies, context)
+    result = _bound_policies(policies, context, inherited_targets=inherited_targets)
     from .fairness import legacy_semantics
     if context is None:
         return _complete_fair_share_goals(result, read_quality)
@@ -493,7 +496,7 @@ def catalogue_display_policies(policies, context):
     return result
 
 
-def _bound_policies(policies, context=None):
+def _bound_policies(policies, context, *, inherited_targets):
     """Reassemble approved source partitions from their current destinations, never retired policy definitions."""
     policies = seeded_policies(policies, (context or {}).get('policy_seed_lines', []))
     if not context or context.get('_catalogue_v2_materialized') or any(p.get('_v2_source') for p in policies):
@@ -503,7 +506,7 @@ def _bound_policies(policies, context=None):
                 if b.get('status', 'active') == 'active' and b.get('active', True)]
     facts = context.get('scheduling_facts') or []
     if not bindings:
-        return _native_facts(policies, facts)
+        return _native_facts(policies, facts, inherited_targets=inherited_targets)
 
     def versions(rows, fact=False):
         by_id, successors = {r['id']: r for r in rows}, {}
@@ -611,7 +614,7 @@ def _bound_policies(policies, context=None):
         not any((f.get('data', {}).get('line', {}).get('source_bindings') or {}).values())
         or _safety_fact(f.get('data') or {}))]
     # With binding rows, source-bound non-safety facts are consumed above; safety facts stay native.
-    return _native_facts([*sources, *remaining], native)
+    return _native_facts([*sources, *remaining], native, inherited_targets=inherited_targets)
 
 
 def source_edits(copies):
