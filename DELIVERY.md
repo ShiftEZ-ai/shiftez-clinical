@@ -124,6 +124,10 @@ contract in DESIGN.md.
   variables or its environments.
 - Never copy one environment's database into another, and never copy test identities or rotas into production.
 
+### Bootstrap a new installation
+
+On the POSIX host with direct database access, run `python scripts/manage.py grant-operator --username <name> --reason <text> --output <file>` with an accepted account name or the configured issuer's exact bootstrap subject, one identifiable department and a new file in an owner-only directory.
+
 ## Releases
 - Versions are `vX.Y.Z`; release candidates are `vX.Y.Z-rc.N`, tested on staging.
 - Version tags build, scan and publish the image for their exact commit. The published build contains public code only.
