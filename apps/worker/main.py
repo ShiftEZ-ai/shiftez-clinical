@@ -19,7 +19,7 @@ import apps.api.services.catalogue_proof_identity as proof_identity
 from sqlalchemy import delete, event, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import defer, load_only
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles
@@ -1661,8 +1661,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     current_progress = {**elapsed_progress(progress, time.monotonic() - progress_reported_at),
                                         'search_elapsed_seconds': search_seconds}
                 renewed_at = time.monotonic()
-                controls = retry_write(engine, lambda db: close_generation_search(
-                    db, claim, current_progress, extension_after), deadline=lease_deadline)
+                try:
+                    controls = retry_write(engine, lambda db: close_generation_search(
+                        db, claim, current_progress, extension_after), deadline=lease_deadline, serialize=False)
+                except (DatabaseWriteTimeout, OperationalError) as exc:
+                    log.warning('job_search_close_deferred', extra={'job_id': claim['id'],
+                                'error_code': type(exc).__name__})
+                    return
                 if controls is None:
                     stopped.set()
                 else:

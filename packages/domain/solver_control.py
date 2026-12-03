@@ -82,6 +82,7 @@ class SolverControl:
         self._stop_by_date = None
         self.best_score = None
         self.stop_reason = None
+        self.last_search_stop_reason = None
 
     def configure_stop_conditions(self, options, timezone='UTC'):
         """Install the run's bounded, optional stop conditions from GenerationOptions."""
@@ -121,7 +122,11 @@ class SolverControl:
         return None
 
     def mark_stop(self, reason):
-        if reason == 'operator_stop' or not self.stopped:
+        if reason is None or (self.stopped and reason != 'operator_stop'):
+            return
+        self.last_search_stop_reason = reason
+        # A tier's optimum cannot account for an earlier tier that did not finish.
+        if reason != 'optimal' or self.stop_reason is None:
             self.stop_reason = reason
 
     def search_open(self):
@@ -263,6 +268,8 @@ class SolverControl:
 
     def solve(self, solver, model, tier):
         """Confirm every native infeasibility result without presolve, within the same budget."""
+        if isinstance(tier, int):
+            self.last_search_stop_reason = None
         self.last_solve_deterministic_time = 0.0
         parameters = getattr(solver, 'parameters', None)
         if tier == 'diagnostics' and self.diagnostic_deadline is not None:

@@ -10,7 +10,7 @@ import uuid
 import zlib
 from math import gcd, lcm
 from fractions import Fraction
-from collections import defaultdict
+from collections import defaultdict, deque
 from functools import cache
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
@@ -2212,7 +2212,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     deadline = clock() + time_budget_seconds if deterministic else None
     remaining_search = (lambda: deadline - clock()) if deterministic else control.remaining
     values, outcome, status, incumbent = None, {}, cp_model.UNKNOWN, []
-    managed_strict_search = not (deterministic or feasibility_only or diagnostic_proposal)
+    managed_search = not (deterministic or feasibility_only)
+    managed_strict_search = managed_search and not diagnostic_proposal
     if record_strict_attempts:
         control.phase_timings['strict_probe_attempts'] = []
 
@@ -2444,6 +2445,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if control.stopped and values is not None:
         searched = []
     fill_budget = None
+    fill_budget_total = control.search_budget
     fill_spent = 0
     coverage_gate_blocked = False
     fill_tiers_present = any(name.startswith('fill:') for name in names)
@@ -2455,7 +2457,20 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         narrow(shortlist)
         if values is None:
             status = cp_model.UNKNOWN
-        for tier in searched:
+        pending_tiers = deque(searched)
+        exhausted = None
+        while pending_tiers or exhausted is not None:
+            control.check()
+            if not control.search_open():
+                break
+            if not pending_tiers:
+                tier, extension_after = exhausted
+                exhausted = None
+                if not search_extended(extension_after):
+                    break
+                coverage_gate_blocked = False
+                pending_tiers.extend(t for t in searched if t >= tier)
+            tier = pending_tiers.popleft()
             coverage_tier = next((index for index, name in enumerate(names) if name == 'coverage'), None)
             if (values is not None and coverage_tier is not None and tier > coverage_tier and coverage_tier in searched
                     and not outcome.get(coverage_tier, {}).get('proven_optimal')):
@@ -2486,11 +2501,15 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             control.check()
             remaining = available_search()
             if remaining <= 0:
-                if shortlist or deterministic or feasibility_only or not search_extended(control.search_spent):
+                if shortlist or not managed_search or not search_extended(control.search_spent):
                     if control.search_open():
                         control.mark_stop('time_limit')
                     break
                 remaining = available_search()
+            allocated_budget = control.search_budget
+            if fill_budget is not None and managed_search and allocated_budget > fill_budget_total:
+                fill_budget += (allocated_budget - fill_budget_total) * options.fill_tier_time_share
+                fill_budget_total = allocated_budget
             # Every priority left in this pass gets a fair share of the time, so the last ones are always reached;
             # time a priority does not need (a proven optimum, no better schedule for a while) goes to the rest.
             open_tiers = [t for t in searched if not outcome.get(t, {}).get('proven_optimal')]
@@ -2521,6 +2540,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             protected = remaining - limit
             until = clock() + limit
             attempted = False
+            short_slice = False
             trials = ([True] if shortlist and not deterministic else [True, False]) if deficit and values is None else [deficit]
             while trials:
                 core = trials.pop(0)
@@ -2568,6 +2588,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                         and min(budget, control.remaining(control.reserve_seconds)) < control.incumbent_latency_seconds):
                     if control.search_open():
                         control.mark_stop('time_limit')
+                        short_slice = True
                     status = cp_model.UNKNOWN
                     break
                 solver = trial_solver
@@ -2582,7 +2603,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                         *control.phase_timings['strict_probe_attempts'],
                         {'candidates': control.context['candidates'], 'core': core,
                          'seconds': attempt_ended - attempt_started, 'status': solver.status_name(status),
-                         **({'stop_reason': control.stop_reason} if control.stop_reason else {})}]
+                         **({'stop_reason': control.last_search_stop_reason} if control.last_search_stop_reason else {})}]
                 if deterministic:
                     spent[0] += control.last_solve_deterministic_time
                 if names[tier] == 'coverage' and values is not None and status in (cp_model.UNKNOWN, cp_model.INFEASIBLE):
@@ -2610,59 +2631,73 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     del evaluator  # Do not retain a second solver reference across later trials.
                 if status != cp_model.UNKNOWN or values is not None:
                     break
-                if (first_candidate_wall and not shortlist and not trials and control.last_search_budget is not None
+                if (managed_search and not shortlist and not trials and control.last_search_budget is not None
                         and search_extended(max(control.last_search_budget, control.search_spent + protected))):
                     # A bounded confirmation cannot use a later extension. Offer that time to unrestricted search.
+                    until = clock() + available_search() - protected
                     trials.append(False)
-            if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-                if values is not None:  # out of time before anything better: the schedule in hand stands
-                    outcome[tier] = {'tier': tier, 'name': names[tier], 'value': round(current()),
-                                     'proven_optimal': False, 'stopped_without_improvement': False,
-                                     'search_status': solver.status_name(status) if attempted else 'NOT_RUN'}
-                    if status == cp_model.INFEASIBLE:
-                        # The incumbent satisfies this tier's bound; infeasibility cannot be a proof.
-                        outcome[tier]['solver_inconsistency'] = True
-                        solver_warning(tier, 'infeasible_incumbent',
-                            f'Solver inconsistency in {stage_label(names[tier])}: search reported INFEASIBLE despite a '
-                            'feasible incumbent. The incumbent was kept; this stage has no optimality proof.')
-                    elif names[tier] == 'coverage':
-                        if round(current()) <= floor():
-                            outcome[tier]['proven_optimal'] = True
-                            coverage_gate_blocked = False
-                    if names[tier] == 'coverage' and not outcome[tier]['proven_optimal']:
-                        block_later_tiers()
-                    if control.fairness_plateau:
-                        outcome[tier].update(search=control.last_search)
-                    if ((names[tier] != 'coverage' or outcome[tier]['proven_optimal'])
-                            and status in (cp_model.UNKNOWN, cp_model.INFEASIBLE)
-                            and compiled_score_complete and not control.stopped and available_search() > 0):
-                        bound(tier, objective, current())
-                        continue
-                break
-            if not compiled_score_complete:
+            feasible = status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+            if not feasible:
+                if values is None:
+                    break
+                best = round(current())
+                proven = names[tier] == 'coverage' and status != cp_model.INFEASIBLE and best <= floor()
+                outcome[tier] = {'tier': tier, 'name': names[tier], 'value': best,
+                                 'proven_optimal': proven, 'stopped_without_improvement': False,
+                                 'search_status': solver.status_name(status) if attempted else 'NOT_RUN'}
+                if status == cp_model.INFEASIBLE:
+                    # The incumbent satisfies this tier's bound; infeasibility cannot be a proof.
+                    outcome[tier]['solver_inconsistency'] = True
+                    solver_warning(tier, 'infeasible_incumbent',
+                        f'Solver inconsistency in {stage_label(names[tier])}: search reported INFEASIBLE despite a '
+                        'feasible incumbent. The incumbent was kept; this stage has no optimality proof.')
+            elif not compiled_score_complete:
                 # The kept coverage incumbent has a deficit value even without compiled score values.
                 outcome = {t: row for t, row in outcome.items() if t < tier}
                 outcome[tier] = {'tier': tier, 'name': names[tier], 'value': round(current()),
                                  'proven_optimal': False, 'stopped_without_improvement': control.stalled,
                                  'search_status': solver.status_name(status)}
                 break
-            values, pairs, overtime_values, lead_values = keep_incumbent()
-            best = round(current())
-            for t, row in outcome.items():  # every receipt describes the final incumbent, including tolerance spent
-                now = solver.value(sum(objectives[t]))
-                if now != row['value']:
-                    row.update(value=now, proven_optimal=False)
-            outcome[tier] = {'tier': tier, 'name': names[tier], 'value': best,
-                             # A stopped search claims no proof for a later tier it was improving; coverage at its floor
-                             # stays proven, since later tiers and the coverage warning depend on it.
-                             'proven_optimal': status == cp_model.OPTIMAL and not shortlist or best <= floor() and (
-                                 not control.stopped or names[tier] == 'coverage'),
-                             'stopped_without_improvement': control.stalled, 'search_status': solver.status_name(status)}
-            if control.fairness_plateau:
+            else:
+                values, pairs, overtime_values, lead_values = keep_incumbent()
+                best = round(current())
+                for t, row in outcome.items():  # every receipt describes the final incumbent, including tolerance spent
+                    now = solver.value(sum(objectives[t]))
+                    if now != row['value']:
+                        row.update(value=now, proven_optimal=False)
+                # Coverage at its floor stays proven even when the operator stopped the search.
+                proven = status == cp_model.OPTIMAL and not shortlist or best <= floor() and (
+                    not control.stopped or names[tier] == 'coverage')
+                outcome[tier] = {'tier': tier, 'name': names[tier], 'value': best, 'proven_optimal': proven,
+                                 'stopped_without_improvement': control.stalled, 'search_status': solver.status_name(status)}
+            if attempted and control.fairness_plateau:
                 outcome[tier]['search'] = control.last_search
             if feasibility_only:
                 break
-            bound(tier, objective, objective_bound(best, 0))
+            remaining = available_search()
+            stop_reason = control.last_search_stop_reason if attempted else None
+            timed_out = short_slice or (
+                status in (cp_model.UNKNOWN, cp_model.FEASIBLE)
+                and (stop_reason in {'time_limit', 'slice_limit'} or stop_reason is None and remaining <= 0))
+            if not shortlist and managed_search:
+                if timed_out:
+                    if not proven:
+                        # Reconcile under the job lock only when no more tiers can use this allocation.
+                        used_budget = (control.last_search_budget or allocated_budget) if attempted else allocated_budget
+                        exhausted = tier, max(control.search_spent, allocated_budget, used_budget)
+                    elif remaining > 0:
+                        exhausted = None
+                elif attempted:
+                    exhausted = None
+            if names[tier] == 'coverage' and not proven and (not feasible or pending_tiers):
+                if not shortlist or not feasible and not timed_out:
+                    coverage_gate_blocked = True
+                pending_tiers.clear()
+            elif feasible or (status in (cp_model.UNKNOWN, cp_model.INFEASIBLE)
+                             and compiled_score_complete and remaining > 0):
+                bound(tier, objective, objective_bound(best, 0))
+            else:
+                pending_tiers.clear()
         if shortlist and values is None and status == cp_model.INFEASIBLE:
             # Only the full candidate model can establish a conflict, even if Stop prevents widening.
             status = cp_model.UNKNOWN
@@ -2670,13 +2705,13 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             and any(name == 'coverage' for name in names)):
         block_later_tiers()
         coverage_gate_blocked = False
+    if coverage_gate_blocked:
+        block_later_tiers()
     if values is not None and compiled_score_complete:  # only complete score values can prove objective bounds
         for tier, penalties in enumerate(objectives):
             if (not penalties and not feasibility_only and outcome.get(tier, {}).get('search_status') != 'NOT_RUN'
                     and all(t in outcome for t in searched if t < tier)):
                 outcome[tier] = {'tier': tier, 'name': names[tier], 'value': 0, 'proven_optimal': True}
-    if coverage_gate_blocked:
-        block_later_tiers()
     tiers = [outcome[tier] for tier in sorted(outcome)]
     desired_row = next((row for row in tiers if row['name'] == 'desired_coverage'), None)
     if values is not None and desired_row and desired_row['value']:

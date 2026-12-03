@@ -155,6 +155,17 @@ def test_running_search_observes_added_time_and_stop_from_heartbeat(h, monkeypat
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('extension_first', [True, False])
 def test_add_time_and_exhaustion_share_the_job_lock(budget_h, monkeypatch, extension_first):
+    assert_add_time_exhaustion_order(budget_h, monkeypatch, extension_first, 'first_candidate')
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('extension_first', [True, False])
+@pytest.mark.parametrize('exit_path', ['feasible', 'unknown', 'short_slice'])
+def test_add_time_and_incumbent_exhaustion_share_the_job_lock(budget_h, monkeypatch, extension_first, exit_path):
+    assert_add_time_exhaustion_order(budget_h, monkeypatch, extension_first, exit_path)
+
+
+def assert_add_time_exhaustion_order(budget_h, monkeypatch, extension_first, exit_path):
     h = budget_h
     duty = h.configure('assignment_types', {'name': 'Required cover', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
@@ -164,17 +175,21 @@ def test_add_time_and_exhaustion_share_the_job_lock(budget_h, monkeypatch, exten
         revision=workspace['revision'])['job']
     job_id, engine = job['id'], h.app.state.engine
     assert engine.dialect.name == 'postgresql'
-    confirmation, heartbeat_read, heartbeat_held = threading.Event(), threading.Event(), threading.Event()
-    release_confirmation, release_heartbeat, closed = threading.Event(), threading.Event(), threading.Event()
-    extended_search = threading.Event()
+    exhaustion, heartbeat_read, heartbeat_held = threading.Event(), threading.Event(), threading.Event()
+    release_search, release_heartbeat, closed = threading.Event(), threading.Event(), threading.Event()
+    extended_search, time_stopped = threading.Event(), threading.Event()
     heartbeat_job, close_generation_search = worker.heartbeat_job, worker.close_generation_search
     native = cp_model.CpSolver.solve
+    stage, stop_search = solver_control.SolverControl.stage, cp_model.CpSolver.stop_search
+    with_incumbent = exit_path != 'first_candidate'
+    target_stage = 'improving' if with_incumbent else 'finding'
+    time_limited_solver = None
     elapsed, calls = [0.0], []
     clock = SimpleNamespace(monotonic=lambda: elapsed[0], thread_time=solver_control.time.thread_time)
 
     def record_heartbeat(db, claim, progress):
         alive = heartbeat_job(db, claim, progress)
-        if alive and progress.get('stage') == 'finding' and confirmation.is_set() and not heartbeat_read.is_set():
+        if alive and progress.get('stage') == target_stage and exhaustion.is_set() and not heartbeat_read.is_set():
             control = db.get(m.Job, claim['id']).search_control
             assert control['minutes'] == 1
             heartbeat_read.set()
@@ -191,7 +206,49 @@ def test_add_time_and_exhaustion_share_the_job_lock(budget_h, monkeypatch, exten
             event.listen(db, 'after_commit', lambda _: closed.set(), once=True)
         return controls
 
+    def hold_search():
+        exhaustion.set()
+        assert release_search.wait(15), 'The command and exhausted search were not ordered'
+
+    def report_stage(control, name, **details):
+        stage(control, name, **details)
+        if exit_path == 'short_slice' and name == 'improving' and not exhaustion.is_set():
+            hold_search()
+
+    def interrupt(solver):
+        if solver is time_limited_solver:
+            time_stopped.set()
+        stop_search(solver)
+
     def solve(solver, model, callback):
+        nonlocal time_limited_solver
+        if with_incumbent:
+            if solver.parameters.max_time_in_seconds != float('inf'):
+                return native(solver, model, callback)  # Score completion has its own finite budget.
+            calls.append(('core' in solver.parameters.subsolvers, solver.parameters.cp_model_presolve))
+            call = len(calls)
+            if call == 1:
+                native(solver, cp_model.CpModel(), None)
+                elapsed[0] += 30
+                return cp_model.UNKNOWN
+            if call == 2:
+                elapsed[0] += 29 if exit_path == 'short_slice' else 5
+                return native(solver, model, callback)
+            if call == 3 and exit_path != 'short_slice':
+                native(solver, model if exit_path == 'feasible' else cp_model.CpModel(),
+                       callback if exit_path == 'feasible' else None)
+                time_limited_solver = solver
+                hold_search()
+                elapsed[0] += 25
+                assert time_stopped.wait(5), 'The watcher did not stop at the cached budget'
+                return cp_model.FEASIBLE if exit_path == 'feasible' else cp_model.UNKNOWN
+            assert extension_first
+            assert model.proto.solution_hint.vars, 'The extended improvement lost its incumbent'
+            elapsed[0] += 35
+            status = native(solver, model, callback)
+            extended_search.set()
+            return status
+
         if len(calls) >= 4:
             return native(solver, model, callback)
         core, presolve = 'core' in solver.parameters.subsolvers, solver.parameters.cp_model_presolve
@@ -200,8 +257,7 @@ def test_add_time_and_exhaustion_share_the_job_lock(budget_h, monkeypatch, exten
         if call <= 3:
             native(solver, cp_model.CpModel(), None)
         if call == 3:
-            confirmation.set()
-            assert release_confirmation.wait(15), 'The command and confirmation were not ordered'
+            hold_search()
         elapsed[0] += (30, 5, 25, 35)[call - 1]
         if call == 2:
             return cp_model.INFEASIBLE
@@ -214,7 +270,9 @@ def test_add_time_and_exhaustion_share_the_job_lock(budget_h, monkeypatch, exten
 
     monkeypatch.setattr(cp_sat, 'time', clock)
     monkeypatch.setattr(solver_control, 'time', clock)
+    monkeypatch.setattr(solver_control.SolverControl, 'stage', report_stage)
     monkeypatch.setattr(cp_model.CpSolver, 'solve', solve)
+    monkeypatch.setattr(cp_model.CpSolver, 'stop_search', interrupt)
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
     monkeypatch.setattr(worker, 'heartbeat', hold_heartbeat)
     monkeypatch.setattr(worker, 'heartbeat_job', record_heartbeat)
@@ -225,13 +283,13 @@ def test_add_time_and_exhaustion_share_the_job_lock(budget_h, monkeypatch, exten
         try:
             assert heartbeat_held.wait(15), 'The next heartbeat did not wait after reading the old allowance'
             if not extension_first:
-                release_confirmation.set()
+                release_search.set()
                 assert closed.wait(15), 'Exhaustion did not close search under the job lock'
             reply = h.command('coordinator', 'job.add_time', {'minutes': 1, 'reason': 'Allow more search'},
                               job_id, status=200 if extension_first else 409)
             if extension_first:
                 assert reply['job']['search_control']['minutes'] == 2
-                release_confirmation.set()
+                release_search.set()
                 assert extended_search.wait(15), 'The accepted minute was not used with heartbeat delivery held'
             else:
                 assert reply['error']['code'] == 'JOB_STATE'
@@ -239,29 +297,69 @@ def test_add_time_and_exhaustion_share_the_job_lock(budget_h, monkeypatch, exten
                     row = db.get(m.Job, job_id)
                     assert row.status == 'running' and row.search_control['minutes'] == 1
         finally:
-            release_confirmation.set()
+            release_search.set()
             release_heartbeat.set()
         assert ran.result(timeout=15)
 
-    initial_calls = [(True, True), (False, True), (False, False)]
-    assert calls == ([*initial_calls, (False, True)] if extension_first else initial_calls)
+    initial_calls = [(True, True), (False, True)]
+    if exit_path != 'short_slice':
+        initial_calls.append((False, False))
+    assert calls == ([*initial_calls, (False, not with_incumbent)] if extension_first else initial_calls)
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'succeeded' and row.attempts == 1
         result = row.result
         charged = [attempt['seconds'] for attempt in result['phase_timings']['strict_probe_attempts']]
-        assert charged == ([30, 30, 35] if extension_first else [30, 30])
-        assert row.search_control['spent_seconds'] == result['search_elapsed_seconds'] == (95 if extension_first else 60)
+        if with_incumbent:
+            assert charged == [30, 29 if exit_path == 'short_slice' else 5]
+        else:
+            assert charged == ([30, 30, 35] if extension_first else [30, 30])
+        spent = (59 if exit_path == 'short_slice' else 60) + (35 if extension_first else 0)
+        assert row.search_control['spent_seconds'] == result['search_elapsed_seconds'] == spent
         assert result['time_limit_seconds'] == (120 if extension_first else 60)
         assert 'conflict' not in result
-        if extension_first:
+        if extension_first or with_incumbent:
             assert result['status'] == 'candidate_feasible' and result['validation']['valid']
             assert len(result['additions']) == 1
+            if not extension_first:
+                weighted = next(row for row in result['objectives'] if row['name'] == 'weighted')
+                expected = {'feasible': 'FEASIBLE', 'unknown': 'UNKNOWN', 'short_slice': 'NOT_RUN'}
+                assert weighted['search_status'] == expected[exit_path]
         else:
             assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
             assert result['additions'] == result['removals'] == []
         assert len(list(db.scalars(select(m.AuditEvent.id).where(
             m.AuditEvent.action == 'job.add_time', m.AuditEvent.target_id == job_id)))) == int(extension_first)
+
+
+def test_search_close_write_timeout_keeps_the_job_result(h, monkeypatch, caplog):
+    job_id = unscoped_generation_job(h)
+    write = worker.retry_write
+    write_options = threading.local()
+    serialized_close = []
+
+    def record_write(engine, operation, *args, **kwargs):
+        write_options.serialize = kwargs.get('serialize', True)
+        return write(engine, operation, *args, **kwargs)
+
+    def time_out(db, claim, progress, extension_after):
+        serialized_close.append(write_options.serialize)
+        raise DatabaseWriteTimeout()
+
+    def solve(snapshot, *, close_search, search_control, **kwargs):
+        close_search(300, 300)
+        assert search_control()['minutes'] == 5
+        return {'status': 'needs_more_time', 'additions': [], 'removals': []}
+
+    monkeypatch.setattr(worker, 'retry_write', record_write)
+    monkeypatch.setattr(worker, 'close_generation_search', time_out)
+    monkeypatch.setattr(cp_sat, 'generate', solve)
+    engine = h.app.state.engine
+    assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'))
+    assert serialized_close == [False] and 'job_search_close_deferred' in caplog.text
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.result['status'] == 'needs_more_time'
 
 
 @pytest.mark.postgres
