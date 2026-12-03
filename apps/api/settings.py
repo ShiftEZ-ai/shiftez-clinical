@@ -225,6 +225,7 @@ class Settings:
     vapid_draining_keys: str = field(default="", repr=False)
     vapid_key_id: str = ""
     vapid_subject: str = ""
+    push_acceptance_max_age_days: int = 30
     # Legacy generation-run supersession history is scanned off-writer in bounded passes.
     worker_supersession_interval_seconds: int = 60
     worker_supersession_workspaces: int = 50
@@ -281,7 +282,7 @@ class Settings:
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute", "rate_feed_per_hour", "rate_feed_address_per_hour",
                             "bulk_max_items", "bulk_direct_max", "bulk_staged_days", "rate_bulk_preview_per_minute",
-                            "generation_resume_days", "feasibility_second_pass_seconds", "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
+                            "generation_resume_days", "push_acceptance_max_age_days", "feasibility_second_pass_seconds", "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
                             "worker_projection_retry_seconds", "worker_projection_retry_max_seconds",
                             "worker_supersession_interval_seconds", "worker_supersession_workspaces", "worker_supersession_batch_size",
                             "worker_supersession_retry_max_seconds",
@@ -333,6 +334,8 @@ class Settings:
         data_key_from_secret(self.fmuc_data_key)
         if self.vapid_private_key and (not self.vapid_key_id or not self.vapid_subject):
             raise RuntimeError("FMUC_VAPID_KEY_ID and FMUC_VAPID_SUBJECT are required with FMUC_VAPID_PRIVATE_KEY")
+        if not 1 <= self.push_acceptance_max_age_days <= 365:
+            raise RuntimeError("ROTA_PUSH_ACCEPTANCE_MAX_AGE_DAYS must be from 1 to 365")
         if not 1 <= self.worker_heartbeat_max_age_seconds <= 86400:
             raise RuntimeError("FMUC_WORKER_HEARTBEAT_MAX_AGE_SECONDS must be from 1 to 86400")
         if not 1 <= self.worker_email_max_per_pass <= 10000:
