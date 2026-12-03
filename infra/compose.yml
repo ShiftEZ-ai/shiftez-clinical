@@ -9,6 +9,11 @@ x-restricted: &restricted
   read_only: true
   cap_drop: [ALL]
 
+x-healthcheck: &healthcheck
+  interval: 5s
+  timeout: 5s
+  retries: 6
+
 x-app: &app
   <<: *restricted
   image: ${APP_IMAGE_REPOSITORY:?required}@sha256:${APP_IMAGE_SHA256:?required}
@@ -22,6 +27,8 @@ services:
   db:
     <<: *container
     restart: unless-stopped
+    stop_grace_period: 60s
+    shm_size: 256m
     image: ${DATABASE_IMAGE_REPOSITORY:?required}@sha256:${DATABASE_IMAGE_SHA256:?required}
     env_file: ${DATABASE_ENV_FILE:?required}
     environment:
@@ -45,6 +52,8 @@ services:
     mem_limit: ${DATABASE_MEMORY:?required}
     networks: [data]
     healthcheck:
+      <<: *healthcheck
+      start_period: 120s
       test: [CMD-SHELL, 'pg_isready -q -h localhost -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
 
   api:
@@ -66,6 +75,8 @@ services:
     mem_limit: ${API_MEMORY:?required}
     networks: [default, data]
     healthcheck:
+      <<: *healthcheck
+      start_period: 60s
       test:
         - CMD
         - python
@@ -97,6 +108,8 @@ services:
     mem_limit: ${WORKER_MEMORY:?required}
     networks: [default, data]
     healthcheck:
+      <<: *healthcheck
+      start_period: 90s
       test:
         - CMD
         - python
@@ -153,6 +166,8 @@ services:
       default:
         ipv4_address: ${EDGE_IPV4:?required}
     healthcheck:
+      <<: *healthcheck
+      start_period: 30s
       test: [CMD, wget, -qO, /dev/null, 'http://localhost:8080/live']
 
 networks:
@@ -163,6 +178,9 @@ networks:
           ip_range: ${RUNTIME_DYNAMIC_SUBNET:?required}
   data:
     internal: true
+    ipam:
+      config:
+        - subnet: ${DATA_SUBNET:?required}
 
 volumes:
   database:

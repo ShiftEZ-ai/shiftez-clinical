@@ -42,6 +42,9 @@ def test_runtime_uses_pinned_images_without_host_exposure():
             assert service["restart"] == "unless-stopped"
             healthcheck = service["healthcheck"]
             assert not healthcheck.get("disable", False)
+            for setting in ("start_period", "interval", "timeout"):
+                assert re.fullmatch(r"[1-9][0-9]*s", healthcheck[setting])
+            assert healthcheck["retries"] > 0
             mode, executable, *_ = healthcheck["test"]
             assert mode in {"CMD", "CMD-SHELL"} and executable.strip()
     assert services["api"]["image"] == services["worker"]["image"] == services["migration"]["image"]
@@ -54,6 +57,7 @@ def test_migration_is_explicit_and_runtime_roles_have_separate_inputs():
     config = compose()
     services = config["services"]
     assert config["networks"]["data"]["internal"] is True
+    assert config["networks"]["data"]["ipam"]["config"] == [{"subnet": "${DATA_SUBNET:?required}"}]
     assert services["db"]["networks"] == services["migration"]["networks"] == ["data"]
     assert "data" not in services["edge"].get("networks", [])
     assert all("data" in services[name]["networks"] for name in ("api", "worker"))
@@ -86,6 +90,8 @@ def test_edge_uses_a_fixed_private_address_and_mounts_tls_files():
 
 def test_database_and_edge_probes_check_their_local_listeners():
     services = compose()["services"]
+    assert services["db"]["stop_grace_period"] == "60s"
+    assert services["db"]["shm_size"] == "256m"
     assert services["db"]["healthcheck"]["test"][0] == "CMD-SHELL"
     assert "pg_isready -q -h localhost" in services["db"]["healthcheck"]["test"][1]
     assert services["edge"]["healthcheck"]["test"] == [
