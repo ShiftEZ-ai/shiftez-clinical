@@ -142,6 +142,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('queue landing', 'push', 'refs/heads/dev', True, {}, full - {'unit', 'browser'}),
             ('pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full),
             ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
+            ('no affected units', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'unit'}),
             ('merge group', 'merge_group', 'refs/heads/queue', True, {}, full),
             ('preview push', 'push', 'refs/heads/preview', True, {}, full),
             ('release branch push', 'push', 'refs/heads/release/v1.2.3', True, {}, full),
@@ -193,6 +194,7 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs.checks.outputs.queue_run == ''": not queue_run,
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
                         "needs.checks.outputs.browser_count != '0'": label != 'no affected browsers',
+                        "needs.checks.outputs.unit_count != '0'": label != 'no affected units',
                     }
                     for expression, value in values.items():
                         condition = condition.replace(expression, str(value))
@@ -338,28 +340,29 @@ class ImporterV34Tests(unittest.TestCase):
             ('12:1', 'refs/heads/main', 'schedule', 'success', 'false', skipped, False, False),
             ('', 'refs/heads/main', 'schedule', 'success', 'false', skipped, False, False, scope, False),
         )
-        browser_cases = [
-            ('pull_request', dict(success, browser='skipped'), '0', True),
-            ('pull_request', dict(success, browser='skipped'), '1', False),
-            ('pull_request', dict(success, browser='cancelled'), '0', False),
-            ('pull_request', dict(success, browser='failure'), '0', False),
-            ('pull_request', dict(success, browser='skipped', unit='skipped'), '0', False),
-            ('merge_group', dict(success, browser='skipped'), '0', False),
-        ]
         all_cases = [('', 'refs/heads/main', *case) for case in cases] + list(reuse_cases + invalid_selection_cases)
-        all_cases += [('', 'refs/heads/main', event, 'skipped', None, results, verdict, False, '', False, pr_base, count)
-                      for event, results, count, verdict in browser_cases]
+        for suite in ('unit', 'browser'):
+            suite_cases = (
+                ('pull_request', dict(success, **{suite: 'skipped'}), '0', True),
+                ('pull_request', dict(success, **{suite: 'skipped'}), '1', False),
+                ('pull_request', dict(success, **{suite: 'cancelled'}), '0', False),
+                ('pull_request', dict(success, **{suite: 'failure'}), '0', False),
+                ('pull_request', dict(success, browser='skipped', unit='skipped'), '0', False),
+                ('merge_group', dict(success, **{suite: 'skipped'}), '0', False),
+            )
+            all_cases += [('', 'refs/heads/main', event, 'skipped', None, results, verdict, False,
+                           '', False, pr_base, suite, count) for event, results, count, verdict in suite_cases]
         for queue_run, ref, event, budget, admitted, results, verdict, deferred, *pilot in all_cases:
             declared_scope, pilot_runs, *trusted = pilot or ('', False)
-            browser_count = trusted[1] if len(trusted) == 2 else None
             with self.subTest(event=event, budget=budget, admitted=admitted, results=results,
                               queue_run=queue_run, ref=ref, scope=declared_scope, trusted=trusted), \
                  tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as directory:
                 needs = {job: {'result': result} for job, result in results.items()}
                 if queue_run:
                     needs['checks'].setdefault('outputs', {})['queue_run'] = queue_run
-                if browser_count is not None:
-                    needs['checks'].setdefault('outputs', {})['browser_count'] = browser_count
+                if len(trusted) == 3:
+                    _, suite, count = trusted
+                    needs['checks'].setdefault('outputs', {})[f'{suite}_count'] = count
                 if declared_scope:
                     needs['checks'].setdefault('outputs', {}).update(
                         quota_scope=declared_scope, trusted_sha=trusted[0] if trusted else pr_base)
@@ -427,7 +430,7 @@ class ImporterV34Tests(unittest.TestCase):
         # File weights and job limits use separate hosted samples.
         durations = Path(__file__).resolve().parents[1] / 'ci/hosted-durations.json'
         source_runs = json.loads(durations.read_text(encoding='utf-8'))['source_run_ids']
-        self.assertCountEqual(source_runs, [47123277903, 47132013747])
+        self.assertCountEqual(source_runs, [47207812846, 47210019795])
 
         config = durations.with_name('bootstrap-settings.json')
         groups = json.loads(config.read_text(encoding='utf-8'))['merge_group_shards']
