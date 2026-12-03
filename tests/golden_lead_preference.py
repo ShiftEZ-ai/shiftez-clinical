@@ -28,11 +28,18 @@ def check_required_lead_order(data, ids, spec):
         for proposal in (_generate(snapshot, 5), solve(snapshot, 11)):
             assert lead_on(feasible(snapshot, proposal)) == [chosen]
 
+    def lead_errors(snapshot):
+        return {f['code'] for f in evaluate(snapshot)['findings']
+                if f['rule_id'] == policy['id'] and f['severity'] == 'error'}
+
     wrong = copy.deepcopy(ordered)
     place(wrong, sid, [first, {'person_id': fallback, 'team_lead': True}])
-    findings = evaluate(wrong)['findings']
-    assert {f['code'] for f in findings if f['rule_id'] == policy['id'] and f['severity'] == 'error'} == {
-        'LEAD_NOT_QUALIFIED', 'LEAD_GAP'}
+    ordered_errors = lead_errors(wrong)
+    assert ordered_errors == {'LEAD_NOT_QUALIFIED', 'LEAD_GAP'}
+    [wrong_line] = next(p for p in wrong['policies'] if p['id'] == policy['id'])['definition']['rule']['lines']
+    wrong_line['settings']['team_lead_requirement'].pop('selection_order')
+    unordered_errors = lead_errors(wrong)
+    assert not unordered_errors
     check_engines(ordered, first)
 
     only_fallback = copy.deepcopy(ordered)
@@ -58,14 +65,15 @@ def check_required_lead_order(data, ids, spec):
                        for f in validation['findings'])
         solved = solve(snapshot, 11)
         assert solved['status'] in {'requirements_conflict', 'candidate_with_gaps'}, solved
+    return len(ordered_errors - unordered_errors)
 
 
 @register_check
 def check_lead_preference(data, ids, spec):
-    check_required_lead_order(data, ids, spec)
+    lead_bindings = check_required_lead_order(data, ids, spec)
     data = copy.deepcopy(data)
     lead = next(p for p in data['policies'] if p['id'] == ids['lead'])
-    lead['definition']['rule']['lines'][0]['settings'].pop('team_lead_requirement')
+    lead['definition']['rule']['lines'][0]['settings']['team_lead_requirement'].pop('selection_order')
     expected = spec['expect']['preferred_lead']
     preferred, alternate = ids[expected['preferred']], ids[expected['alternate']]
     sid = ids['duty']
@@ -147,7 +155,7 @@ def check_lead_preference(data, ids, spec):
     shared_lead = next(p for p in shared['policies'] if p['id'] == ids['lead'])
     line = shared_lead['definition']['rule']['lines'][0]
     line['where']['conditions'][0]['values'].append(second_type)
-    line['settings'] = {'team_lead_requirement': {'count_scope': 'concurrent_duties'}}
+    line['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
     shared_preference = next(p for p in shared['policies'] if p['id'] == ids['pref'])
     shared_preference['definition']['rule']['lines'][0]['where']['conditions'][0]['values'] = [second_type]
     candidate = feasible(shared, solve(shared, spec['expect']['seed_robustness']['seeds'][0]))
@@ -156,4 +164,4 @@ def check_lead_preference(data, ids, spec):
     assert_margin(candidate, second['id'], sid, alternate)
     return {'assertions': {'preferred_lead', 'seed_robustness', 'score_item', 'mixed_levels', 'concurrent_lead',
                            'score_margin', 'required_lead_order'},
-            'bindings': {'pref': bindings, 'lead': 2}}
+            'bindings': {'pref': bindings, 'lead': lead_bindings}}
