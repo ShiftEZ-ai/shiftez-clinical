@@ -21,7 +21,7 @@ def assert_receipt(h, job_id, workspace_id, expected):
     return detail['result']
 
 
-def test_repeated_generation_apply_leaves_draft_and_receipt_unchanged(h, monkeypatch):
+def test_large_generation_edit_preserves_the_apply_and_undo_receipts(h, monkeypatch):
     w = h.shift(h.workspace(), people=[])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                     revision=w['revision'])['job']
@@ -49,6 +49,18 @@ def test_repeated_generation_apply_leaves_draft_and_receipt_unchanged(h, monkeyp
         assert refused['error']['code'] == code
         assert h.detail(applied) == detail
         assert h.get('coordinator', '/api/jobs/' + job['id'])['job'] == stored_job
+
+    undone = h.command('coordinator', 'workspace.undo', {
+        'undo_of': applied['undo_change_id'], 'reason': 'Undo reviewed placements'}, applied['id'], applied['revision'])
+    delta = undone['delta']
+    assert delta['base_revision'] == applied['revision']
+    assert delta['revision'] == undone['workspace']['revision']
+    assert delta['current_fingerprint'] and delta['shifts'] == undone['shifts'] and delta['shifts']
+    assert all(not row['participants'] for row in delta['shifts'])
+    restored = h.detail(undone['workspace'])
+    assert all(not row['participants'] for row in restored['shifts'])
+    job_after = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    assert job_after['status'] == 'succeeded' and job_after['result']['reconciliation']['status'] == 'undone'
 
 
 @pytest.mark.parametrize('harness_name', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

@@ -83,11 +83,14 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   // The server's order (snapshots.workspace_shifts): start, then id.
   const shifts=[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
   const old=held.workspace.validation||{};
-  const inScope=(scope:{shift_ids?:string[];person_ids?:string[]}|undefined)=>{const s=new Set(scope?.shift_ids||[]),p=new Set(scope?.person_ids||[]);
-    return (r:Row)=>s.has(String(r.shift_id))||!!r.person_id&&p.has(String(r.person_id));};
-  const replaced=(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items:Row[]}|undefined)=>{
-    if(!part)return held;const hit=inScope(part);return [...(held||[]).filter(r=>!hit(r)),...part.items];};
-  const findings=replaced(old.findings,d.findings),coverage=replaced(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
+  const replaced=(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items:Row[]}|undefined,findings=false)=>{
+    if(!part)return held;
+    const shifts=new Set(part.shift_ids||[]),people=new Set(part.person_ids||[]);
+    const inScope=(row:Row)=>shifts.has(String(row.shift_id))||!!row.person_id&&people.has(String(row.person_id))
+      ||findings&&Array.isArray(row.detail?.affected_shift_ids)&&row.detail.affected_shift_ids.some((id:unknown)=>shifts.has(String(id)));
+    return [...(held||[]).filter(row=>!inScope(row)),...part.items];
+  };
+  const findings=replaced(old.findings,d.findings,true),coverage=replaced(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
   // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings and coverage, patched, stay.
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
   const summary=(w.validation||reply!.validation||{}) as Row;
