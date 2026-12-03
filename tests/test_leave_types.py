@@ -145,6 +145,36 @@ def test_archived_request_approval_undo_and_all_read_projections(h):
     assert again['leave_type_id'] == typ['id']
 
 
+@pytest.mark.parametrize('mode, colleague_type_visible', [('none', False), ('type', True), ('details', True)])
+def test_availability_list_follows_department_display(h, mode, colleague_type_visible):
+    person_id, colleague_id = h.seed['people'][:2]
+    own_type, colleague_type = selected(h), selected(h, 'STUDY')
+    own = absence(h, own_type, leave_type='Synthetic own type text')
+    colleague = absence(h, colleague_type, person_id=colleague_id, leave_type='Synthetic colleague type text')
+    identity(h, 'availability_coordinator', ['coordinator'], person=person_id)
+    identity(h, 'availability_approver', ['approver'], person=person_id)
+    setting(h, mode)
+
+    for reader in ('staff', 'availability_coordinator', 'availability_approver'):
+        response = h.client(reader).get('/api/availability')
+        assert response.status_code == 200, response.text
+        rows = {row['id']: row for row in response.json()['availability']}
+        assert set(rows) == ({own['id']} if reader == 'staff' else {own['id'], colleague['id']})
+        assert 'Synthetic private leave note' not in response.text
+        for row in rows.values():
+            assert 'private_reason' not in row and 'note' not in row
+        own_row = rows[own['id']]
+        assert (own_row['person_id'], own_row['leave_type_id'], own_row['leave_type_name'], own_row['leave_type']) == (
+            person_id, own_type['id'], own_type['name'], 'Synthetic own type text')
+        if reader != 'staff':
+            colleague_row = rows[colleague['id']]
+            assert colleague_row['person_id'] == colleague_id
+            assert colleague_row['counts_as_unavailable'] == colleague['counts_as_unavailable']
+            assert (colleague_row['leave_type_id'], colleague_row['leave_type_name'], colleague_row['leave_type']) == (
+                (colleague_type['id'], colleague_type['name'], 'Synthetic colleague type text')
+                if colleague_type_visible else (None, '', ''))
+
+
 @pytest.mark.parametrize('mode', ['none', 'type', 'details'])
 def test_planning_and_calendar_display_share_catalogue_name(h, mode):
     typ = selected(h)
