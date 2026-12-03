@@ -6245,6 +6245,8 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark:not(.cov-cell>*),.app-footer :is(button,a[href])){position:relative}  /* an absolute mark already holds its ::after */
   :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark,.app-footer :is(button,a[href]))::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
   :root .wk-cell button.iss-mark::after{inset-inline:min(0px,calc(100% - var(--target))) 0}  /* a week cell's marker sits at its end: its tap area grows inwards, never past the last day's edge into the grid's scroll */
+  :root .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) + var(--target) - 5px)}  /* so the first line clears that whole inward tap area, and its own marker stays tappable */
+  :root .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--target) - 5px)}
   :root .health-pills:has(>button){row-gap:calc(var(--target) - 28px)}  /* wrapped pills' targets never overlap */
   :root .app-footer{min-height:calc(var(--target) + 1px + env(safe-area-inset-bottom));padding-block:0 env(safe-area-inset-bottom)}
   :root .app-footer>:is(.page-status,.service-status){align-self:stretch}
