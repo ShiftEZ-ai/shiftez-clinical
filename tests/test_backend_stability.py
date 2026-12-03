@@ -303,10 +303,11 @@ def test_cold_department_draft_open_after_apply(pg, request, capsys):
     assert metrics['job_status'] == 'applied' and metrics['proposal_input_stale'] is True
     assert metrics['retained_evidence'] == len(evidence)
 
-    # Once the queued worker checks the whole rota, the same read must show the result as current.
-    assert worker.process_one(engine, settings=pg.settings, kinds=('validation',))
+    # The main worker stores the whole-rota check so the same read can show it as current.
+    assert worker.process_one(engine, settings=pg.settings)
     with transaction(engine) as db:
-        assert db.get(m.Job, check_id).status == 'succeeded'
+        checked_job = db.get(m.Job, check_id)
+        assert checked_job.status == 'succeeded', checked_job.error_code
     checked = pg.get('coordinator', f'/api/workspaces/{workspace_id}?view=schedule')
     assert checked['workspace']['validation_current']
     assert checked['workspace']['validation']['valid']
