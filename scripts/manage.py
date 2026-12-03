@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+from urllib.parse import parse_qsl
 from urllib.request import url2pathname
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from alembic import command
@@ -122,14 +123,22 @@ def _sqlite_migration_inspection_url(url):
     if filename == ':memory:':
         return url
     if options.get('uri') and filename.startswith('file:'):
-        location = filename[5:].partition('?')[0].partition('#')[0]
+        # SQLAlchemy has already decoded the outer URL. A literal URI delimiter in its database
+        # component can change the filename or swallow the read-only mode passed to SQLite.
+        if '?' in url.database or '#' in filename:
+            raise ValueError('Invalid SQLite URI path: encode reserved characters for both URL layers')
+        location, _, native_query = filename[5:].partition('?')
+        native_modes = [value for key, value in parse_qsl(native_query, keep_blank_values=True) if key == 'mode']
+        if native_modes != ([url.query['mode']] if 'mode' in url.query else []):
+            raise ValueError('Invalid SQLite URI options: cannot establish a read-only open')
         mode = url.query.get('mode', 'rwc')
         if mode == 'memory' or location == ':memory:':
             return url
         if mode not in {'ro', 'rw', 'rwc'}:
             raise ValueError('Unsupported SQLite database open mode')
         readonly = url.update_query_dict({'mode': 'ro'})
-        local_path = not location.startswith('//') or location.startswith(('///', '//localhost/'))
+        location = location.removeprefix('//localhost') if location.startswith('//localhost/') else location
+        local_path = not location.startswith('//') or location.startswith('///')
         if mode != 'rwc' or 'vfs' in url.query or not local_path or not location:
             return readonly
         path = Path(url2pathname(location))

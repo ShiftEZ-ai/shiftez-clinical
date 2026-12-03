@@ -422,7 +422,7 @@ def test_foreground_admission_uses_current_session_before_recording_activity(req
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-@pytest.mark.parametrize('change', ['role', 'session'])
+@pytest.mark.parametrize('change', ['role', 'session', 'identity'])
 def test_workspace_response_uses_authority_from_its_own_snapshot(request, database, change, monkeypatch):
     from apps.api import auth
 
@@ -449,6 +449,8 @@ def test_workspace_response_uses_authority_from_its_own_snapshot(request, databa
                 role.revoked = True
                 writer.add(m.RoleBinding(identity_id=session.identity_id, department_id=session.department_id,
                                          role='staff', starts_on=date(2020, 1, 1)))
+            elif change == 'identity':
+                writer.get(m.Identity, session.identity_id).disabled = True
             else:
                 auth.revoke_session(session)
         with transaction(engine, write=True) as writer:
@@ -464,7 +466,8 @@ def test_workspace_response_uses_authority_from_its_own_snapshot(request, databa
         response = coordinator.get(path)
         assert committed == [workspace['revision'] + 1]
         assert response.status_code == (403 if change == 'role' else 401)
-        assert response.json()['error']['code'] == ('FORBIDDEN' if change == 'role' else 'SESSION_EXPIRED')
+        assert response.json()['error']['code'] == {
+            'role': 'FORBIDDEN', 'session': 'SESSION_EXPIRED', 'identity': 'ACCESS_REVOKED'}[change]
     finally:
         engine.dispose()
 

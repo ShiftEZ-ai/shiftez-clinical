@@ -194,8 +194,9 @@ def department_roles(db, department_id: str, effective: bool = True, *, day=None
 
 def _session_lookup(db, token_hash):
     marks = session_activity.table(db.connection())
-    return (select(Session, Department, marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at)
+    return (select(Session, Department, Identity, marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at)
             .join(Department, Department.id == Session.department_id)
+            .outerjoin(Identity, Identity.id == Session.identity_id)
             .outerjoin(marks, marks.c.session_id == Session.id).where(Session.token_hash == token_hash)
             .execution_options(populate_existing=True))
 
@@ -233,7 +234,7 @@ def _authorize_session(db, token, csrf, write, settings):
     limits = session_limits(department, settings)
     state = _session_with_activity(db, session, result, department.revision)
     _check_deadline(session, state, limits, moment)
-    identity = db.get(Identity, session.identity_id)
+    identity = result.Identity
     require(identity is not None and not identity.disabled, "ACCESS_REVOKED", "Access has been revoked", 401)
     if write:
         require(bool(csrf) and secrets.compare_digest(session.csrf_hash, digest(csrf)),

@@ -1,6 +1,7 @@
 """Application startup and shutdown run around context-managed test clients."""
 import asyncio
 from dataclasses import replace
+from datetime import timedelta
 from threading import Event
 
 import httpx
@@ -10,10 +11,12 @@ from sqlalchemy import event
 from apps.api import live
 from apps.api.main import create_app
 from apps.api.services import read_projection_warming
+from .clock_support import freeze_clock
 
 
 @pytest.mark.parametrize('h', ['sqlite', 'postgresql'], indirect=True)
-def test_first_home_uses_warm_session_selects(h):
+def test_first_home_uses_warm_session_selects(h, monkeypatch):
+    start = freeze_clock(monkeypatch)
     cookies = h.client('coordinator').cookies
     app = create_app(h.settings)
     statements = []
@@ -25,12 +28,15 @@ def test_first_home_uses_warm_session_selects(h):
     try:
         with TestClient(app, base_url=h.settings.public_origin, cookies=cookies) as client:
             assert all(sql.split()[0] in {'SELECT', 'SET'} for sql, _ in statements)
-            for _ in range(2):
+            # The steady read uses one lookup. A due activity mark checks authority before admission,
+            # under the admission lock and again in the response snapshot. All use the warm query.
+            for elapsed, lookups in ((0, 1), (2, 3)):
+                freeze_clock(monkeypatch, start + timedelta(minutes=elapsed))
                 statements.clear()
                 assert client.get('/api/home').status_code == 200
                 session_lookups = [hit for sql, hit in statements
                                    if sql.startswith('SELECT') and 'WHERE sessions.token_hash =' in sql]
-                assert session_lookups == ['CACHE_HIT', 'CACHE_HIT']
+                assert session_lookups == ['CACHE_HIT'] * lookups
     finally:
         app.state.engine.dispose()
 
