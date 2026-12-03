@@ -166,7 +166,7 @@ def test_the_planner_rules_panel_keeps_its_key_when_the_rule_sentences_arrive(br
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         page.route(re.compile(r'.*/rule-map$'), lambda route: route.fulfill(status=200, content_type='application/json', body=payload))
-        page.route(re.compile(r'.*/api/workspaces/[^/]+/rules-explained$'), held.append)
+        page.route(re.compile(r'.*/api/workspaces/[^/]+/rules-explained$'), lambda route: held.append(route))
         page.reload()
         expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible()
         open_planner(page, w)
