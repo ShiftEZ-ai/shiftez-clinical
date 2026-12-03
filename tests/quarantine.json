@@ -2455,26 +2455,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_h1_template_conflicts.py::test_partial_improvement_of_kept_gaps_does_not_discard_other_scheduling[case-iagfbkhpckaabpgoikmjapblpaniibfbcmiemaappgebajmebnggdjkbjpfaooeh]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 795,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_h1_template_conflicts.py::test_partial_improvement_of_kept_gaps_does_not_discard_other_scheduling[case-ogdmbkhpflhfbakfjmkbcjeongcghmjhlgchgmepnndgmpnheglcjgkgfeahkifj]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 795,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_home.py::test_coordinator_home_keeps_last_fix_summary_for_a_stale_draft",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",

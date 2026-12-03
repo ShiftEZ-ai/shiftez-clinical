@@ -86,5 +86,7 @@
   "tests/test_browser_login.py::test_sign_in_page_is_the_brand_and_the_form[case-gfgpnnhoilmljegmfaolbcnnpmdmekffplfikenacnmhmjpibjeelldlenfpijgi]",
   "tests/test_browser_login.py::test_sign_in_page_is_the_brand_and_the_form[case-hkiennikhmmnjlgpjeeaokmjhhnbgcoobdeimbgclfmjmhnikjiehmndpbbohdim]",
   "tests/test_client_branding.py::test_public_branding_is_read_field_by_field_with_only_local_images",
-  "tests/test_client_branding.py::test_static_startup_fallbacks_name_the_generated_default_app"
+  "tests/test_client_branding.py::test_static_startup_fallbacks_name_the_generated_default_app",
+  "tests/test_h1_template_conflicts.py::test_partial_improvement_of_kept_gaps_does_not_discard_other_scheduling[case-iagfbkhpckaabpgoikmjapblpaniibfbcmiemaappgebajmebnggdjkbjpfaooeh]",
+  "tests/test_h1_template_conflicts.py::test_partial_improvement_of_kept_gaps_does_not_discard_other_scheduling[case-ogdmbkhpflhfbakfjmkbcjeongcghmjhlgchgmepnndgmpnheglcjgkgfeahkifj]"
 ]
