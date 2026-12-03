@@ -9,10 +9,17 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the release branches. Changes to either land through pull requests.
 - A change lands only as a pull request through the merge queue with auto-merge, once its required check is green on
   the exact head; the queue's run on the combined tree squash-merges it. No human approval click, no merge train or
-  batch gate. There are no admission caps, drain flags or per-PR holds, except the one fair-share admission rule and
-  release holds, and no bypasses.
-- Fetch the target branch before cutting a change. Follow-up commits on an open pull request end with a merge
-  of the current target tip.
+  batch gate. Workflow job limits and the merge queue control concurrency.
+- Use the lane publisher for App pushes and pull requests. It runs the protected copy of the hook on every
+  App push through that path and returns refusals directly to the caller. Owner-login pushes follow the
+  protected release procedure. API commands use an environment with the GitHub credential helper disabled.
+- For an early local warning, set `git config --local core.hooksPath .githooks` once per clone and set
+  `shiftez.privateChecker` to the configured absolute path. This setting runs the current worktree's hook
+  wherever that checkout includes it.
+- The publisher ends a successful push with `WATCH <url> head=<sha>`. The pushing thread starts its PR watch
+  from that line so check results and merges wake it.
+- Fetch the target before cutting or updating a change. The pushed head must contain the current target tip.
+  For a critical change, pass the independent GO file for the exact pushed head to the App publisher.
 - One pull request per piece of work: its fixes, tests and docs stay on the same branch. Draft until the piece is
   done, then ready once. Batch findings that share a root cause; do not hold an independent fix for a whole audit.
   Every revision keeps working. About 500 changed lines is a review heuristic, not a limit. An unfinished feature
@@ -34,6 +41,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Every pull request has one owner until it is merged or closed. The owner watches its run and fixes any failure or
   conflict. A pull request dropped from the queue is fixed at its root cause and queued again; never retry an
   unchanged deterministic failure. A cancelled or skipped check is not a pass.
+- Every open PR is watched by its lane; a red PR gets action within 1 h; a lane finishes or closes its open PRs before opening new ones; a PR whose issue is Done is closed.
+- For the board check, run `python scripts/pr_hygiene.py <owner/repo>` under the repository App helper locally or with
+  `GITHUB_TOKEN` in CI. It lists open PRs with a red result on the current head for over 1 h and no later push.
 - Issues and pull requests are used normally and are public. Outside issues are answered by role, never with private
   facts. Outside pull requests are closed with: "Thank you. We close outside pull requests: the licence is
   proprietary and there is no contributor agreement."
@@ -44,6 +54,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the full diff, merge base to exact head. Record the verdict on the pull request against its exact head before
   arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict. For
   other pushes, record the new head and the diff covered by the existing verdict before arming again.
+- Post every independent review result on its PR as one comment line, `VERDICT: GO <40-char head sha>` or
+  `VERDICT: NO_GO <40-char head sha>`, alongside the public verdict text so review time can be counted.
 - A re-cut that only merges `main` keeps the earlier verdict when the publisher confirms a clean merge (same tree
   replay, same patch). No review for a same-tree re-cut, a rebase, or a test-only change that keeps every assertion.
 - The clinical safety paths leave the critical list, CI-only, once the golden scenarios cover every safety rule kind
@@ -93,9 +105,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Workflows use only GitHub-owned and `docker/*` actions pinned by full commit SHA, with a read-only default token.
   A pull-request job has no secret and no write token; never run pull-request code with either, and never use
   `pull_request_target` on untrusted code. Workflows from forks get no secrets and need approval to run.
-- One fast privacy check of secrets, names and hosts runs as a pre-push hook and as a required check. Issue and
-  pull-request text gets the same screen before posting. A failed check means nothing is sent; never work around it.
-  On pull requests, the trusted checker also requires a bot opener listed in `.github/privacy-pr-openers.json`.
+- The pre-push hook runs the public commit scan, the configured private text and privacy check, critical review
+  verification and target freshness. Tests run in CI. The public privacy check also scans branch and tag
+  pushes and merge-group commits. Required CI checks the pull request opener against `.github/privacy-pr-openers.json`.
 - The policy guard and trusted verdict run from `main`'s copy. They read policy data from the event's target base
   for pull requests and merge groups, and from the previous commit on a branch push. A newly created release
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
@@ -107,6 +119,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
+- Full first-attempt default-branch push and nightly shards can record per-test-file Python and browser coverage in their
+  receipts. After the normal verdict, the gate retains a combined test-impact artifact when the entire shard
+  inventory has verified coverage receipts. Browser coverage follows assets requested by the test and their TypeScript
+  dependencies. The artifact records unattributed source and incomplete test observations.
+  Pull requests still use the existing protected selector. Main pushes that reuse merge-group proof use its retained reports.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
 - `python scripts/generate_contracts.py` must leave no diff.
 - The standard-client agent check runs on every pull request whose diff can affect it and in the full merge-group
@@ -409,10 +426,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   resources.
 - Compare PR feedback and merge-queue wall time with the engineering standard's targets using the timing
   sample linked under Checks.
-- **The one admission rule (fair share):** hosted runners have a shared concurrency ceiling (its measured number is
-  in the private project brief). Every launch path (pull-request runs and merge-queue enqueues, which start merge groups) goes
-  through one serialised admission decision that counts this repository's in-flight test jobs of all events and
-  keeps room for the next merge group. The cap is set from measured numbers plus a margin, after duplicate runs and
-  missing cancel-in-progress are fixed, so that this repository's job pickup p95 stays within 30 s and the other users
-  of the shared ceiling keep their agreed share. Re-measure and reset it when the shared ceiling, the jobs per run or the pickup p95
-  changes, and at least once per release.
+- **The one admission rule (fair share):** the CI workflow groups runs by pull request to cancel superseded
+  runs. Other events have individual run groups. Matrix limits cap the test jobs within a run, and GitHub
+  queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least once
+  per release. Track the job-pickup p95 against 30 s.
