@@ -44,6 +44,149 @@ def sessions(h, role="coordinator", start="2026-10-01", end="2026-11-01", exclud
     return h.get(role, f"/api/schedule/sessions?start={start}&end={end}" + (f"&exclude={exclude}" if exclude else ""), status)
 
 
+def test_own_leave_requires_the_current_record_and_a_matching_leave_decision(h):
+    from .test_published_operational import issue
+    from .test_rotation_leave_policy import record_away, resident
+
+    _, pub, (meeting_duty, routed_duty) = issue(h, days=(5, 6))
+    viewer = h.seed['people'][0]
+    identity(h, 'linked_reader', ['programme_lead'], person=viewer)
+
+    def own(role):
+        return {row['id']: row.get('own_leave') for row in sessions(h, role)['shifts']}
+
+    def decide(request):
+        return h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approved request'},
+                         request['id'], request['revision'])['record']
+
+    meeting = decide(h.command('staff', 'request.create', {'kind': 'meeting', 'person_id': viewer,
+        'start': '2026-10-05T09:00:00+03:00', 'end': '2026-10-05T10:00:00+03:00',
+        'private_reason': 'Scheduled meeting'})['record'])
+    protected, = h.get('staff', '/api/availability')['availability']
+    assert protected['request_id'] == meeting['id'] and own('staff')[meeting_duty] is None
+    edited = h.command('coordinator', 'availability.update', {'kind': 'recorded_leave', 'reason': 'Record leave'},
+                       protected['id'], protected['revision'])['record']
+    assert (edited['id'], edited['request_id']) == (protected['id'], meeting['id'])
+    assert own('staff')[meeting_duty] == 'recorded'
+
+    resident(h, 'needs_approval')
+    routed = record_away(h, start='2026-10-06T09:00:00+03:00', end='2026-10-06T10:00:00+03:00')
+    assert routed['approval_required']
+    decided = decide(routed['record'])
+    expected = {meeting_duty: 'recorded', routed_duty: 'approved'}
+    assert own('staff') == expected
+    issued = h.get('staff', f'/api/publications/{pub}')['snapshot']['shifts']
+    assert {row['id']: row.get('own_leave') for row in issued} == expected
+    for role in ('linked_reader', 'coordinator'):
+        rows = sessions(h, role)['shifts']
+        assert {row['id'] for row in rows} == set(expected)
+        assert all('own_leave' not in row for row in rows)
+    h.command('approver', 'request.undo', {'reason': 'Undo approval'}, decided['id'], decided['revision'])
+    assert own('staff') == {meeting_duty: 'recorded', routed_duty: None}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('surface', ['sessions', 'publication', 'coverage'])
+def test_published_attendance_and_revisions_share_one_read(h, monkeypatch, surface):
+    from apps.api import main
+    from .test_leave_types import request_leave
+    from .test_published_operational import issue
+
+    _, pub, (sid,) = issue(h, (5,))
+    person = h.seed['people'][0]
+    request = request_leave(h, start='2026-10-05T09:00:00+03:00', end='2026-10-05T10:00:00+03:00')['record']
+    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm leave'},
+                         request['id'], request['revision'])['record']
+    before = h.get('coordinator', '/api/pulse')
+    path = '/api/publications/' + pub
+    if surface == 'sessions':
+        path = '/api/schedule/sessions?start=2026-10-05&end=2026-10-06'
+    elif surface == 'coverage':
+        path += '/coverage'
+    authenticate = main.authenticate
+
+    def withdraw_after_sign_in(*args, **kwargs):
+        actor = authenticate(*args, **kwargs)
+        monkeypatch.setattr(main, 'authenticate', authenticate)
+        h.command('approver', 'request.undo', {'reason': 'Withdraw approval'}, approved['id'], approved['revision'])
+        return actor
+
+    monkeypatch.setattr(main, 'authenticate', withdraw_after_sign_in)
+    first = h.get('coordinator', path)
+    second = h.get('coordinator', path)
+    after = h.get('coordinator', '/api/pulse')
+    assert after['availability_revision'] > before['availability_revision']
+    for key in ('input_revision', 'availability_revision'):
+        assert (first[key], second[key]) == (before[key], after[key])
+    for body, blocked in ((first, True), (second, False)):
+        if surface == 'coverage':
+            findings = body['evaluation']['findings']
+        else:
+            shifts = body['snapshot']['shifts'] if surface == 'publication' else body['shifts']
+            duty, = shifts
+            assert duty['id'] == sid
+            findings = duty.get('double_booking_conflicts', [])
+        assert any(f['code'] == 'UNAVAILABLE' and f['person_id'] == person for f in findings) is blocked
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_personal_calendar_report_status_and_revisions_share_one_read(h, monkeypatch):
+    from apps.api import main
+    from .test_published_operational import issue, report_duty
+
+    _, pub, _ = issue(h, (5,))
+    duty, = h.get('staff', '/api/publications/' + pub)['snapshot']['shifts']
+    assignment, = duty['participants']
+    report = report_duty(h, pub, assignment['id'])['record']
+    before = h.get('staff', '/api/pulse')
+    authenticate = main.authenticate
+
+    def withdraw_after_sign_in(*args, **kwargs):
+        actor = authenticate(*args, **kwargs)
+        monkeypatch.setattr(main, 'authenticate', authenticate)
+        h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Able to attend'},
+                  report['id'], report['revision'])
+        return actor
+
+    monkeypatch.setattr(main, 'authenticate', withdraw_after_sign_in)
+    path = '/api/calendar?start=2026-10-05&end=2026-10-06&person_id=' + assignment['person_id']
+    first = h.get('staff', path)
+    second = h.get('staff', path)
+    after = h.get('staff', '/api/pulse')
+    assert after['availability_revision'] > before['availability_revision']
+    for key in ('input_revision', 'availability_revision'):
+        assert (first[key], second[key]) == (before[key], after[key])
+    for body, state in ((first, 'submitted'), (second, None)):
+        own, = [event for event in body['events'] if event['kind'] == 'duty']
+        assert (own['id'], own['person_id'], own.get('report_status')) == (assignment['id'], assignment['person_id'], state)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_report_replacement_read_is_coordinator_only_and_department_scoped(h):
+    from .test_published_operational import issue, report_duty
+
+    _, pub, (shift,) = issue(h, (6,))
+    duty, = h.get('staff', '/api/publications/' + pub)['snapshot']['shifts']
+    assignment, = duty['participants']
+    report = report_duty(h, pub, assignment['id'])['record']
+    path = f"/api/requests/{report['id']}/replacement"
+    assert h.get('coordinator', path)['replace_action'] is None
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
+              report['id'], report['revision'])
+    action = h.get('coordinator', path)['replace_action']
+    assert (action['publication_id'], action['shift_id'], action['assignment_id']) == (pub, shift, assignment['id'])
+    h.get('staff', path, status=403)
+    h.get('approver', path, status=403)
+
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Other department')
+        db.add(other)
+        db.flush()
+        department = other.id
+    identity(h, 'other_coordinator', ['coordinator'], department=department)
+    assert h.get('other_coordinator', path)['replace_action'] is None
+
+
 def test_admin_only_reads_planner_days_sessions_and_all_events(h):
     identity(h, 'admin_only', ['admin'])
     publication_id = published_rota(h)
@@ -202,8 +345,12 @@ def test_events_never_add_duties_cover_or_workload_to_a_published_schedule(h):
     after_days, after_sessions = days(h), sessions(h)
     assert {key: value for key, value in without_operational_timestamp(after_days).items() if key != 'events'} == {
         key: value for key, value in without_operational_timestamp(before_days).items() if key != 'events'}
-    assert {key: value for key, value in without_operational_timestamp(after_sessions).items() if key != 'events'} == {
-        key: value for key, value in without_operational_timestamp(before_sessions).items() if key != 'events'}
+    revisions = ('input_revision', 'availability_revision')
+    for key in revisions:
+        assert after_sessions[key] > before_sessions[key]
+    changed = {'events', *revisions}
+    assert {key: value for key, value in without_operational_timestamp(after_sessions).items() if key not in changed} == {
+        key: value for key, value in without_operational_timestamp(before_sessions).items() if key not in changed}
     assert h.get('coordinator', f'/api/reports/{pub_id}')['rows'] == before_workload
 
 

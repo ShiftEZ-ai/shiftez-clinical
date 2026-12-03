@@ -4,7 +4,7 @@
 import {grants,type Capability,announce,el,icon,legend,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
-import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
+import {ABSENCE_CODES,addDays,touchesDay,isWeekend,rangeWords,ownDutyNotice} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
 import type {PublishedScheduleSummary} from './generated.js';
@@ -20,7 +20,7 @@ import {mustWords,couldWords} from './fix_list.js';
 import {teamGroups,teamText} from './planner_teams.js';
 import {teamView,teamProblem,rankOn,BOX_CODES} from './team_view.js';
 import type {Context} from './forms.js';
-import type {PlannerSession,Row,WorkspaceData,Evaluation} from './types.js';
+import type {DutyRevisions,PlannerSession,Row,WorkspaceData,Evaluation} from './types.js';
 import {dateInput} from './date_picker.js';
 import {sidePanel} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
@@ -134,7 +134,7 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
 }
 
 /** Published sessions of a window (GET /api/schedule/sessions). */
-export type ScheduleWindow={summary?:PublishedScheduleSummary;starts_on:string;ends_on:string;sources:Row[];shifts:PlannerSession[];coverage:Row[];findings:Row[];people:Record<string,Row>;locations:Record<string,Row>;services:Record<string,Row>;
+export type ScheduleWindow=DutyRevisions&{summary?:PublishedScheduleSummary;starts_on:string;ends_on:string;sources:Row[];shifts:PlannerSession[];coverage:Row[];findings:Row[];people:Record<string,Row>;locations:Record<string,Row>;services:Record<string,Row>;
   /** Additional person labels for the duty panel. */colleague_people?:Record<string,Row>;
   /** Named department dates by day (holidays and dates off). */date_set_markers?:Record<string,DateSetMarker[]>};
 /** One data set for every renderer. With a draft: its sessions, plus published ones as read-only context (`context`) on
@@ -142,8 +142,12 @@ export type ScheduleWindow={summary?:PublishedScheduleSummary;starts_on:string;e
 export function layered(draft:WorkspaceData|null,win:ScheduleWindow|null,mode:LayerMode,period:Period,zone:string,live?:Evaluation|null):WorkspaceData{
   const published=(win?.shifts||[]).map(s=>({...s,context:!!draft}));
   if(!draft){
-    const validation=live||(win?.coverage.length&&{valid:!win.findings.some(f=>f.severity==='error'),error_count:win.findings.filter(f=>f.severity==='error').length,
-      warning_count:win.findings.filter(f=>f.severity!=='error').length,findings:win.findings,coverage:win.coverage} as unknown as Evaluation)||null;
+    // An issued check is historical. Its personal absence reasons cannot describe the current duties.
+    let validation=live||null;
+    if(!validation&&win?.coverage.length){
+      const findings=win.findings.filter(f=>!ABSENCE_CODES.includes(f.code)),errors=findings.filter(f=>f.severity==='error').length;
+      validation={valid:errors===0,error_count:errors,warning_count:findings.length-errors,findings,coverage:win.coverage} as unknown as Evaluation;
+    }
     return {workspace:{id:'published',revision:0,status:'published',starts_on:period.days[0],ends_on:addDays(period.days.at(-1)!,1),validation},shifts:published,date_set_markers:win?.date_set_markers,
       current_fingerprint:'',current_input_revision:0,current_availability_revision:0,approvals:[],review_progress:{route:null,steps:[],pending_step:null,complete:true}};
   }
@@ -333,12 +337,14 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       // The same issue marks as the Week grid (S-15): blocking rule findings and double bookings, in icon, count and words.
       const issues=sessionErrs.length+clashesOf(s).length;
       const layer=s.context||data.workspace.status==='published'?'published':'draft';
+      const notice=ownDutyNotice(s,ctx.me.person_id,layer==='published');
       const parts=itemParts(ctx,s,'',zone,props,{only:words}),time=parts.find(x=>x.key==='time'),said=itemWords(parts.filter(x=>x!==time&&x.key!=='duty'));  // the name says both
       const text=itemNodes(parts.filter(x=>x!==time),key,()=>'sd-part');
       const who0=on('people')&&!(boxed.length&&!rest.length&&!hidden)?[el('span',{class:'sd-part','data-part':'people'},who)]:[];
       text.splice(peopleAfter(parts.filter(x=>x!==time)),0,...who0);
       const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}`,
-        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${s.type_snapshot.name}, ${formatTime(s.start,zone)} to ${formatTime(s.end,zone)}${said.map(x=>', '+x).join('')}${on('people')?', '+fullWho:''}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}`},
+        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${s.type_snapshot.name}, ${formatTime(s.start,zone)} to ${formatTime(s.end,zone)}${said.map(x=>', '+x).join('')}${on('people')?', '+fullWho:''}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
+        notice?el('strong',{class:'sd-duty-notice'},notice):null,
         time?el('time',{'data-part':'time'},time.text):null,text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,
         ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?hooks.name(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
         issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',2);})():null,
@@ -351,7 +357,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       if(s.cancelled)key.mark(bar,'closed',el('span',{class:'sd-bar key cancelled lg-mark duty-'+hue,'aria-hidden':'true'},'08:00'),'Session closed',3);
       bar.style.setProperty('--lane',String(lane));bar.style.setProperty('left',`calc(${(a/span*100).toFixed(2)}% + 3px)`);bar.style.setProperty('width',`calc(${((b-a)/span*100).toFixed(2)}% - 6px)`);
       bar.addEventListener('click',()=>s.context||hooks.open?(s.context?readOnly(s):hooks.open!(s)):hooks.details(s));
-      hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(locations.get(s.location_id))}`))),el('ul',{class:'hc-people'},...teamGroups(s.participants as Row[]).map(t=>el('li',{},teamView(t,{density:'card',nameOf:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,
+      hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(locations.get(s.location_id))}`),notice?el('small',{},notice):null)),el('ul',{class:'hc-people'},...teamGroups(s.participants as Row[]).map(t=>el('li',{},teamView(t,{density:'card',nameOf:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,
         problem:teamProblem(t,s.participants as Row[],errs),layout:teamLayout(),member:e=>personPill({label:fullNameOf(people.get(e.p.person_id))+tl(e.p)})}))))]);
       track.append(bar);
     }

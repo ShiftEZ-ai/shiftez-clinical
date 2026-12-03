@@ -40,6 +40,86 @@ def absence(h, kind, start='2026-10-06T09:00:00+03:00', end='2026-10-06T10:00:00
             'start': start, 'end': end, 'private_reason': 'Private recorded explanation'})
 
 
+def report_duty(h, pub, assignment_id, status=200):
+    return h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': assignment_id, 'reason': 'Unable to attend this assignment'}, status=status)
+
+
+def replace_reported_duty(h, pub, shift):
+    workspace = h.command('coordinator', 'workspace.create', {'name': 'Replacement rota',
+        'starts_on': shift['start'][:10], 'ends_on': '2026-10-11', 'replaces_publication_id': pub})['workspace']
+    new = h.shift(workspace, shift['start'], shift['end'], location=1, service=1)
+    return h.publish(new['workspace'])['publication_id'], new['shift_id']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_absence_report_follows_only_the_issued_assignment_and_its_amendments(h):
+    from .test_published_changes import change
+    _, pub, (reported_id, other_id) = issue(h, (6, 7))
+    original = {s['id']: s for s in h.get('coordinator', '/api/publications/'+pub)['snapshot']['shifts']}
+    original_assignment = original[reported_id]['participants'][0]['id']
+    report = report_duty(h, pub, original_assignment)['record']
+    edited = change(h, pub, original[other_id])
+    submitted = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review other duty'},
+                          target=pub, revision=edited['workspace']['revision'])
+    approved = h.lifecycle(submitted['workspace'], 'approve', 'approver')['workspace']
+    amended = h.lifecycle(approved, 'publish')['publication_id']
+    clone = next(s for s in h.get('staff', '/api/publications/'+amended)['snapshot']['shifts']
+                 if s['start'] == original[reported_id]['start'])
+    clone_assignment = clone['participants'][0]['id']
+    assert clone_assignment != original_assignment and clone['id'] != reported_id
+    assert [(r['request_id'], r['assignment_id']) for r in clone['absence_reports']] == [(report['id'], clone_assignment)]
+    assert report_duty(h, amended, clone_assignment, 409)['error']['code'] == 'REQUEST_DUPLICATE'
+    sample = next(i for i in h.get('coordinator', '/api/home')['attention'] if i['key'] == 'absence_reported')['sample']
+    assert [(r['request_id'], r['replace_action']['assignment_id']) for r in sample] == [(report['id'], clone_assignment)]
+
+    successor, sid = replace_reported_duty(h, amended, clone)
+
+    def check_replacement(role, expected_reports, blocked):
+        detail = h.get(role, '/api/publications/'+successor)['snapshot']['shifts']
+        window = h.get(role, '/api/schedule/sessions?start=2026-10-06&end=2026-10-07')['shifts']
+        for rows in (detail, window):
+            duty, = rows
+            assert duty['id'] == sid and duty['participants'][0]['person_id'] == h.seed['people'][0]
+            assert [r['request_id'] for r in duty['absence_reports']] == expected_reports
+            assert any(c['code'] == 'UNAVAILABLE' for c in duty.get('double_booking_conflicts', [])) is blocked
+        return duty['participants'][0]['id']
+
+    assignment = check_replacement('staff', [], False)
+    assert check_replacement('coordinator', [], False) == assignment
+    assert 'absence_reported' not in {i['key'] for i in h.get('coordinator', '/api/home')['attention']}
+    own = report_duty(h, successor, assignment)['record']
+    check_replacement('staff', [own['id']], False)
+    assert report_duty(h, successor, assignment, 409)['error']['code'] == 'REQUEST_DUPLICATE'
+    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Able to attend'},
+              own['id'], own['revision'])
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm the original absence'},
+              report['id'], report['revision'])
+    for role in ('staff', 'coordinator'):
+        check_replacement(role, [], True)
+    assert 'absence_reported' not in {i['key'] for i in h.get('coordinator', '/api/home')['attention']}
+    assert attention(h)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_report_does_not_follow_an_amendment_that_changes_the_duty_service(h):
+    _, pub, _ = issue(h, (6,))
+    issued, = h.get('staff', '/api/publications/'+pub)['snapshot']['shifts']
+    report_duty(h, pub, issued['participants'][0]['id'])
+    draft = h.workspace('Amend duty service', base=pub)
+    clone, = h.detail(draft)['shifts']
+    draft = update_duty(h, draft, clone, service_ids=[h.seed['services'][1]])
+    amended = h.publish(draft)['publication_id']
+    changed, = h.get('staff', '/api/publications/'+amended)['snapshot']['shifts']
+    assert changed['id'] == clone['id'] and changed['absence_reports'] == []
+    assert 'absence_reported' not in {i['key'] for i in h.get('coordinator', '/api/home')['attention']}
+    report_duty(h, amended, changed['participants'][0]['id'])
+
+
+def without_read_revisions(body):
+    return {key: value for key, value in body.items() if key not in {'input_revision', 'availability_revision'}}
+
+
 def frozen(h, pub):
     with transaction(h.app.state.engine) as db:
         p = db.get(m.Publication, pub)

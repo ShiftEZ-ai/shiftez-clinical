@@ -1,5 +1,5 @@
 from .services import catalogue_proof_identity  # pins source before application modules are loaded
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 import copy
@@ -1042,13 +1042,23 @@ def create_app(settings: Settings | None = None, engine=None):
                     return
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
+    @contextmanager
+    def published_read():
+        # Duty flags, live evaluations and their revision stamps must see the same committed inputs.
+        with transaction(engine) as db:
+            if engine.dialect.name == 'postgresql':
+                db.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+            elif not db.connection().connection.driver_connection.in_transaction:
+                db.execute(text('BEGIN'))
+            yield db
+
     @app.get("/api/calendar")
     def calendar_view(request: Request, start: s.date, end: s.date, workspace_id: str | None = None,
                       programme_id: str | None = None, category_id: str | None = None, person_id: str | None = None,
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
         from .services.calendar import calendar
         from .services.conditional_reads import conditional_json
-        with transaction(engine) as db:
+        with published_read() as db:
             actor = actor_for(request, db)
             value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                              service_id, location_id, mode)
@@ -1099,7 +1109,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Published sessions in force in a window (the layer under a draft, or the published schedule); staff: own duties.
         `exclude`: publication or rota ids to leave out (the rota a draft amends)."""
         from .services import schedule_view
-        with transaction(engine) as db:
+        with published_read() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= 92, "VALUE_INVALID", "Ask for 1 to 92 days (end is the day after the last)")
@@ -2749,14 +2759,15 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/publications/{publication_id}")
     def get_publication(publication_id: str, request: Request, response: Response):
-        with transaction(engine) as db:
+        with published_read() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor)
+            org = db.get(m.Organisation, actor.organisation_id)
             data = public_projection(actor, pub, db)
             from .services.schedule_view import publication_session_flags
             data['shifts'] = publication_session_flags(db, actor, pub, data['shifts'],
-                data.get('timezone') or db.get(m.Organisation, actor.organisation_id).timezone)
+                data.get('timezone') or org.timezone)
             # Qualification evidence is retained in the immutable publication for audit,
             # but is not part of the read contract used by the schedule UI.  It can be
             # hundreds of times larger than the sessions themselves.
@@ -2764,10 +2775,11 @@ def create_app(settings: Settings | None = None, engine=None):
             data.get('workspace', {}).pop('fairness_qualification', None)
             from .services.published_operational import project
             operational = project(db, actor, [pub], [{**row, 'publication_id': pub.id} for row in data['shifts']],
-                data.get('timezone') or db.get(m.Organisation, actor.organisation_id).timezone,
+                data.get('timezone') or org.timezone,
                 pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
             from packages.domain.rota_summary import rota_summary
-            body = {"operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
+            body = {"input_revision": org.input_revision, "availability_revision": org.availability_revision,
+                    "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
                     "original_validation": pub.validation if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
@@ -2824,7 +2836,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/publications/{publication_id}/coverage")
     def coverage(publication_id: str, request: Request, response: Response):
-        with transaction(engine) as db:
+        with published_read() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor, options=(
@@ -2863,8 +2875,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.fairness import personal_goals
                 result['goals'] = personal_goals(result.get('goals', []), actor.person_id)
                 result["valid"] = result["error_count"] == 0
-            org = db.get(m.Organisation, actor.organisation_id)
-            return {"evaluation": result, "publication_id": pub.id, "availability_revision": org.availability_revision,
+            return {"evaluation": result, "publication_id": pub.id,
+                    "input_revision": org.input_revision, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(),
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
 
@@ -3003,6 +3015,16 @@ def create_app(settings: Settings | None = None, engine=None):
                     sort_by=sort_by, sort_direction=sort_direction, collection_filter=collection_filter,
                     decided=decided, for_me=for_me),
                 audience_values=('requests', representation))
+
+    @app.get("/api/requests/{request_id}/replacement")
+    def report_replacement(request: Request, request_id: s.ID):
+        from .services.published_changes import approved_replace_actions
+        with published_read() as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator")
+            org = db.get(m.Organisation, actor.organisation_id)
+            return {"replace_action": approved_replace_actions(db, actor, [request_id]).get(request_id),
+                    "input_revision": org.input_revision, "availability_revision": org.availability_revision}
 
     @app.get("/api/availability")
     def availability_list(request: Request):
