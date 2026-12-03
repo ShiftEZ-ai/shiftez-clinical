@@ -1855,8 +1855,8 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
 
         @event.listens_for(cls, 'before_update')
         def update_read_projections(_mapper, _connection, job):
-            from .serialization import (job_read_metadata, job_result_metadata, refresh_job_result_projection,
-                                        job_result_with_reconciliation)
+            from .serialization import (indexed_job_result, job_read_metadata,
+                                        refresh_job_result_projection, job_result_with_reconciliation)
             if job.kind == 'generation' and job.supersedes is None:
                 clear_supersession_done_marker(_connection)
             state = inspect(job)
@@ -1874,7 +1874,6 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
             if state.attrs.input_fingerprint.history.has_changes():
                 metadata = {**metadata, 'input_fingerprint': job.input_fingerprint}
             if state.attrs.result.history.has_changes() or state.attrs.kind.history.has_changes():
-                result_metadata = job_result_metadata(job.result, include_error_detail=True)
                 stored_result = metadata.get('result') or {}
                 if 'generation_manifest' in stored_result:
                     manifest = stored_result['generation_manifest']
@@ -1886,9 +1885,8 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
                 else:
                     # Legacy metadata lacks the input marker; recover the manifest once from the frozen input.
                     manifest = (job.input_snapshot or {}).get('generation_manifest')
-                if manifest:
-                    result_metadata = {**(result_metadata or {}),
-                                       'generation_manifest': manifest}
+                result_metadata = indexed_job_result(job.result, manifest,
+                                                     input_fingerprint=job.input_fingerprint)
                 metadata = {**metadata, 'result': result_metadata}
                 job.result_summary = refresh_job_result_projection(job)
             if metadata != job.read_metadata:

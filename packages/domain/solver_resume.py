@@ -15,6 +15,7 @@ PREPARATION_FORMAT = 12
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
     '_allocation_strengths', '_catalogue_v2_materialized', '_catalogue_sources',
+    '_advisory_catalogue_slot', '_scoped_cover_key',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
     '_live_zero', '_live_zero_line_ids', '_live_mandatory_recheck',
     '_legacy_shadow_rows', '_legacy_own_lines',
@@ -26,6 +27,13 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_v2_row_templates', '_v2_changed_scope', '_v2_changed_dates', '_v2_setting_edits',
     '_v2_validation_definition', '_v2_base_variants', '_v2_base_exclusions',
 })
+# Bind prepared models to the cover semantics independently of the release compiler version.
+_PREPARATION_SEMANTICS = {'scoped_cover_format': 1}
+
+
+def preparation_semantics():
+    return {'format': PREPARATION_FORMAT, 'compiler': COMPILER_VERSION,
+            'solver': solver_version, **_PREPARATION_SEMANTICS}
 
 
 def compress_state(state):
@@ -56,7 +64,22 @@ def decompress_state(state, *, check=None):
             raise ValueError('Prepared-state envelope does not match its contents')
     if check is not None:
         check()
-    return {**restored, **state['checkpoint']} if state.get('checkpoint') else restored
+    checkpoint = state.get('checkpoint')
+    if not checkpoint:
+        return restored
+    if checkpoint.get('key', restored.get('key')) != restored.get('key'):
+        # Stable assignment IDs can guide a rebuild. The overlay cannot relabel the native preparation.
+        return {'checkpoint_assignments': checkpoint.get('checkpoint_assignments')}
+    immutable = {'model', 'prepared', 'key'}
+    if 'key' not in checkpoint:
+        # Legacy overlays can supply a hint. Proofs require their own preparation binding.
+        immutable.update({'strict_conflict', 'score_verified'})
+    merged = {**restored, **{name: value for name, value in checkpoint.items() if name not in immutable}}
+    # Old split checkpoints may replace a monolithic hint without recording verification for the new vector.
+    if (restored.get('score_verified') is True and merged.get('hint') != restored.get('hint')
+            and ('key' not in checkpoint or 'score_verified' not in checkpoint)):
+        merged['score_verified'] = False
+    return merged
 
 
 def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
@@ -71,11 +94,20 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
                   'continuation', 'generation_manifest'}}
     defaults = {name: value for name, value in snapshot.get('generation_defaults', {}).items() if name not in runtime}
     return hashlib.sha256(json.dumps({
-        'format': PREPARATION_FORMAT, 'inputs': inputs, 'defaults': defaults,
-        'fingerprint': snapshot['fingerprint'], 'compiler': COMPILER_VERSION,
-        'solver': solver_version, 'options': semantic,
-        'feasibility_only': feasibility_only,
+        **preparation_semantics(), 'inputs': inputs, 'defaults': defaults,
+        'fingerprint': snapshot['fingerprint'], 'options': semantic, 'feasibility_only': feasibility_only,
     }, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def checkpoint_strict_conflict(checkpoint, key, fingerprint):
+    if checkpoint.get('key') != key:
+        return None
+    conflict = checkpoint.get('strict_conflict')
+    # The strict solve can prove infeasibility even when the explanation cannot name a core.
+    from .generation_outcome import bound_strict_conflict
+    if bound_strict_conflict(conflict, fingerprint):
+        return conflict
+    return None
 
 
 def pack(value):

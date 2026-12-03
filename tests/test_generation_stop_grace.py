@@ -444,6 +444,8 @@ def test_coupled_projection_shares_the_same_stop_deadline(h, monkeypatch, stop_c
         assert result['additions'] == result['removals'] == []
     else:
         assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        assert result['completion']['status'] in {'FEASIBLE', 'OPTIMAL'}
+        assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'}
         assert result['additions'] and result['planning_population'] == data['planning_population']
     if expire_in is not None:
         assert result['score'] is None and result['score_completed'] is False

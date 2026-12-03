@@ -18,8 +18,9 @@ from .common import scoped, expected
 from .planning import draft, changed, chunks, assignment_source
 from .generation_resume import (clear_generation_resume, generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
-                                generation_resume_days)
+                                generation_resume_days, generation_search_receipt)
 from packages.domain.generation import assignment_fixed, keep_assignment
+from packages.domain.generation_outcome import bound_strict_conflict, provisional_checkpoint
 from packages.domain.generation_scope import population_allows, selected_session_ids
 from apps.api.workspace_baselines import baseline_reference, generation_manifest
 from .generation_scope import require_generation_sessions_in_scope
@@ -551,7 +552,8 @@ def continue_generation(db, actor, command, settings):
     from .planning_groups import guard_frozen_generation, guard_job_control
     guard_job_control(db, actor, previous)
     checkpoint_candidate = has_generation_checkpoint(previous)
-    resumable_result = (previous.result or {}).get('status') in RESUMABLE_GENERATION_RESULTS
+    result = previous.result or {}
+    resumable_result = not provisional_checkpoint(result) and result.get('status') in RESUMABLE_GENERATION_RESULTS
     require(previous.kind == 'generation' and previous.status in {'succeeded', 'failed', 'cancelled'}
             and (resumable_result or checkpoint_candidate),
             'JOB_STATE', 'Continue an auto-schedule run that has a saved checkpoint', 409)
@@ -574,9 +576,10 @@ def continue_generation(db, actor, command, settings):
             'STALE_SCHEDULER', 'The scheduler changed; start a fresh run', 409)
     baseline_defaults, _ = baseline_generation_context(db, workspace)
     options = s.GenerationOptions.model_validate(snapshot.get('generation_options') or {})
-    from packages.domain.solver_resume import resume_key
+    from packages.domain.solver_resume import checkpoint_strict_conflict, resume_key
     current_snapshot = {**snapshot, 'generation_defaults': baseline_defaults.model_dump(mode='json')}
-    require(resume_key(snapshot, options, False, False) == resume_key(current_snapshot, options, False, False),
+    key = resume_key(snapshot, options, False, False)
+    require(key == resume_key(current_snapshot, options, False, False),
             'STALE_INPUTS', 'The draft scheduling inputs changed; start a fresh run', 409)
     minutes = value.minutes if value.minutes is not None else options.search_minutes
     require(minutes <= baseline_defaults.max_search_minutes, 'SEARCH_MINUTES_LIMIT',
@@ -585,7 +588,13 @@ def continue_generation(db, actor, command, settings):
         'max_search_minutes': baseline_defaults.max_search_minutes}
     if value.minutes is not None:
         snapshot['generation_options']['search_minutes'] = value.minutes
-    if (previous.result or {}).get('status') == 'requirements_conflict' and has_generation_checkpoint(previous):
+    expired = resume_expired(previous, settings.generation_resume_days)
+    prepared = None if expired else previous.resume_state
+    checkpoint = None if expired else previous.resume_checkpoint
+    has_strict_result = result.get('status') == 'requirements_conflict'
+    strict = (has_strict_result and result.get('input_fingerprint') == previous.input_fingerprint
+              and bound_strict_conflict(result.get('conflict'), previous.input_fingerprint))
+    if strict and checkpoint_candidate and (prepared or {}).get('key') == key and (checkpoint or {}).get('key') == key:
         # This is the explicit "Continue anyway" transition: retain the
         # prepared model and tell the worker to enter least-breaks mode.
         snapshot['diagnostic_proposal'] = True
@@ -594,20 +603,27 @@ def continue_generation(db, actor, command, settings):
     snapshot['generation_defaults'] = baseline_defaults.model_dump(mode='json')
     if value.minutes is not None:
         snapshot['generation_options_overridden'] = True
-    previous_continuation = (snapshot.get('continuation') or {}).get('total_search_seconds', 0)
-    if not isinstance(previous_continuation, (int, float)) or previous_continuation < 0:
-        previous_continuation = 0
-    previous_spent = max(previous_continuation, (previous.search_control or {}).get('spent_seconds', 0) or 0)
+    previous_spent, previous_continuation = generation_search_receipt(
+        snapshot, previous.result, (previous.search_control or {}).get('spent_seconds'))
+    if previous_continuation is not None:
+        previous_spent = previous_continuation['total_search_seconds']
+    snapshot.pop('generation_manifest', None)
     snapshot['continuation'] = {'from_job_id': previous.id,
                                 'previous_search_seconds': previous_spent,
                                 'search_seconds': 0,
                                 'total_search_seconds': previous_spent}
     guard_frozen_generation(db, actor, workspace, snapshot)
-    expired = resume_expired(previous, settings.generation_resume_days)
+    if checkpoint:
+        # Continue inherits native hints. The new run must stage its own recoverable receipt.
+        discard = {'result'}
+        if (prepared or {}).get('key') != key or not checkpoint_strict_conflict(checkpoint, key, previous.input_fingerprint):
+            discard.add('strict_conflict')
+        if has_strict_result and not strict and options.on_conflict == 'report' and checkpoint.get('diagnostic_proposal'):
+            discard.update({'diagnostic_proposal', 'hint', 'has_solution', 'score_verified'})
+        checkpoint = {name: item for name, item in checkpoint.items() if name not in discard}
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
         kind='generation', input_fingerprint=previous.input_fingerprint, input_snapshot=snapshot,
-        resume_state=None if expired else previous.resume_state,
-        resume_checkpoint=None if expired else previous.resume_checkpoint,
+        resume_state=prepared, resume_checkpoint=checkpoint,
         search_control={'minutes': minutes, 'stop': False, 'spent_seconds': 0},
         created_at=generation_created_at(db, workspace.id), supersedes=[])
     clear_generation_resume(db, workspace_id=workspace.id)
@@ -642,6 +658,8 @@ def cancel_job(db, actor, command):
         job.status, job.completed_at = "cancelled", m.now()
         job.progress = job_progress_record(job.progress)
     if job.kind == 'generation':
+        if provisional_checkpoint(job.result):
+            job.result = None
         if not generation_resume_available(db, job, days=generation_resume_days(db),
                                            error=None,
                                            expired=expired_before_cancel,
@@ -666,6 +684,7 @@ def apply_generation(db, actor, command):
     job, version = load_apply_job(db, actor, value.job_id)
     require(job.workspace_id == workspace.id and job.kind == "generation" and job.status == "succeeded",
             "JOB_STATE", "Select a completed generation job for this workspace", 409)
+    require(not provisional_checkpoint(job.result), "NO_CANDIDATE", "This job did not produce an applicable proposal")
     require(plan['actor_id'] == actor.identity_id and plan['department_id'] == actor.department_id
             and plan['workspace_id'] == workspace.id, 'RECONCILIATION_CONTEXT', 'Reconcile in the current department', 409)
     receipt = plan['receipt']
@@ -805,6 +824,13 @@ def application_toolchain_error(job, *, snapshot=None, result=None):
         if not (result.get('planning_population') == snapshot.get('planning_population')
                 and result.get('planning_group_version_id') == snapshot.get('planning_group_version_id')):
             return 'This worker does not support group scheduling; request a fresh run'
+        if snapshot.get('lookahead') == 'coupled':
+            completion = result.get('completion') or {}
+            witness = completion.get('witness_hash')
+            if (result.get('proof_scope') != 'coupled_completion'
+                    or completion.get('input_fingerprint') != snapshot.get('fingerprint')
+                    or not isinstance(witness, str) or len(witness) != 64):
+                return 'The joint scheduling witness is unavailable; request a fresh run'
     if snapshot.get('generation_scope') is not None:
         identity = catalogue_proof_identity()
         if not (identity is not None and identity['source_digest'] == snapshot.get('generation_scope_source')

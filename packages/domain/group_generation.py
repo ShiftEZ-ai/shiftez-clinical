@@ -7,6 +7,7 @@ from .rota_summary import generation_fix_lists
 from .input_manifest import digest
 from .score import schedule_score
 from .solver_summary import summarise
+from .generation_outcome import GENERATION_RUN_ERROR_RESULTS, generation_outcome, score_value, solver_status
 
 
 def witness_progress(report):
@@ -34,23 +35,40 @@ def generate(snapshot, solve, *, control=None):
         for shift in joint['shifts']:
             for person in shift['participants']:
                 person['_witness_fixed'] = True
-    result = solve(joint)
+    result, witnessed = solve(joint)
     check = control.check if control is not None else lambda: None
-    check()
-    full = result.get('validation') or {}
     diagnostic = bool(result.get('diagnostic_proposal') or snapshot.get('diagnostic_proposal'))
-    feasible = not diagnostic and result.get('status') == 'candidate_feasible' and full.get('valid') is True
-    status = ('OPTIMAL' if result.get('optimality_proven') else 'FEASIBLE') if feasible else (
-        'INFEASIBLE' if result.get('status') == 'requirements_conflict' else 'UNKNOWN')
-    completion = {'status': status, 'required_group_ids': sorted({g['group_id'] for g in snapshot.get('planning_group_versions', [])
-        if g['group_id'] != snapshot['planning_group_id']}), 'input_fingerprint': snapshot['fingerprint'],
-        'witness_hash': digest({'additions': result.get('additions'), 'removals': result.get('removals')}) if feasible else None}
+    status = result['status']
+    strict = generation_outcome(result)['strict_status']
+    witness = (status in {'candidate_feasible', 'candidate_with_gaps'} and witnessed is not None
+               and result.get('input_fingerprint') == snapshot['fingerprint']
+               and all(witnessed.get(key) == result.get(key)
+                       for key in ('input_fingerprint', 'status', 'additions', 'removals', 'validation')))
+    feasible = (witness and not diagnostic and status == 'candidate_feasible'
+                and (result.get('validation') or {}).get('valid') is True)
+    completion = {'status': ('OPTIMAL' if result.get('optimality_proven') else 'FEASIBLE') if feasible else
+                  'INFEASIBLE' if strict == 'INFEASIBLE' and status not in GENERATION_RUN_ERROR_RESULTS else 'UNKNOWN',
+                  'required_group_ids': sorted({g['group_id'] for g in snapshot.get('planning_group_versions', [])
+                                                if g['group_id'] != snapshot['planning_group_id']}),
+                  'input_fingerprint': snapshot['fingerprint'], 'witness_hash': None}
     meta = {**scope_receipt(snapshot), 'lookahead': 'coupled', 'proof_scope': 'coupled_completion',
             'completion': completion, 'optimality_proven': False}
+
+    def without_proposal(status):
+        facts = {key: result[key] for key in ('algorithm_version', 'solver_version', 'input_fingerprint',
+                 'message', 'issues', 'conflict', 'diagnostics', 'diagnostics_complete') if key in result}
+        return {**facts, **meta, 'status': status, 'diagnostic_proposal': diagnostic,
+                'additions': [], 'removals': [], 'score_completed': False,
+                'solver_status': 'INFEASIBLE' if status == 'requirements_conflict' else 'UNKNOWN'}
+
+    if not (feasible or witness and diagnostic):
+        return without_proposal('needs_more_time' if status in {'candidate_feasible', 'candidate_with_gaps'} else status)
+    check()
+    completion['witness_hash'] = digest({key: result[key] for key in ('additions', 'removals')})
     shifts = {s['id']: s for s in snapshot['shifts']}
-    additions = [a for a in result.get('additions', []) if feasible and a['shift_id'] in shifts and
+    additions = [a for a in result.get('additions', []) if a['shift_id'] in shifts and
         population_allows(snapshot, shifts[a['shift_id']], a['participant']['person_id'], a['participant'])]
-    removals = [r for r in result.get('removals', []) if feasible and r['shift_id'] in shifts and
+    removals = [r for r in result.get('removals', []) if r['shift_id'] in shifts and
         population_allows(snapshot, shifts[r['shift_id']], r['person_id'])]
     # A trainee cannot be saved with a supervisor that exists only in the witness.
     removed = {(r['shift_id'], r['person_id']) for r in removals}
@@ -59,24 +77,22 @@ def generate(snapshot, solve, *, control=None):
     own_decisions = len(additions)
     additions = [a for a in additions if not a['participant'].get('supervisor_person_id') or
                  (a['shift_id'], a['participant']['supervisor_person_id']) in real]
-    changed_decisions = len(additions) != own_decisions
+    if len(additions) != own_decisions:
+        completion.update(status='INFEASIBLE' if strict == 'INFEASIBLE' else 'UNKNOWN', witness_hash=None)
+        return without_proposal('needs_more_time')
     proposed = {**result, 'additions': additions, 'removals': removals}
     actual = overlay(snapshot, proposed, list(range(len(additions))), list(range(len(removals))))
     actual['_check_budget'] = check
     checked = evaluate(actual)
     before = evaluate({**snapshot, '_check_budget': check})
     if not comparison(before, checked)['no_new_problems']:
-        additions, removals, checked = [], [], before
-        actual, changed_decisions = {**snapshot, '_check_budget': check}, True
-    if feasible and changed_decisions:
-        completion.update(status='UNKNOWN', witness_hash=None)
-    proposed.update(additions=additions, removals=removals, validation=checked,
-                    status=('candidate_with_gaps' if diagnostic else
-                            ('candidate_feasible' if checked['valid'] else 'candidate_with_gaps') if feasible else result['status']))
+        completion.update(status='INFEASIBLE' if strict == 'INFEASIBLE' else 'UNKNOWN', witness_hash=None)
+        return without_proposal('needs_more_time')
+    proposed.update(validation=checked, status='candidate_feasible' if checked['valid'] and not diagnostic else
+                    'candidate_with_gaps')
     check()
     if control is not None:
         control.validated_result = {**proposed, **meta, 'summary': {}}
-    # Display only actual placements/counts, including when no joint witness was established.
     summary = summarise(actual, checked, [], set(selected_session_ids(snapshot)))
     scoring = snapshot.get('generation_defaults', snapshot.get('generation_options'))
     score_before = schedule_score({**snapshot, **snapshot.get('score_context', {}), '_check_budget': check}, before, scoring)
@@ -86,7 +102,6 @@ def generate(snapshot, solve, *, control=None):
     proposed['summary'] = summary
     proposed.update(generation_fix_lists({**snapshot, '_check_budget': check}, proposed,
         stopped=lambda: bool(control and (control.search_control() or {}).get('stop'))))
-    from .generation_outcome import generation_outcome, score_value, solver_status
     final = {**proposed, **meta}
     final['solver_status'] = solver_status(final)
     final['score'] = score_value(final)

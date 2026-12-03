@@ -9,7 +9,7 @@ from sqlalchemy import event, select, text
 
 from apps.api import models as m
 from apps.api.db import WRITE_LOCK_KEY, transaction, retry_write
-from apps.api.serialization import job_read_metadata, job_result_projection
+from apps.api.serialization import JOB_RESULT_VISIBILITY, job_read_metadata, job_result_projection
 from apps.api.services.job_reads import full_job_result
 from apps.worker import main as worker
 from apps.worker.main import finish_job
@@ -96,7 +96,7 @@ def test_feasibility_finish_without_manifest_never_selects_frozen_payloads(pg, r
         stored = db.get(m.Job, claim['id'])
         assert stored.status == 'succeeded' and full_job_result(db, stored) == result
         assert stored.input_snapshot == snapshot
-        assert stored.read_metadata['result'] == {'status': 'feasible'}
+        assert stored.read_metadata['result'] == {'status': 'feasible', JOB_RESULT_VISIBILITY: True}
 
 
 @pytest.mark.wall_benchmark

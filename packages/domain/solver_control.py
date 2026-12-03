@@ -276,6 +276,8 @@ class SolverControl:
             remaining = min(remaining, self.remaining(self.reserve_seconds))
         if tier is None:
             remaining = min(remaining, max(0, self.completion_budget - self.completion_spent))
+            if self.stop_deadline is not None:
+                remaining = min(remaining, self.stop_deadline - time.monotonic() - self.reserve_seconds)
         deterministic_remaining = deterministic_limit - self.last_solve_deterministic_time
         if remaining <= 0 or deterministic_remaining <= 0:
             return cp_model.UNKNOWN
@@ -465,6 +467,11 @@ class SolverControl:
                 self._solve_started = None
             elif completion_seconds is not None:
                 self.completion_spent += time.monotonic() - solve_started
+        # A completed native error or confirmed fixed-model rejection is evidence even at the reserve boundary.
+        if status == cp_model.MODEL_INVALID or (tier is None and not extend_slice and status == cp_model.INFEASIBLE):
+            if self.cancelled():
+                raise Cancelled()
+            return status
         try:
             self.check()
         except StopGraceExpired:

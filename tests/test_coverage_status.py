@@ -13,6 +13,7 @@ from packages.domain.generation_outcome import generation_outcome
 from packages.domain.rota_summary import rota_summary
 from packages.domain.validation import evaluate, finding_observations
 from tests.legacy_lead import historical_type
+from .test_autoschedule_budget_api import budget_h
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -166,11 +167,38 @@ def test_diagnostic_terminal_job_outcomes_keep_their_status(status, expected):
                        {'status': status, 'diagnostic_proposal': True}) == expected
 
 
-def test_diagnostic_proposal_that_passes_validation_remains_incomplete(h):
+@pytest.fixture
+def diagnostic_checkpoint(budget_h):
+    from apps.api.db import retry_write
+    from apps.worker import main as worker
     from packages.domain.cp_sat import generate
-    from apps.worker.main import recover_checkpoint_candidate, validated_proposal
-    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
-    result = generate(data, 3, diagnostic_proposal=True, deterministic=True)
+    from .test_generation_population import create
+
+    h = budget_h
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = create(h, workspace, diagnostic_proposal=True)['id']
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+
+    def checkpoint(state):
+        result = state.get('result')
+        if not result or result.get('checkpointed') and state.get('score_verified'):
+            assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+
+    source = generate(claim['input'], 3, diagnostic_proposal=True, deterministic=True, checkpoint=checkpoint)
+
+    def recover(terminal):
+        assert retry_write(engine, lambda db: worker.finish_job(db, claim, terminal, None))
+        return h.get('coordinator', f'/api/jobs/{job_id}?full=true')['job']['result']
+
+    return source, recover
+
+
+def test_diagnostic_proposal_that_passes_validation_remains_incomplete(diagnostic_checkpoint):
+    from apps.worker.main import validated_proposal
+
+    result, recover = diagnostic_checkpoint
     assert result['validation']['valid'], result
     assert result['diagnostic_proposal'] is True
     assert result['status'] == 'candidate_with_gaps'
@@ -181,25 +209,27 @@ def test_diagnostic_proposal_that_passes_validation_remains_incomplete(h):
     stale = {**result, 'status': 'candidate_feasible', 'diagnostic_proposal': True,
              'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid',
                                     'strict_status': None, 'optimality_proven': False}}
-    assert not validated_proposal(stale, data['fingerprint'])
-    assert recover_checkpoint_candidate(data, stale)['status'] == 'candidate_with_gaps'
+    assert not validated_proposal(stale, result['input_fingerprint'])
+    recovered = recover({**stale, 'checkpointed': True})
+    assert recovered['status'] == 'candidate_with_gaps'
+    assert recovered['validation']['valid'] and recovered['additions']
     assert job_outcome('succeeded', stale) == 'partial'
     assert job_result_metadata(stale)['generation_outcome']['status'] == 'UNKNOWN'
 
 
-def test_checkpointed_diagnostic_recovery_is_incomplete(h):
-    from packages.domain.cp_sat import generate
-    from apps.worker.main import recover_checkpoint_candidate
+def test_checkpointed_diagnostic_recovery_is_incomplete(diagnostic_checkpoint):
     from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
-    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
-    result = generate(data, 3, diagnostic_proposal=True, deterministic=True)
+
+    result, recover = diagnostic_checkpoint
     checkpoint = {**result, 'status': 'candidate_feasible', 'checkpointed': True,
                   'diagnostic_proposal': True, 'optimality_proven': True}
     checkpoint.pop('validation', None)
-    recovered = recover_checkpoint_candidate(data, checkpoint)
+    recovered = recover(checkpoint)
     assert recovered['status'] == 'candidate_with_gaps'
     assert recovered['optimality_proven'] is False
     assert recovered['message'] == DIAGNOSTIC_PROPOSAL_MESSAGE
+    assert recovered['checkpointed'] and recovered['validation']['valid']
+    assert recovered['generation_outcome']['candidate'] == 'with_gaps'
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -223,7 +253,7 @@ def test_job_api_preserves_final_outcome_separately_from_strict_proof(h):
     assert history['result']['generation_outcome']['status'] == 'INFEASIBLE'
     with transaction(h.app.state.engine) as db:
         from apps.api.services.job_reads import status_metadata
-        assert status_metadata(db, job_id)['result']['generation_outcome']['status'] == 'INFEASIBLE'
+        assert status_metadata(db, db.get(m.Job, job_id))['result']['generation_outcome']['status'] == 'INFEASIBLE'
         assert db.get(m.Job, job_id).result == raw
 
 
