@@ -317,7 +317,7 @@ def day_grid_ranges(header, rows, person_column):
         for col in sorted(populated):
             if code := row['cells'].get(col):
                 codes[code] += 1
-        last = None
+        last = end = None
         for col in sorted(populated, key=valid_dates.__getitem__):
             day = valid_dates[col]
             code = row['cells'].get(col, '')
