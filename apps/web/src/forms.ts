@@ -23,7 +23,7 @@ import {CONTACT_KINDS,CONTACT_VISIBILITY} from './contacts.js';
 import {TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
-import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
+import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,lastDayIncluded,showDay} from './date_picker.js';
 import {addDays,needsClinic} from './planner_logic.js';
@@ -1339,6 +1339,7 @@ const LINE_COLS:[LineCol,string][]=[['programme','Programme'],['ranks','Ranks'],
 const EXTRA_COLS:LineCol[]=['ranks','days','hours','clinics','types'];
 /** What a line's own settings are called (which a kind's lines may set: LINE_SETTINGS, generated). Empty: the rule's. */
 export const SETTING_LABELS:Record<string,string>={when_person_ids:'When on duty',supervisor_ids:'Led by',mode:'Supervises',
+  supervisor_conditions:'Preferred supervisors',
   trainee_category_ids:'Trainee ranks',overflow_maximum:'Extra places',overflow_category_ids:'Extra places for',maximum_amount:'Maximum',target_amount:'Target'};
 /** A quota line's number is its minimum (a range, or a minimum), its maximum or its amount. */
 export const quotaNumberLabel=(rule:Record<string,any>)=>['minimum','range'].includes(rule.comparison)?'Minimum':rule.comparison==='maximum'?'Maximum':'Target';
@@ -1461,6 +1462,11 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   /** One of a line's own settings: people, ranks, the kind of limit or a number. Empty: the rule's. */
   function settingCell(r:PersonAmount,k:string,text:string):HTMLElement{
     const s=()=>(r.settings||{}) as Record<string,unknown>,put=(v:unknown)=>{r.settings={...s(),[k]:v} as LineSettings;};
+    if(k==='supervisor_conditions'){
+      const b=conditionBuilder(ruleConditionFields(ctx).filter(f=>!SESSION_FIELDS.includes(f.key)),
+        r.settings?.supervisor_conditions,{allOf:true,startEmpty:true,context:'rule'});
+      b.root.addEventListener('change',()=>put(b.read()));
+      return el('fieldset',{class:'field'},el('legend',{},text),b.root);}
     if(k==='mode'){const m=select(text,Object.entries(MODE_LABELS).map(([value,label])=>({value,label})),String(s().mode||''),false,'As the rule');
       m.input.addEventListener('change',()=>{put(m.input.value||null);draw();});return m.wrap;}
     if(['overflow_maximum','maximum_amount','target_amount'].includes(k)){const base=ruleNow()[k];const n=field(text,'number',s()[k]==null?'':String(s()[k]),{min:0,max:k==='overflow_maximum'?100:100000,step:k==='overflow_maximum'?1:'any',placeholder:base!=null?String(base):'Rule’s'});
@@ -1769,7 +1775,8 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const overtimePriority=field('Overtime priority','number',0,{min:-100,max:100,step:1,required:true});
         const sessionPriority=field('Session selection priority','number',0,{min:-100,max:100,step:1,required:true});
         const relationship=select('Supervisor relationship',[{value:'any',label:'Any qualified supervisor'},{value:'mentor',label:'Assigned mentor during the duty'}],'any');
-        const supervisors=multi('Supervisor scope (optional)',peopleChoices(ctx));
+        const supervisors=conditionBuilder(personFields,supervisorConditions(scope.rule||{}),{allOf:true,startEmpty:true,context:'rule'});
+        const supervisorField=el('fieldset',{class:'multi-field span-2'},el('legend',{},'Preferred supervisors'),supervisors.root);
         // Balancing duties or supervisor exposure is a Balance goal now (history-aware); the clinic mode mix stays here.
         const balance=select('Balance assignments',[{value:'none',label:'No balancing preference'},{value:'service_mode',label:'Physical / virtual duty mix'}],'none');
         const toGoal=el('p',{class:'hint span-2'},'To share duties, weekends or supervisor time fairly, use a ',button('Balance goal',()=>{type.choose('balance_goal');render();},'ghost small'),'.');
@@ -1782,14 +1789,14 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const balanceFields=el('div',{class:'form-grid'},balanceWeight.wrap,balanceWindow.wrap,balanceDays.wrap);
         const updateBalance=()=>{modeFields.hidden=balance.input.value!=='service_mode';targetMode.input.disabled=targetShare.input.disabled=balance.input.value!=='service_mode';balanceFields.hidden=balance.input.value==='none';balanceWeight.input.disabled=balanceWindow.input.disabled=balance.input.value==='none';balanceDays.input.disabled=balance.input.value==='none'||balanceWindow.input.value!=='rolling';balanceDays.wrap.hidden=balanceWindow.input.value!=='rolling';};
         balance.input.addEventListener('change',updateBalance);balanceWindow.input.addEventListener('change',updateBalance);updateBalance();
-        for(const w of [supervisors.wrap,balance.wrap,balanceDays.wrap,caps.wrap])w.classList.add('span-2');
-        if(value==='allocation_preference')config.append(priority.wrap,sessionPriority.wrap,overtimePriority.wrap,relationship.wrap,supervisors.wrap,balance.wrap,balanceFields,modeFields,toGoal,note('Allocation priority ranks people within a session. Overtime priority ranks overtime candidates first; lower values mean last resort. Session priority considers matching sessions earlier; the highest combined employee score sets their order. Existing duties stay fixed and safety checks still apply.'));
+        for(const w of [balance.wrap,balanceDays.wrap,caps.wrap])w.classList.add('span-2');
+        if(value==='allocation_preference')config.append(priority.wrap,sessionPriority.wrap,overtimePriority.wrap,relationship.wrap,supervisorField,balance.wrap,balanceFields,modeFields,toGoal,note('Allocation priority ranks people within a session. Overtime priority ranks overtime candidates first; lower values mean last resort. Session priority considers matching sessions earlier; the highest combined employee score sets their order. Existing duties stay fixed and safety checks still apply.'));
         else config.append(caps.wrap,note('Selected caps must all be active before this permit can be used.'),note('Allows overtime suggestions only after regular candidates cannot improve the draft. The scope must cover the whole duty. Set overtime limits with a fixed-block quota counting only planned overtime; this setting never waives rest or clinical rules.'));
         const leadPriority=scope.rule?.kind==='allocation_preference'?scope.rule.lead_priority:undefined;
         readRule=()=>value==='allocation_preference'?{
           kind:value,priority:Number(priority.input.value),session_priority:Number(sessionPriority.input.value),overtime_priority:Number(overtimePriority.input.value),
           ...(leadPriority===undefined?{}:{lead_priority:leadPriority}),
-          supervisor_relationship:relationship.input.value,supervisor_ids:supervisors.values(),balance_by:balance.input.value,
+          supervisor_relationship:relationship.input.value,supervisor_conditions:supervisors.read(),balance_by:balance.input.value,
           balance_weight:Number(balanceWeight.input.value),balance_window:balanceWindow.input.value,balance_window_days:Number(balanceDays.input.value),
           balance_target_mode:targetMode.input.value,balance_target_share:Number(targetShare.input.value)/100,
         }:{kind:value,required_policy_ids:caps.values()};
