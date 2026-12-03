@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
 from threading import Event, Thread
+import re
 from time import monotonic
 
 import pytest
@@ -46,6 +47,41 @@ def start(h, options=None):
     return workspace, job
 
 
+def test_history_retains_its_own_manifest_at_admission_and_freeze(budget_h):
+    h = budget_h
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    queued = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']
+    engine = h.app.state.engine
+
+    def history_manifest():
+        statements = []
+
+        def capture(_conn, _cursor, sql, *_args):
+            if 'FROM jobs' in sql:
+                statements.append(sql)
+
+        h.client('coordinator')
+        event.listen(engine, 'before_cursor_execute', capture)
+        try:
+            [history] = h.get('coordinator', f"/api/jobs?workspace_id={workspace['id']}")['jobs']
+        finally:
+            event.remove(engine, 'before_cursor_execute', capture)
+        assert statements and all(not re.search(r'jobs\.result\b', sql) for sql in statements)
+        manifest = history['result']['generation_manifest']
+        with transaction(engine) as db:
+            row = db.get(m.Job, queued['id'])
+            assert row.result is None and row.input_snapshot['generation_manifest'] == manifest
+        assert manifest['job']['id'] == manifest['job']['run_id'] == queued['id']
+        return manifest
+
+    assert history_manifest()['job']['status'] == 'queued'
+    with transaction(engine, write=True) as db:
+        claim = claim_job(db)
+    prepare_deferred_generation(engine, claim, h.settings)
+    assert history_manifest()['job']['status'] == 'running'
+
+
 def test_deferred_generation_reads_use_the_frozen_fingerprint_only_after_preparation(budget_h):
     h = budget_h
     workspace = h.shift(h.workspace(), people=[])['workspace']
@@ -74,7 +110,7 @@ def test_deferred_generation_reads_use_the_frozen_fingerprint_only_after_prepara
         db.execute(update(m.Job).where(m.Job.id == queued['id']).values(read_metadata=null()))
     with transaction(h.app.state.engine) as db:
         from apps.api.services.job_reads import status_metadata
-        projection = status_metadata(db, queued['id'])
+        projection = status_metadata(db, db.get(m.Job, queued['id']))
         assert projection['input_fingerprint'] is None
     # A missing retained projection must not expose the request token from jobs.input_fingerprint.
     reads(None, 'preparing')
@@ -85,9 +121,13 @@ def test_deferred_generation_reads_use_the_frozen_fingerprint_only_after_prepara
     prepare_deferred_generation(h.app.state.engine, claim, h.settings)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, queued['id'])
-        row.status, row.result = 'succeeded', {
+        from apps.worker.main import generation_preparation_key, store_generation_result
+
+        row.status = 'succeeded'
+        store_generation_result(row, {
             'status': 'candidate_feasible', 'algorithm_version': row.input_snapshot['compiler_version'],
-            'additions': [], 'removals': []}
+            'input_fingerprint': row.input_fingerprint, 'additions': [], 'removals': [],
+        }, generation_preparation_key(row.input_snapshot))
         frozen = row.input_fingerprint
     current = h.detail(workspace)['current_fingerprint']
     assert frozen == current and frozen != request_token

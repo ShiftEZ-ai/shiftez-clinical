@@ -142,8 +142,8 @@ export type FillIssue={key:string;title:string;detail?:string;rule_id?:string;se
 type Panel={workspace:string;kind:'session'|'fill'|'person'|'help';shift?:string;assignment?:string;replace?:string;flash?:string;more?:boolean;q?:string;issue?:FillIssue;
   /** The session panel's tab (Session, Why or Rules) and what the Why tab looks at. */
   tab?:'session'|'why'|'rules';why?:WhyState;
-  /** The fill search took the focus when this panel first opened: a redraw (a live update, a finished check) never takes it again. */
-  searched?:boolean};
+  /** A linked session owns initial focus. Other fill panels offer search focus once, on their first draw. */
+  focusSearch?:boolean};
 
 /** The groups a person belongs to in a range when people are grouped: their rank then (one), or each of their tags. */
 export function personGroups(ctx:{catalogues:Record<string,Row[]>},pid:string,by:string,days:string[]):string[]{
@@ -307,9 +307,10 @@ function highlightFocus(root:HTMLElement,workspace:string){
 }
 export function toggleHelp(workspace:string,onOpen?:()=>void){panel=panel?.kind==='help'?null:{workspace,kind:'help'};if(panel)onOpen?.();redrawCurrent?.(undefined,true);}
 export const helpOpen=()=>panel?.kind==='help';
-/** Open a session's fill panel; with `replace`, to pick someone in place of that assignment; with `issue`, for that issue;
- *  with `q`, its search already set (one named person). */
-export function queueFill(workspace:string,shift:string,replace?:string,issue?:FillIssue,q?:string){panel={workspace,kind:'fill',shift,...(replace?{replace}:{}),...(issue?{issue}:{}),...(q?{q}:{})};}
+/** Open a session's fill panel when the schedule renders. */
+export function queueFill(workspace:string,shift:string,options:Pick<Panel,'replace'|'issue'|'q'|'focusSearch'>={}){
+  panel={workspace,kind:'fill',shift,...options};
+}
 export function closeWeekPanel(){stopAsking('panel');if(panel){panel=null;redrawCurrent?.(undefined,true);}}
 /** Resolve mode: step through every open place and blocking rule problem, in date order, one panel at a time. */
 export const resolve={active:false,workspace:'',current:'',skipped:new Set<string>(),
@@ -1731,9 +1732,8 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   const list=el('div',{class:'wk-cands','aria-live':'polite'},elapsed('Finding who can work it',held.started));
   const search=el('input',{type:'search',class:'wk-search','aria-label':'Find a person',placeholder:'Find a person or code',value:state.q||''}) as HTMLInputElement;
   body.append(search,list);
-  // Opened from the grid or Resolve: typing goes straight to the search (unless another field has focus). Only on the
-  // panel's first draw: a redraw keeps the focus where the person is (D-057), e.g. a linked chip (G-05).
-  if(!state.searched){state.searched=true;setTimeout(()=>{const a=document.activeElement;if(search.isConnected&&(!a||a===document.body||a.closest('.wk-grid,.ag,.wk-panel,.planner-bar')))search.focus({preventScroll:true});},0);}
+  // A redraw keeps the existing focus (D-057). A replacement link places focus on the linked chip (G-05).
+  if(state.focusSearch!==false){state.focusSearch=false;setTimeout(()=>{const a=document.activeElement;if(search.isConnected&&(!a||a===document.body||a.closest('.wk-grid,.ag,.wk-panel,.planner-bar')))search.focus({preventScroll:true});},0);}
   const draw=(result:Row)=>candidateList({result,list,search,code:id=>hooks.code(people.get(id)),replace:!!state.replace,issue,onSearch:q=>{state.q=q;},
     assign:(c,reason,form)=>void assignPerson(c,result,reason,form),supervisorPick:(c,plan,redraw)=>supervisorPick(c,plan,result,redraw)});
   // A provisional page: its people (final for each), one line while the rest are checked; the final page replaces it.

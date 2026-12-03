@@ -10,8 +10,8 @@ from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.serialization import (effective_input_fingerprint, job_detail_result, job_read_metadata,
-                                    job_result_projection, job_result_summary)
+from apps.api.serialization import (JOB_CANDIDATE_PREPARATION, JOB_RESULT_VISIBILITY, effective_input_fingerprint,
+                                    job_detail_result, job_read_metadata, job_result_projection, job_result_summary)
 from apps.api.services.job_reads import full_job_result
 from apps.worker import main as worker
 from packages.contracts.schemas import ROLE_NAMES
@@ -93,6 +93,121 @@ def test_job_projections_preserve_inputs_results_and_full_detail(both):
         assert job.read_metadata == job_read_metadata(job.input_snapshot, job.result)
         assert job.result_summary == job_result_projection(job.kind, job.result)
     assert h.get('approver', '/api/jobs/' + job_id)['job']['result']['status'] == 'inconclusive'
+
+
+@pytest.mark.parametrize('shape', ['current', 'legacy_public', 'legacy_stop', 'legacy_conflict', 'legacy_private',
+                                   'legacy_stale_marker', 'legacy_wrong_input', 'legacy_wrong_run',
+                                   'legacy_missing_input', 'legacy_missing_error_flag', 'legacy_alias',
+                                   'legacy_no_search', 'legacy_failed', 'legacy_empty_hint'])
+def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpoint_edits(both, shape):
+    h = both
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    snapshot = h.snapshot(workspace)
+    snapshot['generation_engine'] = 'legacy'
+    canary = 'private staged placement'
+    raw = {'status': 'candidate_feasible', 'validation': {'valid': True},
+           JOB_RESULT_VISIBILITY: True, JOB_CANDIDATE_PREPARATION: {'key': canary},
+           'additions': [{'shift_id': canary}] * 600, 'removals': [],
+           'candidate_evidence': [{'person_id': canary, 'exclusions': []}] * 600,
+           'reconciliation': {'id': 'staged', 'changed_facts': [{'detail': canary}] * 600}}
+    indexed = job_read_metadata(snapshot, raw)
+    detail_index = job_result_projection('generation', raw)
+    private = shape not in {'current', 'legacy_public'}
+    if private:
+        raw['checkpointed'] = True
+    if private and shape not in {'legacy_private', 'legacy_stale_marker'}:
+        reason = {'legacy_conflict': 'conflict', 'legacy_alias': 'gap', 'legacy_no_search': 'no_search',
+                  'legacy_failed': 'failed'}.get(shape, 'operator_stop')
+        raw.update(stop_reason=reason if shape in {'legacy_stop', 'legacy_conflict'} else canary,
+                   search_stop={'reason': reason, 'search_seconds': 42, 'detail': canary})
+    conflicts = {'legacy_conflict', 'legacy_wrong_input', 'legacy_wrong_run',
+                 'legacy_missing_input', 'legacy_missing_error_flag'}
+    if shape in conflicts:
+        raw.update(status='requirements_conflict', input_fingerprint=snapshot['fingerprint'],
+                   conflict={'strict_status': 'INFEASIBLE', 'implementation_error': False,
+                             'input_fingerprint': snapshot['fingerprint'], 'causes': [{'message': canary}]})
+        if shape == 'legacy_wrong_input':
+            raw['conflict']['input_fingerprint'] = 'a different input'
+        elif shape == 'legacy_wrong_run':
+            raw['input_fingerprint'] = raw['conflict']['input_fingerprint'] = 'a different run'
+        elif shape == 'legacy_missing_input':
+            raw['conflict'].pop('input_fingerprint')
+        elif shape == 'legacy_missing_error_flag':
+            raw['conflict'].pop('implementation_error')
+    if shape == 'legacy_empty_hint':
+        raw['resume_available'] = True
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint=snapshot['fingerprint'], input_snapshot=snapshot, result=raw,
+                    **({'resume_state': {}, 'resume_checkpoint': {}} if shape == 'legacy_empty_hint' else {}))
+        db.add(job)
+        db.flush()
+        job_id = job.id
+        if shape != 'current':
+            indexed['result'].pop(JOB_RESULT_VISIBILITY)
+            if shape == 'legacy_stale_marker':
+                indexed[JOB_RESULT_VISIBILITY] = True  # An older writer copied the outer metadata.
+            db.execute(update(m.Job).where(m.Job.id == job_id).values(read_metadata=indexed, result_summary=detail_index))
+
+    statements = []
+    def capture(_conn, _cursor, sql, *_args):
+        if 'FROM jobs' in sql:
+            statements.append(sql)
+    h.client('coordinator')
+    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    try:
+        path = f'/api/jobs/{job_id}'
+        history = h.get('coordinator', f"/api/jobs?workspace_id={workspace['id']}")['jobs'][0]
+        detail = h.get('coordinator', path)['job']
+        status = h.get('coordinator', path + '/status')['job']
+        home = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')['workspaces']
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+    full = h.get('coordinator', path + '?full=true')['job']
+    rota = next(row for row in home if row['id'] == workspace['id'])
+    assert statements and not any(re.search(r'jobs\.input_snapshot\b|(?:SELECT|,)\s*jobs\.result\s*(?:,|\nFROM)', sql)
+                                  for sql in statements)
+    source_reads = [sql for sql in statements if re.search(r'jobs\.result\b', sql)]
+    assert len(source_reads) == (0 if shape == 'current' else 4)
+    views = (history, detail, status, full)
+    for view in views:
+        assert not {JOB_RESULT_VISIBILITY, JOB_CANDIDATE_PREPARATION} & (view['result'] or {}).keys()
+    if not private:
+        assert all(view['outcome'] == 'complete' for view in views)
+        assert all('reconciliation' not in view['result'] for view in views)
+        assert detail['reconciliation'] is full['reconciliation'] is None
+        assert rota['proposal']['job_id'] == job_id
+        assert rota['proposal']['reconciliation'] is None
+        page = h.get('coordinator', path + '/reconciliation')
+        assert page['receipt_id'] is None and page['total'] == 0 and page['changed_facts'] == []
+        assert detail['result']['additions'] == full['result']['additions'] == raw['additions']
+        return
+
+    assert 'proposal' not in rota
+    for view in views:
+        result = view['result']
+        if shape in {'legacy_private', 'legacy_stale_marker'}:
+            assert result is None and view['outcome'] is None
+        else:
+            from packages.contracts.schemas import JobResult
+            assert result['search_stop'] == {'reason': reason, 'search_seconds': 42, 'detail': ''}
+            expected = {'legacy_conflict': ('requirements_conflict', 'infeasible'),
+                        'legacy_failed': ('failed', 'failed')}.get(shape, ('stopped', 'needs_more_time'))
+            assert (result['status'], view['outcome']) == expected
+            outer = {'gap': 'target_gap', 'failed': None, 'no_search': None}.get(reason, reason)
+            assert result.get('stop_reason') == outer
+            if shape != 'legacy_conflict':
+                assert 'conflict' not in result
+                assert JobResult.model_validate(result).status == expected[0]
+            assert (result.get('generation_outcome') or {}).get('candidate', 'none') == 'none'
+            assert 'resume_available' not in result
+            assert not {'change_count', 'additions', 'removals', 'reconciliation', 'validation'} & result.keys()
+        assert canary not in json.dumps(view)
+    if shape == 'legacy_conflict':
+        assert detail['result']['conflict'] == full['result']['conflict'] == {'strict_status': 'INFEASIBLE'}
+    assert h.get('coordinator', path + '/evidence', status=404)['error']['code'] == 'EVIDENCE_NOT_FOUND'
+    assert h.get('coordinator', path + '/reconciliation')['receipt_id'] is None
 
 
 def test_evidence_sql_page_matches_python_filters_counts_and_reason_deduplication(both):

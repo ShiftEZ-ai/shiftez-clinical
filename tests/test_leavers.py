@@ -1,5 +1,6 @@
 """person.anonymise: a leaver's personal details are removed; rotas, publications and the audit log stay intact."""
 import json
+import re
 import pytest
 from sqlalchemy import select
 from apps.api import models as m
@@ -17,6 +18,8 @@ CONTACT_VALUES = {
     "work_extension": "1234",
     "pager": "4321",
 }
+# Short digit values can occur inside an ID, so whole-row searches drop IDs first.
+ID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def set_contact(h, person_id, legacy_field, value):
@@ -34,6 +37,7 @@ def test_anonymised_leaver_is_absent_from_other_directory_and_people_reads(reque
     h = request.getfixturevalue(backend)
     if role not in h.seed["identities"]:
         identity(h, role, [role])
+    directory_before = h.get(role, "/api/directory")["people"]
     original = {
         "display_name": "Fictional leaver with private details",
         "given_name": "Fictional", "family_name": "Leaver", "title": "Private title",
@@ -49,19 +53,22 @@ def test_anonymised_leaver_is_absent_from_other_directory_and_people_reads(reque
     h.command("admin", "person.anonymise", {"reason": "Remove synthetic leaver details"}, person["id"], person["revision"])
 
     directory = h.get(role, "/api/directory")["people"]
-    directory_text = json.dumps(directory)
     assert person["id"] not in {row["id"] for row in directory}
-    assert all(value not in directory_text for value in (*original.values(), *CONTACT_VALUES.values()))
+    # Comparing the response also catches leaked details on other rows, without mistaking digits in an ID for a phone.
+    assert directory == directory_before
 
+    readers = [("admin", "/api/catalogues")]
     if role in CATALOGUE_READ_ROLES:
-        row = next(row for row in h.get(role, "/api/catalogues?include=people")["people"] if row["id"] == person["id"])
+        readers.append((role, "/api/catalogues?include=people"))
+    for reader, path in readers:
+        row = next(row for row in h.get(reader, path)["people"] if row["id"] == person["id"])
         assert row["display_name"] == f"Former staff member {person['id'][:8]}"
-        assert all(row.get(field, "") == "" for field in leavers.ANONYMISED_FIELDS)
-        assert all(value not in json.dumps(row) for value in (*original.values(), *CONTACT_VALUES.values()))
-
-    admin_row = next(row for row in h.get("admin", "/api/catalogues")["people"] if row["id"] == person["id"])
-    assert admin_row["display_name"] == f"Former staff member {person['id'][:8]}"
-    assert all(admin_row.get(field, "") == "" for field in leavers.ANONYMISED_FIELDS)
+        for field in leavers.ANONYMISED_FIELDS:
+            assert row.get(field, "") == "", field
+        assert not row.get("contacts")
+        if reader == role:
+            text = ID_TEXT.sub("", json.dumps(row)).replace(person["id"][:8], "")
+            assert all(value not in text for value in (*original.values(), *CONTACT_VALUES.values())), text
 
 
 def test_anonymise_a_leaver(h, tmp_path):

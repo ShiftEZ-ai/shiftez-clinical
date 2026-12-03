@@ -2,8 +2,20 @@
 
 
 SOLVER_STATUSES = frozenset({'OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'})
+GENERATION_RUN_ERROR_RESULTS = frozenset({'invalid_inputs', 'model_invalid', 'translation_error', 'implementation_error'})
 DIAGNOSTIC_PROPOSAL_MESSAGE = 'Incomplete diagnostic proposal. Review it; it is not a feasible operational rota.'
 SCORE_OPTIMISATION_UNFINISHED = 'complete; score optimisation unfinished'
+
+
+def provisional_checkpoint(result):
+    return bool(result and result.get('checkpointed') is True and result.get('checkpoint_validated') is not True)
+
+
+def bound_strict_conflict(conflict, fingerprint):
+    return (isinstance(fingerprint, str) and bool(fingerprint) and isinstance(conflict, dict)
+            and conflict.get('strict_status') == 'INFEASIBLE'
+            and conflict.get('implementation_error') is False
+            and conflict.get('input_fingerprint') == fingerprint)
 
 
 def solver_status(result):
@@ -45,7 +57,7 @@ def generation_outcome(result):
         strict = 'INFEASIBLE'
     candidate = 'none'
     if result.get('checkpointed'):
-        candidate = 'with_gaps'
+        candidate = 'none' if provisional_checkpoint(result) else 'with_gaps'
     elif status in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit', 'needs_more_time'}:
         candidate = ('with_gaps' if result.get('diagnostic_proposal') and
                      (validation.get('valid') is not None or validation.get('error_count')) else

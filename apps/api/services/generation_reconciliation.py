@@ -3,6 +3,7 @@ from copy import deepcopy
 from uuid import uuid5, NAMESPACE_URL
 from sqlalchemy import literal_column, select
 from packages.contracts import schemas as s
+from packages.domain.generation_outcome import provisional_checkpoint
 from packages.domain.proposal_reconciliation import reconcile
 from packages.domain.generation_scope import selected_session_ids
 from apps.api import models as m
@@ -61,7 +62,8 @@ def prepare(db, actor, command):
             'JOB_STATE', 'Select a completed proposal for this rota', 409)
     result = job.result or {}
     from .jobs import require_application_toolchain, require_latest_run
-    require(result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'},
+    require(not provisional_checkpoint(result)
+            and result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'},
             'NO_CANDIDATE', 'This job did not produce an applicable proposal')
     require_application_toolchain(job)
     require_latest_run(db, job)
