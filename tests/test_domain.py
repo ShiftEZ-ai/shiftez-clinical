@@ -26,8 +26,8 @@ def test_ambiguous_or_nonexistent_dst_rejected(day,clock,zone):
     with pytest.raises(ValueError):local_stamp(day,clock,zone)
 
 
-def test_midnight_2400_normalizes_in_a_configured_timezone():
-    assert local_stamp(date(2026,10,4),"24:00","Etc/GMT-2")==datetime(2026,10,4,22,tzinfo=timezone.utc)
+def test_midnight_2400_normalizes_and_riyadh_overnight_has_correct_date():
+    assert local_stamp(date(2026,10,4),"24:00","Asia/Riyadh")==datetime(2026,10,4,21,tzinfo=timezone.utc)
 
 @pytest.mark.parametrize("value",["=SUM(A1:A2)"," +cmd","-2+3","@import","\tformula","\rmalicious","\ninjection"])
 def test_spreadsheet_formula_injection_escaped(value):
