@@ -245,23 +245,24 @@ def _authorize_session(db, token, csrf, write, settings):
     return actor, department, state, limits
 
 
-def _lock_idle_check(connection, expired):
+def _lock_idle_check(connection, department_id, session_id):
     # A fixed snapshot may predate a mark that just committed. It cannot establish terminal expiry.
     if connection.dialect.name == 'postgresql' and connection.get_isolation_level() in {'REPEATABLE READ', 'SERIALIZABLE'}:
         raise DatabaseWriteTimeout()
-    session_activity.lock_idle_check(connection, expired.department_id, expired.session_id)
+    session_activity.lock_idle_check(connection, department_id, session_id)
 
 
 def _response_authority(db, token, csrf, write, settings):
     try:
         return _authorize_session(db, token, csrf, write, settings)
     except _IdleExpired as expired:
+        department_id, session_id = expired.department_id, expired.session_id
         if not db.info.get('_restart_auth_read'):
-            _lock_idle_check(db.connection(), expired)
+            _lock_idle_check(db.connection(), department_id, session_id)
             return _authorize_session(db, token, csrf, write, settings)
 
         def confirm(connection):
-            _lock_idle_check(connection, expired)
+            _lock_idle_check(connection, department_id, session_id)
             with DatabaseSession(bind=connection) as check:
                 _authorize_session(check, token, csrf, write, settings)
 
@@ -540,7 +541,7 @@ def require_live_session(db, session, settings, message=SESSION_EXPIRED_MESSAGE)
     try:
         return current()
     except _IdleExpired as expired:
-        _lock_idle_check(db.connection(), expired)
+        _lock_idle_check(db.connection(), expired.department_id, expired.session_id)
         session = db.get(Session, expired.session_id, populate_existing=True)
         if session is None:
             raise SessionExpired(message)
