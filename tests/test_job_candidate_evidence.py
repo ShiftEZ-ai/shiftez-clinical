@@ -1,4 +1,5 @@
 """Retained generation evidence reads across both storage formats."""
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
@@ -201,6 +202,51 @@ def test_worker_replaces_clash_evidence_on_second_finish(request, backend):
             'version': CANDIDATE_EVIDENCE_VERSION, 'count': len(second_rows), 'digest': digest(second_rows)}
     page = h.get('coordinator', f'/api/jobs/{job_id}/evidence')
     assert page['total'] == len(second_rows) and page['candidates'] == second_rows
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_worker_replacing_clash_evidence_preserves_other_runs(request, backend):
+    h = request.getfixturevalue(backend)
+    job_id = generation_job(h)
+    engine = h.app.state.engine
+    first_claim = retry_write(engine, claim_job)
+    clash_rows = [{'shift_id': 'clinic', 'person_id': 'clash-candidate', 'exclusions': []}]
+    clash = {'status': 'requirements_conflict', 'input_fingerprint': first_claim['input_fingerprint'],
+             'candidate_evidence': clash_rows}
+    assert retry_write(engine, lambda db: finish_job(db, first_claim, clash, None))
+
+    other_rows = [{'shift_id': 'clinic', 'person_id': 'other-candidate', 'exclusions': []}]
+    with transaction(engine, write=True) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'succeeded' and job.result['status'] == 'requirements_conflict'
+        other = m.Job(department_id=job.department_id, workspace_id=job.workspace_id,
+                      requested_by=job.requested_by, kind='generation', status='succeeded',
+                      created_at=job.created_at - timedelta(microseconds=1), supersedes=[],
+                      input_fingerprint=job.input_fingerprint, input_snapshot={},
+                      result={'status': 'requirements_conflict'})
+        db.add(other)
+        db.flush()
+        attach_evidence(db, other, other_rows)
+        other_id = other.id
+        other_reference = other.result[CANDIDATE_EVIDENCE_REF]
+        snapshot = {**job.input_snapshot, 'diagnostic_proposal': True}
+        snapshot.pop('generation_manifest')
+        requeue_conflicted_generation(job, snapshot, job.search_control, prepared=None, checkpoint=None)
+
+    claim = retry_write(engine, claim_job)
+    assert claim['id'] == job_id
+    replacement = [{'shift_id': 'clinic', 'person_id': 'replacement', 'exclusions': []}]
+    result = {'status': 'candidate_with_gaps', 'input_fingerprint': claim['input_fingerprint'],
+              'diagnostic_proposal': True, 'additions': [], 'removals': [], 'candidate_evidence': replacement}
+    assert retry_write(engine, lambda db: finish_job(db, claim, result, None))
+
+    evidence = m.JobCandidateEvidence
+    with transaction(engine) as db:
+        assert db.get(m.Job, job_id).status == 'succeeded'
+        assert db.get(m.Job, other_id).result[CANDIDATE_EVIDENCE_REF] == other_reference
+        stored = select(evidence.ordinal, evidence.shift_id, evidence.payload)
+        assert db.execute(stored.where(evidence.job_id == other_id)).all() == [(0, 'clinic', other_rows[0])]
+        assert db.execute(stored.where(evidence.job_id == job_id)).all() == [(0, 'clinic', replacement[0])]
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
