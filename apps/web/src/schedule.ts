@@ -7,7 +7,7 @@ import {get} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
-import type {PublishedScheduleSummary} from './generated.js';
+import type {ScheduleWindow} from './generated.js';
 import {periodNav,dutyColour,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,markWeekend,type WeekHooks} from './planner_week.js';
 import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type PropKey} from './schedule_item.js';
 import {personPill} from './person_pill.js';
@@ -84,10 +84,10 @@ export const sessionPieces=(start:string,end:string,max:number)=>{const out:[str
 /** Windows read in pieces (sessionPieces) as one: a session across a cut, its checks and its sources kept once. The
  *  pieces' counts are left out: a session across a cut would count twice, and they feed the footer, not the drawing. */
 export function joinWindows(parts:ScheduleWindow[]):ScheduleWindow{
-  const once=<T,>(rows:T[],key:(r:T)=>string)=>[...new Map(rows.map(r=>[key(r),r] as const)).values()],json=(r:Row)=>JSON.stringify(r);
-  return {starts_on:parts[0].starts_on,ends_on:parts.at(-1)!.ends_on,
+  const once=<T,>(rows:T[],key:(r:T)=>string)=>[...new Map(rows.map(r=>[key(r),r] as const)).values()],json=(r:unknown)=>JSON.stringify(r);
+  return {starts_on:parts[0].starts_on,ends_on:parts.at(-1)!.ends_on,timezone:parts[0].timezone,
     sources:once(parts.flatMap(p=>p.sources),r=>String(r.id)),shifts:once(parts.flatMap(p=>p.shifts),r=>String(r.id)),
-    coverage:once(parts.flatMap(p=>p.coverage),json),findings:once(parts.flatMap(p=>p.findings),json),
+    coverage:once(parts.flatMap(p=>p.coverage),json),findings:once(parts.flatMap(p=>p.findings),json),events:once(parts.flatMap(p=>p.events),r=>r.id),
     people:Object.assign({},...parts.map(p=>p.people)),colleague_people:Object.assign({},...parts.map(p=>p.colleague_people)),locations:Object.assign({},...parts.map(p=>p.locations)),
     services:Object.assign({},...parts.map(p=>p.services)),date_set_markers:Object.assign({},...parts.map(p=>p.date_set_markers))};
 }
@@ -150,13 +150,14 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
   return nav;
 }
 
-/** Published sessions of a window (GET /api/schedule/sessions). */
-export type ScheduleWindow={summary?:PublishedScheduleSummary;starts_on:string;ends_on:string;sources:Row[];shifts:PlannerSession[];coverage:Row[];findings:Row[];people:Record<string,Row>;locations:Record<string,Row>;services:Record<string,Row>;
-  /** Additional person labels for the duty panel. */colleague_people?:Record<string,Row>;
-  /** Named department dates by day (holidays and dates off). */date_set_markers?:Record<string,DateSetMarker[]>};
+/** The render layer also accepts a stored publication, whose rows use the snapshot format. */
+export type ScheduleLayer=Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'|'colleague_people'> & Pick<WorkspaceData,'date_set_markers'|'shifts'> &
+  {sources:Array<Row|ScheduleWindow['sources'][number]>;coverage:ScheduleWindow['coverage']|Row[];
+    findings:ScheduleWindow['findings']|Row[];people:ScheduleWindow['people']|Record<string,Row>;
+    locations:ScheduleWindow['locations']|Record<string,Row>;services:ScheduleWindow['services']|Record<string,Row>};
 /** One data set for every renderer. With a draft: its sessions, plus published ones as read-only context (`context`) on
  *  the days around it (and under it in Overlay). Without one: the published sessions with their stored checks. */
-export function layered(draft:WorkspaceData|null,win:ScheduleWindow|null,mode:LayerMode,period:Period,zone:string,live?:Evaluation|null):WorkspaceData{
+export function layered(draft:WorkspaceData|null,win:ScheduleLayer|null,mode:LayerMode,period:Period,zone:string,live?:Evaluation|null):WorkspaceData{
   const published=(win?.shifts||[]).map(s=>({...s,context:!!draft}));
   if(!draft){
     const validation=live||(win?.coverage.length&&{valid:!win.findings.some(f=>f.severity==='error'),error_count:win.findings.filter(f=>f.severity==='error').length,
