@@ -252,7 +252,8 @@ def test_a_stopped_run_with_a_checkpoint_continues_for_the_minutes_chosen(browse
 
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, h, view, scheme):
-    """The receipt names the stop once, and a model fault also shows its recovery notice."""
+    """The receipt names the stop once, and a model fault also shows its recovery notice (a proven best is said by
+    its proposal; cancelled and conflict runs keep no best-so-far card)."""
     w = h.shift(h.workspace(f"Stop reasons {view['width']} {scheme}"), people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
