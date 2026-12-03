@@ -119,8 +119,9 @@ def test_team_lead_groups_save_on_the_line_and_reload(browser, live_server, h, w
         order = pop.get_by_role('group', name=label, exact=True)
         for index, name in enumerate(names):
             order.get_by_role('button', name='+ Add next choice').click()
-            expect(order.locator('.cond-line')).to_have_count(index + 1)  # one condition per choice: nth picks the new one
-            pick(page, order.locator('.cond-line').nth(index), 'Rank', [name])
+            expect(order.locator('.rc-tree-item')).to_have_count(index + 1)
+            # Each choice has its own builder: pick in the new choice, not the nth condition across all of them.
+            pick(page, order.locator('.rc-tree-item').nth(index).locator('.cond-line').first, 'Rank', [name])
         pop.get_by_role('button', name='Keep', exact=True).click()
         # A refused Keep keeps the popover open with the check's message beside the setting: show that message.
         expect(pop.locator('.rc-setting-error')).to_have_text([])
@@ -136,7 +137,7 @@ def test_team_lead_groups_save_on_the_line_and_reload(browser, live_server, h, w
         page.reload()
         order = edit().get_by_role('group', name=label, exact=True)
         for index, name in enumerate(names):
-            expect(order.locator('.cond-line').nth(index)).to_contain_text(name)
+            expect(order.locator('.rc-tree-item').nth(index)).to_contain_text(name)
     finally:
         context.close()
 
