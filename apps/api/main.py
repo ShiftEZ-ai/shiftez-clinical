@@ -2671,7 +2671,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.common import visible_rota_name
             from .services.planning_groups import unrestricted
             from .services.workspace_access import access_record
-            from .services.rota_summary import current_check
+            from .services.rota_summary import workspace_validation, current_check
             from .workspace_baselines import attach as attach_baseline
             undo, can_redo = edit_availability(db, actor, workspace)
             data = {"workspace": {**attach_baseline(db, workspace, record(workspace)),
@@ -2693,7 +2693,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "approvals": [record(a) for a in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]}
             from .services.people import with_adjustment_names
             data['workspace'] = with_adjustment_names(db, actor, data['workspace'])
-            data['workspace']['validation'] = workspace_detail.reader_validation(db, actor, workspace)
+            data['workspace']['validation'] = workspace_validation(db, workspace)
             data['workspace']['validation_current'] = current_check(db, workspace, current_fingerprint)
             fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == workspace.id))
             if fork is not None:
@@ -2716,7 +2716,7 @@ def create_app(settings: Settings | None = None, engine=None):
             use_canonical = canonical is not None and workspace.status == 'draft'
             wishes = (canonical['wishes'] if use_canonical else snapshot_wishes(db, [workspace.department_id], workspace))
             from .snapshots import project_draft_type_labels, project_series_shifts
-            from .services.series_conflicts import session_actions
+            from .services.series_conflicts import session_actions, finding_actions
             external_context = []
             if use_canonical:
                 focus = set(canonical.get("focus_ids") or ())
@@ -2732,6 +2732,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.people import duty_ranks
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone)
             data['shifts'] = session_actions(db, actor, data['shifts'])
+            data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'))
             external = []
             if data["wishes"]:
                 if external_context:
@@ -2744,6 +2745,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     publications, query = external_schedule(db, workspace, department_ids, lo, hi, org.timezone)
                     external = shift_records(db, db.scalars(query)) if publications else []
             planner_effects(data, org.timezone, external_shifts=external)
+            disclose_leave(db, actor, data["workspace"].get("validation"))
         if view == "schedule":
             from .serialization import schedule_projection
             data = schedule_projection(data)

@@ -24,28 +24,52 @@ def reader_validation(db, actor, workspace):
     return disclose_leave(db, actor, finding_actions(db, actor, deepcopy(workspace_validation(db, workspace))))
 
 
-def approval_reply(db, actor, result):
-    """Project a fresh or recovered receipt for the current reader. Keep the stored receipt compact."""
+def approval_reply(db, actor, result, *, current_fingerprint=None):
+    """Keep the committed workspace stable and attach a patch only for its current revision."""
     from apps.api.serialization import schedule_check
+    from apps.api.snapshots import cheap_fingerprints
+    from .acknowledged_gaps import review_items
     from .common import scoped
     from .people import with_adjustment_names
+    from .planning import health
+    from .rota_summary import current_check
+
     saved = result['workspace']
     workspace = scoped(db, m.Workspace, saved['id'], actor)
+    name = visible_rota_name(db, actor, workspace.id, saved['name'])
+    result = {**result, 'workspace': with_adjustment_names(db, actor, {**saved, 'name': name})}
     if result.get('approval_base_revision') is None or workspace.revision != saved['revision']:
-        projected = with_adjustment_names(db, actor, {**saved, 'name': visible_rota_name(db, actor, workspace.id, saved['name'])})
-        return {**result, 'workspace': projected}
-    view = compact(db, actor, workspace)
-    meta = view['workspace']
-    detail = {key: view[key] for key in ('review_items', 'approvals', 'current_fingerprint',
-              'current_input_revision', 'current_availability_revision')}
-    if 'planning_context' in view:
-        detail.update(planning_context=view['planning_context'], linked_summary=view['planning_context']['held'])
-    fields = {key: meta[key] for key in ('name', 'status', 'revision', 'submitted_at', 'accepted_issues', 'allowed_actions')}
-    return {**result, 'workspace': {**saved, **fields, 'rule_adjustments': meta['rule_adjustments'],
-                                    'target_overrides': meta['target_overrides']}, 'review_progress': view['review_progress'],
-            'approval_detail': {**detail, 'workspace': fields, 'review_snapshot': workspace.review_snapshot,
-                                'validation_current': meta['validation_current'],
-                                'validation': schedule_check(reader_validation(db, actor, workspace)), 'health': view['health']}}
+        return result
+
+    # Fresh approvals already verified the inputs under the writer. Only reuse a
+    # recovered reply as a patch when the stored input hints still prove currency.
+    check = workspace.validation
+    if current_fingerprint is None:
+        current_fingerprint = cheap_fingerprints(db, [workspace], checks={workspace.id: check}).get(workspace.id)
+        if current_fingerprint is None or current_fingerprint != saved['submitted_fingerprint']:
+            return result
+        result['review_progress'] = reviews.viewer_progress(db, actor, workspace, current_fingerprint=current_fingerprint)
+
+    org = db.get(m.Organisation, actor.organisation_id)
+    fields = {key: result['workspace'][key] for key in ('name', 'status', 'revision', 'submitted_at', 'accepted_issues')}
+    fields['allowed_actions'] = allowed_actions(db, actor, workspace)
+    detail = {
+        'workspace': fields, 'review_snapshot': workspace.review_snapshot,
+        'current_fingerprint': current_fingerprint, 'current_input_revision': org.input_revision,
+        'current_availability_revision': org.availability_revision,
+        'approvals': [record(row) for row in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))],
+        'validation_current': current_check(db, workspace, current_fingerprint),
+        'validation': schedule_check(reader_validation(db, actor, workspace)),
+        'health': {**health(workspace), 'fresh': bool(check and check.get('fingerprint') == current_fingerprint)},
+    }
+    if saved['purpose'] == 'integrated':
+        from .rota_summary import workspace_summary
+        combined = workspace_summary(db, actor, workspace)['fix_list']
+        detail.update(review_items=combined['review_items'], planning_context=combined['planning_context'],
+                      linked_summary=combined['planning_context']['held'])
+    else:
+        detail['review_items'] = review_items(workspace)
+    return {**result, 'approval_detail': detail}
 
 
 def compact(db, actor, workspace):

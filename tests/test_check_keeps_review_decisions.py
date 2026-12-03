@@ -76,7 +76,9 @@ def test_approval_updates_match_each_reviewers_schedule_and_list(h, client_modul
         fresh = h.get(role, detail_path)
         assert fresh['workspace']['status'] == status
         assert receipt['workspace']['name'] == fresh['workspace']['name'] == 'Review (test)'
-        assert h.committed(role, key)['workspace']['name'] == fresh['workspace']['name']
+        assert h.committed(role, key)['workspace'] == receipt['workspace']
+        if role == 'programme':
+            first_key, first_workspace = key, receipt['workspace']
         script = """import {readFileSync} from 'node:fs';
 const {applyDecision}=await import(process.argv[1]);
 const [held,row,reply]=JSON.parse(readFileSync(0,'utf8'));
@@ -91,6 +93,10 @@ console.log(JSON.stringify(applyDecision(held,row,undefined,reply)));"""
         gap, = [item for item in fresh['review_items'] if item['kind'] == 'acknowledged_gap']
         assert len(gap['source']['decisions']) == (1 if status == 'submitted' else 2)
         assert len(fresh['approvals']) == (0 if status == 'submitted' else 1)
+
+    historical = h.committed('programme', first_key)
+    assert historical['workspace'] == first_workspace
+    assert 'approval_detail' not in historical
 
 
 def pause_next_check(monkeypatch):

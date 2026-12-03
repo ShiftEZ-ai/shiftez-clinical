@@ -1300,7 +1300,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         result = overlap_labels(db, actor, result)
         if command.kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
-            result = approval_reply(db, actor, result)
+            current = workspace_check[2]['fingerprint'] if workspace_check is not None else None
+            result = approval_reply(db, actor, result, current_fingerprint=current)
         if command.kind.startswith(('person.contact.', 'catalogue.', 'bulk.', 'staff_import.')):
             from .services.contacts import redact_reply
             result = redact_reply(db, actor, result)
