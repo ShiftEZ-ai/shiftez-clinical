@@ -47,6 +47,21 @@ def test_leave_file_reader_is_coordinator_only_and_retains_row_and_read_problems
         assert refused.status_code == 400 and refused.json()['error']['code'] == error
 
 
+def test_leave_file_bounds_worksheet_names_and_multipart_fields(h):
+    sheet = 'é' * 31
+    data = workbook({sheet: {'A1': 'Person', 'A2': '10423'}})
+    files = {'file': ('Leave.xlsx', data)}
+    client = h.client('coordinator')
+    url = '/api/bulk/leave-file'
+    accepted = client.post(url, files=files, data={'sheet': sheet})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['sheet'] == sheet
+    invalid = client.post(url, files=files, data={'sheet': 'x' * 32})
+    assert invalid.status_code == 422, invalid.text
+    assert invalid.json()['error']['code'] == 'LEAVE_FILE_SHEET'
+    assert client.post(url, files=files, data={'sheet': 'x' * 125}).status_code == 400
+
+
 def test_import_requires_review_skips_duplicates_and_preserves_other_leave(h):
     role = 'coordinator'
     person, other, *_ = h.seed['people']
@@ -91,7 +106,10 @@ def test_import_requires_review_skips_duplicates_and_preserves_other_leave(h):
     applied = h.command(role, 'bulk.apply', body, expected_fingerprint=reviewed['source_fingerprint'])
     assert applied['counts']['changed'] == 2
     assert check(first_line, overlap) == [{'duplicate': True}, {'duplicate': True}]
-    assert check({**overlap, 'leave_type_id': first['id']})[0]['overlaps'][0]['starts_on'] == '2027-01-13'
+    shorter = line(person, first['id'], '2027-01-12', '2027-01-13')
+    assert [leave['starts_on'] for leave in check(shorter)[0]['overlaps']] == ['2027-01-12']
+    mixed = check({**overlap, 'leave_type_id': first['id']})[0]['overlaps']
+    assert [leave['starts_on'] for leave in mixed] == ['2027-01-12', '2027-01-13']
     replay = h.command(role, 'bulk.apply', body, expected_fingerprint=reviewed['source_fingerprint'], status=409)
     assert replay['error']['code'] == 'STALE_PREVIEW'
     h.command(role, **applied['undo'])

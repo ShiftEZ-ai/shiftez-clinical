@@ -4333,17 +4333,20 @@ def create_app(settings: Settings | None = None, engine=None):
         def authorize():
             bulk_read_limit(request, scope='leave-file')
             with transaction(engine) as db:
-                require_role(actor_for(request, db, write=True), 'coordinator')
+                require_permission(actor_for(request, db, write=True), 'availability.import')
 
         await run_in_threadpool(authorize)
         limit = s.SCORE_CHECK_LIMITS['file_bytes']
+        worksheet_name_limit = 31
         require(request.headers.get('content-type', '').partition(';')[0].strip().lower() == 'multipart/form-data',
                 'UPLOAD_MULTIPART', 'Choose a spreadsheet file.', 415)
-        async with request.form(max_files=1, max_fields=2, max_part_size=limit) as form:
+        # Allow up to four UTF-8 bytes per worksheet name character.
+        async with request.form(max_files=1, max_fields=2, max_part_size=4 * worksheet_name_limit) as form:
             part, sheet, column = form.get('file'), form.get('sheet'), form.get('person_column')
             require(isinstance(part, UploadFile) and set(form) <= {'file', 'sheet', 'person_column'}
                     and len(form) == len(form.multi_items()), 'UPLOAD_FIELD', 'Choose one spreadsheet file.')
-            require(sheet is None or isinstance(sheet, str), 'LEAVE_FILE_SHEET', 'Choose a worksheet from this file.')
+            require(sheet is None or isinstance(sheet, str) and len(sheet) <= worksheet_name_limit,
+                    'LEAVE_FILE_SHEET', 'Choose a worksheet from this file.')
             require(column is None or isinstance(column, str) and len(column) <= 3
                     and column.isascii() and column.isdigit(), 'LEAVE_FILE_PERSON', 'Choose the column that names the person.')
             data = await part.read(limit + 1)
@@ -4358,7 +4361,8 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request, scope='leave-file-check')
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
-            require(len(value) <= 5000, 'BULK_ITEM_LIMIT', 'Choose at most 5000 lines to check.')
+            require(len(value) <= s.BULK_MAX_ITEMS, 'BULK_ITEM_LIMIT',
+                    f'Choose at most {s.BULK_MAX_ITEMS} lines to check.')
             return leave_import.findings(db, actor, value)
 
     @app.get('/api/search/references')

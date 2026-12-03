@@ -5,7 +5,7 @@ import {request,instant,onSessionReset,sessionChanged} from './api.js';
 import {dataTable,useSheetLayout,tableAsOf,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
-import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {BULK_COLLECTIONS,PERMISSIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
 import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
 import {bulkContext,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
@@ -521,7 +521,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
    *  one audit entry; a person is named as the server's name matcher reads people. */
   function adding(key:string):AddRows|undefined{
     const a=addFields(key);if(!a)return undefined;
-    const leaveFile=key==='availability'&&roleOk(['coordinator'])?{types:(catalogues().leave_types||[])
+    const leaveFile=key==='availability'&&roleOk(PERMISSIONS['availability.import'])?{types:(catalogues().leave_types||[])
       .filter(t=>t.active!==false).map(t=>({id:t.id,name:String(t.name),short_code:String(t.short_code||'')}))}:undefined;
     return {fields:a.fields,named:a.named,leaveFile,
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:'people',names,where:{as_of:asOf||departmentToday()}})})).matches||[],

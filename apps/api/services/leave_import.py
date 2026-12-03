@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from apps.api import models as m
-from apps.api.auth import department_person, require_role
+from apps.api.auth import department_person, require_permission
 from apps.api.errors import Problem, require
 from packages.domain.leave_types import matching_type
 from packages.domain.time import aware, overlaps
@@ -48,7 +48,7 @@ def read_file(data, filename, sheet=None, person_column=None):
 
 def findings(db, actor, items, *, list_overlaps=True):
     """Find exact duplicates and prior retractions using one department-scoped read."""
-    require_role(actor, 'coordinator')
+    require_permission(actor, 'availability.import')
     if not items:
         return []
     person_ids = {item.person_id for item in items}
@@ -104,7 +104,7 @@ def findings(db, actor, items, *, list_overlaps=True):
                 item_result['overlaps'] = [display('type',
                     type_by_id.get(type_id, {}).get('name', 'Leave') if show_type else 'Leave', start, end, '', zone)
                     for start, end, type_id in active[item.person_id]
-                    if type_id != item.leave_type_id and overlaps(start, end, item.start, item.end)]
+                    if overlaps(start, end, item.start, item.end)]
             result.append(item_result)
             exact.add(key)
     return result

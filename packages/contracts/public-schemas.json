@@ -46590,7 +46590,7 @@
           }
         ],
         "default": null,
-        "description": "Spreadsheet import with explicitly included retractions keyed by item index.",
+        "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
         "title": "Leave Import Retractions"
       }
     },
@@ -46899,7 +46899,7 @@
               }
             ],
             "default": null,
-            "description": "Spreadsheet import with explicitly included retractions keyed by item index.",
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
             "title": "Leave Import Retractions"
           }
         },
@@ -52819,7 +52819,7 @@
               }
             ],
             "default": null,
-            "description": "Spreadsheet import with explicitly included retractions keyed by item index.",
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
             "title": "Leave Import Retractions"
           }
         },
@@ -54214,7 +54214,7 @@
               }
             ],
             "default": null,
-            "description": "Spreadsheet import with explicitly included retractions keyed by item index.",
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
             "title": "Leave Import Retractions"
           }
         },
@@ -55675,7 +55675,7 @@
               }
             ],
             "default": null,
-            "description": "Spreadsheet import with explicitly included retractions keyed by item index.",
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
             "title": "Leave Import Retractions"
           }
         },

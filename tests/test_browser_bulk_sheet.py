@@ -1562,6 +1562,7 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
         assert all(r['kind'] == 'recorded_leave' for r in made.values())
         new = [e for e in audited() if e['id'] not in before]
         assert len(new) == 2 and len({e['detail']['batch_id'] for e in new}) == 1
+        # Reviewed batches expose their Undo in Results. The toast Undo is for direct saves.
         panel.get_by_role('button', name='Undo the whole change').click()
         expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
         assert not active_leave(h, (first, second))
@@ -1598,6 +1599,7 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
         ('10999', annual['name'], '06/04/2027', '06/04/2027'),
         ('10423', 'Unknown type', '07/04/2027', '07/04/2027'),
         ('10977', annual['name'], '01/04/2027', '01/04/2027'),
+        ('10977', annual['name'], '01/04/2027', '02/04/2027'),
         ('Twin (test)', annual['name'], '08/04/2027', '08/04/2027'),
     ], 2):
         row_cells.update({f'{col}{index}': value for col, value in zip('ABCD', values, strict=True)})
@@ -1633,17 +1635,19 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
 
         choose_workbook()
         expect(dialog.get_by_label('Rows are')).to_have_value('rows')
-        expect(dialog.get_by_role('button', name='Review 2 new rows')).to_be_enabled()
+        expect(dialog.get_by_role('button', name='Review 3 new rows')).to_be_enabled()
         expect(lines.get_by_role('columnheader').first).to_have_text('File row')
         expect(lines.get_by_text('Not found', exact=True)).to_have_count(1)
         expect(lines.get_by_text('No leave type named like this.')).to_have_count(1)
         expect(lines.get_by_text('2 matches', exact=True)).to_have_count(1)
         expect(lines.get_by_text('Already there', exact=True)).to_have_count(1)
+        expect(lines.get_by_role('row').filter(has_text='10977').get_by_text('Overlapping leave')).to_be_visible()
         expect(lines.get_by_text('New', exact=True)).to_have_count(0)
         dialog.get_by_role('button', name='Show matched').click()
         expect(lines.get_by_text('New', exact=True)).to_have_count(2)
         assert not active_leave(h, (first, second))
-        apply_rows(2)
+        apply_rows(3)
+        assert len(active_leave(h, (third,))) == 2
         rows = {row['person_id']: row for row in active_leave(h, (first, second))}
         assert rows[first]['start'].startswith('2027-04-03T21:00')
         assert rows[first]['end'].startswith('2027-04-05T21:00')
@@ -1652,6 +1656,7 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
         panel.get_by_role('button', name='Undo the whole change').click()
         expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
         assert not active_leave(h, (first, second))
+        assert [row['id'] for row in active_leave(h, (third,))] == [existing['id']]
 
         def choose_day_codes():
             picker_choose(page, dialog, 'Worksheet', 'Days')

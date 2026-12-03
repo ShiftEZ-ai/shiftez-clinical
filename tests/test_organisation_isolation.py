@@ -7,6 +7,7 @@ the production-shaped non-owner role from infra/database-roles.sql; setup and th
 from datetime import date
 import hashlib
 import json
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -29,7 +30,7 @@ from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped ro
 KNOWN_GAPS = (
     "No command creates an organisation: the fixture inserts the second one as an operator tool would.",
     "Isolation rests on query filters alone: there is no row-level security backstop yet.",
-    "An identity bound in both organisations, live streams beyond one pulse, push, email and imports are not probed.",
+    "An identity bound in both organisations, live streams beyond one pulse, push, email and imports other than leave are not probed.",
 )
 ROLES = ("admin", "coordinator", "approver", "staff", "auditor", "operator")
 OTHER = "b_"  # sign-in prefix of the second organisation
@@ -151,6 +152,56 @@ def content(h, prefix, service, location, typ, person, marker):
     h.process_jobs()
     return {"workspace": w["id"], "shift": shift, "request": request["id"], "notice": notice["id"], "feed": feed,
             "job": job["id"]}
+
+
+def test_leave_import_treats_foreign_people_and_types_as_unknown(tenants):
+    h, owner, other, _ = tenants
+    person = h.seed['people'][0]
+    foreign_person = other['people'][0]
+    leave_type = h.get('admin', '/api/catalogues')['leave_types'][0]['id']
+    foreign_type = h.get(OTHER + 'admin', '/api/catalogues')['leave_types'][0]['id']
+    line = {'person_id': person, 'leave_type_id': leave_type,
+            'start': '2027-01-12T00:00:00Z', 'end': '2027-01-14T00:00:00Z'}
+    private_note = 'Synthetic second organisation leave note'
+    foreign_leave = h.command(OTHER + 'coordinator', 'availability.record', {
+        **line, 'person_id': foreign_person, 'leave_type_id': foreign_type,
+        'kind': 'recorded_leave', 'private_reason': private_note,
+    })['record']
+
+    def rows():
+        with transaction(owner) as db:
+            return set(db.execute(select(m.Availability.id, m.Availability.revision, m.Availability.retracted)))
+
+    def bulk_body(candidate):
+        return {'item_kind': 'availability.record', 'leave_import_retractions': {}, 'reason': 'Synthetic import',
+                'items': [{'payload': {**candidate, 'kind': 'recorded_leave', 'private_reason': 'Synthetic import'}}]}
+
+    def no_foreign_data(response):
+        assert all(value not in response for value in (foreign_person, foreign_type, foreign_leave['id'], private_note))
+
+    before = rows()
+    role = 'coordinator'
+    client = h.client(role)
+    preview = client.post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': bulk_body(line)})
+    assert preview.status_code == 200, preview.text
+    fingerprint = preview.json()['source_fingerprint']
+
+    for field, foreign, problem in [
+        ('person_id', foreign_person, 'No person with this name or number.'),
+        ('leave_type_id', foreign_type, 'No leave type named like this.'),
+    ]:
+        candidates = [{**line, field: value} for value in (foreign, str(uuid4()))]
+        checked = client.post('/api/bulk/leave-file/check', json=candidates)
+        assert checked.status_code == 200, checked.text
+        assert checked.json() == [{'problem': problem}] * 2
+        no_foreign_data(checked.text)
+        refused = [h.command(role, 'bulk.apply', bulk_body(candidate), status=409,
+                             expected_fingerprint=fingerprint) for candidate in candidates]
+        assert refused[0]['error'] == refused[1]['error']
+        assert refused[0]['error']['code'] == 'STALE_PREVIEW'
+        assert refused[0]['error']['details']['failed_index'] == 0
+        no_foreign_data(json.dumps(refused))
+    assert rows() == before
 
 
 def test_two_organisations_see_nothing_of_each_other_and_probes_change_nothing(tenants):

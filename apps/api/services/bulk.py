@@ -2390,6 +2390,7 @@ def apply(db, actor, command, settings):
     from .bulk_staged import authorize_payload, project_result
     payload = authorize_payload(db, actor, command.payload, for_apply=True) if command.payload.get("staged_id") else command.payload
     fingerprint = command.expected_fingerprint or command.payload.get("fingerprint")
+    # The command transaction holds the writer lock across the leave import check and all resulting writes.
     value, items, token = prepare(db, actor, payload, settings, fingerprint=fingerprint)
     undo_source = _authorize_undo(db, actor, value)
     source_stage = db.get(m.BulkStaged, value["staged_id"]) if value.get("staged_id") else None
