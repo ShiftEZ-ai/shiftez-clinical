@@ -1,7 +1,7 @@
 {
   "id": "A-LEAD-01",
   "check": "check_leadership",
-  "revision": 4,
+  "revision": 5,
   "title": "Named leadership minimum, maximum and continuity",
   "intent": "One qualified whole-duty leader, including a fixed usual assignee, with continuous handover as a separate obligation",
   "pressure": "Two eligible leaders have complementary internal attendance gaps; continuous cover is possible, but neither flagged leader covers every required interval.",
@@ -507,7 +507,8 @@
     },
     "checkpoint_repair": {
       "retained": ["shared_two", "p1"],
-      "replacement": ["shared_one", "p2"]
+      "replacement": ["shared_one", "p2"],
+      "widened": ["shared_two", "p1"]
     },
     "concurrent_leaders": {
       "duties": [

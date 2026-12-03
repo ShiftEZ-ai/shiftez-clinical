@@ -656,6 +656,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     by_person, by_shift = defaultdict(list), defaultdict(list)
     # Coverage stays first; advisory instances feed the same normalized components as the score.
     coverage, desired_coverage, coverage_score_rows = [], [], []
+    repair_shortfalls = defaultdict(list)
     diagnostic_minima, diagnostic_minimum_depth = [], []
     staffing_targets = [] if relative_fair_share else None
     staffing_choices = []
@@ -1034,6 +1035,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if not kept_gap:
                 diagnostic_domains[deficit.index] = max(0, capacity)
             if subject in selected:
+                if kept_gap and capacity > 0:
+                    repair_shortfalls[deficit.index].append(expression - bound)
                 pooled_anchors = {sid for sid in sessions if sid in selected} or {subject}
                 coverage_weight = len(pooled_anchors)
                 coverage_floor_rows.append({'shift_id': subject, 'code': 'SCOPED_COVERAGE_GAP',
@@ -1080,6 +1083,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         if staffed is not None:
             floor.only_enforce_if(staffed)
         if not isinstance(deficit, int) and sid in selected:
+            if minimum and (open_extra or sid in retained_gap_sessions):
+                demand = minimum if staffed is None else minimum * staffed
+                repair_shortfalls[deficit.index].append(demand - expression)
             coverage.append(minutes * deficit)
             coverage_floor_rows.append({'shift_id': sid, 'code': code, 'minimum': minimum, 'minutes': minutes,
                                         'start': start.isoformat(), 'end': end.isoformat(), 'rule_id': rule_id})
@@ -1516,9 +1522,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                 repair_targets[i] = model.new_int_var(0, r['target'], 'dropped_desired_cover')
                                 desired_coverage.append(repair_targets[i])
                             model.add(cover + repair_targets[i] >= kept_target)
+                            repair_shortfalls[repair_targets[i].index].append(kept_target - cover)
                     else:
                         deficit = model.new_int_var(0, r['target'], 'desired_cover')
                         model.add(cover + deficit >= r['target'])
+                        repair_shortfalls[deficit.index].append(r['target'] - cover)
                         desired_coverage.append(minutes * deficit)
                 seats = defaultdict(list)
                 for clause in r['capabilities']:
@@ -1972,6 +1980,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'diagnostic_domains': diagnostic_domains,
         'diagnostic_objectives': diagnostic_objectives,
         'coverage_floor_rows': coverage_floor_rows,
+        'repair_shortfalls': repair_shortfalls,
     }
 
 
@@ -2146,7 +2155,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
-            coverage_floor_rows, strict_probe_seconds=None, _diagnostic_continuation=False, score_program=None,
+            coverage_floor_rows, repair_shortfalls, strict_probe_seconds=None, _diagnostic_continuation=False, score_program=None,
             saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
     from .score import publication_baseline, schedule_score
@@ -2196,6 +2205,14 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             # 5-10x sooner than the LP worker (it rarely proves a best above 0; the plateau stop ends those).
             solver.parameters.subsolvers.append('core')
         return solver
+
+    def set_solve_budget(solver, budget):
+        if deterministic:
+            # Work units decide; the wall-clock limit only guards against a runaway.
+            solver.parameters.max_deterministic_time = budget
+            budget = 60 + 20 * budget
+        solver.parameters.max_time_in_seconds = budget
+
     solver = new_solver()
     deadline = clock() + time_budget_seconds if deterministic else None
     remaining_search = (lambda: deadline - clock()) if deterministic else control.remaining
@@ -2268,9 +2285,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         budget = options.diagnostic_seconds
         evaluator = new_solver()
         evaluator.parameters.num_workers = 1
-        evaluator.parameters.max_time_in_seconds = budget if not deterministic else 60 + 20 * budget
-        if deterministic:
-            evaluator.parameters.max_deterministic_time = budget
+        set_solve_budget(evaluator, budget)
         # Completion has its own finite allowance; every accepted candidate still passes canonical validation.
         control.phase('validation')
         try:
@@ -2318,10 +2333,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         repair = model.clone()
         repair.clear_objective()
         repair.clear_hints()
+        # The seed must carry the actual shortfall even if the next optimization times out.
+        for index, gaps in repair_shortfalls.items():
+            control.check()
+            repair.add_max_equality(repair.get_int_var_from_proto_index(index), [0, *gaps])
         variables = repair.proto.variables
+        saved_duties = {sid for sid, _ in saved_staffing}
         for shift in shifts:
             control.check()
             sid = shift['id']
+            if sid not in saved_duties:
+                continue
             for pid in by_shift[sid]:
                 pair = sid, pid
                 if pair in decisions and not trainee_intervals(data, shift, participants[pair]):
@@ -2333,9 +2355,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         budget = min(options.diagnostic_seconds, available_search() / 2)
         if budget > 0:
             repair_solver = new_solver()
-            repair_solver.parameters.max_time_in_seconds = budget
-            if deterministic:
-                repair_solver.parameters.max_deterministic_time = budget
+            set_solve_budget(repair_solver, budget)
             control.stage('finding')
             repair_status = control.solve(repair_solver, repair, 'repair')
             if deterministic:
@@ -2529,12 +2549,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                              else until - slice_clock())
                 if strict_probe and not deterministic and budget <= 0:
                     break
-                if deterministic:
-                    # Work units decide; the wall-clock cap only guards against a runaway (never reached in practice).
-                    trial_solver.parameters.max_deterministic_time = budget
-                    trial_solver.parameters.max_time_in_seconds = 60 + 20 * budget
-                else:
-                    trial_solver.parameters.max_time_in_seconds = budget
+                set_solve_budget(trial_solver, budget)
                 # A diagnostic required-cover hint can leave all desired seats empty. Presolve the
                 # desired search under the required-cover bound even when the hint is complete.
                 trial_solver.parameters.cp_model_presolve = shortlist or values is None or diagnostic_desired

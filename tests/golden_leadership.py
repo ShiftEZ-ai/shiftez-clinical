@@ -116,29 +116,35 @@ def check_leadership(data, ids, spec):
         return status
 
     with patch.object(SolverControl, 'solve', observe):
-        for case in ('retained', 'replacement'):
+        for case in ('retained', 'replacement', 'widened'):
             current = copy.deepcopy(saved_draft)
             policy = next(p for p in current['policies'] if p['id'] == rid)
             [line] = [row for row in policy['definition']['rule']['lines']
                       if row['settings']['team_lead_requirement'].get('count_scope') == 'concurrent_duties']
             duty, leader = (ids[key] for key in repair[case])
             line['who']['conditions'][0]['values'] = [leader]
+            checkpoint = checkpoints[-1]
+            if case == 'widened':
+                shift(current, duty)['participants'] = []
+                checkpoint = {**checkpoint, 'checkpoint_assignments': [
+                    pair for pair in checkpoint['checkpoint_assignments'] if pair[0] != duty]}
             assert any(f['shift_id'] in members for f in lead_errors(current))
-            result = solve(current, seed, resume_state=checkpoints[-1])
+            result = solve(current, seed, resume_state=checkpoint)
             assert result['preparation_reused'] is False
             candidate = feasible(current, result)
             assert result['validation']['valid'], result['validation']['findings']
             actual = {(shift_id, row['person_id']) for shift_id in members
                       for row in shift(candidate, shift_id)['participants']}
-            if case == 'retained':
-                assert actual == saved
-            else:
+            if case == 'replacement':
                 assert actual != saved and (duty, leader) in actual
+            else:
+                assert actual == saved
             assert [(shift_id, row['person_id']) for shift_id in members
                     for row in shift(candidate, shift_id)['participants'] if row.get('team_lead')] == [(duty, leader)]
             assert shift(candidate, sid)['participants'] == [{**fixed, 'team_lead': True}]
-    assert len(probes) == 2 and probes[0] in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    assert len(probes) == 3 and probes[0] in (cp_model.OPTIMAL, cp_model.FEASIBLE)
     assert probes[1] == cp_model.INFEASIBLE
+    assert probes[2] in (cp_model.OPTIMAL, cp_model.FEASIBLE)
 
     return {'assertions': {'boundary_min', 'boundary_max', 'continuity', 'counterfactual', 'seed_robustness',
                            'concurrent_leaders', 'checkpoint_repair'},

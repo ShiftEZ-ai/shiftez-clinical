@@ -4,6 +4,7 @@ import copy
 import uuid
 
 import pytest
+from ortools.sat.python import cp_model
 from pydantic import ValidationError
 
 from apps.api import models as m
@@ -14,6 +15,7 @@ from packages.contracts.schemas import TypeDefinition
 from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import allocation_settings, generate as greedy_generate
 from packages.domain.rota_summary import rota_summary
+from packages.domain.solver_control import SolverControl
 from tests.legacy_lead import historical_type
 from packages.domain.validation import evaluate, finding_observations
 
@@ -40,6 +42,40 @@ def test_contract_defaults_and_supported_unfilled_choices():
         assert TypeDefinition(extra_cover=True, extra_cover_unfilled=choice).extra_cover_unfilled == choice
     with pytest.raises(ValidationError):
         TypeDefinition(extra_cover_unfilled='ignore')
+
+
+def test_saved_staffing_reports_actual_shortfalls_when_wider_search_times_out(h, monkeypatch):
+    typ = extra_type(h, requirements=[{'minimum': 1, 'target': 2, 'maximum': 2}])['id']
+    person = h.seed['people'][0]
+    h.policy({'kind': 'allocation_overtime'}, {'person_id': person, 'assignment_type_id': typ}, severity='advisory')
+    data = h.snapshot(h.shift(h.workspace(), typ=typ, people=[])['workspace'])
+    [shift] = data['shifts']
+    saved = {'checkpoint_assignments': [[shift['id'], person]]}
+    run, timed_out = SolverControl.solve, []
+
+    def solve(control, solver, model, tier):
+        if tier == 'repair':
+            pressure = model.clone()
+            counters = [pressure.get_int_var_from_proto_index(index)
+                        for index, variable in enumerate(pressure.proto.variables)
+                        if variable.name in {'unfilled_coverage', 'desired_cover'} and variable.domain[-1] > 0]
+            assert len(counters) == 2
+            # Ask for maximal slack so this test catches any counter that still admits an inflated value.
+            pressure.maximize(sum(counters))
+            assert run(control, solver, pressure, tier) == cp_model.OPTIMAL
+            return cp_model.FEASIBLE
+        timed_out.append(control.context['objective_names'][tier])
+        return cp_model.UNKNOWN
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = cp_sat_generate(data, 5, deterministic=True, resume_state=saved)
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+    assert [row['participant']['person_id'] for row in result['additions']] == [person]
+    rows = {row['name']: row for row in result['objectives']}
+    assert rows['coverage']['value'] == 0 and not rows['coverage'].get('solver_inconsistency')
+    assert 'desired_coverage' in timed_out
+    assert rows['desired_coverage']['search_status'] == 'UNKNOWN'
+    assert rows['desired_coverage']['value'] == 240 and not rows['desired_coverage']['proven_optimal']
 
 
 def test_duty_type_settings_round_trip_through_catalogue_and_session(h):

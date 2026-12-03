@@ -134,6 +134,8 @@ def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(h, m
     def observe(control, solver, model, tier):
         status = run(control, solver, model, tier)
         if tier == 'repair':
+            assert solver.parameters.max_deterministic_time == 2.5
+            assert solver.parameters.max_time_in_seconds == 110
             probes.append(status)
         return status
 
