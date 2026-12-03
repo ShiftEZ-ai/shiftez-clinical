@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from PIL import Image, ImageOps
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import defer
 
 from apps.api import live, models as m
@@ -55,8 +55,9 @@ def email_configured(db, department_id):
     return settings.smtp_enabled or settings.m365_enabled
 
 
-def readiness(db, department_id, settings):
-    if not policy(db, department_id)[0]['push_enabled']:
+def readiness(db, department_id, settings, *, policy_value=None):
+    value = policy_value if policy_value is not None else policy(db, department_id)[0]
+    if not value['push_enabled']:
         return 'disabled_by_department'
     if not system(db)[0].enabled:
         return 'disabled_by_system'
@@ -495,15 +496,64 @@ def destination(db, actor, notification_id):
     return {'notification_id': notification_id, 'department_id': actor.department_id, 'url': '/#inbox', 'notification': rows[0]}
 
 
-def preference_rows(db, department_id, identity_ids):
+def _preference_query(department_id, identity_ids):
     rank = select(m.NotificationPreferenceVersion.identity_id.label('identity'), func.max(m.NotificationPreferenceVersion.revision).label('revision')).where(
         m.NotificationPreferenceVersion.department_id == department_id,
         m.NotificationPreferenceVersion.identity_id.in_(identity_ids)).group_by(m.NotificationPreferenceVersion.identity_id).subquery()
-    pref_rows = db.scalars(select(m.NotificationPreferenceVersion).join(rank,
+    return select(m.NotificationPreferenceVersion).join(rank,
         (rank.c.identity == m.NotificationPreferenceVersion.identity_id) & (rank.c.revision == m.NotificationPreferenceVersion.revision)).where(
-        m.NotificationPreferenceVersion.department_id == department_id))
-    prefs = {p.identity_id: p for p in pref_rows}
-    return prefs
+        m.NotificationPreferenceVersion.department_id == department_id)
+
+
+def preference_rows(db, department_id, identity_ids):
+    return {row.identity_id: row for row in db.scalars(_preference_query(department_id, identity_ids))}
+
+
+def reach_channels(db, department, identity_ids, settings):
+    """Classify the setup of each channel in one recipient query, for each publication event kind."""
+    from .email_messages import recipient_address
+
+    policy_value, _ = policy(db, department.id)
+    push_ready = readiness(db, department.id, settings, policy_value=policy_value) == 'ready'
+    email = s.EmailSettings.model_validate(department.email_settings or {})
+    email_ready = email.sender_enabled(email.default_sender)
+    moment = m.now()
+    install, sub, enrollment = m.PushInstallation, m.PushSubscriptionVersion, m.PushEnrollment
+    healthy = (sub.state == 'active') & (install.state == 'enabled') & sub.vapid_key_id.in_(
+        transport.keyring(settings) if push_ready else ())
+    healthy &= or_(sub.browser_expiration_at.is_(None), sub.browser_expiration_at > moment)
+    healthy &= sub.last_accepted_at.between(moment - timedelta(days=settings.push_acceptance_max_age_days), moment)
+    push = (select(install.identity_id, func.max(case((healthy, 1), else_=0)).label('healthy'))
+            .join(sub, sub.installation_id == install.id)
+            .join(enrollment, enrollment.installation_id == install.id)
+            .where(install.identity_id.in_(identity_ids), enrollment.department_id == department.id,
+                   sub.state.in_(('active', 'expired')))
+            .group_by(install.identity_id).subquery())
+    pref = _preference_query(department.id, identity_ids).with_only_columns(
+        m.NotificationPreferenceVersion.identity_id, m.NotificationPreferenceVersion.definition).subquery()
+    identity, person = m.Identity, m.Person
+    rows = db.execute(select(identity.id, push.c.healthy, pref.c.definition, person.work_email, m.Account.email)
+        .outerjoin(push, push.c.identity_id == identity.id).outerjoin(pref, pref.c.identity_id == identity.id)
+        .outerjoin(person, (person.id == identity.person_id) & (person.organisation_id == department.organisation_id))
+        .outerjoin(m.Account, m.Account.identity_id == identity.id)
+        .where(identity.id.in_(identity_ids), identity.disabled.is_(False),
+               or_(identity.person_id.is_(None), person.id.is_not(None))))
+    result = {}
+    for identity_id, accepted, definition, work_email, account_email in rows:
+        prefs = s.NotificationPreferences.model_validate(definition or {}).model_dump(mode='json')
+        has_email = email_ready and bool(recipient_address(work_email, account_email))
+        channels = {'policy_value': policy_value, 'pref_value': prefs}
+        for event_id in ('publication', 'duty_changed'):
+            push_allowed = push_ready and channel_allowed(db, department.id, identity_id, event_id, 'push', **channels)
+            email_allowed = has_email and channel_allowed(db, department.id, identity_id, event_id, 'email', **channels)
+            if email_allowed or push_allowed and accepted:
+                reach = 'outside'
+            elif push_allowed and accepted is not None:
+                reach = 'unknown'
+            else:
+                reach = 'inbox_only'
+            result[identity_id, event_id] = reach
+    return result
 
 
 

@@ -3,13 +3,16 @@ from datetime import date
 
 import pytest
 
-from apps.api import models as m
+from apps.api import models as m, snapshots
 from apps.api.db import transaction
-from apps.api.services.fairness import rebuild
+from apps.api.errors import Problem
+from apps.api.services import fairness
 from packages.domain.validation import evaluate
-from tests.test_block_quotas import quota
+from tests.governance_support import identity
+from tests.test_block_quotas import quota, rule as quota_rule
 from tests.test_fairness import ledger
 from tests.test_later_month_submit_currency import DATABASES, attention, input_revision, month
+from tests.test_organisation_isolation import create_sibling_department
 from tests.test_scheduling_facts_api import decide, workload
 from tests.test_staff_wishes import wish
 from tests.test_standing_wishes import configure
@@ -45,7 +48,7 @@ def test_an_unrelated_publication_keeps_a_review_current_and_writes_its_ledger(d
 
     revision = input_revision(h)
     with transaction(h.app.state.engine, write=True) as db:
-        assert rebuild(db, db.get(m.Publication, publication_id)) == len(rows)
+        assert fairness.rebuild(db, db.get(m.Publication, publication_id)) == len(rows)
     assert input_revision(h) == revision + 1
 
 
@@ -158,3 +161,139 @@ def test_an_earlier_publication_invalidates_a_later_check_that_reads_history(dat
     else:
         assert before['fairness_history_start'] == '2027-02-01'
         assert after['fairness_history_start'] == '2026-10-01'
+
+
+@pytest.mark.parametrize('database', DATABASES)
+@pytest.mark.parametrize('nearby', [True, False], ids=['nearby', 'outside-reach'])
+def test_publication_considers_a_reader_in_a_sibling_department(database, request, monkeypatch, nearby):
+    h = request.getfixturevalue(database)
+    sibling = create_sibling_department(h)
+    role = 'sibling_coordinator'
+    identity(h, role, ['coordinator'], department=sibling['id'])
+    start, end = ('2026-10-01', '2026-11-01') if nearby else ('2028-10-01', '2028-11-01')
+    reader = h.command(role, 'workspace.create', {
+        'name': 'Sibling reader', 'starts_on': start, 'ends_on': end,
+    })['workspace']
+    publication = month(h, 'Publishing rota', '2026-11-01', '2026-12-01', '2026-11-09')
+    publication = h.lifecycle(h.lifecycle(publication, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    revision = input_revision(h)
+    seen_starts = set()
+    snapshot_window = snapshots.snapshot_window
+
+    def remember_window(workspace, zone):
+        seen_starts.add(workspace.starts_on)
+        return snapshot_window(workspace, zone)
+
+    monkeypatch.setattr(snapshots, 'snapshot_window', remember_window)
+    h.lifecycle(publication, 'publish')
+
+    assert input_revision(h) == revision + int(nearby)
+    if not nearby:
+        assert date.fromisoformat(start) not in seen_starts
+    h.get('coordinator', '/api/workspaces/' + reader['id'], status=404)
+
+
+@pytest.mark.parametrize('database', DATABASES)
+@pytest.mark.parametrize('visibility', ['archived', 'private'])
+def test_publication_invalidates_a_hidden_nearby_reader(database, request, visibility):
+    h = request.getfixturevalue(database)
+    if visibility == 'archived':
+        reader = h.workspace('Archived reader', '2026-10-01', '2026-11-01')
+        assert h.lifecycle(reader, 'archive')['workspace']['archived_at']
+    else:
+        role = 'other_coordinator'
+        identity(h, role, ['coordinator'])
+        reader = h.command(role, 'workspace.create', {
+            'name': 'Private reader', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+            'visibility': 'private', 'purpose': 'sandbox',
+        })['workspace']
+        h.get('coordinator', '/api/workspaces/' + reader['id'], status=404)
+    publication = month(h, 'Publishing rota', '2026-11-01', '2026-12-01', '2026-11-09')
+    publication = h.lifecycle(h.lifecycle(publication, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    revision = input_revision(h)
+
+    h.lifecycle(publication, 'publish')
+
+    assert input_revision(h) == revision + 1
+
+
+@pytest.mark.parametrize('database', DATABASES)
+@pytest.mark.parametrize('source', ['history', 'proposal'])
+def test_publication_checks_quota_reach_for_retained_versions_and_proposals(database, request, source):
+    h = request.getfixturevalue(database)
+    dates = {'starts_on': '2026-10-01', 'ends_on': '2027-03-01'}
+    if source == 'history':
+        active = quota(h, **dates)
+        with transaction(h.app.state.engine, write=True) as db:
+            # Keep the historical quota as the only quota version of this rule.
+            row = db.get(m.Policy, active['id'])
+            row.kind = 'min_rest'
+            row.definition = {**row.definition, 'rule': {'kind': 'min_rest', 'hours': 11}}
+    else:
+        # Seed only the proposal row so rule history cannot also trigger invalidation.
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.Policy(department_id=h.seed['department_id'], name='Quota proposal',
+                kind='block_quota', status='proposed', starts_on=date.fromisoformat(dates['starts_on']),
+                created_by=h.seed['identities']['coordinator'], owner='Coordinator', source='Synthetic proposal',
+                definition={'rule': quota_rule(**dates), 'scope': {'person_id': h.seed['people'][0]},
+                            'severity': 'mandatory', 'exception_allowed': False}))
+    reader = month(h, 'Earlier reader', '2026-10-01', '2026-11-01', '2026-10-05')
+    publication = month(h, 'Publishing rota', '2027-02-01', '2027-03-01', '2027-02-09')
+    publication = h.lifecycle(h.lifecycle(publication, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    reader = h.lifecycle(reader, 'submit')['workspace']
+    revision = input_revision(h)
+    assert home_check_current(h, reader)
+
+    h.lifecycle(publication, 'publish')
+
+    assert input_revision(h) == revision + 1
+    assert not home_check_current(h, reader)
+
+
+@pytest.mark.parametrize('database', DATABASES)
+@pytest.mark.parametrize('has_baseline', [False, True], ids=['legacy', 'captured'])
+def test_publication_checks_for_a_nearby_readers_baseline(database, request, has_baseline):
+    h = request.getfixturevalue(database)
+    configure(h, wish_period='month', wish_budget_points=10)
+    if has_baseline:
+        h.workspace('Reader with a baseline', '2026-10-04', '2026-10-11')
+    else:
+        with transaction(h.app.state.engine, write=True) as db:
+            actor = h.seed['identities']['coordinator']
+            db.add(m.Workspace(department_id=h.seed['department_id'], name='Legacy reader',
+                starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11), created_by=actor, last_edited_by=actor))
+    # Outside the snapshot window and monthly budget, but within the maximum wish-budget reach.
+    publication = month(h, 'Publishing rota', '2026-12-01', '2027-01-01', '2026-12-07')
+    publication = h.lifecycle(h.lifecycle(publication, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    revision = input_revision(h)
+
+    h.lifecycle(publication, 'publish')
+
+    assert input_revision(h) == revision + int(not has_baseline)
+
+
+@pytest.mark.parametrize('database', DATABASES)
+def test_failed_isolated_publication_clears_the_skip_flag(database, request, monkeypatch):
+    h = request.getfixturevalue(database)
+    publication = month(h, 'Publishing rota', '2026-11-01', '2026-12-01', '2026-11-09')
+    publication = h.lifecycle(h.lifecycle(publication, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    revision = input_revision(h)
+    failed = []
+
+    def refuse_ledger(db, issued, *args, **kwargs):
+        assert db.info['_isolated_publication'] == (issued.id, publication['id'])
+        failed.append((db, issued.id))
+        raise Problem(409, 'PUBLICATION_TEST_FAILURE', 'Synthetic publication failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fairness, 'on_publish', refuse_ledger)
+        error = h.lifecycle(publication, 'publish', status=409)['error']
+        assert error['code'] == 'PUBLICATION_TEST_FAILURE'
+
+    [(session, publication_id)] = failed
+    assert '_isolated_publication' not in session.info
+    assert input_revision(h) == revision
+    assert h.detail(publication)['workspace']['status'] == 'approved'
+    h.get('coordinator', '/api/publications/' + publication_id, status=404)
+    h.lifecycle(publication, 'publish')
+    assert input_revision(h) == revision
