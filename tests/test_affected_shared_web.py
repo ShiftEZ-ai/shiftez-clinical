@@ -69,3 +69,55 @@ def test_other_backend_paths_keep_their_direct_owners():
     tests = set(selector.test_files())
     owners = selector.direct_test_owners(["packages/domain/conditions.py"], tests)
     assert owners is not None and not browser_files() <= owners
+
+
+def test_direct_pr_ownership_uses_source_references_without_shared_fanout(tmp_path, monkeypatch):
+    api = "apps/api/services/read_sample.py"
+    web = "apps/web/src/app.ts"
+    direct_api = "tests/test_sample.py"
+    direct_browser = "tests/test_browser_client.py"
+    sources = {
+        api: "value = 1\n",
+        web: "export const value = 1;\n",
+        "apps/api/commands.py": "from apps.api.services.read_sample import value\n",
+        direct_api: "from apps.api.services.read_sample import value\n",
+        direct_browser: 'ASSET = "/assets/app.js"\n',
+        "tests/test_browser_other.py": "from apps.api.commands import value\n",
+    }
+    for name, source in sources.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    monkeypatch.setattr(selector, "ROOT", tmp_path)
+    monkeypatch.setattr(selector, "TESTS", tmp_path / "tests")
+    inventory = set(selector.test_files())
+    assert selector.direct_test_owners([api], inventory, direct_only=True) == {direct_api}
+    assert selector.direct_test_owners([web], inventory, direct_only=True) == {direct_browser}
+    assert selector.direct_test_owners([api, "apps/api/unknown.py"], inventory, direct_only=True) is None
+
+
+def test_shared_fixture_helpers_require_the_full_affected_suite(tmp_path, monkeypatch, capsys):
+    helper = "tests/browser_cases/helper.py"
+    browser_owner = "tests/browser_cases/test_browser_owner.py"
+    browser_other = "tests/test_browser_other.py"
+    sources = {
+        helper: "value = 1\n",
+        "tests/browser_cases/conftest.py": "from tests.browser_cases.helper import value\n",
+        browser_owner: "def test_owner(): pass\n",
+        browser_other: "def test_other(): pass\n",
+        "tests/test_unit.py": "def test_unit(): pass\n",
+    }
+    for name, source in sources.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    monkeypatch.setattr(selector, "ROOT", tmp_path)
+    monkeypatch.setattr(selector, "TESTS", tmp_path / "tests")
+    inventory = set(selector.test_files())
+    owners = selector.direct_test_owners([helper], inventory, direct_only=True)
+    assert owners == {browser_owner, browser_other}
+    assert "FULL browser (shared test fixture)" in capsys.readouterr().out
+
+    (tmp_path / "tests/conftest.py").write_text(sources["tests/browser_cases/conftest.py"], encoding="utf-8")
+    assert selector.direct_test_owners([helper], inventory, direct_only=True) is None
+    assert "FULL browser, unit (shared test fixture)" in capsys.readouterr().out

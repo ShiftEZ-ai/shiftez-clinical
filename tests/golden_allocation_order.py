@@ -6,6 +6,48 @@ from tests.golden_checks import disabled, feasible, place, register_check, shift
 
 
 @register_check
+def check_supervisor_preference(data, ids, spec):
+    from packages.domain.allocation_score import allocation_score_items
+    from packages.domain.conditions import active_rules
+    from packages.domain.generation import generate as basic
+    from packages.domain.score_normalization import SCORE_SCALE
+
+    expected = spec['expect']
+    pairs = {ids[duty]: ids[supervisor] for duty, supervisor in expected['role_transfer'].items()}
+    supervisors = set(pairs.values())
+    trainee = ids['trainee']
+    seeded = copy.deepcopy(data)
+    for sid in pairs:
+        place(seeded, sid, [{'person_id': pid, 'participation': 'supervisor', 'fixed': True}
+                            for pid in sorted(supervisors)])
+
+    def pairing(rota, sid):
+        return next(row for row in shift(rota, sid)['participants'] if row['person_id'] == trainee)
+
+    def loss(rota):
+        assert evaluate(rota)['valid']
+        items = allocation_score_items({**rota, 'policies': active_rules(rota)})
+        [row] = [item for item in items if item['person_id'] == trainee
+                 and item['label'] == 'missed positive allocation priority']
+        return row['loss']
+
+    results = [basic(seeded, 5, deterministic=True),
+               *(solve(seeded, seed) for seed in expected['seed_robustness']['seeds'])]
+    for result in results:
+        candidate = feasible(seeded, result)
+        assert {sid: pairing(candidate, sid)['supervisor_person_id'] for sid in pairs} == pairs
+        assert loss(candidate) == SCORE_SCALE * expected['recorded_pair']['preferred_loss']
+        wrong = copy.deepcopy(candidate)
+        for sid, supervisor in pairs.items():
+            [other] = supervisors - {supervisor}
+            pairing(wrong, sid)['supervisor_person_id'] = other
+        assert loss(wrong) == SCORE_SCALE * expected['recorded_pair']['other_loss']
+
+    return {'assertions': {'role_transfer', 'recorded_pair', 'seed_robustness'},
+            'bindings': {'preference': len(pairs)}}
+
+
+@register_check
 def check_allocation_order(data, ids, spec):
     from packages.domain.generation import generate as greedy
     from packages.domain.score import schedule_score
