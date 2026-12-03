@@ -236,6 +236,13 @@ def browser(chromium,request):
     for context in list(traced.open):traced.finish(context,keep=failed)
     if chromium.alive():  # a dead connection cannot close; the next test's relaunch stops it with its contexts
         for context in raw.contexts:context.close()
+    if traced.assets:
+        folder = Path(os.environ["CI_IMPACT_ASSET_DIR"])
+        try:
+            with (folder / f"browser-assets-{os.getpid()}.jsonl").open("a", encoding="utf-8") as output:
+                print(json.dumps([request.node.nodeid, sorted(traced.assets)]), file=output)
+        except OSError:
+            print("Browser test impact observations could not be recorded")
 
 
 PHONE_CONTINUE_ALL="try{sessionStorage.getItem('fmuc.phone-continue')||sessionStorage.setItem('fmuc.phone-continue','[\"*\"]')}catch(e){}"
@@ -290,6 +297,7 @@ class Traced:
     otherwise discarded unwritten. Focused retry traces are also saved when the test passes."""
     def __init__(self,browser,folder,test,node):
         self._browser,self.test,self.node,self.open=browser,test,node,{}
+        self.assets = set() if os.getenv("CI_IMPACT_ASSET_DIR") else None
         trace_mode = os.getenv("PW_TRACE_MODE")
         self.trace_folder = folder if trace_mode != "off" else None
         self.keep_traces = trace_mode == "on"
@@ -304,7 +312,10 @@ class Traced:
     def new_context(self,**options):
         context=self._browser.new_context(**options)
         pending={}
-        def started(request):pending[request]=time.monotonic()
+        def started(request):
+            pending[request]=time.monotonic()
+            if self.assets is not None and (path := urlsplit(request.url).path).startswith("/assets/"):
+                self.assets.add(path)
         context.on("request",started)
         for event in ("requestfinished","requestfailed"):
             context.on(event,lambda request:pending.pop(request,None))
