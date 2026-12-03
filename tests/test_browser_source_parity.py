@@ -119,8 +119,13 @@ def test_team_lead_groups_save_on_the_line_and_reload(browser, live_server, h, w
         order = pop.get_by_role('group', name=label, exact=True)
         for index, name in enumerate(names):
             order.get_by_role('button', name='+ Add next choice').click()
+            expect(order.locator('.cond-line')).to_have_count(index + 1)  # one condition per choice: nth picks the new one
             pick(page, order.locator('.cond-line').nth(index), 'Rank', [name])
         pop.get_by_role('button', name='Keep', exact=True).click()
+        # A refused Keep keeps the popover open with the check's message beside the setting: show that message.
+        expect(pop.locator('.rc-setting-error')).to_have_text([])
+        expect(pop).to_have_count(0)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text(names[0])
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         propose(page, 'Set the order in which qualified ranks can lead')
