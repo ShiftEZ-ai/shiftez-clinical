@@ -116,17 +116,32 @@ def _quality_key(line, metric):
     return line['policy_id'], line['policy_revision'], line['line_id'], metric
 
 
-def allocation_quality_receipt(limits, report):
+def _quality_measurements(report):
+    if not report or report.get('complete') is not True:
+        return {}
+    return {_quality_key(row, row['metric']): row for row in report.get('_allocation_quality_measurements', ())}
+
+
+def allocation_quality_receipt(limits, report, *, baseline_report=None):
+    """Report the absolute limit for review, or whether Apply worsens an over-limit deficit."""
     if not limits:
         return []
-    measured = (report or {}).get('_allocation_quality_measurements', ()) if (report or {}).get('complete') is True else ()
-    worst = {_quality_key(row, row['metric']): row for row in measured}
+    worst = _quality_measurements(report)
+    baseline = None if baseline_report is None else _quality_measurements(baseline_report)
     receipts = []
     for key, limit in limits.items():
         measured = worst.get(key, {})
         deficit = measured.get('worst_deficit')
-        decision = ('missing_measurement' if deficit is None else
-                    'over_limit' if deficit > limit['apply_max_deficit'] else 'passed')
+        decision = 'passed'
+        if deficit is None:
+            decision = 'missing_measurement'
+        elif deficit > limit['apply_max_deficit']:
+            if baseline is None:
+                decision = 'over_limit'
+            elif key not in baseline:
+                decision = 'missing_measurement'
+            elif deficit > baseline[key]['worst_deficit']:
+                decision = 'over_limit'
         receipts.append({**limit, 'worst_deficit': deficit, 'worst_row': measured.get('worst_row'), 'decision': decision})
     return receipts
 
@@ -797,6 +812,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             continue
         if not subjects:
             report["empty_policy_ids"].append(policy_id)
+            if quality_key is not None:
+                quality_measurements.setdefault(quality_key, {
+                    **quality, 'metric': rule['metric'], 'worst_deficit': 0.0, 'worst_row': None})
         rule_fingerprint = policy.get('_target_rule_fingerprint')
         for pid in sorted(subjects):
             data.get('_check_budget', lambda: None)()
@@ -888,7 +906,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                    **({'count_bucket': policy['count_bucket']} if 'count_bucket' in policy else {})}
             if quality_key is not None and (deficit := quota_row_deficit(row)) is not None:
                 prior = quality_measurements.get(quality_key)
-                if prior is None or deficit > prior['worst_deficit']:
+                if prior is None or prior['worst_row'] is None or deficit > prior['worst_deficit']:
                     quality_measurements[quality_key] = {**quality, 'metric': metric, 'worst_deficit': deficit,
                         'worst_row': {key: row.get(key) for key in
                                       ('person_id', 'starts_on', 'ends_on', 'comparison', 'count_bucket')}}

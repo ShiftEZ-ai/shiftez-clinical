@@ -89,7 +89,7 @@ import {issuesPage,issueKey,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
-import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,adjustForRotaDialog,solverReceipt,outsideGroupLine} from './autoschedule_result.js';
+import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,adjustForRotaDialog,solverReceipt,outsideGroupLine} from './autoschedule_result.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
@@ -7524,6 +7524,9 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   const clash=isClash(facts)&&data?clashCard(facts.conflict!,clashHooks(data,close)):'';
   const changed=data?inputsChanged(job,facts,{person:id=>name('people',id),session:id=>{const x=byId.get(id);return x?dayName(x.start):'';}}):null;
   const drift=driftNote(job)||'';
+  const quotaHold=allocationQualityHeld(facts.reconciliation)
+    ?outcome('warn','Last Apply was held by a quota limit',allocationQualityWords(facts.reconciliation?.allocation_quality)):'';
+
   // AGENTS §2: the fact that changes what the proposal means stays in sight (one line after the numbers); the plain
   // explanation is one closed "How this was made", last, after the next step.
   const basicFact=notApplied.length?el('p',{class:'hint auto-basic-fact',role:'note'},'Basic scheduler · wishes and most advisory goals are not weighed'):'';
@@ -7535,21 +7538,21 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // dialog); a run continued past a rule conflict says its breaks are must-fixes.
   const breaks=breaksNote(r);
   // The outcome leads (A3); the breaks, like the basic scheduler's fact, are the line after the numbers.
-  if(fixed)return el('section',{class:'auto-review','aria-label':'Review'},drift,...(changed?changed.nodes:[fixed.nodes[0]]),...fixed.nodes.slice(1),breaks,basicFact,clash,
+  if(fixed)return el('section',{class:'auto-review','aria-label':'Review'},drift,quotaHold,...(changed?changed.nodes:[fixed.nodes[0]]),...fixed.nodes.slice(1),breaks,basicFact,clash,
     data?stillToFix(facts,fixHooks(data.workspace.id,data),()=>{close();openIssues(data.workspace.id);},retained):'',completionLine(job),
     o.panel?changesByCause(facts,changes)||changesSection(changeGroups(r,(data?.workspace.validation?.findings||[]) as Row[])):'',basicHow);
   // #1160: a stopped run's score is unfinished (the solver receipt says so): no Score of its own beside it.
   const reviewStatus=facts.fixListMissing
     ?outcome('warn',facts.fixListMissing,'Run auto-schedule again to get the detailed Fix list.')
     :status;
-  return el('section',{class:'auto-review','aria-label':'Review'},drift,...(changed?.nodes||[reviewStatus]),breaks,clash,
+  return el('section',{class:'auto-review','aria-label':'Review'},drift,quotaHold,...(changed?.nodes||[reviewStatus]),breaks,clash,
     basicFact,resultMetrics(r.score_completed===false?{...s,score_saved:null,score:null}:s,changes,Number(r.validation?.error_count??findings.filter(f=>f.severity==='error').length),data?.workspace.validation?.score,o.strict!==false),
     o.panel?changesSection(changeGroups(r,(data?.workspace.validation?.findings||[]) as Row[])):'',
     needs?el('section',{class:'auto-needs'},el('h3',{},`Needs you · ${head}`),
       // Nothing proposed and both checks current: these are the draft's own problems, fixed in batches in Resolve issues.
       !changes&&compare&&draft&&data&&mandatory.length?el('p',{class:'hint'},'Fix them in the ',button('Fix list',()=>{close();openIssues(data.workspace.id);},'link-button small'),'.'):'',places.length>1&&rankedReasons(s).length>1?mainReasons(s):'',issueList([...cards,...problems],{label:'Needs you',done:close,interactive:false})/* a proposal's problems: each card's own fixes; no Open all into the draft's Fix list */,
       openCount>places.length?el('p',{class:'muted'},`${plural(openCount-places.length,'more session')} with open places ${openCount-places.length===1?'is':'are'} in Review latest result.`):''):'',
-    // Advisory notes never stop Apply: a labelled list by rule; accepting them is saved in Resolve issues once applied.
+    // Advisory findings appear by rule; approved Apply deficit limits have their own outcome above.
     advisory.length?el('section',{class:'auto-advice','aria-label':'Advisory notes'},el('h3',{},`${plural(advisory.length,'advisory note')} · review later`),
       el('ul',{},...((s.advisory||[]) as Row[]).map(a=>el('li',{},`${a.name} · ${a.count}`))),
       draft&&data?el('p',{class:'hint'},'After applying, review or accept them in the ',button('Fix list',()=>{close();openIssues(data.workspace.id);},'link-button small'),'.'):''):'',
@@ -7666,11 +7669,16 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   const additions:Row[]=r.additions||[],removals:Row[]=r.removals||[],total=additions.length+removals.length;
   if(total){
     const pickAdd=new Set<string>(additions.map((_:Row,i:number)=>String(i))),pickRemove=new Set<string>(removals.map((_:Row,i:number)=>'r'+i));
-    const actions=el('div',{class:'actions'});
+    const actions=el('div',{class:'actions'}),applyStatus=el('div');
     const applyJob=async(additionIndexes?:number[],removalIndexes?:number[])=>{
+      applyStatus.replaceChildren();
       const reply=await sendGenerationApply(result,additionIndexes?{addition_indexes:additionIndexes,removal_indexes:removalIndexes||[]}:undefined,()=>{
         selectionHint.hidden=true;proposal=null;
         actions.replaceWith(outcome('warn',SUPERSEDED.state,STALE_WORDS.superseded,button(SUPERSEDED.next,()=>{close();reviewLatestRun(result.workspace_id);},'secondary small')));});
+      if(allocationQualityHeld(reply?.reconciliation)){
+        applyStatus.replaceChildren(outcome('warn','Suggestions were not applied',allocationQualityWords(reply?.reconciliation?.allocation_quality)));
+        proposal=null;await refresh();return;
+      }
       // Nothing written: the dialog stays, saying so where Apply was (nothing is left to apply).
       if(nothingApplied(reply)){selectionHint.hidden=true;actions.replaceWith(outcome('err',...nothingAppliedWords(reply)));proposal=null;await refresh();return;}
       if(applyNeedsReview(reply)){selectionHint.hidden=true;actions.replaceWith(outcome('warn',...APPLY_NOT_CONFIRMED));proposal=null;await refresh();return;}
@@ -7686,7 +7694,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
       const incomplete=incompleteNow();
       applyChosen.textContent=`Apply chosen (${n} of ${total})`;applyChosen.disabled=!n||n===total||incomplete;
       selectionHint.textContent=incomplete?'Select the matching replacement removal too, or deselect its new assignment.':'';selectionHint.hidden=!incomplete;
-      laterCheck?.clear();};
+      applyStatus.replaceChildren();laterCheck?.clear();};
     const dayOf=(iso:string)=>formatDate(iso,zone()),draftFindings=(rota?.workspace.validation?.findings||[]) as Row[];
     body.append(el('h3',{},'All changes'));
     // The day has its own column: the time column says only the hours, so the table fits the dialog.
@@ -7713,7 +7721,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         {key:'overtime',label:'Overtime',facet:a=>a.participant.overtime?'Yes':'No',cell:a=>a.participant.overtime?'Yes':'No'},
       ]}).root);
     if(editable){syncChosen();actions.append(button(rechecked(result)?'Check again and apply':total===1?'Apply the change':`Apply all ${total} changes`,()=>applyJob(),'primary'),applyChosen,el('span',{class:'hint'},'You can undo'));
-      laterCheck=laterDraftCheck(result,rota!,chosen,close,details,onClose);body.append(selectionHint,actions,laterCheck.root);}
+      laterCheck=laterDraftCheck(result,rota!,chosen,close,details,onClose);body.append(selectionHint,actions,applyStatus,laterCheck.root);}
   }
   if(r.optimality_boundary)details.append(el('p',{},r.optimality_boundary),
     ...(r.objective_approximations||[]).map((a:Row)=>el('p',{},`${name('policies',a.rule_id)}: ${a.searched_opportunities} of ${a.opportunities} pairing opportunities searched.`)));
@@ -7744,6 +7752,7 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
     :state==='inconclusive'?outcome('neutral','No answer within the search time','The result does not establish that the later draft’s rules conflict.')
     :state==='stale'?outcome('warn','A draft changed',button('Check again',()=>void run(),'secondary small'))
     :state==='proposal'?outcome('warn','The draft changed since this proposal was made',button('Review again',()=>{close();void inspectSchedulingJob(result);},'secondary small'))
+    :state==='allocation_quality_held'?outcome('warn','The earlier draft’s quota limit stopped this check',allocationQualityWords(e instanceof ApiError?e.details:undefined))
     :state==='superseded'?outcome('warn',SUPERSEDED.state,STALE_WORDS.superseded,button(SUPERSEDED.next,()=>{close();reviewLatestRun(result.workspace_id);},'secondary small'))
     :state==='busy'?outcome('neutral','Another check is running',button('Check again',()=>void run(),'secondary small'))
     :outcome('err','The later draft could not be checked',errorWords(e)));
@@ -7794,6 +7803,7 @@ async function sendGenerationApply(job:Row,pick?:{addition_indexes:number[];remo
 }
 const applyJob=async(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]})=>{
   const reply=await sendGenerationApply(job,pick);proposal=null;
+  if(allocationQualityHeld(reply?.reconciliation)){await refresh();throw new Error(allocationQualityWords(reply?.reconciliation?.allocation_quality));}
   if(nothingApplied(reply)){await refresh();throw new Error(nothingAppliedWords(reply).join('. '));}
   if(applyNeedsReview(reply)){await refresh();throw new Error(APPLY_NOT_CONFIRMED.join('. '));}};
 /** SW3-A-04: an apply whose answer was lost (a gateway timeout under load, a dropped connection) may have been made all

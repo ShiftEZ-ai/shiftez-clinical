@@ -22,7 +22,7 @@ import type {Row} from './types.js';
  *    {requirements, evidence {required_places, maximum_possible, complete, message}, decisions[] {kind:
  *    open_rule|propose_cap_change|review_eligibility, rule_id, line, person_ids, session_ids, starts_on, ends_on}}).
  *  - maintenance: `job.currency` (current | revalidation_required | unknown) and `job.reconciliation` (status ready | partial |
- *    content_conflict | unresolved | applied | revalidation_required, addition_indexes, removal_indexes,
+ *    content_conflict | unresolved | applied | revalidation_required | allocation_quality_held, addition_indexes, removal_indexes,
  *    conflicting_placements, changed_facts, current_fingerprint). NOT YET AVAILABLE: a receipt before Apply (maintenance WIP
  *    stores it when Apply runs), a fact's time and wording field, and the count of unrelated changes. */
 /** BE-FIX-B `result.generation_outcome`: the final proposal's truth (COVERAGE-STATUS.md). The headline reads it, never
@@ -180,6 +180,10 @@ export const nothingApplied=(reply:Row|null|undefined)=>['content_conflict','unr
 /** A successful Apply is the writer's durable receipt, not merely a 200 response (api.ts applyWrote).
  * Revalidation keeps the proposal, so the review must stay visible until a later Apply says `applied`. */
 export const applyNeedsReview=(reply:Row|null|undefined)=>!applyWrote(reply);
+export const allocationQualityHeld=(receipt:Row|null|undefined)=>receipt?.status==='allocation_quality_held';
+export const allocationQualityWords=(quality:unknown)=>!Array.isArray(quality)||!quality.length||quality.some(row=>row?.decision==='missing_measurement')
+  ?'The advisory quota limit could not be checked. Check the quota rules and run auto-schedule again.'
+  :'These changes would take the rota further from an advisory quota and leave it past its Apply deficit limit. Choose other changes or run auto-schedule again.';
 export const APPLY_NOT_CONFIRMED=['Suggestions were not applied','The rota changed while this proposal was being reviewed. Review the updated proposal before trying again.'] as const;
 export const NOTHING_APPLIED=['Nothing was applied','None of its changes fit the rota as it is now. Run auto-schedule again for the current rota.'] as const;
 /** The safe-subset check reached its time allowance (`reconciliation_allowance_exhausted`): it never showed that none fit. */

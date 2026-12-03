@@ -3854,7 +3854,7 @@ class CatalogueRule(Schema):
                                          {'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}},
                                          line.numbers)
                 if line.apply_max_deficit is not None and (number.value is not None or key == 'apply'):
-                    measured_slots.append((chosen, number.level))
+                    measured_slots.append((key, chosen, number.level))
                 if (number.level not in (None, 'mandatory') and chosen['kind'] in ALWAYS_MANDATORY_KINDS
                         and not chosen['advisory'] and not (info.context or {}).get('historical')):
                     raise ValueError(f'Line {n}: {SAFETY_MANDATORY_REASON}')
@@ -3875,8 +3875,9 @@ class CatalogueRule(Schema):
                         raise ValueError(f"Line {n}: allocation priority settings conflict with the selected number")
                 if self.catalogue_version == 2 and line.source_bindings.get(key) and line.source_bindings[key].exception_allowed and chosen['kind'] in NEVER_OVERRIDDEN:
                     raise ValueError('Safety source bindings cannot grant person exceptions')
-            if line.apply_max_deficit is not None and (message := apply_deficit_issue(entry, measured_slots)):
-                _setting_errors([(('apply_max_deficit',), 'invalid_apply_max_deficit', message)], ('lines', n - 1))
+            if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots)):
+                path, message = issue
+                _setting_errors([(path, 'invalid_apply_max_deficit', message)], ('lines', n - 1))
             if not (info.context or {}).get('historical'):
                 _setting_errors([(('numbers', key), 'invalid_number_range', message)
                     for key, message in number_range_errors({key: number.value for key, number in line.numbers.items()})],

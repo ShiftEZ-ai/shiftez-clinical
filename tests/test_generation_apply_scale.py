@@ -17,16 +17,19 @@ from packages.contracts.schemas import ParticipantInput
 from packages.domain.time import aware
 
 
-def completed_proposal(h, workspace, additions, removals=()):
+def completed_proposal(h, workspace, additions, removals=(), **options):
+    from packages.domain.generation_scope import scope_receipt
+
     job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'],
-        'kind': 'generation'}, revision=workspace['revision'])['job']
+        'kind': 'generation', **options}, revision=workspace['revision'])['job']
     with transaction(h.app.state.engine, write=True) as db:
-        claim = claim_job(db)
+        claim = claim_job(db, kinds=('generation',))
     prepare_deferred_generation(h.app.state.engine, claim, h.settings)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
         row.status = 'succeeded'
-        row.result = {'status': 'candidate_with_gaps', 'additions': additions, 'removals': list(removals)}
+        scoped = scope_receipt(row.input_snapshot) if row.input_snapshot.get('generation_scope') else {}
+        row.result = {'status': 'candidate_with_gaps', 'additions': additions, 'removals': list(removals), **scoped}
     return job
 
 

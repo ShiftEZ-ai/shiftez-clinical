@@ -121,12 +121,12 @@ def prepare(db, actor, command):
             addition = additions[index]
             additions[index] = {**addition, 'participant': {**addition['participant'], 'id': ident}}
         normalized = {**result, 'additions': additions}
-    from .planning import background_checks_available, complete_check
+    from . import planning
     defaults = current['department'].get('generation_defaults')
     baseline = workspace.validation if (not workspace.base_publication_id
-        and not population_changed and complete_check(workspace.validation, current, defaults)) else None
+        and not population_changed and planning.complete_check(workspace.validation, current, defaults)) else None
     quality_limits = allocation_quality_limits(current)
-    if not quality_limits and not population_changed and not workspace.base_publication_id and background_checks_available(db):
+    if not quality_limits and not population_changed and not workspace.base_publication_id and planning.background_checks_available(db):
         from packages.domain.validation_scope import assignment_scope, evaluate_assignments
         from packages.domain.proposal_reconciliation import overlay
         candidate = overlay(current, normalized, ai, ri)
@@ -137,7 +137,6 @@ def prepare(db, actor, command):
         plan = reconcile(current, frozen, normalized, ai, ri,
                          evaluator=lambda data: evaluate_assignments(data, scope))
     else:
-        from . import planning
         plan = reconcile(current, frozen, normalized, ai, ri, baseline=baseline, evaluator=planning.evaluate)
     from packages.domain.score import schedule_score, score_dependencies
     from packages.domain.finding_causes import DIAGNOSTIC_VERSION
@@ -151,11 +150,17 @@ def prepare(db, actor, command):
                           job.input_snapshot.get('audit_watermark', 0))
     receipt = {key: plan[key] for key in ('status', 'addition_indexes', 'removal_indexes', 'conflicting_placements',
                                          'retention_optimal', 'solver_status', 'reconciliation_allowance_exhausted')}
-    rule_hold = (quality_limits != allocation_quality_limits(frozen)
-                 or rules_changed(facts) and bool(receipt['addition_indexes'] or receipt['removal_indexes']))
+    has_changes = bool(receipt['addition_indexes'] or receipt['removal_indexes'])
+    rule_hold = has_changes and (rules_changed(facts) or quality_limits != allocation_quality_limits(frozen))
     if rule_hold:
         receipt.update(status='revalidation_required', addition_indexes=[], removal_indexes=[])
-    elif quality := allocation_quality_receipt(quality_limits, plan['validation'].get('quota_report')):
+    elif has_changes and quality_limits:
+        quota_report = plan['validation'].get('quota_report')
+        quality = allocation_quality_receipt(quality_limits, quota_report)
+        if any(row['decision'] == 'over_limit' for row in quality):
+            # Use the saved rota and its audience from before this pass contributes its own population.
+            baseline_report = planning.evaluate(captured).get('quota_report') or {}
+            quality = allocation_quality_receipt(quality_limits, quota_report, baseline_report=baseline_report)
         receipt['allocation_quality'] = quality
         if any(row['decision'] != 'passed' for row in quality):
             receipt.update(status='allocation_quality_held', addition_indexes=[], removal_indexes=[])
@@ -206,7 +211,8 @@ def prepare_continuation(db, actor, value):
                                        payload=value.proposal.model_dump(mode='json')))
     receipt = plan['receipt']
     require(receipt['status'] != 'allocation_quality_held', 'ALLOCATION_QUALITY_HELD',
-            'The earlier proposal is held by an allocation quality limit', 409, receipt.get('allocation_quality'))
+            'The selected changes could not pass an advisory quota limit on the earlier draft', 409,
+            receipt.get('allocation_quality'))
     require(receipt['status'] == 'ready', 'RECONCILIATION_REQUIRED',
             'Review the current proposal selection before checking continuation', 409)
     after = plan['data']

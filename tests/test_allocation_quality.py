@@ -3,19 +3,24 @@ from copy import deepcopy
 from datetime import datetime
 
 import pytest
+from sqlalchemy import select
 
+from apps.api import models as m
+from apps.api.db import transaction
 from apps.api.services import planning
+from packages.domain.proposal_reconciliation import overlay
 from packages.domain.quotas import allocation_quality_limits, allocation_quality_receipt
 from packages.domain.validation import evaluate
 from .clock_support import freeze_clock
 from .governance_support import retire_rule
 from .test_generation_apply_scale import completed_proposal
+from .test_generation_population import scope
 from .test_rule_catalogue_api import approve, entry, line, person, propose
 
 
-def target(h, maximum, *, previous=None):
+def target(h, maximum, *, previous=None, **changes):
     fields = {'who': person(h.seed['people'][0]), 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
-              'numbers': {'target': {'value': 1, 'level': 'medium'}}}
+              'numbers': {'target': {'value': 1, 'level': 'medium'}}, **changes}
     if maximum != 'omitted':
         fields['apply_max_deficit'] = maximum
     if previous is None:
@@ -127,13 +132,164 @@ def test_conversion_keeps_named_apply_limits_on_rule_lines(h, quota):
         allocation_quality_receipt(limits, evaluate(data)['quota_report']))
 
 
-def pending_apply(h):
+def pending_apply(h, *, person_index=0, **options):
     workspace = h.shift(h.workspace(), people=[])['workspace']
     [shift] = h.snapshot(workspace)['shifts']
     addition = {'shift_id': shift['id'], 'participant': {
-        'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}}
-    job = completed_proposal(h, workspace, [addition])
+        'person_id': h.seed['people'][person_index], 'start': shift['start'], 'end': shift['end']}}
+    job = completed_proposal(h, workspace, [addition], **options)
     return workspace, {'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': 'Apply reviewed suggestions'}
+
+
+def test_kept_limit_reports_the_number_strength_when_it_becomes_mandatory(h, quota):
+    [saved] = quota['definition']['rule']['lines']
+    changed = {**saved, 'numbers': {'min': {'value': 1, 'level': 'mandatory'}}}
+    changed.pop('apply_max_deficit')
+    rejected = propose(h, 'duties_per_period', [changed], status=422,
+                       policy_id=quota['id'], revision=quota['revision'])
+    assert any(row['field'].endswith('lines.0.numbers.min.level') and 'Clear the limit' in row['message']
+               for row in rejected['error']['details'])
+    assert entry(h, 'duties_per_period')['proposed'] is None
+
+    proposed = propose(h, 'duties_per_period', [{**changed, 'apply_max_deficit': None}],
+                       policy_id=quota['id'], revision=quota['revision'])['record']
+    [updated] = proposed['definition']['rule']['lines']
+    assert 'apply_max_deficit' not in updated
+    assert updated['numbers']['min']['level'] == 'mandatory'
+
+
+def record_leave(h, person_id, *, end='2026-10-11T00:00:00+03:00'):
+    return h.command('coordinator', 'availability.record', {
+        'person_id': person_id, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+03:00',
+        'end': end, 'private_reason': 'Synthetic leave for quota review'})
+
+
+@pytest.fixture(params=['outside_population', 'no_duty_in_window', 'no_membership', 'whole_window_leave'])
+def without_counted_duties(h, monkeypatch, request):
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    case = request.param
+    bound = {'ends_on': '2026-10-05', 'weekdays': [2]} if case == 'no_duty_in_window' else {}
+    target_policy = approve(h, target(h, 0, **bound))
+    pid, other = h.seed['people'][:2]
+    if case == 'whole_window_leave':
+        record_leave(h, pid)
+    if case == 'no_membership':
+        with transaction(h.app.state.engine) as db:
+            membership = db.scalars(select(m.Membership).where(m.Membership.person_id == pid)).one()
+            membership_id, revision = membership.id, membership.revision
+        h.command('coordinator', 'membership.end', {'ends_on': '2026-10-03', 'reason': 'Synthetic rank period ended'},
+                  membership_id, revision)
+    options = {'generation_scope': scope('person_ids', other)} if case == 'outside_population' else {}
+    workspace, payload = pending_apply(h, person_index=1, **options)
+    return case, target_policy, workspace, payload
+
+
+def test_resolved_quota_without_counted_duties_passes_in_domain(h, without_counted_duties):
+    case, policy, workspace, _ = without_counted_duties
+    data = h.snapshot(workspace)
+    if case == 'outside_population':
+        data['applied_planning_population'] = [h.seed['people'][1]]
+    report = evaluate(data)['quota_report']
+    assert report['complete'] is True
+    [quality] = allocation_quality_receipt(allocation_quality_limits(data), report)
+    assert quality['policy_id'] == policy['id']
+    assert quality['decision'] == 'passed' and quality['worst_deficit'] == 0
+    count_rows = [row for row in report['rows'] if row['policy_id'] == policy['id']]
+    if case == 'whole_window_leave':
+        assert all(row['actual'] == row['amount'] == 0 for row in count_rows)
+    else:
+        assert quality['worst_row'] is None and count_rows == []
+
+
+def test_resolved_quota_without_counted_duties_allows_another_assignment(h, without_counted_duties):
+    _, policy, workspace, payload = without_counted_duties
+    applied = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])
+    receipt = applied['reconciliation']
+    assert receipt['status'] == 'applied' and receipt['addition_indexes'] == [0]
+    [quality] = receipt['allocation_quality']
+    assert quality['policy_id'] == policy['id']
+    assert quality['decision'] == 'passed' and quality['worst_deficit'] == 0
+    [shift] = h.snapshot(workspace)['shifts']
+    assert [p['person_id'] for p in shift['participants']] == [h.seed['people'][1]]
+
+
+@pytest.mark.parametrize('status,limit', [('content_conflict', 0), ('unresolved', 0), ('unresolved', 1)])
+def test_apply_keeps_the_reconciliation_reason_when_no_changes_fit(h, monkeypatch, status, limit):
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    approve(h, target(h, limit))
+    workspace, payload = pending_apply(h)
+    if status == 'content_conflict':
+        [original] = h.snapshot(workspace)['shifts']
+        workspace = h.command('coordinator', 'shift.update', {
+            'workspace_id': workspace['id'], 'shift_id': original['id'],
+            **{key: original[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
+            'start': '2026-10-08T08:00:00+03:00', 'end': '2026-10-08T12:00:00+03:00', 'participants': []},
+            revision=workspace['revision'])['workspace']
+    else:
+        record_leave(h, h.seed['people'][0], end='2026-10-05T00:00:00+03:00')
+        workspace = h.detail(workspace)['workspace']
+    before = h.snapshot(workspace)
+    limits = allocation_quality_limits(before)
+    [quality] = allocation_quality_receipt(limits, evaluate(before)['quota_report'])
+    assert quality['decision'] == ('passed' if limit else 'over_limit')
+    if limit:
+        [session] = before['shifts']
+        candidate = overlay(before, {'additions': [{'shift_id': session['id'], 'participant': {
+            'person_id': h.seed['people'][0], 'start': session['start'], 'end': session['end']}}]}, [0], [])
+        validation = evaluate(candidate)
+        [candidate_quality] = allocation_quality_receipt(limits, validation['quota_report'])
+        assert not validation['valid'] and candidate_quality['decision'] == 'passed'
+    applied = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])
+    receipt = applied['reconciliation']
+    assert applied['proposal_retained'] and receipt['status'] == status
+    assert receipt['addition_indexes'] == receipt['removal_indexes'] == []
+    assert 'allocation_quality' not in receipt
+    if status == 'unresolved':
+        assert any(f['code'] == 'UNAVAILABLE' for c in receipt['conflicting_placements'] for f in c['findings'])
+    else:
+        assert [c['code'] for c in receipt['conflicting_placements']] == ['CONTENT_CONFLICT']
+    assert h.snapshot(workspace) == before
+
+
+def test_apply_can_reduce_a_deficit_that_stays_over_the_limit(h, monkeypatch):
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    approve(h, target(h, 0, numbers={'target': {'value': 3, 'level': 'medium'}}))
+    workspace, payload = pending_apply(h)
+    before = h.snapshot(workspace)
+    limits = allocation_quality_limits(before)
+    [previous] = allocation_quality_receipt(limits, evaluate(before)['quota_report'])
+    assert previous['decision'] == 'over_limit' and previous['worst_deficit'] == 3
+    applied = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])
+    receipt = applied['reconciliation']
+    assert receipt['status'] == 'applied' and receipt['addition_indexes'] == [0]
+    [quality] = receipt['allocation_quality']
+    assert quality['decision'] == 'passed' and quality['worst_deficit'] == 2
+
+
+def test_removal_only_can_fix_a_mandatory_problem_without_worsening_the_quota(h, monkeypatch):
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    approve(h, target(h, 0))
+    other = h.seed['people'][1]
+    workspace = h.shift(h.workspace(), people=[other])['workspace']
+    record_leave(h, other, end='2026-10-05T00:00:00+03:00')
+    workspace = h.detail(workspace)['workspace']
+    before = h.snapshot(workspace)
+    check = evaluate(before)
+    assert any(row['code'] == 'UNAVAILABLE' and row['severity'] == 'error' for row in check['findings'])
+    [previous] = allocation_quality_receipt(allocation_quality_limits(before), check['quota_report'])
+    assert previous['decision'] == 'over_limit' and previous['worst_deficit'] == 1
+    [shift] = before['shifts']
+    [old] = shift['participants']
+    job = completed_proposal(h, workspace, [], [{'shift_id': shift['id'], 'assignment_id': old['id'], 'person_id': other}])
+    applied = h.command('coordinator', 'generation.apply', {
+        'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': 'Remove an unavailable assignment'},
+        revision=workspace['revision'])
+    receipt = applied['reconciliation']
+    assert receipt['status'] == 'applied' and receipt['removal_indexes'] == [0]
+    assert receipt['allocation_quality'] == [{**previous, 'decision': 'passed'}]
+    after = h.snapshot(workspace)
+    assert all(row['code'] != 'UNAVAILABLE' for row in evaluate(after)['findings'])
+    assert not after['shifts'][0]['participants']
 
 
 def test_missing_measurement_holds_an_otherwise_applicable_proposal(h, quota, monkeypatch):

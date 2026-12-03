@@ -1,10 +1,10 @@
 {
   "id": "A-ALLOCATION-QUALITY-01",
   "check": "check_allocation_quality_continuation",
-  "revision": 1,
-  "title": "An advisory duty target holds a partial proposal",
-  "intent": "Apply a proposal only when every counted person and period meets the line limit.",
-  "pressure": "A linked later draft waits while just one of two retained duties leaves the earlier target one duty short.",
+  "revision": 2,
+  "title": "An advisory duty target holds a worsening proposal",
+  "intent": "Allow changes that improve or preserve the worst deficit, and hold changes that make it worse beyond the line limit.",
+  "pressure": "One of two duties improves the earlier draft, but a third duty after the target is met must hold the later check and Apply.",
   "covers": {
     "kind.block_quota": [
       "allocation_quality"
@@ -19,18 +19,18 @@
     {"key": "m0", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p0", "category_id": "$rank", "starts_on": "2020-01-01"}},
     {"key": "earlier_eligibility", "role": "admin", "kind": "eligibility.create", "payload": {"person_id": "$p0", "service_id": "$earlier_service", "starts_on": "2020-01-01"}},
     {"key": "night_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "Earlier duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "maximum": 1}]}}, "reason": "Reviewed synthetic golden scenario"}},
-    {"key": "earlier", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Earlier planning draft", "starts_on": "2027-01-02", "ends_on": "2027-01-04"}},
+    {"key": "earlier", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Earlier planning draft", "starts_on": "2027-01-02", "ends_on": "2027-01-05"}},
     {"key": "safe", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$earlier", "assignment_type_id": "$night_type", "location_id": "$location", "service_ids": ["$earlier_service"], "start": "2027-01-02T08:00:00+03:00", "end": "2027-01-02T12:00:00+03:00", "participants": []}, "revision": "$earlier.revision"},
     {"key": "night", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$earlier", "assignment_type_id": "$night_type", "location_id": "$location", "service_ids": ["$earlier_service"], "start": "2027-01-03T20:00:00+03:00", "end": "2027-01-03T23:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
-    {"key": "workspace", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Later continuation draft", "starts_on": "2027-01-04", "ends_on": "2027-01-10", "context_draft_id": "$earlier"}},
-    {"key": "quality", "role": "coordinator", "kind": "rule.propose", "payload": {"catalogue_id": "duties_per_period", "reason": "Review the synthetic workload target", "lines": [{"id": "1d828916-1581-5eb2-b013-889599b4fbe8", "starts_on": "2027-01-02", "ends_on": "2027-01-04", "who": {"conditions": [{"field": "person_ids", "values": ["$p0"]}]}, "numbers": {"target": {"value": 2, "level": "medium"}}, "apply_max_deficit": 0}]}},
+    {"key": "workspace", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Later continuation draft", "starts_on": "2027-01-05", "ends_on": "2027-01-10", "context_draft_id": "$earlier"}},
+    {"key": "quality", "role": "coordinator", "kind": "rule.propose", "payload": {"catalogue_id": "duties_per_period", "reason": "Review the synthetic workload target", "lines": [{"id": "1d828916-1581-5eb2-b013-889599b4fbe8", "starts_on": "2027-01-02", "ends_on": "2027-01-05", "who": {"conditions": [{"field": "person_ids", "values": ["$p0"]}]}, "numbers": {"target": {"value": 2, "level": "medium"}}, "apply_max_deficit": 0}]}},
     {"key": "quality_active", "role": "approver", "kind": "policy.activate", "target": "$quality", "revision": "$quality.revision", "payload": {"reason": "Independent synthetic scenario approval"}}
   ],
   "expect": {
     "context_draft": "earlier",
     "allocation_quality": {
       "line_id": "1d828916-1581-5eb2-b013-889599b4fbe8",
-      "partial_deficit": 1
+      "worsened_deficit": 1
     },
     "binding_rules": [
       "quality"
