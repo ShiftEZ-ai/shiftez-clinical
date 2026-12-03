@@ -22,6 +22,7 @@ from apps.api.services.leave_types import seed as seed_leave_types
 from apps.api.services.scoring_defaults import seed as seed_scoring_defaults
 from apps.api.settings import new_department_session_limits
 from packages.contracts.schemas import TypeDefinition
+from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .test_department_create import name_test_administrators, payload, token
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
@@ -34,8 +35,10 @@ KNOWN_GAPS = (
 )
 ROLES = ("admin", "coordinator", "approver", "staff", "auditor", "operator")
 OTHER = "b_"  # sign-in prefix of the second organisation
-READS = ("/api/me", "/api/home", "/api/workspaces", "/api/jobs", "/api/directory", "/api/content", "/api/requests",
-         "/api/requests/all", "/api/access", "/api/audit", "/api/notifications", "/api/calendar", "/api/publications",
+EXPIRING_CREDENTIALS_PATH = "/api/home/expiring-credentials"
+READS = ("/api/me", "/api/home", EXPIRING_CREDENTIALS_PATH, "/api/workspaces", "/api/jobs", "/api/directory",
+         "/api/content", "/api/requests", "/api/requests/all", "/api/access", "/api/audit", "/api/notifications",
+         "/api/calendar", "/api/publications",
          "/api/swaps", "/api/wishes", "/api/availability", "/api/catalogues", "/api/policies", "/api/rotation-board",
          "/api/schedule/sessions", "/api/events?once=true")
 EFFECTIVE = {"starts_on": date(2020, 1, 1), "active": True}
@@ -128,13 +131,14 @@ def tenants(request):
     return h, owner, other, create_sibling_department(h)
 
 
-def test_home_expiring_credentials_is_bounded_and_department_scoped(tenants):
-    h, owner, other, _ = tenants
+def test_home_expiring_credentials_is_bounded_and_department_scoped(tenants, monkeypatch):
+    h, owner, other, sibling = tenants
+    now = freeze_clock(monkeypatch)
     dept, people = h.seed['department_id'], h.seed['people']
     clinic, skill = h.seed['services'][0], h.seed['capability']
     with transaction(owner, write=True) as db:
         org = db.get(m.Organisation, h.seed['organisation_id'])
-        today = m.now().astimezone(ZoneInfo(org.timezone)).date()
+        today = now.astimezone(ZoneInfo(org.timezone)).date()
         dates = {'starts_on': today - timedelta(days=5), 'department_id': dept}
         for n in range(1, 7):
             db.add(m.Eligibility(**dates, person_id=people[0], service_id=clinic, ends_on=today + timedelta(days=n)))
@@ -145,11 +149,12 @@ def test_home_expiring_credentials_is_bounded_and_department_scoped(tenants):
             db.add(m.CapabilityGrant(**dates, person_id=people[0], capability_id=skill,
                                      granted_by=h.seed['identities']['credentialer'], evidence='Synthetic evidence',
                                      ends_on=today + timedelta(days=n), revoked=revoked))
-        other_today = m.now().date()
+        other_org = db.get(m.Organisation, other['organisation_id'])
+        other_today = now.astimezone(ZoneInfo(other_org.timezone)).date()
         db.add(m.Eligibility(department_id=other['department_id'], person_id=other['people'][0],
                              service_id=other['service'], starts_on=other_today - timedelta(days=1),
                              ends_on=other_today + timedelta(days=1)))
-    path = '/api/home/expiring-credentials'
+    path = EXPIRING_CREDENTIALS_PATH
     h.get('staff', path, status=403)
     h.get('coordinator', path, status=403)
     result = h.get('credentialer', path)
@@ -171,6 +176,13 @@ def test_home_expiring_credentials_is_bounded_and_department_scoped(tenants):
         {'kind': 'clinic', 'item_id': other['service'], 'last_day': other_today.isoformat(),
          'count': 1, 'person_id': other['people'][0]},
     ]}
+    with TestClient(h.app, base_url=h.settings.public_origin) as sibling_admin:
+        login = sibling_admin.post('/auth/login', headers={'origin': h.settings.public_origin},
+                                   json={'username': 'admin', 'password': TEST_PASSWORD, 'department_id': sibling['id']})
+        assert login.status_code == 200, login.text
+        response = sibling_admin.get(path)
+        assert response.status_code == 200, response.text
+        assert response.json() == {'count': 0, 'groups': []}
 
 
 def content(h, prefix, service, location, typ, person, marker):
