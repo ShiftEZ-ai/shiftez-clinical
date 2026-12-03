@@ -22,7 +22,7 @@ def resident_bytes():
 
 
 def memory_probe(stage, claim=None):
-    path = os.getenv('ROTA_MEMORY_PROBE_FILE')
+    path = os.getenv('ROTA_MEMORY_PROBE_OUTPUT')
     if not path:
         return
     try:
