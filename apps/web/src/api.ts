@@ -654,25 +654,25 @@ export const SLOW_READ_MS=10_000;
 let slowBackground=0;
 export const updatingNow=()=>slowBackground>0&&!ownInFlight&&!confirming;
 const sayUpdating=()=>{if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('reads-updating',{detail:slowBackground>0}));};
-function read<T>(path:string,scope:'page'|'app',quiet=false):Promise<T>{
+function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise<T>{
   // A kept reply (keptReads) answers at once: no wait for the person, so never part of the opening's top bar.
-  const shown=scope==='page'?keptReply<T>(path):null;if(shown)return shown;
+  const shown=scope==='page'&&!fresh?keptReply<T>(path):null;if(shown)return shown;
   // The same read already on its way is shared across scopes: a page joins an app read (never aborted); an app read joins
   // a page read and, if that page is left meanwhile, asks again on its own.
-  const other=inflight.get((scope==='page'?'app|':'page|')+path);
+  const other=fresh?undefined:inflight.get((scope==='page'?'app|':'page|')+path);
   if(other)return scope==='page'?other as Promise<T>:(other as Promise<T>).catch(e=>{if(e instanceof ApiError&&e.code==='PAGE_LEFT')return read<T>(path,'app');throw e;});
-  const key=scope+'|'+path;let p=inflight.get(key);
+  const key=scope+'|'+path;let p=fresh?undefined:inflight.get(key);
   if(!p){const waits=scope==='page'&&opening&&!quiet;if(waits)openReads++;
     // N_UPDATING: an app read started while a page opens (its saved views, the rota list) is part of that wait, which
     // its skeleton says ("Still loading · m:ss", DL-045): never "Updating…" beside it.
     let slow=false;const timer=waits||opening||/^\/api\/(pulse|events)\b|^\/api\/jobs\/[^/?]+\/status/.test(path)?undefined:setTimeout(()=>{slow=true;slowBackground++;sayUpdating();},SLOW_READ_MS);
     const q:Promise<unknown>=request<T>(path,scope==='page'?{signal:pageReads.signal}:{}).finally(()=>{if(inflight.get(key)===q)inflight.delete(key);if(waits&&--openReads===0)opening=false;
       clearTimeout(timer);if(slow){slowBackground--;sayUpdating();}});
-    inflight.set(key,p=waits?track(q):q);}
+    p=waits?track(q):q;if(!fresh)inflight.set(key,p);}
   return p as Promise<T>;
 }
-/** A page's read; `quiet`: work behind what is already drawn, never shown on the top bar. */
-export const get=<T=any>(path:string,o:{quiet?:boolean}={}):Promise<T>=>read<T>(path,'page',!!o.quiet);
+/** `quiet` keeps work off the top bar. `fresh` asks the server without reusing a kept or pending read. */
+export const get=<T=any>(path:string,o:{quiet?:boolean;fresh?:boolean}={}):Promise<T>=>read<T>(path,'page',o.quiet,o.fresh);
 /** A rota's metadata, revision, check summary, health and review state (`?view=compact`, a few KB at department scale):
  *  for a decision, a revision or a fingerprint. Never its sessions or findings: those are the full read (WorkspaceData). */
 type RotaMeta={workspace:Row;current_fingerprint:string;health:Record<string,any>};

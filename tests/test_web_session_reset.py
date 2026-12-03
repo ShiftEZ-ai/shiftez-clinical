@@ -10,7 +10,7 @@ SRC = Path(__file__).resolve().parents[1] / "apps" / "web" / "src"
 
 # module -> caches its onSessionReset callbacks must forget
 CACHES = {
-    "app.ts": ["keptAccess", "accessRead", "academicCache", "liveChecks", "pillCounts", "leaveRead", "draftChoice", "baselineDriftCache"],
+    "app.ts": ["keptAccess", "accessRead", "academicCache", "liveChecks", "pillCounts", "draftChoice", "baselineDriftCache"],
     "baseline_drift.ts": ["seenInputs"],  # its epoch is a counter: keys from a past account are cleared with baselineDriftCache
     "planner_week.ts": ["ruleCache"],  # held fill asks: asks.reset(), guarded in test_web_ssot_guards.py
     "planner_why.ts": ["cache"],

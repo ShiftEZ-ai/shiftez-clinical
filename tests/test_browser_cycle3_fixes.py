@@ -152,6 +152,12 @@ def test_home_lists_each_cant_make_it_with_its_own_replace(browser, live_server,
         expect(lines.nth(5).get_by_role('button', name='Show')).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
         if width == 1440:
+            organisation = h.get('coordinator', '/api/me')['organisation']
+            sample = report(2, *duties[2])
+            page.route('**/api/requests/r2/replacement', lambda route: route.fulfill(json={
+                'replace_action': {**sample['replace_action'], 'start': sample['start']},
+                **{key: organisation[key] for key in ('input_revision', 'availability_revision')},
+            }))
             lines.nth(2).get_by_role('button', name='Replace').click()
             who = named[second['participants'][0]['person_id']]
             expect(page.locator('.dock-panel').get_by_role('heading', name='Replace ' + who)).to_be_visible()
