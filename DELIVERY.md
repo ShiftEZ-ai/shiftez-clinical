@@ -70,12 +70,17 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   tags from the release branch.
 
 ## Checks
-- A pull request runs static checks plus the tests its diff against the target base can reach, proven by hiding a
-  change on purpose. An unresolved diff or test owner runs both full suites. When the protected planner matches
-  the PR base, a change confined to ordinary test modules or Markdown may yield no browser tests. In that case
-  Checks skips browser setup and the gate independently verifies the empty browser selection against the diff and
-  the committed test inventory. The protected affected-unit pilot verifies a qualifying unit fixture change and its node coverage
-  without the static or browser jobs. Merge groups collect both full suites and defer the measured extended cases in
+- An ordinary default-branch pull request runs static checks and directly owned tests against the verified base. Static
+  checks include lint, typechecking, privacy, generated contracts and the migration head. The fixed unit and
+  browser smoke sets are omitted from directly owned plans. The clinical safety, organisation isolation and
+  data safety tests run when their areas change. A changed helper loaded through shared test fixtures runs the
+  full affected suite. The gate proves any empty suite against the diff and committed test inventory and Checks
+  skips browser setup for an empty browser suite.
+- Both full suites run when the diff, protected base, ownership, required inventory or selector is unresolved,
+  and for CI and test controls, locks, generated client contracts, deleted or renamed test modules, or an
+  explicit full selection. The protected affected-unit pilot separately verifies a qualifying unit fixture
+  change, its node coverage and text and workflow privacy. Release pull requests use their protected target
+  selection. Merge groups collect both full suites and defer the measured extended cases in
   [the nightly selection](ci/nightly-selection.json). Release-branch pushes and the scheduled Unit and Browser jobs
   run both full suites, including every deferred case. The nightly selection lists exact nodes and the remaining
   per-file execution weight used to balance merge groups. Remove a node from the selection on main before renaming
@@ -83,9 +88,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   A queue push to `main` reuses the successful merge-group reports only after verifying the exact commit, tree, base,
   committed test inventory, reviewed nightly selection and protected CI controls. Checks seals one UTC allowance
   date into the shard plan. Reuse requires the merge-group gate to have started on that date and its plan to carry
-  the same date. A push without
-  that proof runs both suites using the date from Checks. Consumers accept only today or yesterday in UTC,
-  including when a rerun retains the original Checks output.
+  the same date. A push without that proof runs both suites using the date from Checks. Consumers accept only
+  today or yesterday in UTC, including when a rerun retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
