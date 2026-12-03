@@ -1,6 +1,7 @@
 """Undo inputs retain the same ownership, revision, scope and view-count boundaries as ordinary saves."""
 import uuid
 
+from apps.api.services.display_settings import STORED_BEFORE_DEFAULTS
 from packages.contracts.schemas import DisplaySettingsInput
 from .test_table_views import definition
 
@@ -8,9 +9,9 @@ from .test_table_views import definition
 def test_display_previous_values_restore_defaults_and_reject_stale_or_unauthorised_undo(h):
     dept = h.get('admin', '/api/me')['department']
     stored = dept['display_settings'] or {}
-    # The seeded department predates the Rules catalogue default.
+    assert 'rule_catalogue' not in stored  # the seeded department predates the Rules catalogue default
     original = DisplaySettingsInput.model_validate({
-        'rule_catalogue': False, **stored, 'reason': 'Read defaults',
+        **STORED_BEFORE_DEFAULTS, **stored, 'reason': 'Read defaults',
     }).model_dump(mode='json', exclude={'reason'})
     saved = h.command('admin', 'department.display', {'names_default': 'code', 'rule_catalogue': True, 'reason': 'Change display'},
                       dept['id'], dept['revision'])
