@@ -224,13 +224,19 @@ class ImporterV34Tests(unittest.TestCase):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         pr_only = "${{ github.event_name == 'pull_request' }}"
         expected = {
-            'ci.yml': {'group': 'ci-${{ github.head_ref || github.run_id }}', 'cancel-in-progress': pr_only},
+            'ci.yml': {
+                'group': "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+                'cancel-in-progress': pr_only,
+            },
             'working-policy.yml': {
                 'group': 'working-policy-${{ github.head_ref || github.run_id }}', 'cancel-in-progress': pr_only,
             },
             'image.yml': {'group': 'image-${{ github.ref }}-${{ github.sha }}', 'cancel-in-progress': 'false'},
             'dependency-graph.yml': {
                 'group': 'dependency-graph-${{ github.ref }}', 'cancel-in-progress': 'false',
+            },
+            'push-privacy.yml': {
+                'group': '${{ github.workflow }}-${{ github.run_id }}', 'cancel-in-progress': 'false',
             },
         }
         files = sorted(workflows.glob('*.yml')) + sorted(workflows.glob('*.yaml'))
@@ -247,6 +253,11 @@ class ImporterV34Tests(unittest.TestCase):
                     config = job.get('concurrency')
                     if isinstance(config, dict):
                         self.assertIn(config.get('cancel-in-progress', 'false'), ('false', pr_only))
+                if path.name == 'push-privacy.yml':
+                    self.assertEqual(doc['on']['push'], {'branches': ['**'], 'tags': ['**']})
+                    scan = doc['jobs']['privacy']['steps'][-1]
+                    self.assertEqual(scan['env']['FORCED'], '${{ github.event.forced }}')
+                    self.assertIn('--depth=2', scan['run'])
 
     def test_ci_gate_runs_unconditionally_and_checks_actual_producer_results(self):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
@@ -476,13 +487,14 @@ class ImporterV34Tests(unittest.TestCase):
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
                 self.assertIn('.trusted-controls/.github/scripts/trusted_ci.py" plan', plan['run'])
                 limits = {
-                    'unit': "${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 10 }}",
-                    'browser': "${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 256 || 8 }}",
+                    'unit': "${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 10 }}",
+                    'browser': "${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 8 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')
                     self.assertEqual(jobs[shard]['with']['suite'], shard)
                     self.assertEqual(jobs[shard]['strategy'].get('max-parallel'), limit)
+                    self.assertNotIn('concurrency', jobs[shard])
                     count = shard + '_count'
                     self.assertEqual(jobs['checks']['outputs'][count],
                                      '${{ steps.plan.outputs.' + count + ' || steps.select.outputs.' + count + ' }}')
