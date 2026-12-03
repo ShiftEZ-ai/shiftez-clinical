@@ -130,6 +130,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const openTag=captured?undefined:o.openTag;
   const ruleView=(e:Entry)=>captured?{on:isOn(e),lines:linesOf(e)}:draftView(e);
   const ruleChanges=(e:Entry)=>captured?0:changesOf(e);
+  const appliedOf=(e:Entry)=>captured||ruleChanges(e)?undefined:e.applied_strengths;
   const store=`${STORE}.${ctx.me.identity_id}.${ctx.me.department.id}`;
   if(treeSession!==sessionKey()||treeStore!==store){state=null;viewId='';treePosition=null;applied.clear();treeSession=sessionKey();treeStore=store;}
   if(!state){const {viewId:id='',...kept}=read<State&{viewId?:string}>(store,{...DEFAULT,filters:{}});
@@ -158,14 +159,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   // Line facets stay in Filter and line sorts in Sort.
   const everyDay=daysText({numbers:{}} as unknown as RuleLine);  // a line on every day, all day: no When words
   const g=groupings(ctx,names,data.day);
-  const LINE_FACETS:Record<string,[string,(l:RuleLine)=>string|string[]]>={who:['Who',l=>g.kind(l)],
-    where:['Where',l=>g.of(l.where,['service_ids','location_ids','assignment_type_ids'],'All clinics')],numbers:['Numbers',l=>levelOf(l)],
+  const LINE_FACETS:Record<string,[string,(l:RuleLine,e:Entry)=>string|string[]]>={who:['Who',l=>g.kind(l)],
+    where:['Where',l=>g.of(l.where,['service_ids','location_ids','assignment_type_ids'],'All clinics')],numbers:['Numbers',(l,e)=>levelOf(l,appliedOf(e)?.[l.id])],
     days:['Days',l=>daysText(l)],valid:['Valid',l=>validFacets(l,data.day,effective(l))],
     ...(v2?{measure:['Measure',l=>measureText(l)||'No measure'],period:['Period',l=>periodText(l)||'No period']} as Record<string,[string,(l:RuleLine)=>string]>:{})};
   const LINE_SORT_LABELS:[string,string][]=[['where','Where'],...(v2?[['measure','Measure'],['period','Period']] as [string,string][]:[]),['numbers','Numbers'],['days','Days'],['valid','Valid']];
   const LINE_SORT:Record<string,(e:Entry,l:RuleLine)=>string>={name:(_,l)=>treeText(l.who,names,'Everyone'),where:(_,l)=>treeText(l.where,names,'All clinics'),
-    numbers:(e,l)=>numbersText(l,e.inherited?.[l.id]),days:(_,l)=>(l.weekdays||[0,1,2,3,4,5,6]).join(),valid:(_,l)=>l.ends_on||'9999',measure:(_,l)=>measureText(l),period:(_,l)=>periodText(l)};
-  const facetValues=(k:string)=>[...new Set(all.flatMap(e=>lines(e).flatMap(l=>[LINE_FACETS[k][1](l)].flat())))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+    numbers:(e,l)=>numbersText(l,e.inherited?.[l.id],undefined,'',appliedOf(e)?.[l.id]),days:(_,l)=>(l.weekdays||[0,1,2,3,4,5,6]).join(),valid:(_,l)=>l.ends_on||'9999',measure:(_,l)=>measureText(l),period:(_,l)=>periodText(l)};
+  const facetValues=(k:string)=>[...new Set(all.flatMap(e=>lines(e).flatMap(l=>[LINE_FACETS[k][1](l,e)].flat())))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
   /** The Rules collection's properties, defined once (keys: the contract's `rule-tree` table): [name, values, group].
    *  The Filter offers them, and `shown()` evaluates the tree over them: a rule's
    *  own values, and each line's for the Lines ones (a rule shows with the lines that match). */
@@ -364,7 +365,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const sorts=v.sort?[v.sort,...v.then_sort]:[],lineSorts=sorts.filter(([k])=>k in LINE_SORT),ruleSorts=sorts.filter(([k])=>['name','reach','lines'].includes(k));
     for(const e of all){
       if(!current(e)&&!widen)continue;
-      const f=facetsOf(e) as Record<string,string[]>,have=(l?:RuleLine)=>(k:string)=>k in LINE_FACETS?l?[LINE_FACETS[k][1](l)].flat():[]:f[k]||[];
+      const f=facetsOf(e) as Record<string,string[]>,have=(l?:RuleLine)=>(k:string)=>k in LINE_FACETS?l?[LINE_FACETS[k][1](l,e)].flat():[]:f[k]||[];
       // Filtered by a line's values: the rule shows (open) with its matching lines.
       let ls=lines(e).map((line,n)=>({line,n})).filter(x=>!ended(x.line)||endedToo);
       if(t&&keys.length){ls=ls.filter(x=>holds(t,have(x.line),choice));if(!ls.length&&(lines(e).length||!holds(t,have(),choice)))continue;}
@@ -436,7 +437,6 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         ids.length?button('Open both',()=>setOpen(ids,true),'secondary small'):''));
   }
   // The live read's applied strengths describe the rule in force: a changed draft reads as before until it is checked.
-  const appliedOf=(e:Entry)=>captured||changesOf(e)?undefined:e.applied_strengths;
   const levels=(e:Entry,lines:RuleLine[])=>captured?capturedRuleLevels(lines):ruleLevels(e,lines,appliedOf(e));
   /** One rule: its catalogue name with what changes what happens (safety, strength, Off, waiting, changes,
    *  attention), over one count line; its lines only when it is opened. Never a sentence about one of its lines. */
@@ -759,7 +759,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       if(d.on&&!d.lines.length){notify(`${e.name}: a rule that is on needs at least one line.`,'warning');return;}
       if(d.lines.some(l=>!Object.keys(l.numbers||{}).length)){notify(`${e.name}: every line needs a number (or Applies).`,'warning');return;}
       const missing=missingNeeds(e,d.settings,d.lines);if(d.on&&missing.length){notify(`${e.name}: choose ${missing.join(', ')} in its Settings first.`,'warning');return;}}
-    const checks=await checkBeforeProposing(rules.map(e=>({e,body:draftOf(e)})),proposeAll);if(!checks)return;
+    const checks=await checkBeforeProposing(rules.map(e=>({e,body:{...draftOf(e),day:data.day}})),proposeAll);if(!checks)return;
     const said=(e:Entry)=>checkWords(e,()=>draftOf(e).lines,names);
     const stop=checks.flatMap((c,i)=>[...c.duplicates.map(d=>`${rules[i].name}: ${said(rules[i]).same(d)}.`),...c.issues.map(x=>`${rules[i].name}: ${x.message}`)]);
     if(stop.length){notify(stop.join(' '),'error');return;}

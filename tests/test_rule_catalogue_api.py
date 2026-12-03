@@ -93,7 +93,12 @@ def test_live_display_strength_agrees_with_editor_and_preserves_source(h, catalo
     detail = h.get('coordinator', root + f'/{catalogue_id}/detail?version=2&day={today}&line_id={narrow["id"]}')
     assert detail['check']['applied_strengths'] == expected
     after, = (e for e in h.get('auditor', root + f'?version=2&day={tomorrow}')['entries'] if e['id'] == catalogue_id)
-    assert after['applied_strengths'] == {narrow['id']: {number: [fallback]}}
+    assert after['applied_strengths'] == {broad['id']: {number: [level]}, narrow['id']: {number: [fallback]}}
+    later_detail = h.get('coordinator', root + f'/{catalogue_id}/detail?version=2&day={tomorrow}&line_id={narrow["id"]}')
+    later_check = h.client('coordinator').post(check_url, json={'catalogue_version': 2, 'day': tomorrow, 'lines': lines})
+    assert later_check.status_code == 200, later_check.text
+    assert not later_check.json()['issues']
+    assert later_check.json()['applied_strengths'] == later_detail['check']['applied_strengths'] == after['applied_strengths']
     assert h.get('coordinator', explained_url) == explained
 
 

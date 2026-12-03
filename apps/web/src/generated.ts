@@ -5220,6 +5220,10 @@ export type RuleAttentionCounts = {
   "lines": number;
 };
 
+export type RuleCatalogueCheckContext = {
+  "day"?: string | null;
+};
+
 export type RuleCatalogueCounts = {
   "historical": number;
   "v2": number;

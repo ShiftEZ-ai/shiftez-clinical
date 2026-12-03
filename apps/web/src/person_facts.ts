@@ -131,7 +131,7 @@ function change(ctx:Context,p:Row,f:Row|null,after:(message:string)=>void,kind='
   formDialog(f?'Change this record':kind==='overtime_offer'?'Add an overtime offer':kind==='target'?'Add a personal target':'Add a personal quota',`${p.display_name||'This person'} · applies once another authorised person approves it.`,form=>{
     const reads:(()=>void)[]=[];
     const levels=linked?[base.numbers.target?.level||goal?.definition.strength||'medium']:e.levels;
-    const numbers=numberFields({...e,levels,numbers:Object.fromEntries(keys.map(k=>[k,e.numbers[k]]))},base,true,reads,inherited(base),()=> 'the approved source');
+    const {node:numbers}=numberFields({...e,levels,numbers:Object.fromEntries(keys.map(k=>[k,e.numbers[k]]))},base,true,reads,inherited(base),()=> 'the approved source');
     const counts=linked?null:countFields(e,base,true,reads),days=daysEditor(base),valid=validEditor(base);
     const fields=ruleConditionFields(ctx),who=conditionBuilder(fields.filter(x=>!SESSION_FIELDS.includes(x.key)),base.who,{allOf:true,startEmpty:true,context:'rule'}),
       where=conditionBuilder(fields.filter(x=>SESSION_FIELDS.includes(x.key)),base.where,{allOf:true,startEmpty:true,count:()=>e.count_sides.includes('where'),context:'rule'});

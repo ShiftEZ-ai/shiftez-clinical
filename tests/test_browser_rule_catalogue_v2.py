@@ -4,6 +4,7 @@ import os
 import re
 import uuid
 from copy import deepcopy
+from datetime import date, timedelta
 from pathlib import Path
 from typing import get_args
 
@@ -117,7 +118,7 @@ def test_allocation_order_editor_offers_mandatory_and_keeps_it_in_the_proposal(b
         context.close()
 
 
-def blank_strength_children(h):
+def blank_strength_children(h, *, workload_donor_ends=None):
     """Each donor line and a narrower child for the first seeded person with its own amount, the child's strength then
     set to blank on the same line ids by an approved edit (first authoring fills blank strengths); and one historical
     stored advisory safety line. Returns {entry: child line id}."""
@@ -128,7 +129,8 @@ def blank_strength_children(h):
     for key, number, broad, narrow, level, options in (
             ('allocation_order', 'session_priority', 20, 10, 'mandatory', {}),
             ('workload_limit', 'max', 5, 3, 'high', period)):
-        current = v2_rule(h, key, [line({number: {'value': broad, 'level': level}}, **options),
+        donor = {'ends_on': workload_donor_ends} if key == 'workload_limit' and workload_donor_ends else {}
+        current = v2_rule(h, key, [line({number: {'value': broad, 'level': level}}, **options, **donor),
                                    line({number: {'value': narrow, 'level': level}}, who=who, **options)])
         lines = deepcopy(current['definition']['rule']['lines'])
         child = lines[1]
@@ -143,6 +145,28 @@ def blank_strength_children(h):
     rest = v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
     store_level(h, rest, 0, 'min')
     return children
+
+
+def test_open_editor_updates_inherited_strength_after_moving_a_line_past_its_donor(browser, live_server, h):
+    day = h.get('coordinator', '/api/rules/catalogue?version=2')['day']
+    next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    children = blank_strength_children(h, workload_donor_ends=next_day)
+    child = children['workload_limit']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f'rules/workload_limit/{child}')
+        panel = page.locator('.rc-line-panel')
+        chip = panel.locator('.rc-strength[data-level=inherit]')
+        expect(chip).to_have_text('↰ Advisory · high')
+        with page.expect_request(lambda req: req.method == 'POST' and req.url.endswith('/workload_limit/check')
+                                 and any(row['id'] == child and row.get('starts_on') == next_day
+                                         for row in req.post_data_json['lines'])) as checked:
+            panel.get_by_label('From', exact=True).fill(next_day)
+        assert checked.value.post_data_json['day'] == day
+        expect(chip).to_have_text('↰ Mandatory')
+        expect(panel.locator('.rc-says')).to_contain_text('(mandatory)')
+    finally:
+        context.close()
 
 
 def test_a_blank_strength_reads_as_applied_in_the_list_editor_and_both_pack_formats(browser, live_server, h):

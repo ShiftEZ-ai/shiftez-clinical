@@ -134,6 +134,62 @@ def test_catalogue_display_strengths_keep_people_and_quota_window_distinctions(m
     assert data['memberships'] == [moved, other]
 
 
+@pytest.mark.parametrize('case', ['absent_person', 'empty_group', 'spent_budget'])
+def test_catalogue_keeps_candidate_strengths_when_it_has_no_witness(monkeypatch, case):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from apps.api.services.rule_catalogue import _strength_projection
+    from packages.domain import quotas
+    from packages.domain.rule_lines import expand
+    from packages.domain.time import local_midnight
+
+    who = (person(PROG) if case == 'absent_person' else person(A) if case == 'spent_budget' else
+           {'conditions': [{'field': 'tags', 'values': ['empty group']}]})
+    donor = line(numbers={'session_priority': n(20, 'mandatory')}, ends_on='2026-10-10')
+    own = line(who=who, numbers={'session_priority': n(10, None)})
+    row = rule('allocation_order', donor, own)
+    row['definition']['rule']['catalogue_version'] = 2
+    if case == 'spent_budget':
+        monkeypatch.setattr(quotas, 'MAX_SUBJECT_CONTEXTS', 0)
+    a, b = (local_midnight(date(2026, 10, day), 'UTC') for day in (5, 6))
+    shown = _strength_projection(None, SimpleNamespace(department_id='d'), world([row]),
+                                 {row['id']: expand(row, outrank=False)}, a, b)
+    assert shown[row['id']][own['id']] == {'session_priority': ['medium', 'mandatory']}
+
+
+def test_catalogue_uses_start_day_facts_for_a_line_outside_the_read_day(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from apps.api.services import policies
+    from apps.api.services.rule_catalogue import _strength_projection
+    from packages.domain.rule_lines import expand
+    from packages.domain.time import local_midnight
+
+    broad = line(numbers={'max': n(5, 'low')})
+    rank = line(who={'conditions': [{'field': 'category_ids', 'values': [VIP]}]}, numbers={'max': n(4, 'high')})
+    own = line(who=person(A), numbers={'max': n(3, None)}, starts_on='2026-10-20')
+    row = rule('duties_per_week', broad, rank, own)
+    data = world([row])
+    earlier, other = data['memberships']
+    ended = {**earlier, 'ends_on': own['starts_on']}
+    moved = {**earlier, 'category_id': VIP, 'starts_on': own['starts_on']}
+    data['memberships'] = [ended, other]
+    reads = []
+
+    def people_data(_db, actor, first, *, last):
+        reads.append((actor.department_id, first.isoformat(), last.isoformat()))
+        return {**data, 'memberships': [*data['memberships'], moved]}, None, None
+
+    monkeypatch.setattr(policies, 'people_data', people_data)
+    a, b = (local_midnight(date(2026, 10, day), 'UTC') for day in (5, 6))
+    shown = _strength_projection(None, SimpleNamespace(department_id='d'), data,
+                                 {row['id']: expand(row, outrank=False)}, a, b)
+    assert shown[row['id']][own['id']] == {'max': ['high']}
+    assert reads == [('d', '2026-10-05', '2026-10-21')]
+
+
 def test_quota_explicit_block_does_not_apply_before_its_line_starts():
     row = rule('duties_per_month', line(numbers={'max': n(1)}, starts_on='2026-11-01', ends_on='2026-12-01',
                                       settings={'block_quota': {'starts_on': '2026-10-01', 'ends_on': '2027-01-01'}}))

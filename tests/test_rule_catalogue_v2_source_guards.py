@@ -69,6 +69,16 @@ def test_migrated_sources_that_both_apply_report_no_line_replacement(h):
         'catalogue_version': 2, 'lines': lines}).json()
     assert checked['issues'] == []
     assert checked['line_replaces'] == {} and checked['overlaps'] == []
+    expected = {row['id']: {'max': ['mandatory']} for row in sources}
+    assert checked['applied_strengths'] == entry['applied_strengths']
+    assert {line_id: checked['applied_strengths'][line_id] for line_id in expected} == expected
+    # The waiting version is a different selection from the in-force entry in the same detail response.
+    edited = copy.deepcopy(lines)
+    edited[0]['note'] = 'Review note'
+    waiting = propose(h, edited, entry['rule'])['record']
+    detail = h.get('coordinator', f'/api/rules/catalogue/workload_limit/detail?version=2&policy_id={waiting["id"]}')
+    assert (detail['check']['applied_strengths'] == detail['entry']['proposed']['check']['applied_strengths']
+            == checked['applied_strengths'])
 
 
 def test_converted_obligation_cannot_acquire_an_unmapped_numeric_slot(h):

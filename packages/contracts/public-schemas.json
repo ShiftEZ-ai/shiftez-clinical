@@ -64968,7 +64968,7 @@
         "type": "object"
       },
       "applied_strengths": {
-        "description": "Live display levels by source line and number on the read day. Null means unresolved.",
+        "description": "Live display levels by source line and number on the read day or the line\u2019s effective start. Null means unresolved.",
         "patternProperties": {
           "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
             "additionalProperties": {
@@ -65134,6 +65134,26 @@
       "catalogue_counts"
     ],
     "title": "RuleCatalogueInForce",
+    "type": "object"
+  },
+  "RuleCatalogueCheckContext": {
+    "additionalProperties": false,
+    "properties": {
+      "day": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Day"
+      }
+    },
+    "title": "RuleCatalogueCheckContext",
     "type": "object"
   },
   "CatalogueCounts": {
