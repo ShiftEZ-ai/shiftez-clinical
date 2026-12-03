@@ -1391,9 +1391,11 @@ export function enhanceTooltips(){
   },true);
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&hoverNode){
     const modal=e.target instanceof Element?e.target.closest('dialog[open]'):null;
-    // A passive label in the focused modal must not take an Escape from its close/unsaved-changes guard.
-    const passiveModalHelp=!!modal&&hoverNode.classList.contains('help-tooltip')&&!!hoverTarget&&modal.contains(hoverTarget)&&!hoverTarget.matches('button[data-help]');
-    if(!helpFromFocus&&!passiveModalHelp){e.preventDefault();e.stopImmediatePropagation();}dismiss();
+    // A passive label in the focused modal must not take an Escape from its close/unsaved-changes guard. Nor may help on
+    // a control behind that modal (shown while the modal was still loading; the next frame's hit test drops it).
+    const modalEscape=!!modal&&(!hoverTarget||!modal.contains(hoverTarget)
+      ||hoverNode.classList.contains('help-tooltip')&&!hoverTarget.matches('button[data-help]'));
+    if(!helpFromFocus&&!modalEscape){e.preventDefault();e.stopImmediatePropagation();}dismiss();
   }},true);
   window.addEventListener('resize',dismiss);
   window.addEventListener('scroll',e=>{
