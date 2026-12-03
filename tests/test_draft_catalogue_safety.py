@@ -144,9 +144,10 @@ def test_place_capacity_binds_existing_draft(store, late_change):
     if late_change:
         submitted = h.lifecycle(draft['workspace'], 'submit')['workspace']
         change_place(h, place, capacity=1)
-        refusal = h.lifecycle(submitted, 'approve', 'approver', status=409)['error']
-        assert refusal['code'] == 'STALE_INPUTS'
-        reopened = h.lifecycle(submitted, 'reopen')['workspace']
+        assert validation.capacity_limit(h.snapshot(submitted), place['id']) == 2
+        approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+        reopened = h.lifecycle(approved, 'reopen')['workspace']
+        reopened = h.refresh_draft_baseline(reopened)
         checked = h.lifecycle(reopened, 'validate')['workspace']
         assert finding(checked['validation'], 'RESOURCE_CAPACITY', capacity=1, resource_id=place['id'])
         for solve in (cp_sat.generate, generation.generate):
@@ -168,10 +169,14 @@ def test_place_capacity_from_parent_added_to_an_existing_draft(store):
         change_place(h, catalogue(h, 'locations', ident), parent_id=parent['id'])
 
     checked = h.lifecycle(draft, 'validate')['workspace']
+    assert not parent_findings(checked['validation'], parent['id'])
+    assert parent['id'] not in h.snapshot(checked)['place_capacity']['limits']
+    refreshed = h.refresh_draft_baseline(checked)
+    checked = h.lifecycle(refreshed, 'validate')['workspace']
     assert finding(checked['validation'], 'RESOURCE_CAPACITY', capacity=1, resource_id=parent['id'])
     snapshot = h.snapshot(checked)
     assert validation.capacity_limit(snapshot, parent['id']) == 1
-    assert parent['id'] not in snapshot['locations']
+    assert parent['id'] in snapshot['locations']
     for solve in (cp_sat.generate, generation.generate):
         result = solve(snapshot, time_budget_seconds=10, deterministic=True)
         assert result['status'] == 'invalid_inputs'
@@ -258,10 +263,10 @@ def test_shared_capacity_counts_issued_duty_at_place_added_after_capture(store, 
         assert all(sources['shifts:' + duty['id']]['facts']['location_id'] == duty['location_id']
                    for duty in (own, issued))
         facts = sources['place_capacity:place_capacity']['facts']
-        assert facts['duties'][issued['id']]['resources'] == [issued_place['id'], parent['id'], new_parent['id']]
+        assert facts['duties'][issued['id']]['resources'] == [issued_place['id'], parent['id']]
         assert facts['limits'][parent['id']] == 1
         assert validation.capacity_ancestor_ids(data, own) == [own_place['id'], parent['id']]
-        assert validation.capacity_ancestor_ids(data, issued) == [issued_place['id'], parent['id'], new_parent['id']]
+        assert validation.capacity_ancestor_ids(data, issued) == [issued_place['id'], parent['id']]
         assert not validation.session_matches(data, {'location_id': parent['id']}, issued)
         assert validation.session_matches(data, {'service_id': issued['service_ids'][0]}, issued)
         assert shared_capacity_findings(data, own, issued, parent['id']) == expected
@@ -293,13 +298,16 @@ def test_shared_capacity_refuses_draft_duty_reparented_after_capture(store):
     change_place(h, catalogue(h, 'locations', own['location_id']), parent_id=parent['id'])
 
     checked = h.lifecycle(draft, 'validate')['workspace']
+    assert not parent_findings(checked['validation'], parent['id'])
+    refreshed = h.refresh_draft_baseline(checked)
+    checked = h.lifecycle(refreshed, 'validate')['workspace']
     assert finding(checked['validation'], 'RESOURCE_CAPACITY',
                    scheduled_sessions=2, published_sessions=1, capacity=1, resource_id=parent['id'])
     refusal = h.lifecycle(checked, 'submit', status=422)['error']
     assert refusal['code'] == 'VALIDATION_FAILED'
     assert parent_findings(refusal['details'], parent['id']) == parent_findings(checked['validation'], parent['id'])
     saved = persisted_check(h, checked)
-    assert saved['baseline']['snapshot_hash'] == capture['baseline']['snapshot_hash']
+    assert saved['baseline']['snapshot_hash'] != capture['baseline']['snapshot_hash']
     assert shared_capacity_findings(saved, own, issued, parent['id']) == parent_findings(checked['validation'], parent['id'])
     assert h.get('coordinator', '/api/publications/' + issued_id)['snapshot'] == issued_evidence
 
@@ -325,10 +333,9 @@ def test_shared_capacity_ancestry_does_not_expand_ordinary_rule_scope(store):
     assert not validation.session_matches(data, where, issued)
     assert validation.session_matches(data, {'service_id': issued['service_ids'][0]}, issued)
     assert any(row['location_id'] == root['id'] for row in data['closures'])
-    assert finding(checked['validation'], 'RESOURCE_CAPACITY', scheduled_sessions=2,
-                   published_sessions=1, capacity=1, resource_id=parent['id'])
-    assert all(row['code'] not in {'LOCATION_CLOSED', 'LOCATION_INACTIVE'}
-               for row in checked['validation']['findings'])
+    assert not parent_findings(checked['validation'], parent['id'])
+    assert finding(checked['validation'], 'LOCATION_CLOSED')
+    assert all(row['code'] != 'LOCATION_INACTIVE' for row in checked['validation']['findings'])
 
 
 def test_ended_parent_capacity_invalidates_stored_review_inputs(store):
@@ -340,29 +347,23 @@ def test_ended_parent_capacity_invalidates_stored_review_inputs(store):
     for ident in h.seed['locations']:
         change_place(h, catalogue(h, 'locations', ident), parent_id=parent['id'])
 
-    checked = h.lifecycle(draft, 'validate')['workspace']
-    assert checked['validation']['valid']
-    submitted = h.lifecycle(checked, 'submit')['workspace']
-    before = h.snapshot(submitted)
-    assert validation.capacity_limit(before, parent['id']) == 2
+    before = h.snapshot(draft)
+    assert parent['id'] not in before['place_capacity']['limits']
     assert 'locations:' + parent['id'] not in before['input_manifest']['sources']
-    options = GenerationOptions.model_validate(before['generation_options'])
-    key = solver_resume.resume_key(before, options, False, False)
+    assert finding(validation.evaluate(before), 'LOCATION_INACTIVE')
 
     change_place(h, parent, capacity=1, ends_on=parent['ends_on'])
-    after = h.snapshot(submitted)
-    assert validation.capacity_limit(after, parent['id']) == 1
-    assert before['input_manifest']['components']['mandatory_inputs'] != after['input_manifest']['components']['mandatory_inputs']
-    assert before['fingerprint'] != after['fingerprint']
-    assert key != solver_resume.resume_key(after, options, False, False)
-    assert h.lifecycle(submitted, 'approve', 'approver', status=409)['error']['code'] == 'STALE_INPUTS'
-    reopened = h.lifecycle(submitted, 'reopen')['workspace']
-    refusal = h.lifecycle(reopened, 'submit', status=422)['error']
+    after = h.snapshot(draft)
+    assert parent['id'] not in after['place_capacity']['limits']
+    assert before['input_manifest']['components']['mandatory_inputs'] == after['input_manifest']['components']['mandatory_inputs']
+    options = GenerationOptions.model_validate(before['generation_options'])
+    assert solver_resume.resume_key(before, options, False, False) == solver_resume.resume_key(after, options, False, False)
+    refusal = h.lifecycle(draft, 'submit', status=422)['error']
     assert refusal['code'] == 'VALIDATION_FAILED'
-    assert finding(refusal['details'], 'RESOURCE_CAPACITY', capacity=1,
-                   resource_id=parent['id'], scheduled_sessions=2)
-    saved = persisted_check(h, reopened)
-    assert parent_findings(validation.evaluate(saved), parent['id']) == parent_findings(refusal['details'], parent['id'])
+    assert finding(refusal['details'], 'LOCATION_INACTIVE')
+    saved = persisted_check(h, draft)
+    assert finding(validation.evaluate(saved), 'LOCATION_INACTIVE')
+    assert not parent_findings(refusal['details'], parent['id'])
 
 
 def test_issued_place_capacity_keeps_separate_publication_chains_and_legacy_fallback():
@@ -383,7 +384,7 @@ def test_issued_place_capacity_keeps_separate_publication_chains_and_legacy_fall
     evidence = _checked_place_capacity(duties, {}, live, issued)
     saved = {'locations': live, 'place_capacity': evidence}
     assert [validation.capacity_ancestor_ids(saved, duty) for duty in duties] == [
-        ['child', 'old-parent', 'current-parent'], ['child', 'new-parent', 'current-parent'],
+        ['child', 'old-parent'], ['child', 'new-parent'],
         ['child', 'current-parent']]
     assert evidence['limits'] == {'child': 2, 'old-parent': 1, 'new-parent': 1, 'current-parent': 2}
     assert validation.place_capacity_inputs(saved, duties) == evidence

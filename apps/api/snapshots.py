@@ -1339,7 +1339,7 @@ def _draft_catalogue_refs(db, workspace):
 
 def booked_catalogue_row(key, live, saved, *, draft_capacity):
     # These links resolve against the draft's captured calendars and ancestry.
-    frozen_fields = {"locations": ("parent_id", "calendar_id"), "services": ("calendar_id",)}
+    frozen_fields = {"locations": ("parent_id", "calendar_id", "capacity"), "services": ("calendar_id",)}
     return {**live, **{field: saved[field] for field in frozen_fields.get(key, ())
                        if field in saved and draft_capacity}}
 
@@ -1821,7 +1821,7 @@ def _external_place_evidence(db, publications, external):
 
 
 def _checked_place_capacity(shifts, captured, live, issued):
-    """Resolve capacity membership per duty without changing the ordinary catalogue."""
+    """Use each duty's captured or issued capacity chain, with a fallback for older evidence."""
     from packages.domain.validation import ancestor_ids, capacity_limit
 
     walks, duties, limits = {}, {}, {}
@@ -1835,23 +1835,22 @@ def _checked_place_capacity(shifts, captured, live, issued):
     for shift in shifts:
         location = shift['location_id']
         checked = issued.get(shift['workspace_id'])
-        issued_resources = ()
+        checked_chain = ()
         if checked:
             membership = checked['place_capacity'].get('duties', {}).get(shift['id'])
             if membership and membership['location_id'] == location:
-                issued_resources = membership['resources']
+                checked_chain = membership['resources']
             else:
-                issued_resources = resources(checked['locations'], location)
-        chain = list(dict.fromkeys([*resources(captured, location), *issued_resources, *resources(live, location)]))
+                checked_chain = resources(checked['locations'], location)
+        chain = checked_chain or resources(captured, location) or resources(live, location)
         if chain:
             duties[shift['id']] = {'location_id': location, 'resources': chain}
         for ident in chain:
-            known_limits = [places[ident]['capacity'] for places in (captured, live) if ident in places]
-            if not known_limits:
-                # Older issued places can survive only in the publication evidence.
-                known_limits = [capacity_limit(checked, ident)]
-            limit = min(known_limits)
-            limits[ident] = min(limits.get(ident, limit), limit)
+            if ident in captured:
+                limits[ident] = captured[ident]['capacity']
+            else:
+                limit = capacity_limit(checked, ident) if checked_chain else live[ident]['capacity']
+                limits[ident] = min(limits.get(ident, limit), limit)
     return {'duties': duties, 'limits': limits}
 
 

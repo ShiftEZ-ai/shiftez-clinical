@@ -3777,6 +3777,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .snapshots import feasibility_fingerprint
                 workspace = db.get(m.Workspace, job.workspace_id)
                 stale = metadata(job).get('input_fingerprint') != feasibility_fingerprint(db, workspace) or snapshot.get('compiler_version') != COMPILER_VERSION
+                selector_currencies = {binding['safety_selector_currency'] for binding in snapshot.get('bindings', [])
+                                       if 'safety_selector_currency' in binding}
+                if not stale and selector_currencies:
+                    from .workspace_baselines import safety_selector_currency
+                    stale = selector_currencies != {safety_selector_currency(db, actor)}
                 for binding in snapshot.get('bindings', []):
                     # A person/calendar fact binding names the fact (its policy_id is the fact id).
                     policy = db.get(m.SchedulingFact if binding.get('fact_id') else m.Policy, binding['policy_id'])

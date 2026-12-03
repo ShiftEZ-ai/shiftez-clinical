@@ -38,7 +38,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 55: invalidate checks without the counted population of supervision capacity findings.
 # 56: bind current safety scopes with their current department definitions.
 # 57: qualify against current ranks and check current opening ancestry at publication.
-ENGINE_VERSION = "manual-core-58"
+# 59: preserve captured capacity while applying live validity to both location chains.
+ENGINE_VERSION = "manual-core-59"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -1198,9 +1199,8 @@ def location_authorities(data, location_id):
             chain = [places.get(ident, {"id": ident, "active": False})
                      for ident in ancestor_ids({"locations": places}, location_id)]
             if key == "_captured_locations":
-                # Captured parent links remain binding, with each location's live validity.
-                states = data.get("locations") or {}
-                chain = [{**states.get(row["id"], row), "parent_id": row.get("parent_id")}
+                states = data.get("_current_locations") or {}
+                chain = [states.get(row["id"], {"id": row["id"], "active": False})
                          for row in chain]
             yield chain
 

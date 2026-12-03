@@ -306,7 +306,7 @@ def test_publication_checks_the_new_parent_against_current_openings(request, bac
     approved = h.lifecycle(submitted, "approve", "approver")["workspace"]
     reviewed = h.snapshot(approved)
     assert parent["id"] not in reviewed["locations"]
-    assert parent["id"] in reviewed["place_capacity"]["limits"]
+    assert parent["id"] not in reviewed["place_capacity"]["limits"]
     assert evaluate(reviewed)["valid"]
     refusal = h.lifecycle(approved, "publish", status=422)["error"]
     assert refusal["code"] == "VALIDATION_FAILED"
@@ -515,6 +515,13 @@ def test_proposed_location_restriction_checked_and_activated_on_the_same_ancestr
     assert before["result"]["comparison_complete"]
     assert restricted_sessions(before["result"]["checks"]["proposed"]) == {second["shift_id"]}
     assert excluded_sessions(before) == {second["shift_id"]}
+    with transaction(h.app.state.engine, write=True) as db:
+        sibling = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic sibling selectors")
+        db.add(sibling)
+        db.flush()
+        db.add(m.Tag(department_id=sibling.id, name="Synthetic sibling tag", labels=["locations"]))
+    assert not h.get("approver", f"/api/jobs/{before['id']}?full=true")["job"]["check_stale"]
+    assert h.get("approver", f"/api/jobs/{before['id']}/evidence?phase=proposed")["candidates"]
     update(h, "locations", inward, parent_id=restricted["id"])
     update(h, "locations", outward, parent_id=clear["id"])
     stale = h.get("approver", f"/api/jobs/{before['id']}?full=true")["job"]

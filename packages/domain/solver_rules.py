@@ -22,7 +22,8 @@ from .rule_serialization import stored_definition
 # 45: also bind current department safety scopes during generation.
 # 46: compile duty rank and supervision constraints using current rank validity.
 # 48: check proposed safety rules on the same selector basis as activation.
-COMPILER_VERSION = 'cp-sat-48'
+# 49: bind prospective safety selectors to the receipt before their rules activate.
+COMPILER_VERSION = 'cp-sat-49'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

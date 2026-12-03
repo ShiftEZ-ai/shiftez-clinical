@@ -662,17 +662,30 @@ def _safety_policy_ids(policies):
             and isinstance(row["definition"].get("rule"), dict) and s.safety_rule(row["definition"])}
 
 
+def _safety_scope_values(key, row):
+    if key == "tags":
+        return row["name"], row.get("members", {})
+    if key == "locations":
+        return row.get("parent_id")
+    fields = ("active", "entries") if key == "date_sets" else (*LIVE_VALIDITY_FIELDS, "programme_id")
+    return tuple(row.get(field) for field in fields)
+
+
+def safety_selector_currency(db, actor):
+    """Bind prospective selectors before an inactive proposal can affect a baseline check token."""
+    from .snapshots import activation_shared_inputs
+
+    current = activation_shared_inputs(db, db.get(m.Organisation, actor.organisation_id))
+    return snapshot_hash({key: {
+        ident: _safety_scope_values(key, row) for ident, row in current[key].items()
+        if row.get("department_id") == actor.department_id
+    } for key in {*SAFETY_SCOPE_DEFINITIONS.values(), "tags"}})
+
+
 def _current_safety_scopes(frozen, current, policies):
     """Split differently bound safety obligations before combining numeric limits."""
     captured_tags = frozen.get("tags") or {}
     live_tags = current.get("tags") or {}
-    def scope_values(key, row):
-        if key == "tags":
-            return row["name"], row.get("members", {})
-        if key == "locations":
-            return row.get("parent_id")
-        fields = ("active", "entries") if key == "date_sets" else (*LIVE_VALIDITY_FIELDS, "programme_id")
-        return tuple(row.get(field) for field in fields)
 
     inputs, changes = {}, {}
     granted_skills = {grant["capability_id"] for grant in current.get("grants", []) if not grant.get("revoked")}
@@ -685,7 +698,7 @@ def _current_safety_scopes(frozen, current, policies):
                       for ident, tag in captured_tags.items()}
         changed = {ident for ident in before.keys() | after.keys()
                    if ident not in before or ident not in after
-                   or scope_values(key, before[ident]) != scope_values(key, after[ident])}
+                   or _safety_scope_values(key, before[ident]) != _safety_scope_values(key, after[ident])}
         if key == "capabilities":
             changed &= granted_skills
         if key == "locations":
@@ -853,7 +866,7 @@ def _current_safety_inputs(db, workspace, organisation, current):
 
 
 def _draft_catalogue_limits(key, row, before, live):
-    if key in {"locations", "resource_pools"} and live is not None:
+    if key == "resource_pools" and live is not None:
         return {**row, "capacity": min((before or row)["capacity"], live["capacity"])}
     if key == "types" and before is not None and live is not None:
         fields = ("requirements", "supervision")
