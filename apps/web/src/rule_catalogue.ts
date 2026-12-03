@@ -1808,12 +1808,16 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
             err=>{started.delete(one.workspace_id);if(!sessionChanged(err))startError='Some drafts couldn’t start their check.';});}};
         await Promise.all(Array.from({length:Math.min(CHECKS_AT_ONCE,queue.length)},worker));
         for(const x of queue)started.delete(x.workspace_id);};  // closed before they were started
-      const reread=async()=>{const r=await proposalReview(String(p.id));review=r;rows=r.effect||[];paint();};
+      // Review answers apply in the order they were asked: an older read (a poll armed before Stop or Check again) never
+      // overwrites a newer one, nor ends the polling with its out-of-date state.
+      let asks=0;
+      const reviewed=()=>{const n=++asks;return proposalReview(String(p.id)).then(r=>n===asks?r:null,err=>{if(n===asks)throw err;return null;});};
+      const reread=async()=>{const r=await reviewed();if(!r)return;review=r;rows=r.effect||[];paint();};
       const recheck=button('Check',async()=>{understood.input.checked=false;const done=busy(recheck);try{await start(rows.filter(x=>!effectRunning(x)&&x.status!=='ready'));await reread();void load();}
         catch(err){reportError(err);}finally{await done();}},'secondary small');
       const stop=mayStop?button('Stop',async()=>{const done=busy(stop!);
         try{await command('bulk.apply',{item_kind:'job.cancel',reason:'Stopped the rule check',
-          items:rows.filter(effectRunning).filter(x=>x.job_id).map(x=>({target_id:String(x.job_id)}))});await reread();}
+          items:rows.filter(effectRunning).filter(x=>x.job_id).map(x=>({target_id:String(x.job_id)}))});await reread();void load();}
         catch(err){reportError(err);}finally{await done();}},'secondary small'):null;
       let paintedEffects='';
       const paint=()=>{if(!review){approve.disabled=true;recheck.hidden=true;if(stop)stop.hidden=true;return;}
@@ -1840,7 +1844,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       const load=async()=>{if(!d.body.isConnected)return;
         if(canCheck)await start(rows.filter(x=>x.status==='not_checked'&&!started.has(x.workspace_id)));paint();
         window.clearTimeout(timer);if(checking()||pollError)timer=window.setTimeout(()=>void poll(),3000);};
-      const poll=()=>proposalReview(String(p.id)).then(r=>{pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();return load();},
+      const poll=()=>reviewed().then(r=>{if(!r)return;pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();return load();},
         err=>{if(sessionChanged(err)||!d.body.isConnected)return;pollError=(err as Error).message;paint();window.clearTimeout(timer);timer=window.setTimeout(()=>void poll(),3000);});
       const decline=!mine?button('Decline…',()=>confirmAction(`Decline the change to ${e.name}`,'The version in force stays; the proposal is kept in History.',async reason=>{
         await command('policy.decline',{reason},p.id,p.revision);d.close();notify('Proposal declined.');await refresh();},'Decline'),'secondary'):null;
