@@ -140,48 +140,36 @@ CLAMP_AFTER_REDRAW = """() => { window.clampedAfterRedraw = new Promise(done => 
       const top = g.scrollTop;
       grid.style.removeProperty('display'); done(top); });
   }).observe(document.querySelector('#main'), {childList: true, subtree: true}); }); }"""
-# Exercise the clamp on each fitting frame with a restored offset, and once more at the handoff itself. The landing
-# clears the marker in its own animation-frame callback, which can run before this script's in that frame (whichever
-# was registered first), so a per-frame clamp alone can miss the last fitting frame: its scroll event then arrives
-# while the marker is still set and no later clamp is made. Test instrumentation only: the hook on #main (an own
-# property, removed once used) clamps the new grid just before the native removeAttribute clears the marker.
+# Chromium can coalesce the layout clamp and its restoration before it queues a scroll event. Queue a trusted event
+# with a native move and return to the original offset before clamping, bypassing the planner's explicit scroll handling.
+CLAMP_WITH_QUEUED_SCROLL = """(g, key) => {
+  const before = g.scrollTop, range = g.scrollHeight - g.clientHeight;
+  const scroll = top => Element.prototype.scrollTo.call(g, {top, behavior: 'instant'});
+  scroll(Math.floor(before / 2));
+  const nudged = g.scrollTop;
+  scroll(before);
+  const child = g.firstElementChild;
+  child.style.setProperty('display', 'none');
+  const short = g.scrollTop;
+  child.style.removeProperty('display');
+  const regrown = g.scrollHeight - g.clientHeight;
+  g.addEventListener('scroll', e => {
+    window[key] = {before, nudged, range, short, regrown, deliveredRange: g.scrollHeight - g.clientHeight,
+      trusted: e.isTrusted, placing: g.closest('#main').hasAttribute('data-placing-scroll')};
+  }, {once: true});
+}"""
+# Clamp the replacement grid in the same callback that clears the put-back marker, before the queued event can run.
 LATE_CLAMP = """() => {
+  const clamp = """ + CLAMP_WITH_QUEUED_SCROLL + """;
   const main = document.querySelector('#main'), grid = () => main.querySelector('.wk-scroller'), old = grid();
-  let pending;
-  const clamp = g => {
-    const before = g.scrollTop, range = g.scrollHeight - g.clientHeight;
-    if (before <= 1) return;
-    const child = g.firstElementChild;
-    child.style.setProperty('display', 'none');
-    const short = g.scrollTop;
-    child.style.removeProperty('display');
-    pending = {before, range, short, regrown: g.scrollHeight - g.clientHeight};
-  };
   main.removeAttribute = function (name) {
     const g = grid();
     if (name === 'data-placing-scroll' && this.hasAttribute(name) && g && g !== old) {
       delete main.removeAttribute;
-      clamp(g);
+      clamp(g, 'lateClamp');
     }
     return Element.prototype.removeAttribute.call(this, name);
   };
-  const heard = e => {
-    if (!pending || e.target !== grid() || !e.isTrusted) return;
-    if (!main.hasAttribute('data-placing-scroll')) {
-      window.lateClamp = {...pending, deliveredRange: e.target.scrollHeight - e.target.clientHeight};
-      main.removeEventListener('scroll', heard, true);
-    }
-    pending = null;
-  };
-  main.addEventListener('scroll', heard, true);
-  requestAnimationFrame(function frame() {
-    const g = grid();
-    if (g && g !== old) {
-      if (!main.hasAttribute('data-placing-scroll')) return;
-      clamp(g);
-    }
-    requestAnimationFrame(frame);
-  });
 }"""
 # Every input that ends a put-back (app.ts plannerScroll), heard from here on, for a timeout's report.
 HEAR_INPUT = """() => { window.inputsHeard = [];
@@ -313,31 +301,27 @@ def test_the_grid_keeps_its_scroll_across_a_redraw(browser, live_server, h, view
         })""")
         assert roomy < at - 1, 'the roomier grid clamps its scroll'
         put_back(page, at)
-        # Clearing the search redraws the grid. Hide and show its content before that frame finishes, so the clamp
-        # can only be detected from the scroll event that arrives after the range has returned.
+        # Clearing the search redraws the grid. Hide and show its content within one frame, so a size observer sees
+        # the grid only after the range has returned.
         page.evaluate(CLAMP_AFTER_REDRAW)
         page.get_by_role('searchbox').first.fill('')
         assert page.evaluate('window.clampedAfterRedraw') == 0, 'the grid hidden during the redraw clamps its scroll'
         put_back(page, at)
-        # The native scroll generated before landing arrives after landing, with the range already back. A second
-        # redraw must carry the resting position, even if the queued event could have overwritten the saved offset.
+        # Queue a native scroll before landing. It arrives after the clamp and handoff, with the range already back.
+        # A second redraw must carry the resting position even after this event.
         page.evaluate(LATE_CLAMP)
         page.get_by_role('searchbox').first.fill('Extended')
         page.wait_for_function('() => window.lateClamp')
         late = page.evaluate('window.lateClamp')
         assert abs(late['before'] - at) <= 1 and late['short'] == 0, late
         assert late['regrown'] == late['range'] and late['deliveredRange'] >= at, late
+        assert 0 < late['nudged'] < late['before'] and late['trusted'] and not late['placing'], late
         put_back(page, at)
-        grid.evaluate("""g => {
-          const child = g.firstElementChild, before = g.scrollTop;
-          child.style.setProperty('display', 'none');
-          const short = g.scrollTop;
-          child.style.removeProperty('display');
-          g.addEventListener('scroll', e => { window.settledClamp = [before, short, e.isTrusted, g.scrollHeight - g.clientHeight]; }, {once: true});
-        }""")
+        grid.evaluate(CLAMP_WITH_QUEUED_SCROLL, 'settledClamp')
         page.wait_for_function('() => window.settledClamp')
         settled = page.evaluate('window.settledClamp')
-        assert abs(settled[0] - at) <= 1 and settled[1] == 0 and settled[2] and settled[3] >= at, settled
+        assert abs(settled['before'] - at) <= 1 and settled['short'] == 0 and settled['deliveredRange'] >= at, settled
+        assert 0 < settled['nudged'] < settled['before'] and settled['trusted'] and not settled['placing'], settled
         put_back(page, at)
         old = grid.element_handle()
         page.get_by_role('searchbox').first.fill('')
