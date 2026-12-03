@@ -16,6 +16,7 @@ import {dateRange,lastDayIncluded,lastIncludedDate,shiftMonth} from './date_pick
 import {storedSetup,keepSetup,addTimeStep,addTimeRoom,scopeCapability,parseGroup,type RunSetup} from './autoschedule_setup.js';
 import {peopleToSchedule,peoplePopoverKey} from './schedule_group.js';
 import {rememberedAccount,rememberAccount,forgetAccount,signingInAs,forgetDeviceMemory} from './account_memory.js';
+import {recoveryAccountKey,providerRecoveryLink,providerRecoveryStart,providerRecoveryTab,rememberProviderRecovery,providerRecoveryChannel,finishProviderRecovery,type ProviderRecoveryResult} from './signin_recovery.js';
 import {applyTheme,setTheme,theme,isDark,motionStill,setMotionStill,navPinned,setNavPinned,clearPrefs,nameMode,setNameMode,type Theme,type NameMode,setDepartmentNames,ownNameMode} from './theme.js';
 import {openPalette,compactSearch,type PaletteItem} from './palette.js';
 import {exportDialog,awayMap,type ExportSource,type ExportGroups} from './schedule_export.js';
@@ -649,12 +650,12 @@ let signinChoice=(()=>{const url=new URL(location.href),value=url.searchParams.g
 /** The department step of institutional sign-in: the server's allowed departments only; Continue redeems the choice (the
  *  server checks the account's current access then sets the session), Cancel ends it. A refusal (expired, changed
  *  settings, re-authentication, no access) is said with "Sign in again", which starts a fresh institutional sign-in. */
-async function chooseDepartment(continuation:string,restart:string){
+async function chooseDepartment(continuation:string,restart:string,recovered?:(result:ProviderRecoveryResult)=>void){
   const error=el('div',{id:'login-error','aria-live':'assertive'}),actions=el('div',{class:'actions'});
   const wrap=el('div',{class:'login-form'},brandRow(),el('h1',{},'Choose a department'),error,actions);
   root.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},wrap)));
   const end=()=>oidcCancel(continuation).then(()=>undefined,()=>undefined);
-  const cancel=button('Cancel',async()=>{await end();await showLogin();},'secondary');
+  const cancel=button('Cancel',async()=>{await end();if(recovered)recovered(SIGNIN_ERRORS.provider_denied);else await showLogin();},'secondary');
   const again=button('Sign in again',async()=>{await end();location.assign(restart);},'primary');
   const refused=(err:unknown)=>{error.replaceChildren(note((err as Error).message,'error',err));actions.replaceChildren(again,cancel);again.focus();};
   actions.append(cancel);
@@ -666,6 +667,7 @@ async function chooseDepartment(continuation:string,restart:string){
   form.addEventListener('submit',async e=>{e.preventDefault();if(submit.getAttribute('aria-busy')||submit.disabled)return;
     error.replaceChildren();const done=busy(submit,'Signing in…');
     try{const session=await oidcChoose(continuation,department.input.value);
+      if(recovered){recovered(true);return;}
       // Back where sign-in started, on this site only; then the app starts as after any sign-in.
       const to=new URL(session.return_to,location.origin);history.replaceState(null,'',to.origin===location.origin?to.pathname+to.search+to.hash:'/');
       rotatedNow();await done();await boot(root.querySelector<HTMLElement>('.login-layout'));}
@@ -689,7 +691,7 @@ function wrongOrigin(err:unknown,card:HTMLElement){
 /** Everything this page holds for the signed-in account, forgotten (a sign-out, or a session ended for another account):
  *  the page's state, every cache (api.ts clearSessionState), the live stream and the periodic check (both need `me`),
  *  and what was drawn beside the app (dialogs, messages, a result card): nothing of the account stays on the page. */
-function forgetSession(){setTableAccount();watchPanelJob('');leaveCheck=null;
+function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob('');leaveCheck=null;
   trackStatusFooter(null);
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;forgetNames();
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;publishedCache=null;
@@ -707,13 +709,71 @@ function forgetSession(){setTableAccount();watchPanelJob('');leaveCheck=null;
  *  full-screen sign-in; the same account signing in again finds every open form and typed entry where it left them.
  *  Another account reloads the app, so nothing of the first one is shown to it. */
 const resuming=()=>!!document.querySelector('dialog.login-resume');
+let providerRecovery:BroadcastChannel|null=null;
+let recoveryVisit:AbortController|null=null;
+let recoveryRead:{controller:AbortController;passive:boolean}|null=null;
+function stopSigninRecovery(){
+  providerRecovery?.close();providerRecovery=null;
+  recoveryVisit?.abort();recoveryVisit=null;
+  recoveryRead?.controller.abort();recoveryRead=null;
+}
+function showResumeDialog(card:HTMLElement,who:string){
+  const shade=el('dialog',{class:'login-resume','aria-label':'Sign in'},el('section',{class:'login-form-wrap'},card));
+  shade.addEventListener('cancel',e=>e.preventDefault());document.body.append(shade);shade.showModal();
+  const visit=recoveryVisit=new AbortController(),options={signal:visit.signal};
+  let checked=false;
+  const returned=()=>{
+    if(document.hidden||checked)return;
+    checked=true;
+    void resumeAs(who,true).catch(()=>{/* keep sign-in covered until the server verifies a session */});
+  };
+  window.addEventListener('focus',returned,options);
+  window.addEventListener('blur',()=>{checked=false;},options);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)checked=false;else returned();},options);
+  return shade;
+}
+function showProviderRecoveryResult(message:string){
+  const status=el('p',{role:'status',tabindex:-1},message);
+  const card=el('div',{class:'login-form'},brandRow(),el('h1',{},'Sign in'),status);
+  root.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},card)));
+  status.focus();
+}
+function runProviderRecoveryTab(){
+  const tab=providerRecoveryTab(new URL(location.href),!!signinChoice);
+  if(!tab)return false;
+  if(tab.launch){
+    try{rememberProviderRecovery(tab.id);}
+    catch{showProviderRecoveryResult('Allow this site to use tab storage, then go back to your earlier tab and try again.');return true;}
+    location.replace(providerRecoveryStart(tab.id,tab.remember));return true;
+  }
+  const completed=(result:ProviderRecoveryResult)=>{
+    finishProviderRecovery(tab.id,result);
+    showProviderRecoveryResult(result===true?'Signed in. Go back to your earlier tab to carry on; you can close this one.':result+' Go back to your earlier tab to try again.');
+  };
+  if(signinChoice){const continuation=signinChoice;signinChoice='';void chooseDepartment(continuation,providerRecoveryStart(tab.id,false),completed);}
+  else completed(takeSigninError()||true);
+  return true;
+}
 async function showLogin(reason='',resume=''){
   reason=takeSigninError()||reason;
   if(resume&&resuming())return;
+  const generation=sessionKey();
+  const stillRecovering=()=>generation===sessionKey()&&!resuming();
   setTableAccount();  // no table search or filter is held while signed out (it may hold private words)
   if(!resume){forgetSession();documentTitle('Sign in');}
   let config:{password_login?:boolean;development_login?:boolean;institutional_login:boolean;environment:string;deployment:string};
-  try {config=await get('/auth/config');} catch(e) {bootFailure(e,()=>void showLogin(reason));return;}
+  try {config=await get('/auth/config');}
+  catch(e){
+    if(!resume)bootFailure(e,()=>void showLogin(reason));
+    else if(stillRecovering()){
+      const error=readFailed('sign-in',e,()=>{stopSigninRecovery();shade.close();shade.remove();void showLogin(reason,resume);});
+      const card=el('div',{class:'login-form'},brandRow(),el('h1',{},'Sign in'),error);
+      const shade=showResumeDialog(card,resume);
+      error.querySelector('button')?.focus();
+    }
+    return;
+  }
+  if(resume&&!stillRecovering())return;  // the session or dialog may have changed while config was loading
   // Sign-in on this page with a password where the server checks them (older servers call it development_login).
   const passwords=config.password_login??!!config.development_login;
   // The account last used on this device: "Continue as <name>", with its password only (or the institutional
@@ -725,17 +785,50 @@ async function showLogin(reason='',resume=''){
   const formWrap=el('div',{class:'login-form'},envBadge(production,production?'Production: real rotas and people':'Test environment: test accounts only'),brandRow(),el('h1',{},'Sign in'),reason?el('div',{class:'notice warning',role:'status'},reason):null);
   // Institutional sign-in returns to this page, as the built-in one does; Remember me goes with it.
   const back:Record<string,string>=location.hash.length>1?{next:location.hash}:{};
-  const startUrl=(remembered:boolean)=>'/auth/start?'+new URLSearchParams({...back,...(remembered?{remember_me:'true'}:{})});
+  const startUrl=(remembered:boolean,returnHere=true)=>'/auth/start?'+new URLSearchParams({...(returnHere?back:{next:'#home'}),...(remembered?{remember_me:'true'}:{})});
   if(signinChoice&&!resume&&config.institutional_login){const continuation=signinChoice;signinChoice='';await chooseDepartment(continuation,startUrl(false));return;}
   const remember=check('Remember me');
   // Institutional sign-in stays reachable whenever it is on: the whole form without passwords, else one compact link
   // under the identifier form (an identity linked to the provider may have no password account).
-  const institutional=config.institutional_login?(passwords?el('a',{class:'button',href:startUrl(false)},'Continue with institution')
-    :el('a',{class:'button primary',href:startUrl(false)},continuing?'Continue as '+continuing.name:'Continue with institutional sign-in')):null;
-  institutional?.addEventListener('click',()=>{institutional.setAttribute('href',startUrl(remember.input.checked));});
+  const opensNewTab=!!resume&&typeof BroadcastChannel!=='undefined'&&typeof globalThis.crypto?.randomUUID==='function';
+  const signInHere=!!resume&&!opensNewTab;
+  const providerLabel=(name?:string)=>(passwords?'Continue with institution':name?'Continue as '+name:'Continue with institutional sign-in')
+    +(opensNewTab?' (opens in a new tab)':'');
+  const institutional=config.institutional_login?signInHere
+    ?button(providerLabel(continuing?.name),offerSameTab,passwords?'secondary':'primary')
+    :el('a',{class:passwords?'button':'button primary',href:startUrl(false)},providerLabel(continuing?.name)):null;
+  const providerStatus=el('div',{'aria-live':'polite'});
+  function offerSameTab(){
+    const warning=note('Signing in here clears your unsaved entries.','warning');
+    warning.id='signin-here-warning';
+    const description={'aria-describedby':warning.id};
+    const cancel=button('Cancel',()=>{providerStatus.replaceChildren();institutional?.focus();},'secondary',description);
+    const clear=button('Sign in here and clear entries',()=>{
+      const url=startUrl(remember.input.checked,false);
+      root.replaceChildren();forgetSession();
+      location.replace(url);
+    },'primary',description);
+    providerStatus.replaceChildren(warning,el('div',{class:'actions'},cancel,clear));
+    cancel.focus();
+  }
+  const providerMessage=(message:string)=>providerStatus.replaceChildren(note(message,'info'));
+  if(institutional instanceof HTMLAnchorElement){
+    if(opensNewTab){
+      institutional.target='_blank';institutional.rel='noopener';
+      const id=crypto.randomUUID();
+      const updateLink=()=>{institutional.setAttribute('href',providerRecoveryLink(id,remember.input.checked));};
+      updateLink();remember.input.addEventListener('change',updateLink);
+      const channel=providerRecovery=providerRecoveryChannel(id);
+      channel.onmessage=({data})=>{
+        if(providerRecovery!==channel||!formWrap.isConnected)return;
+        if(data===true)void resumeAs(resume).catch(err=>providerMessage((err as Error).message));
+        else if(typeof data==='string')providerMessage(data);
+      };
+    }else institutional.addEventListener('click',()=>{institutional.setAttribute('href',startUrl(remember.input.checked));});
+  }
   const chip=continuing?el('div',{class:'login-account'},avatar(continuing.name),
     el('div',{class:'who',id:'login-account-who'},el('strong',{class:'truncate'},continuing.name),continuing.username?el('small',{class:'truncate'},continuing.username):null),
-    iconButton('Remove '+continuing.name+' from this device','close',()=>{forgetAccount();void showLogin(reason);})):null;
+    iconButton('Remove '+continuing.name+' from this device','close',()=>{forgetAccount();if(resume)useAnother();else void showLogin(reason);})):null;
   if(chip)formWrap.append(chip);
   let password:ReturnType<typeof field>|null=null,forget:(()=>void)|null=null;
   if(passwords){
@@ -785,7 +878,14 @@ async function showLogin(reason='',resume=''){
       const release=async()=>{await done();inputs.forEach(i=>{i.readOnly=false;});accountActions.forEach(b=>{b.disabled=false;});if(department)department.input.disabled=false;};
       if(!identified){
         try{const {method}=await identify(username.input.value.trim());
-          if(method==='institutional'){signingInAs(username.input.value);location.assign(startUrl(remember.input.checked));return;}
+          if(method==='institutional'){
+            if(resume){
+              await release();
+              institutional?.focus();
+              return;
+            }
+            signingInAs(username.input.value);location.assign(startUrl(remember.input.checked));return;
+          }
           await release();showPassword(true);pw.input.focus();}
         catch(err){await release();refused(err);username.input.focus();}
         return;}
@@ -808,34 +908,45 @@ async function showLogin(reason='',resume=''){
   }
   // "Use another account": back to the generic sign-in (the empty form, or the plain institutional button).
   function useAnother(){chip?.remove();another?.remove();
-    if(institutional&&!passwords)institutional.textContent='Continue with institutional sign-in';
+    if(institutional&&!passwords)institutional.textContent=providerLabel();
     if(forget)forget();else institutional?.focus();}
   const another=continuing?el('button',{type:'button',class:'link-button login-switch',onclick:useAnother},'Use another account'):null;
   if(institutional)formWrap.append(...(passwords?[institutional]:[remember.wrap,institutional]));
+  if(institutional&&resume)formWrap.append(providerStatus);
   if(another)formWrap.append(another);
   if(!config.institutional_login&&!passwords)formWrap.append(note('Identity integration is not configured. Contact the institutional operator.','error'));
 
-  // shortcut: institutional sign-in leaves the page (its form is lost); keep it too with a pop-up sign-in if that provider is used.
-  if(resume){if(resuming())return;  // several reads refused at once: one sign-in (another call drew it during the config read)
-    const shade=el('dialog',{class:'login-resume','aria-label':'Sign in'},el('section',{class:'login-form-wrap'},formWrap));
-    shade.addEventListener('cancel',e=>e.preventDefault());document.body.append(shade);shade.showModal();}
+  if(resume)showResumeDialog(formWrap,resume);
   else root.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},formWrap)));
   // Continuing: Continue (or the institutional button) has focus; else the username (N-07).
-  if(continuing)formWrap.querySelector<HTMLElement>('form button[type=submit],a.button')?.focus();else formWrap.querySelector<HTMLInputElement>('input:not([type=hidden])')?.focus();
+  if(continuing)(formWrap.querySelector<HTMLElement>('form button[type=submit]')||institutional)?.focus();else formWrap.querySelector<HTMLInputElement>('input:not([type=hidden])')?.focus();
 }
 
 /** The same account (and department) is back: the sign-in lifts off the kept page (Save again sends what was typed); another account
  *  starts the app afresh. */
-async function resumeAs(who:string){
-  const account=await request<Me>('/api/me');
-  if(accountKey(account)!==who){leaveCheck=null;location.reload();return;}
+async function resumeAs(who:string,passive=false){
   const shade=document.querySelector<HTMLDialogElement>('dialog.login-resume');
+  if(!shade||passive&&recoveryRead&&!recoveryRead.passive)return;
+  // Sign-in just wrote a cookie. Its verification must supersede a focus read that could have sent the old cookie.
+  recoveryRead?.controller.abort();
+  const controller=new AbortController(),check=recoveryRead={controller,passive};
+  let account:Me;
+  try{account=await request<Me>('/api/me',{signal:controller.signal});}
+  catch(err){if(controller.signal.aborted)return;throw err;}
+  finally{if(recoveryRead===check)recoveryRead=null;}
+  if(controller.signal.aborted||!shade.isConnected||signingOutNow())return;
+  if(recoveryAccountKey(account)!==who){
+    root.replaceChildren();forgetSession();
+    history.replaceState({step:0,signinEntriesCleared:true},'','/');
+    location.reload();return;
+  }
+  stopSigninRecovery();
+  const close=()=>{shade.close();releaseToasts(shade);shade.remove();};
+  rotatedNow();
   // Nothing typed to keep: the page is drawn afresh (a read that failed on the way out is asked again).
-  if(!document.querySelector('dialog[open]:not(.login-resume)')&&!dockDirty()&&!leaveCheck?.()){await boot();if(shade){shade.close();releaseToasts(shade);shade.remove();}return;}
-  me=account;applyDisplay();if(shade){shade.close();releaseToasts(shade);shade.remove();}listen();  // close() returns focus to the kept field
+  if(!document.querySelector('dialog[open]:not(.login-resume)')&&!unsavedNow()){await boot();close();return;}
+  me=account;applyDisplay();close();listen();  // close() returns focus to the kept field
 }
-/** One account in one department: what a kept page belongs to. */
-const accountKey=(m:Me)=>m.identity_id+'.'+m.department.id;
 /** A directory section in words: an imported code ("family-medicine") reads "Family medicine". */
 const sectionLabel=(p:Row)=>{const s=String(p.directory_section||'');return /^[a-z0-9]+(-[a-z0-9]+)+$/.test(s)?s.replaceAll('-',' ').replace(/^./,c=>c.toUpperCase()):s;};
 // The Names default (department, or the person's own choice) as a label; a view's Person label replaces it.
@@ -1716,6 +1827,10 @@ async function boot(card?:HTMLElement|null){
     const alert=/^\/n\//.test(location.pathname)?await alertNotification(new URL(location.href)):undefined;
     if(alert!==undefined)history.replaceState(history.state,'','/'+location.hash);
     await renderPage();if(alert!==undefined){if(alert)openNoteTarget(alert as Row);else navigate('inbox');}
+    if(history.state?.signinEntriesCleared===true){
+      history.replaceState({step:stepOf()},'');
+      notify('You signed in to a different account or department, so the unsaved entries were cleared.','info');
+    }
     if(justUpdated())notify('Updated to the latest version.','success');  // the silent reload of maintenance landed
     void reconcile();}
   catch(e){if(stale())return;booting=false;if(sessionChanged(e))return;if(e instanceof ApiError&&[401,403].includes(e.status)){await showLogin(SIGNED_OUT[e.code]||'');}else startFailed(e,framed);}
@@ -9076,7 +9191,7 @@ function selfApprovedPanel(){
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false;
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
-  if(me&&!signingOutNow())void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',code==='ACCESS_REVOKED'?'':accountKey(me));});
+  if(me&&!signingOutNow())void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',code==='ACCESS_REVOKED'?'':recoveryAccountKey(me));});
 // The skip link moves focus to the page; it is not an address (N-02).
 document.addEventListener('click',e=>{const a=(e.target as Element|null)?.closest?.('a.skip-link');if(!a)return;e.preventDefault();document.querySelector<HTMLElement>('#main')?.focus();});
 window.addEventListener('hashchange',()=>{if(location.hash==='#main'){history.replaceState(null,'',routeHash(view,routeParts,routeQuery));routeSeen=location.hash;document.querySelector<HTMLElement>('#main')?.focus();return;}
@@ -9408,7 +9523,7 @@ installFeedback({me:()=>me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{c
   return paths[r.page]?[paths[r.page].title,tab?.label].filter(Boolean).join(' › '):r.page||'Home';}});
 // Start-up waits like any page (N-26): the moving line alone, then "Still loading · 0:15" after 15 s; a read that never
 // answers ends (READ_TIMEOUT) in the start-up failure screen with Retry.
-readBranding();if(accountLink)void accountLinkPage(root,accountLink[1]);else{
+readBranding();if(accountLink)void accountLinkPage(root,accountLink[1]);else if(!runProviderRecoveryTab()){
   // The static start-up screen (index.html) keeps its emblem and name; its line becomes the shared wait, shown at once
   // when the page has already waited past 300 ms for this module (no blink).
   const wait=skeleton('boot',`Connecting to ${brand().short_name}…`);if(performance.now()>SHOW_AFTER)wait.classList.remove('sk-wait');

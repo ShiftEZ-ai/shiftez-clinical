@@ -557,6 +557,11 @@ and a desktop window narrowed below it gets the same rule at once.
   locked); a refusal says why under the password, keeps the input and focuses the password; success has no splash —
   the app frame appears at once with the page as a skeleton while the sign-in card fades out (~150 ms). A page reload
   takes the same path. Work being done rather than read (rule checks) is one spinner line (`working`).
+  If a session ends during an edit, sign-in covers the current page. Institutional sign-in opens in a new tab.
+  The editor returns with its entries after sign-in to the same account and department. A change of account or
+  department opens a fresh page.
+  If the new tab can't report back, returning to the page checks the sign-in; a browser without tab messaging offers
+  same-tab sign-in and says it clears the entries.
   Form dialogs' Save is the same busy button ("Saving…" with the spinner after 300 ms).
   Actions apply optimistically where the reply allows (`savingMark` / `savedMark` / `failedMark`): the change shows at
   once, what is still saving carries a small spinner and a dotted underline, ✓ once confirmed; a refusal puts the row
