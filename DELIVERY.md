@@ -50,7 +50,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Check a sample by content before bulk-closing issues.
 
 ## Review
-- [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent review of
+- [Critical changes](AGENTS.md#critical-changes-hard-limit-5) get one independent review of
   the full diff, merge base to exact head. Record the verdict on the pull request against its exact head before
   arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict. For
   other pushes, record the new head and the diff covered by the existing verdict before arming again.
