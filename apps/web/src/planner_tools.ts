@@ -141,7 +141,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // Someone absent on it (the grid's absent chip, absentFrom) is never "Covered" either: a printed or CSV copy must not
     // show an absent doctor covering a clinic (SW3-C-02).
     const findingsOf=new Map<string,Row[]>();for(const f of (v?.findings||[]) as Row[])if(f.shift_id)findingsOf.set(f.shift_id,[...findingsOf.get(f.shift_id)||[],f]);
-    const absentOf=(s:Row)=>absentFrom(s,findingsOf.get(s.id)||[],ctx.me.person_id);
+    const absentOf=(s:Row)=>absentFrom(s,findingsOf.get(s.id)||[],data.workspace.status==='published');
     const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':!v?'Not checked':gaps.has(s.id)?'Open places':errs.has(s.id)?LEVEL_WORDS.must:'Covered';
     const tone:Record<string,Tone|''>={Closed:'',['Not checked']:'',['Open places']:'warn',['Absent · needs cover']:'warn',[LEVEL_WORDS.must]:'err',['Double-booked']:'err',Covered:'ok'};
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.

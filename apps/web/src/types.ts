@@ -13,11 +13,12 @@ export type PersonRow = Row & { readonly [personRow]: true };
 /** Any row that is not a person's (what `labelOf` takes). */
 export type NotPerson = { readonly [personRow]?: never };
 export interface Catalogues { [kind: string]: Row[]; people: PersonRow[] }
+export interface DutyRevisions {input_revision:number;availability_revision:number}
 export interface Me {
   identity_id: string; display_name: string; roles: string[]; person_id: string | null;
   /** Current active staff binding for personal swap consent, checked by the server. */
   staff_swap_access: boolean;
-  organisation: Row & {name: string; timezone: string; week_start: number};
+  organisation: Row & DutyRevisions & {name: string; timezone: string; week_start: number};
   department: Row & {name: string}; environment: string; deployment: string; production_qualified: boolean;
   /** The running server version, and release (version+commit: apps/api/version.py build()); the bundle's own is WEB_RELEASE. */
   version: string; release: string;
@@ -36,7 +37,7 @@ export interface Finding {code: string; message: string; severity: string; shift
   /** The rule's window reaches outside the rota (look-back/look-ahead); `reach` is set by plainFindings from the rota's start. */
   outside_rota?: boolean; window?: {start: string; end: string}; reach?: 'before' | 'after'}
 export interface Evaluation {valid: boolean; error_count: number; warning_count: number; findings: Finding[]; coverage: Row[]; fingerprint?: string; quota_report?: QuotaReport}
-export type PlannerSession = ScheduleSession & {context?: boolean; leave_pending?: boolean};
+export type PlannerSession = ScheduleSession & {context?: boolean};
 export interface WorkspaceData {/** Only the days in view (app.ts readWindow): never used for whole-rota work. */ partial?: boolean; workspace: Row; shifts: PlannerSession[]; current_fingerprint: string; current_input_revision: number; current_availability_revision: number; approvals: Row[]; wishes?: Row[]; review_progress: {route: {name:string;mode:string;route_id:string|null}|null;steps:Row[];pending_step:Row|null;complete:boolean;stale_inputs?:boolean};
   /** Schedule: a draft drawn inside the published layer. Days outside the draft are read-only context; sessions with
    *  `context: true` are published ones (grey, read-only). `published`: the days [from, until) a publication is in force. */
@@ -49,4 +50,4 @@ export interface WorkspaceData {/** Only the days in view (app.ts readWindow): n
   swap_id?: string | null;
   /** The department's named dates in view, by day (date_sets.ts dateMarks): from the published window's read. */
   date_set_markers?: Record<string,DateSetMarker[]>}
-export interface PublicData {summary?: PublishedScheduleSummary; publication: Row; snapshot: {workspace: Row; shifts: Row[]; timezone: string; people: Record<string, Row>; locations: Record<string, Row>; services: Record<string, Row>}; original_validation: unknown; /** Current absences on its issued duties (published_operational.py), apart from the issued check. */ operational?: Row}
+export interface PublicData extends DutyRevisions {summary?: PublishedScheduleSummary; publication: Row; snapshot: {workspace: Row; shifts: Row[]; timezone: string; people: Record<string, Row>; locations: Record<string, Row>; services: Record<string, Row>}; original_validation: unknown; /** Current absences on its issued duties (published_operational.py), apart from the issued check. */ operational?: Row}

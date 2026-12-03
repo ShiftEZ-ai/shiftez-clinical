@@ -21766,6 +21766,22 @@
         },
         "title": "Absence Reports",
         "type": "array"
+      },
+      "own_leave": {
+        "anyOf": [
+          {
+            "enum": [
+              "recorded",
+              "approved"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Own Leave"
       }
     },
     "required": [

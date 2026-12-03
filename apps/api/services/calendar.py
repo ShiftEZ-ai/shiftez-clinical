@@ -203,6 +203,17 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                 for intervals in full_members[entry.programme_id].values())
         academic.append(item)
         require(len(academic) <= 500, 'CALENDAR_LIMIT', 'Narrow the programme calendar period', 409)
+    # A personal duty carries only its reporter's current status, including on an unchanged amendment.
+    own_duties = {e['id']: e for e in events if e['kind'] == 'duty' and e['state'] == 'published'
+                  and e['person_id'] == actor.person_id and actor.permits('staff')}
+    if own_duties:
+        from .published_changes import reported_duties
+        R = m.RequestRecord
+        duties = reported_duties(actor.department_id, R.person_id == actor.person_id, R.start < hi, R.end > lo)
+        for aid, status in db.execute(select(duties.c.assignment_id, R.status).select_from(duties)
+                .join(R, R.id == duties.c.request_id).where(duties.c.publication_id.in_([p.id for p in pubs]))):
+            if aid in own_duties:
+                own_duties[aid]['report_status'] = status
     # Names of the people paired with a shown duty (supervisor or trainees), also for staff: only their own pairs.
     paired = {q for e in events if e["kind"] == "duty" for q in [e["supervisor_person_id"], *e["trainee_ids"]] if q}
     pair_names = {i: n for i, n in db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(paired)))} if paired else {}

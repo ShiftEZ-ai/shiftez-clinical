@@ -13,6 +13,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .governance_support import developer, identity, route
+from .test_published_operational import without_read_revisions
 from .test_browser import expect_loaded, browser, live_server, sign_in, navigate, save_dialog, decide, open_rota  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -33,9 +34,9 @@ def command_response(kind):
 
 
 def issued_evidence(h, publication_id):
-    """The publication as read, without the live absence overlay's read time (its fingerprint still covers its content)."""
+    """Compare issued and operational content independently of the observation metadata."""
     read = h.get('coordinator', '/api/publications/' + publication_id)
-    return {**read, 'operational': {k: v for k, v in (read.get('operational') or {}).items() if k != 'as_of'}}
+    return {**without_read_revisions(read), 'operational': {k: v for k, v in (read.get('operational') or {}).items() if k != 'as_of'}}
 
 
 def test_exact_step_delegated_review_then_ui_revoke_blocks_publication_without_changing_snapshot(browser, live_server, h):
