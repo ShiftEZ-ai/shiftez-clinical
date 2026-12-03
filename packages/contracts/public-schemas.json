@@ -4118,6 +4118,27 @@
             "title": "Supervisor Ids",
             "type": "array"
           },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
           "balance_by": {
             "default": "none",
             "enum": [
@@ -5587,6 +5608,17 @@
             ],
             "default": null,
             "title": "Supervisor Ids"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "mode": {
             "anyOf": [
@@ -17611,6 +17643,27 @@
             "title": "Supervisor Ids",
             "type": "array"
           },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
           "balance_by": {
             "default": "none",
             "enum": [
@@ -18840,6 +18893,17 @@
             ],
             "default": null,
             "title": "Supervisor Ids"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "mode": {
             "anyOf": [
