@@ -189,6 +189,7 @@ def test_audit_rule_privacy_filters_json_envelopes_before_reading(h):
         expected = {row.id for row, (_, _, visible) in zip(events, cases) if visible}
         all_ids = {row.id for row in events}
         for role, visible in (('operator', expected), ('auditor', all_ids)):
-            actor = SimpleNamespace(permits=lambda *allowed: bool(effective_roles({role}).intersection(allowed)))
+            actor = SimpleNamespace(identity_id=h.seed['identities'].get(role),
+                                    permits=lambda *allowed: bool(effective_roles({role}).intersection(allowed)))
             assert set(db.scalars(select(m.AuditEvent.id).where(
                 m.AuditEvent.id.in_(all_ids), audit_log.read_scope(actor)))) == visible
