@@ -8,6 +8,7 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.workspace_baselines import live_safety_inputs, latest, verify
+from packages.domain.conditions import active_rules
 from packages.domain.validation import evaluate
 from apps.api.workspace_baselines import _strictest_policy
 
@@ -91,7 +92,21 @@ def test_live_strictest_legacy_min_rest(database, frozen, live, gap, expected):
     draft = _rest_rota(h, h.seed["people"][0], gap)
     issued = h.publish(_rest_rota(h, h.seed["people"][1], 13))
     before = h.get("coordinator", "/api/publications/" + issued["publication_id"])["snapshot"]
-    _legacy_revision(h, current, live)
+    replacement = _legacy_revision(h, current, live)
+    review = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    group, = [g for g in review["changes"] if g["source"] == "rules"]
+    assert group["safety"]
+    ids = {current["id"], replacement["id"]}
+    changes = {r["id"]: r for r in group["rule_changes"] if r["id"] in ids}
+
+    def limits(side):
+        return {(i, row["definition"]["rule"]["hours"]) for i, change in changes.items() for row in change[side]}
+
+    assert limits("baseline") == {(current["id"], frozen)}
+    assert limits("department") == {(replacement["id"], live)}
+    assert limits("draft") == {(p["id"], p["definition"]["rule"]["hours"])
+                               for p in active_rules(h.snapshot(draft)) if p["id"] in ids}
+    assert max(hours for _, hours in limits("draft")) == max(frozen, live)
     findings = _findings(h, draft)
     assert _has(findings, {"MIN_REST"}) is expected, findings
     fresh = _rest_rota(h, h.seed["people"][0], gap)

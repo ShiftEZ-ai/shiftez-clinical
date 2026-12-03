@@ -41,6 +41,7 @@ export function recordText(key:string,v:unknown,name:(id:string)=>string|undefin
     return plural(items.length,'item');
   }
   const o=v as Record<string,any>;
+  if(key==='person_amounts')return Object.entries(o).map(([person,amount])=>`${id(person)} · ${amount}`).join(', ')||'—';
   if(Array.isArray(o.conditions))return treeText(o as never,names,key==='where'?'All clinics':'Everyone');
   if(key==='numbers')return numbersText({numbers:o} as RuleLine)||'—';
   if(o.numbers&&('who' in o||'where' in o))return line(o);

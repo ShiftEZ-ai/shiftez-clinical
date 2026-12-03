@@ -484,6 +484,7 @@ def test_named_supervision_respects_scoped_supervisor_limits(h):
     preview = h.command('coordinator', 'workspace.baseline.refresh.preview', {}, w['id'], w['revision'])
     refreshed = h.command('coordinator', 'workspace.baseline.refresh.apply', {
         'expected_baseline_hash': preview['baseline']['snapshot_hash'],
+        'expected_comparison_hash': preview['comparison_hash'],
         'decisions': {source: 'use_department' for source in preview['conflicts']},
         'reason': 'Refresh the draft baseline after the reviewed supervision limit change',
     }, w['id'], w['revision'])

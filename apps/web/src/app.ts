@@ -52,7 +52,8 @@ import {staffImportSection} from './staff_import.js';
 import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,request,newest,background,leavePage,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,refreshSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoRefused,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
-import {bulkSelection,setBulkContext,registry,editRoles,type BulkAction,type SelectionValue} from './bulk.js';
+import {bulkSelection,setBulkContext,registry,editRoles,knownName,type BulkAction,type SelectionValue} from './bulk.js';
+import {recordText} from './record_text.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
 import {setRuleNumber} from './bulk_rule.js';
 import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
@@ -76,7 +77,7 @@ import {requestsPage} from './requests.js';
 import {personProfilePanels,personSections,personTabs,profileSection,profileRow,type ProfileParts} from './person_profile.js';
 import {bulkImpactDialog,comparePanel,scheduleView} from './planner_tools.js';
 import {mountRules,selectTicked,openRotaRules,openRotaRulesFor,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
-import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
+import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,RUN_MODES,WISH_CAP_LABEL,type AnimationSettings} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runError} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
@@ -89,7 +90,7 @@ import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
 import {notificationsPanel,notificationPolicyPage,unreadCount} from './notifications.js';
 import {autoSameSessions} from './scoreCheckApi.js';
-import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
+import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,daysWords,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
 import {fairnessPage,resetFairness,restoreFairnessViews,nothingPublished} from './fairness.js';
 import {wishesPanel,wishTypeSettingsFields} from './wishes.js';
@@ -2246,11 +2247,20 @@ function openRotaPanel(rotaId:string,ruleId=''){
   if(openRotaRulesFor(rotaId,ruleId))return;
   workspaceId=rotaId;draftNone=false;void navigate(routeHash('schedule',[schedView,planDay],{edit:rotaId}).slice(1));
 }
-type BaselineRefreshPreview={workspace_id:string;revision:number;baseline:{snapshot_hash:string;included_sources?:string[];omitted_sources?:string[]};current_hash:string;changes:{source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety?:boolean}[];conflicts:string[];ready:boolean;captured_initial?:boolean;local_adjustments?:Row[];target_overrides?:Row[]};
-const baselineDriftCache=new Map<string,Pick<BaselineRefreshPreview,'changes'>>();
+type ReviewedRuleValue={name:string;revision:number|null;converted:boolean;starts_on:string;ends_on:string|null;definition:Row};
+type ReviewSide='baseline'|'department'|'draft';
+type ReviewedRule={id:string;baseline:ReviewedRuleValue[];department:ReviewedRuleValue[];draft:ReviewedRuleValue[];
+  rank_labels?:Partial<Record<ReviewSide,Record<string,string>>>};
+type ReviewedSetting={path:string[];baseline?:unknown;department?:unknown};
+type ReviewedDuty={catalogue:string;name:string;draft_attributes_incompatible?:boolean;fields:(ReviewedSetting&{draft?:unknown;both_limits?:boolean})[];
+  labels:Record<ReviewSide,Record<string,string>>};
+type BaselineChange={source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety?:boolean;keep_unavailable?:boolean;rule_changes?:ReviewedRule[];duty_changes?:ReviewedDuty[];setting_field?:string;setting_changes?:ReviewedSetting[]};
+type BaselineRefreshPreview={workspace_id:string;revision:number;can_apply:boolean;baseline:{snapshot_hash:string;included_sources?:string[];omitted_sources?:string[]};current_hash:string;comparison_hash:string;changes:BaselineChange[];conflicts:string[];ready:boolean;captured_initial?:boolean;local_adjustments?:Row[];target_overrides?:Row[]};
+type BaselineDriftFailure={error:unknown};
+const baselineDriftCache=new Map<string,number|BaselineDriftFailure|null>();
 /** A draft's baseline against current department changes: the one call for the bar's count and the review dialog. */
 // A read (maintenance's GET, 93bd145ed): it never takes the write path.
-const baselinePreview=(w:Row)=>background<BaselineRefreshPreview>(`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/refresh-preview`);
+const baselinePreviewPath=(w:Row)=>`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/refresh-preview`;
 /** The planner bar's drift control: one maker for the bar and for an answer that lands after the bar was drawn. */
 /** "N department changes": the one wording for the planner bar and the Rules page. */
 const departmentChanges=(n:number)=>plural(n,'department change');
@@ -2263,60 +2273,148 @@ const baselineDriftButton=(w:Row,changes:number)=>{
 /** D-053: a failed drift check says so with Retry (never nothing on the bar, which reads as "no department changes"). */
 const baselineDriftFailed=(e:unknown,retry:()=>void)=>{const n=failedNote('Couldn’t check department changes.',e,retry);
   n.classList.add('baseline-drift');n.querySelector('button')?.setAttribute('aria-label','Retry checking department changes');return n;};
-function requestBaselineDrift(w:Row,landed?:()=>void,failed?:(n:HTMLElement)=>void){
+function requestBaselineDrift(w:Row,landed?:(count:number)=>void,failed?:(n:HTMLElement)=>void,retry?:BaselineDriftFailure){
   if(!w.baseline)return;
-  const key=baselineDriftKey(w);if(baselineDriftCache.has(key))return;
-  baselineDriftCache.set(key,{changes:[]});
-  void baselinePreview(w).then(preview=>{
+  const key=baselineDriftKey(w),previous=baselineDriftCache.get(key);
+  if(previous!==undefined&&previous!==retry)return;
+  baselineDriftCache.set(key,null);
+  void background<BaselineRefreshPreview>(baselinePreviewPath(w)).then(preview=>{
+    if(baselineDriftCache.get(key)!==null)return;
     // Only department changes are offered: a draft's own edits need no refresh (refreshPlan says the same).
-    const changes=(preview.changes||[]).filter(c=>c.status!=='draft');baselineDriftCache.set(key,{changes});
+    const changes=(preview.changes||[]).filter(c=>c.status!=='draft');baselineDriftCache.set(key,changes.length);
     // The control joins the bar already drawn, after the rota's status. Never a page refresh: that read everything
     // again on every opening and redrew the page under what the person was doing (a run just started lost its answer).
     const bar=driftBar(w,key);bar?.querySelector('.baseline-drift.read-failed')?.remove();  // a Retry that answered
     if(changes.length&&bar&&!bar.querySelector('.baseline-drift'))
       (bar.querySelector(':scope>.rota-status')||bar.firstElementChild)?.after(baselineDriftButton(w,changes.length));
-    if(changes.length)landed?.();  // a caller without the planner bar (a rule's draft health) draws its own control
+    landed?.(changes.length);
   }).catch(e=>{
-    if(sessionChanged(e))return;const retry=()=>requestBaselineDrift(w,landed,failed),bar=driftBar(w,key);
-    if(bar){bar.querySelector('.baseline-drift')?.remove();(bar.querySelector(':scope>.rota-status')||bar.firstElementChild)?.after(baselineDriftFailed(e,retry));}
-    failed?.(baselineDriftFailed(e,retry));
+    if(sessionChanged(e)||baselineDriftCache.get(key)!==null)return;
+    // Redraws keep the failure until Retry or a newer input revision.
+    const failure={error:e};baselineDriftCache.set(key,failure);
+    const tryAgain=()=>requestBaselineDrift(w,landed,failed,failure),bar=driftBar(w,key);
+    if(bar){bar.querySelector('.baseline-drift')?.remove();(bar.querySelector(':scope>.rota-status')||bar.firstElementChild)?.after(baselineDriftFailed(e,tryAgain));}
+    failed?.(baselineDriftFailed(e,tryAgain));
   });
 }
 /** The planner bar showing this draft at this baseline, if any. */
 const driftBar=(w:Row,key:string)=>{const bar=document.querySelector('.planner-bar.review-bar:not(.fix-bar)');
   return bar&&plannerRota?.id===w.id&&baselineDriftKey(plannerRota)===key?bar:null;};
 function baselineDriftFor(w:Row){return baselineDriftCache.get(baselineDriftKey(w));}
+const settingLabel=(key:string)=>key==='wish_debt_cap'?WISH_CAP_LABEL:key.replaceAll('_',' ');
+function reviewedSettingWords(key:string,value:unknown,name=knownName):string{
+  if(value===undefined)return 'Not set';
+  if(key==='person_amounts'||key==='weekdays')return recordText(key,value,name);
+  if(Array.isArray(value))return value.map(v=>reviewedSettingWords(key,v,name)).join('; ')||'None';
+  if(value!==null&&typeof value==='object'){
+    if('conditions' in value&&Array.isArray(value.conditions))return conditionsText(value as Conditions,namer(ctx()).label)||'Everyone';
+    return Object.entries(value).map(([k,v])=>settingLabel(k)+' · '+reviewedSettingWords(k,v,name)).join(', ')||'None';
+  }
+  if(key==='mode'){const mode=RUN_MODES.find(m=>m.value===value);if(mode)return mode.label;}
+  return recordText(key,value,name);
+}
+function baselineChangeCell(item:BaselineChange){
+  const cell=el('div',{},changeLabel(item));
+  for(const duty of item.duty_changes||[]){
+    const group=el('section',{},el('strong',{},duty.name+' · '+singularOf(duty.catalogue)));
+    if(duty.draft_attributes_incompatible)group.append(note('The saved series values do not fit the duty type used in this draft.','warning'));
+    const unavailable=new Map<string,string>();
+    for(const field of duty.fields){
+      const key=field.path[field.path.length-1],part=el('div',{},el('b',{},field.path.map(settingLabel).join(' › ')));
+      for(const [side,label] of [['baseline','Saved baseline'],['department','Department'],['draft','This draft']] as const){
+        const name=(id:string)=>{
+          if(duty.catalogue==='recurring_series'&&key==='default_person_ids')return id;  // Scoped labels from this comparison.
+          const labels=duty.labels[side],label=Object.hasOwn(labels,id)?labels[id]:knownName(id);
+          if(label||!/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id))return label;
+          if(!unavailable.has(id))unavailable.set(id,'Unavailable record '+(unavailable.size+1));
+          return unavailable.get(id);
+        };
+        const words=side==='draft'&&field.both_limits?'Saved and department limits both apply':reviewedSettingWords(key,field[side],name);
+        part.append(el('div',{},label+' · '+words));
+      }
+      group.append(part);
+    }
+    cell.append(group);
+  }
+  for(const field of item.setting_changes||[]){
+    const key=field.path[field.path.length-1];
+    cell.append(el('section',{},el('strong',{},field.path.map(settingLabel).join(' › ')),
+      el('div',{},'Saved baseline · '+reviewedSettingWords(key,field.baseline)),
+      el('div',{},'Department · '+reviewedSettingWords(key,field.department))));
+  }
+  for(const change of item.rule_changes||[]){
+    const rule=change.department[0]||change.draft[0]||change.baseline[0];
+    const group=el('section',{},el('strong',{},rule.name));
+    for(const [side,label] of [['baseline','Saved baseline'],['department','Department'],['draft','This draft']] as const){
+      const values=change[side],section=el('div',{},el('b',{},label));
+      if(!values.length)section.append(' · No active rule');
+      for(const value of values){
+        const d=value.definition,details=el('details',{},el('summary',{},'Rule details'));
+        details.addEventListener('toggle',()=>{
+          const scope=d.scope||{},conditions=conditionsText(scopeAsConditions(scope),namer(ctx()).label);
+          const version=value.revision==null?'Revision unavailable':'Revision '+value.revision;
+          details.append(el('p',{},version+(value.converted?' · Converted catalogue rule':'')),ruleDatesNode(value),el('p',{},conditions||'Everyone', ' · ',daysWords(scope.weekdays),
+            ' · ',scope.start_time||'00:00','–',scope.end_time||'24:00'));
+          const fields={...d.rule,severity:d.severity,strength:d.strength,exception_allowed:d.exception_allowed,
+            balance_between_people:d.balance_between_people};
+          for(const [k,v] of Object.entries(fields))if(k!=='kind'&&v!=null){
+            const name=k==='trainee_category_ids'||k==='overflow_category_ids'
+              ? (id:string)=>change.rank_labels?.[side]?.[id]||'Unavailable rank' : knownName;
+            details.append(el('div',{},(SETTING_LABELS[k]||k.replaceAll('_',' '))+' · '+reviewedSettingWords(k,v,name)));
+          }
+        },{once:true});
+        section.append(el('p',{},value.name!==rule.name?value.name+' · ':'',ruleSentence(d.rule,d)),details);
+      }
+      group.append(section);
+    }
+    cell.append(group);
+  }
+  return cell;
+}
 /** Review the department changes since a draft was created, then adopt them into its baseline. */
 async function refreshDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
-  const preview=await baselinePreview(w);
-  baselineDriftCache.set(baselineDriftKey(w),{changes:(preview.changes||[]).filter(c=>c.status!=='draft')});
+  const preview=await request<BaselineRefreshPreview>(baselinePreviewPath(w));
+  baselineDriftCache.set(baselineDriftKey(w),preview.changes.filter(c=>c.status!=='draft').length);
   const changed=preview.changes||[],plan=refreshPlan(changed);
   // No department change: said in one line, with nothing to apply (no reason asked, no audit entry for an empty refresh).
   if(!plan.apply){showDialog('Refresh draft baseline','',body=>body.append(note(plan.empty,'info')));return;}
-  formDialog('Refresh draft baseline','',form=>{
+  const groups=changed.filter((item,i)=>!item.setting_field||changed.findIndex(c=>c.setting_field===item.setting_field)===i);
+  const groupName=(item:BaselineChange)=>item.setting_field?changed.filter(c=>c.setting_field===item.setting_field)
+    .map(c=>baselineSourceLabel(c.source)).join(' / '):baselineSourceLabel(item.source);
+  if(!preview.can_apply){showDialog('Refresh draft baseline','',body=>body.append(table(['Group','Change'],
+    groups.map(item=>[groupName(item),baselineChangeCell(item)]))));return;}
+  const review=formDialog('Refresh draft baseline','',form=>{
     const decisions=new Map<string,HTMLSelectElement>(),fixed:Record<string,string>={};
-    // L11: Apply waits, saying why, until every conflict is decided ("Choose…" until then).
+    // The planner explicitly chooses the outcome for every editable group.
     const why=el('span',{class:'decide-count',role:'status',id:`refresh-why-${w.id}`});
     const sync=()=>{const b=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
       const open=[...decisions.values()].some(s=>!s.value);why.textContent=open?UNDECIDED:'';
       if(!why.isConnected)form.querySelector('.form-footer')?.prepend(why);
       if(b){b.disabled=open;if(open)b.setAttribute('aria-describedby',why.id);else b.removeAttribute('aria-describedby');}};
     // A mandatory safety rule always follows the department: its one outcome is said, not offered.
-    const decide=(item:BaselineRefreshPreview['changes'][number])=>{const name=baselineSourceLabel(item.source);
+    const decide=(item:BaselineChange)=>{const name=groupName(item);
+      if(item.status==='draft')return 'Keep local adjustments';
       if(item.safety){fixed[item.source]='use_department';return SAFETY_DECIDED;}
+      if(item.keep_unavailable){fixed[item.source]='use_department';return 'Use department · Historical fields cannot be safely matched';}
       const s=select(`Decision for ${name}`,[{value:'use_department',label:'Use department'},{value:'keep_draft',label:'Keep this draft'}]);
       s.input.setAttribute('aria-label',`Decision for ${name}`);s.input.addEventListener('change',sync);decisions.set(item.source,s.input);return s.input;};
-    const rows=changed.map(item=>[baselineSourceLabel(item.source),changeLabel(item),
-      ...(plan.decide?[item.status==='conflict'?decide(item):'']:[])] as (string|HTMLElement)[]);
-    const list=table(['Group','Change',...(plan.decide?['Decision']:[])],rows);list.classList.add('span-2');
+    const rows=groups.map(item=>[groupName(item),baselineChangeCell(item),decide(item)]);
+    const list=table(['Group','Change','Decision'],rows);list.classList.add('span-2');
     const reason=area('Reason','');reason.input.required=true;reason.input.maxLength=500;
     form.append(list,reason.wrap);
     if(decisions.size)queueMicrotask(sync);  // the footer and its Apply are added after this builder returns
     return async()=>{
-      await command('workspace.baseline.refresh.apply',{expected_baseline_hash:preview.baseline.snapshot_hash,decisions:{...fixed,...Object.fromEntries([...decisions].map(([k,v])=>[k,v.value]))},reason:reason.input.value},w.id,w.revision);
+      await command('workspace.baseline.refresh.apply',{expected_baseline_hash:preview.baseline.snapshot_hash,expected_comparison_hash:preview.comparison_hash,
+        decisions:{...fixed,...Object.fromEntries([...decisions].map(([k,v])=>[k,v.value]))},reason:reason.input.value},w.id,preview.revision);
       await refreshPage();notify('Draft baseline refreshed.','success');
     };
-  },'Apply refresh');
+  },'Apply refresh',(error,close)=>{
+    if(error instanceof ApiError&&(error.code==='STALE_BASELINE'||error.code==='STALE_REVISION')){
+      review.body.querySelector('button[type=submit]')?.remove();
+      for(const field of review.body.querySelectorAll<HTMLSelectElement|HTMLTextAreaElement>('select,textarea'))field.disabled=true;
+      return button('Reload comparison',()=>{close();return refreshDraftBaseline(w,refreshPage).catch(reportError);},'secondary small');
+    }
+  });
 }
 async function captureDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
   await command('workspace.baseline.capture',{reason:'Capture the draft baseline before auto-schedule'},w.id,w.revision);
@@ -2552,7 +2650,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const keptDrafts=draftsPicker(),keptQuery=keptDrafts?.querySelector<HTMLInputElement>('.picker-search')?.value||'';
   if(keptDrafts)queueMicrotask(()=>{if(switcher.isConnected&&!draftsPicker())openDrafts(keptQuery);});
   const workflow=el('div',{class:'actions rota-decisions'});
-  let undoButton:HTMLButtonElement|null=null,redoButton:HTMLButtonElement|null=null,rotaHealth:HTMLElement|null=null,statusPill:HTMLElement|null=null,auto:HTMLButtonElement|null=null,help:HTMLButtonElement|null=null,tools:HTMLButtonElement|null=null,driftButton:HTMLButtonElement|null=null;
+  let undoButton:HTMLButtonElement|null=null,redoButton:HTMLButtonElement|null=null,rotaHealth:HTMLElement|null=null,statusPill:HTMLElement|null=null,auto:HTMLButtonElement|null=null,help:HTMLButtonElement|null=null,tools:HTMLButtonElement|null=null,driftButton:HTMLElement|null=null;
   const currentAuto=()=>document.querySelector<HTMLButtonElement>('.auto-button');
   const closeAuto=()=>{schedulingSettings.open=schedulingSettings.editing=false;const panel=document.getElementById('auto-panel');if(panel)panel.hidden=true;currentAuto()?.setAttribute('aria-expanded','false');};
   const returnFromAuto=()=>{closeAuto();currentAuto()?.focus();};
@@ -2560,7 +2658,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     close:returnFromAuto,dismiss:closeAuto});
   const autoOpen=draft&&schedulingSettings.open;
   if(w){const data=whole;
-    const drift=baselineDriftFor(w);driftButton=draft&&drift?.changes.length?hold(baselineDriftButton(w,drift.changes.length)):null;
+    const drift=baselineDriftFor(w);
+    if(draft&&drift)driftButton=typeof drift==='number'?hold(baselineDriftButton(w,drift)):
+      baselineDriftFailed(drift.error,()=>requestBaselineDrift(w,undefined,undefined,drift));
     // Drafts check themselves after every change (autoCheck). When that could not run or is outdated, the footer's
     // "Needs a check" pill runs it; no separate Check rota button.
     const validate=el('button',{type:'button',class:'health-pill warn','data-tip':'The rota or its rules changed since the last check · select to check now'},icon('clock'),el('span',{class:'label'},TERMS.needsCheck));
@@ -5735,9 +5835,9 @@ function quotaFacts(rule:Row):[string,Child][]{
 }
 const approvalPending=(a:Row|undefined)=>pendingApproval(a,me?.identity_id);
 const ruleState=(p:Row)=>p.status==='proposed'?statusLabel('proposed'):p.status==='active'?'Active':p.approved_by?'Retired':'Declined';
-const ruleDateParts=(p:Row)=>[formatDate(p.starts_on),p.ends_on?formatDate(lastIncludedDate(p.ends_on)):'no end'];
+const ruleDateParts=(p:Row|ReviewedRuleValue)=>[formatDate(p.starts_on),p.ends_on?formatDate(lastIncludedDate(p.ends_on)):'no end'];
 const ruleDates=(p:Row)=>ruleDateParts(p).join(' – ');
-const ruleDatesNode=(p:Row)=>dateUnits(ruleDateParts(p).map((part,i)=>(i?'– ':'')+part),'rule-valid');
+const ruleDatesNode=(p:Row|ReviewedRuleValue)=>dateUnits(ruleDateParts(p).map((part,i)=>(i?'– ':'')+part),'rule-valid');
 /** A draft's rule map, once per Rules visit. */
 let draftMaps=new Map<string,Promise<RuleMap>>();
 const draftMap=(id:string)=>{let m=draftMaps.get(id);if(!m){m=get<RuleMap>(`/api/workspaces/${id}/rule-map`);draftMaps.set(id,m);}return m;};
@@ -5778,10 +5878,13 @@ function draftHealth(policy:Row):HTMLElement{
     void draftMap(found.chosen).then(map=>{
     const entry=map.rules.find(r=>r.id===policy.id),draft=draftOf(found);
     // A failure is drawn in this section (never a page refresh: a lasting 500 would refresh for good).
-    requestBaselineDrift(draft,()=>void refresh(),n=>{const actions=health.querySelector('.rl-sec-actions');
-      actions?.querySelector('.baseline-drift')?.remove();actions?.prepend(n);});
-    const drift=baselineDriftFor(draft),driftAction=drift?.changes.length?button(departmentChanges(drift.changes.length),
-      ()=>void refreshDraftBaseline(draft,refresh).catch(reportError),'secondary small',{'aria-label':driftName(drift.changes.length)}):'';
+    const landed=(count:number)=>{if(count||health.querySelector('.baseline-drift.read-failed'))void refresh();};
+    const failed=(n:HTMLElement)=>{const actions=health.querySelector('.rl-sec-actions');
+      actions?.querySelector('.baseline-drift')?.remove();actions?.prepend(n);};
+    requestBaselineDrift(draft,landed,failed);
+    const drift=baselineDriftFor(draft),driftAction=!drift?'':typeof drift==='number'?button(departmentChanges(drift),
+      ()=>void refreshDraftBaseline(draft,refresh).catch(reportError),'secondary small',{'aria-label':driftName(drift)}):
+      baselineDriftFailed(drift.error,()=>requestBaselineDrift(draft,landed,failed,drift));
     // Asked for: the loading section is always replaced by a result (never left loading), so only a closed page stops here.
     if(!health.isConnected)return;
     const pick=found.drafts.length>1?select('Draft',found.drafts.map(w=>({value:w.id,label:labelOf(w)})),found.chosen):null;

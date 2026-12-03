@@ -8,6 +8,8 @@ import {GENERATION_FILL_FIELDS} from './generated.js';
 const WEIGHTS=Object.entries(SCORE_WEIGHT_LABELS) as [string,string][];
 const WEIGHT_HELP:Readonly<Record<string,string>>=SCORE_WEIGHT_HELP;
 const STRENGTHS=Object.entries(STRENGTH_LABELS) as [string,string][];
+export const RUN_MODES=[{value:'rebalance',label:'Rebalance unlocked assignments'},{value:'fill_gaps',label:'Keep assignments and fill gaps'}];
+export const WISH_CAP_LABEL='Catch-up for declined wishes (up to ×)';
 // A field's explanation is its "?" beside the label, not helper text under it (it would push the row out of line).
 // The input keeps the label's own words as its name (the "?" inside the label would otherwise join it).
 const hint=<T extends {wrap:HTMLElement,input:HTMLElement}>(f:T,text:string)=>{const label=f.wrap.querySelector('label'),name=label?.textContent||'';
@@ -109,7 +111,7 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
   const prefMean=field('Mean preference weight','number',s.preferences_mean_weight??7,{required:true,min:0,max:MAX_SCORE_INPUT,step:1});
   const prefWorst=hint(field('Worst preference weight','number',s.preferences_worst_weight??3,{required:true,min:0,max:MAX_SCORE_INPUT,step:1}),
     'Blends everyone’s average preference result with the least satisfied person’s.');
-  const mode=select('Default for each run',[{value:'rebalance',label:'Rebalance unlocked assignments'},{value:'fill_gaps',label:'Keep assignments and fill gaps'}],initial.mode);
+  const mode=select('Default for each run',RUN_MODES,initial.mode);
   mode.wrap.classList.add('auto-wide');  // its choices are long: two columns wide where there is room
   const maximum=timeField('max_search_minutes',initial.max_search_minutes);
   const budget=timeField('search_minutes',initial.search_minutes,{max:initial.max_search_minutes});
@@ -124,7 +126,7 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
   const diagnostics=timeField('diagnostic_seconds',initial.diagnostic_seconds);
   const points=hint(field('Wish points per person (0 = wishes off)','number',s.wish_budget_points??10,{required:true,min:0,max:MAX_WISH_POINTS,step:1}),'Everyone gets the same points to spend.');
   const period=select('Wish points renew each',[{value:'week',label:'Week'},{value:'month',label:'Month'},{value:'quarter',label:'Quarter'}],s.wish_period||'month');
-  const cap=hint(field('Catch-up for declined wishes (up to ×)','number',s.wish_debt_cap??3,{required:true,min:1,max:MAX_SCORE_INPUT,step:'any'}),'Declined wishes weigh more next time.');
+  const cap=hint(field(WISH_CAP_LABEL,'number',s.wish_debt_cap??3,{required:true,min:1,max:MAX_SCORE_INPUT,step:'any'}),'Declined wishes weigh more next time.');
   // F-C1 (maintenance): how wish priority builds up; words, defaults and bounds are the contract's (WISH_PRIORITY_FIELDS).
   const wishField=(k:keyof typeof WISH_PRIORITY_FIELDS)=>{const f=WISH_PRIORITY_FIELDS[k] as {title:string;help:string;default:number;min:number|null;max:number|null;integer:boolean};
     return hint(field(f.title,'number',s[k]??f.default,{required:true,...(f.min!=null?{min:f.min}:{}),...(f.max!=null?{max:f.max}:{}),step:f.integer?1:'any'}),f.help);};

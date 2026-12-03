@@ -308,7 +308,16 @@ def test_line_numbers_agree_between_list_page_and_panel(browser, live_server, h)
         everyone = main.locator('li.rt-ln').filter(has_text='Everyone')
         expect(everyone.locator('.rt-n')).to_have_text('2')
         everyone.get_by_role('button', name='Open line 2 of Duties per month').click()
-        expect(page.locator('.rc-line-panel')).to_contain_text('Line 2 of 2')
+        panel = page.locator('.rc-line-panel')
+        expect(panel).to_contain_text('Line 2 of 2')
+
+        check = main.get_by_role('columnheader', name='Check', exact=True)
+        check.get_by_role('button', name='Check', exact=True).click()
+        menu = page.get_by_role('menu', name='Check column', exact=True)
+        menu.get_by_role('menuitemcheckbox', name='Wrap this column', exact=True).click()
+        expect(panel).to_contain_text('Line 2 of 2')
+        panel.get_by_role('button', name='Next line').click()
+        expect(panel).to_contain_text('Line 1 of 2')
     finally:
         context.close()
 

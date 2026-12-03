@@ -70,7 +70,7 @@ export function clashNote(s:Row,after:()=>unknown,remove?:(c:Clash)=>(()=>void)|
 export function clashMark(s:Row,after:()=>unknown,now:()=>Row|undefined=()=>s):HTMLElement|null{
   const list=clashesOf(s);if(!list.length)return null;
   const words=list.map(c=>clashText(c)).join(' · ');
-  const b=el('button',{type:'button',class:'clash-mark','data-tip':words,'aria-label':`Double-booked: ${words}`,...popup('dialog')},icon('alert'),el('span',{},'Double-booked'));
+  const b=el('button',{type:'button',class:'clash-mark','data-clash-session':s.id,'data-tip':words,'aria-label':`Double-booked: ${words}`,...popup('dialog')},icon('alert'),el('span',{},'Double-booked'));
   marks.set(b,{now,after});
   return b;
 }
@@ -79,9 +79,17 @@ export function clashMark(s:Row,after:()=>unknown,now:()=>Row|undefined=()=>s):H
 const marks=new WeakMap<HTMLElement,{now:()=>Row|undefined;after:()=>unknown}>();
 // Node client tests stub `document` without listeners.
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('click',e=>{const b=e.target instanceof Element?e.target.closest<HTMLElement>('.clash-mark'):null;
-  const m=b&&marks.get(b);if(!m)return;e.stopPropagation();const s=m.now(),list=s?clashesOf(s):[];if(!list.length)return;
-  popover(b!,(panel,close)=>panel.append(el('div',{class:'clash-pop'},el('p',{class:'clash-head'},headline(list.length)),
-    clashList(list,async()=>{close();await m.after();}))),{label:'Double-booked'});},true);
+  const m=b&&marks.get(b);if(!b||!m)return;e.stopPropagation();
+  const s=m.now();if(!s)return;
+  const list=clashesOf(s);if(!list.length)return;
+  const shown=JSON.stringify(list),selector=`.clash-mark[data-clash-session="${CSS.escape(String(s.id))}"]`;
+  const keep=()=>{
+    const next=document.querySelector<HTMLElement>(selector);
+    const current=next&&marks.get(next)?.now();
+    return current&&JSON.stringify(clashesOf(current))===shown?next:null;
+  };
+  popover(b,(panel,close)=>panel.append(el('div',{class:'clash-pop'},el('p',{class:'clash-head'},headline(list.length)),
+    clashList(list,async()=>{close();await m.after();}))),{label:'Double-booked',keep});},true);
 /** The same mark inside something already clickable (an agenda item, a timeline chip: `person`, only their clashes). */
 export const clashTag=(s:Row,person?:string)=>clashesOf(s,person).length?el('span',{class:'clash-tag'},icon('alert'),'Double-booked'):null;
 export {clashesOf};
