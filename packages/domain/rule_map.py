@@ -10,7 +10,7 @@ from packages.contracts.schemas import safety_rule
 from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_session_lines, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
 from .time import aware, local_midnight
 from .recurrence import inactive, usual_assignee_ids
-from .validation import ALL_DAYS, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
+from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
 
 # The one number each rule kind has: (field, unit, which way is stricter). A rota may change these numbers.
 NUMBERS = {'min_rest': ('hours', 'hours', 'higher'), 'max_hours': ('hours', 'hours', 'lower'),
@@ -47,9 +47,14 @@ def weakens_safety(policy, entry):
         if line is not None and entry.get('number') in line.get('numbers', {}):
             slot = slot_for_number(catalogue_entry(rule['id'], rule.get('catalogue_version', 1)), entry['number'], rule,
                                    line, line['numbers'])
-            if slot['kind'] == 'spread_evenly' and slot['field']:
-                original = line['numbers'][entry['number']].get('value')
-                return original is None or entry['amount'] > original
+            if entry.get('person_id') and slot['kind'] in NOT_PERSON_RULES:
+                return True  # A person split stops counting that person against the original number, so the cap rises.
+            # A scoped number compares in its slot's own direction; a whole-rule entry stays refused below.
+            field, _, direction = NUMBERS.get(slot['kind'], (None, None, None))
+            original = line['numbers'][entry['number']].get('value')
+            if not slot['field'] or slot['field'] != field or direction is None or original is None:
+                return True
+            return entry['amount'] < original if direction == 'higher' else entry['amount'] > original
     field, _, direction = NUMBERS.get(definition['rule']['kind'], (None, None, None))
     if field is None:
         return True

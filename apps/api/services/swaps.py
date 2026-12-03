@@ -76,6 +76,7 @@ AUDIENCE_WORDS = {
     "MIN_REST": "Taking this duty would leave too little rest between duties.",
     "NOT_ELIGIBLE": "Colleagues do not meet the eligibility requirements for the full duty.",
     "OPEN_EXTRA_COVER": "This duty still needs extra cover.",
+    "OVERTIME_NOT_ALLOWED": "Colleagues need overtime permission for the full duty.",
     "PARTICIPATION_INVALID": "The planned attendance for this duty needs review.",
     "POOLED_RESOURCE_CAPACITY": "Taking this duty would exceed shared resource capacity.",
     "QUOTA_ABOVE_MAXIMUM": "Taking this duty would exceed duty quotas.",
@@ -339,7 +340,7 @@ def summary(publication, assignment_id, index=None):
         return None
     shift, participant = match
     return {"assignment_id": assignment_id, "person_id": participant["person_id"],
-            "person": publication.snapshot["people"][participant["person_id"]]["display_name"],
+            "person": publication.snapshot["people"].get(participant["person_id"], {}).get("display_name", "Someone"),
             "type": shift["type_snapshot"]["name"], "location": publication.snapshot["locations"][shift["location_id"]]["name"],
             "start": participant["start"], "end": participant["end"],
             "participation": participant["participation"], "overtime": participant["overtime"],

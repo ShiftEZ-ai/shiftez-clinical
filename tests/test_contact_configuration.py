@@ -15,7 +15,7 @@ from apps.api.serialization import record
 from apps.api.services import contacts
 from apps.api.services.people import visible_people
 from packages.contracts import schemas as s
-from tests.governance_support import identity
+from tests.governance_support import identity, second_department
 from tests.test_data_safety import session_limits_database
 
 pytestmark = pytest.mark.postgres
@@ -164,7 +164,7 @@ def test_open_contact_defaults_require_a_chosen_role_when_restricted(pg):
 
 
 @pytest.mark.parametrize('role', s.ROLE_NAMES)
-def test_seeded_mcd_pager_dials_directly_without_one_tap(pg, role):
+def test_seeded_pager_dials_directly_without_one_tap(pg, role):
     identity(pg, f'pager_reader_{role}', [role])
     person = pg.seed['people'][1]
     with transaction(pg.app.state.engine, write=True) as db:
@@ -229,9 +229,12 @@ def test_pager_pause_joins_the_configured_line_with_a_comma():
 
 
 def test_directory_150_people_uses_batched_contact_queries(pg):
+    from tests.governance_support import add_department_people
+
     with transaction(pg.app.state.engine, write=True) as db:
-        db.add_all(m.Person(organisation_id=pg.seed['organisation_id'], display_name=f'Synthetic contact {i} (test)',
-                           work_phone=f'555{i:04d}', pager=str(i)) for i in range(150))
+        add_department_people(pg, db, (m.Person(organisation_id=pg.seed['organisation_id'],
+            display_name=f'Synthetic contact {i} (test)', work_phone=f'555{i:04d}', pager=str(i))
+            for i in range(150)))
     actor = Actor(pg.seed['identities']['staff'], pg.seed['department_id'], pg.seed['organisation_id'],
                   'Synthetic reader', effective_roles({'staff'}), None, m.uid())
     counts = []
@@ -276,6 +279,11 @@ def test_migration_retains_all_existing_data(session_limits_database):
             return {name: list(db.execute(table.select().order_by(*table.primary_key.columns)))
                     for name, table in old.tables.items() if name != 'alembic_version'}
     before = snapshot()
+    command.upgrade(cfg, '0159_context_draft')
+    with transaction(engine) as db:
+        pager = db.scalars(select(m.ContactType).where(m.ContactType.legacy_field == 'pager')).one()
+        default = next(t for t in s.DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'pager')
+        assert pager.name != default['name']
     command.upgrade(cfg, 'head')
     assert without_installation_admin_backfill(snapshot()) == before
     with transaction(engine) as db:
@@ -290,8 +298,6 @@ def test_migration_retains_all_existing_data(session_limits_database):
             expected['visibility'] = ({'mode': 'everyone', 'roles': seeded}
                                       if row.legacy_field not in {'work_extension', 'work_email'}
                                       else {'mode': 'roles', 'roles': ['admin', 'coordinator']})
-            if row.legacy_field == 'pager':  # the default was renamed for new departments; a seeded row is never renamed
-                assert row.name != expected.pop('name')
             assert all(getattr(row, k) == value for k, value in expected.items())
     for revision, expected_class in (('0136_person_contacts', 'fill_only'),
                                      ('0137_display_settings', 'fill_only'),
@@ -300,6 +306,61 @@ def test_migration_retains_all_existing_data(session_limits_database):
         path = Path(f'migrations/versions/{revision}.py')
         assert safety.classification(path) == expected_class and not safety.declaration_errors(path)
     engine.dispose()
+
+
+def test_seeded_pager_name_upgrade_preserves_edits_and_is_idempotent(session_limits_database):
+    from importlib import import_module
+
+    from alembic import command
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from apps.api.db import make_engine
+    from scripts.manage import alembic_config
+
+    url = session_limits_database
+    config = alembic_config(url)
+    revision = '0160_seeded_pager_name'
+    pager_id = next(t['id'] for t in s.DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'pager')
+    command.upgrade(config, '0159_context_draft')
+    engine = make_engine(url)
+
+    def snapshot():
+        typ = m.ContactType
+        with engine.connect() as db:
+            return {department_id: (name, row_revision)
+                    for department_id, name, row_revision in db.execute(
+                        select(typ.department_id, typ.name, typ.revision).where(typ.id == pager_id))}
+
+    try:
+        with transaction(engine, write=True) as db:
+            organisation = m.Organisation(name='Synthetic organisation', timezone='UTC')
+            db.add(organisation)
+            db.flush()
+            department_ids = []
+            for name, row_revision in (('Seeded label', 1), ('Custom label', 2), ('Pager', 1)):
+                department = m.Department(organisation_id=organisation.id, name='Synthetic department')
+                db.add(department)
+                db.flush()
+                contacts.seed(db, department.id)
+                db.flush()
+                pager = db.get(m.ContactType, (department.id, pager_id))
+                pager.name = name
+                pager.revision = row_revision
+                department_ids.append(department.id)
+
+        untouched, edited, current = department_ids
+        before = {untouched: ('Seeded label', 1), edited: ('Custom label', 2), current: ('Pager', 1)}
+        assert snapshot() == before
+        command.upgrade(config, revision)
+        after = {**before, untouched: ('Pager', 2)}
+        assert snapshot() == after
+
+        with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+            import_module(f'migrations.versions.{revision}').upgrade()
+        assert snapshot() == after
+    finally:
+        engine.dispose()
 
 
 def test_person_card_published_team_and_draft_boundary(pg):
@@ -350,6 +411,37 @@ def test_default_ids_are_department_scoped_and_cross_tenant_writes_refused(pg):
             scoped(db, m.ContactType, custom['id'], replace(actor, department_id=dept.id))
 
 
+def test_department_contact_edits_do_not_copy_values_or_use_shared_legacy_fallback(pg):
+    other = second_department(pg)
+    local = pg.seed['department_id']
+    person = pg.seed['people'][0]
+    phone = next(row for row in s.DEFAULT_CONTACT_TYPES if row['legacy_field'] == 'work_phone')
+    with transaction(pg.app.state.engine, write=True) as db:
+        db.get(m.Person, person).work_phone = '555018071'
+        db.add(m.DefinitionHistory(department_id=other, kind='people', object_id=person, object_revision=100,
+            snapshot={}, actor_id=pg.seed['identities']['separate-admin'], reason='Synthetic shared person'))
+    set_value(pg, phone, '555018071', person=person)
+
+    def number(role):
+        row = next(p for p in pg.get(role, '/api/directory')['people'] if p['id'] == person)
+        return row.get('work_phone')
+
+    assert number('staff') == '555018071'
+    assert number('separate-staff') is None
+    saved = set_value(pg, phone, '555018072', person=person, role='separate-admin')
+    assert saved['undo']['payload']['value'] == ''
+    assert number('staff') == '555018071'
+    assert number('separate-staff') == '555018072'
+    with transaction(pg.app.state.engine) as db:
+        rows = db.scalars(select(m.PersonContact).where(
+            m.PersonContact.person_id == person, m.PersonContact.contact_type_id == phone['id']))
+        assert {row.department_id: row.value for row in rows} == {local: '555018071', other: '555018072'}
+        histories = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == 'person_contacts')))
+        assert {(row.department_id, row.snapshot['value']) for row in histories} >= {
+            (local, '555018071'), (other, '555018072')}
+        assert (other, '555018071') not in {(row.department_id, row.snapshot['value']) for row in histories}
+
+
 def test_import_preview_honors_personal_contact_override(pg):
     from tests.test_staff_import import csv_of, row, preview
     person = pg.seed['people'][0]
@@ -382,21 +474,21 @@ def test_hidden_values_do_not_leak_through_edits_or_retained_receipts(pg):
     person = pg.seed['people'][1]
     typ = next(t for t in pg.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'work_phone')
     key = str(uuid.uuid4())
-    set_value(pg, typ, '555018811', key=key)
+    set_value(pg, typ, '5550181', key=key)
     coordinator_key = str(uuid.uuid4())
     with transaction(pg.app.state.engine) as db:
         row = db.get(m.Person, person)
         rev = row.revision
     reply = pg.command('coordinator', 'catalogue.update', {'catalogue': 'people',
         'value': {'display_name': 'Synthetic changed name'}, 'reason': 'Synthetic name edit'}, person, rev, key=coordinator_key)
-    assert '555018811' in json.dumps(reply)
+    assert '5550181' in json.dumps(reply)
     pg.configure('contact_types', {**{k: typ[k] for k in s.ContactTypeInput.model_fields},
         'visibility': {'mode': 'self_and_admins'}}, typ['id'], typ['revision'])
     replay = pg.committed('coordinator', coordinator_key)
-    assert '555018811' not in json.dumps(replay)
+    assert '5550181' not in json.dumps(replay)
     changed = pg.configure('people', {'display_name': 'Synthetic second name'}, person, reply['record']['revision'], role='coordinator')
-    assert '555018811' not in json.dumps(changed)
-    set_value(pg, typ, '555018812', role='coordinator', status=403)
+    assert '5550181' not in json.dumps(changed)
+    set_value(pg, typ, '5550182', role='coordinator', status=403)
 
 
 def test_people_edit_persists_legacy_extension_after_catalogue_reload(h):
@@ -449,28 +541,28 @@ def test_preview_and_bulk_undo_respect_current_contact_visibility(pg):
     from tests.test_catalogue_preview import preview
     person = pg.seed['people'][1]
     typ = next(t for t in pg.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'work_phone')
-    set_value(pg, typ, '555018833')
+    set_value(pg, typ, '5550183')
     before = next(p for p in pg.get('admin', '/api/catalogues?include=people')['people'] if p['id'] == person)
     key = str(uuid.uuid4())
     result = pg.command('coordinator', 'catalogue.bulk_update', {'catalogue': 'people',
         'items': [{'id': person, 'revision': before['revision']}], 'set': {'title': 'Synthetic title'},
         'reason': 'Synthetic bulk edit'}, key=key)
-    assert result['previous_values'][0]['work_phone'] == '555018833'
+    assert result['previous_values'][0]['work_phone'] == '5550183'
     pg.configure('contact_types', {**{k: typ[k] for k in s.ContactTypeInput.model_fields},
         'visibility': {'mode': 'self_and_admins'}}, typ['id'], typ['revision'])
     command = {'kind': 'catalogue.update', 'target_id': person, 'expected_revision': result['records'][0]['revision'],
         'payload': {'catalogue': 'people', 'value': {'display_name': 'Synthetic preview'}, 'reason': 'Synthetic preview'}}
-    assert '555018833' not in json.dumps(preview(pg, command, role='coordinator'))
-    assert '555018833' not in json.dumps(pg.committed('coordinator', key))
+    assert '5550183' not in json.dumps(preview(pg, command, role='coordinator'))
+    assert '5550183' not in json.dumps(pg.committed('coordinator', key))
     from tests.test_bulk import preview as bulk_preview
-    assert '555018833' not in json.dumps(bulk_preview(pg, 'coordinator', {
+    assert '5550183' not in json.dumps(bulk_preview(pg, 'coordinator', {
         'item_kind': 'catalogue.update', 'common': {'catalogue': 'people'},
         'items': [{'target_id': person, 'expected_revision': result['records'][0]['revision'],
                    'changes': [{'field': 'title', 'value': 'Synthetic preview title'}]}],
         'reason': 'Synthetic bulk preview'}))
     response = pg.client('coordinator').post('/api/bulk/rows', json={'selection': {'collection': 'people'}})
     assert response.status_code == 200, response.text
-    assert '555018833' not in response.text
+    assert '5550183' not in response.text
 
 
 def test_contact_type_bulk_create_and_undo_use_the_existing_writer(pg):
@@ -487,10 +579,10 @@ def test_contact_type_bulk_create_and_undo_use_the_existing_writer(pg):
 def test_explicit_removal_hides_typed_contacts_without_rewriting_them(pg):
     person = pg.configure('people', {'display_name': 'Synthetic inactive contact', 'active': False})['record']
     typ = contact_type(pg, visibility={'mode': 'everyone'})
-    saved = set_value(pg, typ, '555018844', person['id'])['record']
+    saved = set_value(pg, typ, '5550184', person['id'])['record']
     pg.command('admin', 'person.anonymise', {'reason': 'Synthetic explicit removal'}, person['id'], person['revision'])
     assert not pg.get('admin', f"/api/people/{person['id']}/card")['contacts']
     directory = pg.get('admin', '/api/directory')
-    assert '555018844' not in json.dumps(directory)
+    assert '5550184' not in json.dumps(directory)
     with transaction(pg.app.state.engine) as db:
         assert record(db.get(m.PersonContact, saved['id'])) == saved

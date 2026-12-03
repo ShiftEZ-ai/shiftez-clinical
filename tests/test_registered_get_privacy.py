@@ -10,7 +10,6 @@ from starlette.routing import Match, Mount, Route, WebSocketRoute
 
 from apps.api import main, models as m
 from apps.api.db import transaction
-from apps.api.services.leave_types import seed as seed_leave_types
 from packages.contracts import schemas as s
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
@@ -184,7 +183,6 @@ def scope_data(request):
         db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == member_id)).revoked = True
         db.get(m.Department, h.seed['department_id']).leave_reason_display = 'details'
         db.get(m.Department, sibling['id']).leave_reason_display = 'details'
-        seed_leave_types(db, sibling['id'])
 
     workspace = h.shift(h.workspace('Synthetic local rota'), people=[person])['workspace']
     publication_id = h.publish(workspace)['publication_id']
@@ -416,6 +414,7 @@ def test_saved_views_and_inbox_respect_account_and_tenant_scope(tenants):
             assert value['defaults'] == {
                 'personal_set': True, 'personal_view_id': personal,
                 'department_set': True, 'department_view_id': shared,
+                'phone_set': True, 'phone_view_id': personal,
             }, label
 
             inbox = client.get(inbox_path)

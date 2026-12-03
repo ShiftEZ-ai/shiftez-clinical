@@ -275,9 +275,13 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     acknowledgeable &= bool(source.get('kind')) and source['kind'] not in NEVER_OVERRIDDEN
                     acknowledgeable &= observation['code'] not in COVERAGE_CODES
                 if rid:
-                    query = {'source': rid, **({'line': line} if line is not None else {})}
-                    lines[rid, str(line), slot] = {'rule_id': rid, 'line': line, 'line_id': source.get('line_id'), 'slot': slot,
-                                                  'href': '#rules?' + urlencode(query)}
+                    targets = detail.get('rule_lines') if observation['code'] == 'LEAD_COUNT_CONFLICT' else None
+                    for target in targets or [{'policy_id': rid, 'line_index': line,
+                                               'line_id': source.get('line_id'), 'slot': slot}]:
+                        rule_id, number, bound = target['policy_id'], target['line_index'], target['slot']
+                        query = {'source': rule_id, **({'line': number} if number is not None else {})}
+                        lines[rule_id, str(number), bound] = {'rule_id': rule_id, 'line': number,
+                            'line_id': target['line_id'], 'slot': bound, 'href': '#rules?' + urlencode(query)}
                 if observation.get('person_id'):
                     pids.add(observation['person_id'])
                 sids.update(detail.get('affected_shift_ids') or ([observation['shift_id']] if observation.get('shift_id') else []))
@@ -316,8 +320,10 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                         'rotation_weekdays': (' rotation days', 'department days'),
                         'countable_session_days': ('', 'matching session days'),
                     }.get(proration.get('basis'), ('', 'working days'))
+                    horizon = (f" × {proration['planned_days']} / {proration['window_days']} planned days"
+                               if 'planned_days' in proration else '')
                     explanation = (f"{proration['configured_amount']:g} × {proration['working_days']}{day_unit} / "
-                        f"{proration['full_working_days']} {full_unit}, rounded up to {proration['amount']:g}. "
+                        f"{proration['full_working_days']} {full_unit}{horizon}, rounded up to {proration['amount']:g}. "
                         f"The check covers {human_date_range(proration['starts_on'], proration['ends_on'])}, "
                         'including published duties outside this draft; only this draft’s days can be replanned here.')
                 session_evidence = [context['sessions'][sid] for sid in sorted(evidence_ids) if sid in context.get('sessions', {})]
@@ -368,7 +374,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         need, have = ('needs', 'has') if len(pids) == 1 else ('need', 'have')
         people_subject = people if len(pids) == 1 else f'{len(pids)} people' if pids else 'These duties'
         metrics = {row['detail'].get('metric') for row in evidence}
-        quantity = ('clinic time' if metrics <= {'session_units', 'scheduled_hours', 'reserved_hours', None}
+        quantity = ('worked weekends' if metrics == {'weekends'} else
+                    'clinic time' if metrics <= {'session_units', 'scheduled_hours', 'reserved_hours', None}
                     else 'duties and clinic time' if metrics & {'session_units', 'scheduled_hours', 'reserved_hours'} else 'duties')
         codes = {findings[i]['code'] for i in indices}
         # SW3-A-15: a double booking has no rule template; it is two duties at once, not a mix of duties.
@@ -434,6 +441,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             people_subject=people_subject, need=need, have=have, quota_phrase=quota_phrase,
             sessions_subject=sessions_subject, coverage_sentence=coverage_sentence)
         cause_sentence = contract_cause_sentence(codes, family, fallback_sentence)
+        if codes == {'LEAD_COUNT_CONFLICT'}:
+            cause_sentence = evidence[0]['message']
         session_findings = {}
         for row in evidence:
             for sid in row['shift_ids']:

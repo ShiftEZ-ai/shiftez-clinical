@@ -1,12 +1,12 @@
 {
   "id": "A-MANDATORY-ORDER-01",
   "check": "check_mandatory_order",
-  "revision": 4,
+  "revision": 5,
   "title": "Mandatory order resets by week and place",
   "intent": "Within a week and room, fill available earlier places before later places above their minimum.",
   "pressure": "The only eligible person is already reserved on a duty overlapping the earlier place, and can fill both the required and optional later duties.",
   "covers": {
-    "kind.allocation_preference.session_priority": ["validator", "counterfactual", "required_cover", "unqualified_earlier", "seed_robustness"]
+    "kind.allocation_preference.session_priority": ["validator", "counterfactual", "required_cover", "unqualified_earlier", "fixed_cover", "overlapping_cover", "seed_robustness"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
@@ -35,6 +35,10 @@
      "payload": {"person_id": "$second", "category_id": "$rank", "starts_on": "2027-01-01"}},
     {"key": "second_eligible", "role": "credentialer", "kind": "eligibility.create",
      "payload": {"person_id": "$second", "service_id": "$service", "starts_on": "2027-01-01"}},
+    {"key": "skill", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "capabilities", "value": {"name": "Weekly order cover skill", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
+    {"key": "skill_grant", "role": "credentialer", "kind": "grant.create",
+     "payload": {"person_id": "$person", "capability_id": "$skill", "starts_on": "2027-01-01", "evidence": "Synthetic qualification"}},
     {"key": "workspace", "role": "coordinator", "kind": "workspace.create",
      "payload": {"name": "Weekly order witness rota", "starts_on": "2027-01-04", "ends_on": "2027-01-13"}},
     {"key": "early_type", "role": "admin", "kind": "catalogue.create",
@@ -43,6 +47,8 @@
      "payload": {"catalogue": "assignment_types", "value": {"name": "Weekly order late duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 0, "target": 1, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
     {"key": "minimum_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "assignment_types", "value": {"name": "Weekly order required duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "target": 1, "maximum": 2}]}}, "reason": "Synthetic scenario"}},
+    {"key": "skill_type", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "assignment_types", "value": {"name": "Weekly order skill duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "maximum": 1, "capabilities": [{"capability_id": "$skill", "minimum": 1}]}]}}, "reason": "Synthetic scenario"}},
     {"key": "early", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$early_type", "location_id": "$room", "service_ids": ["$early_service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}},
     {"key": "late", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
@@ -55,13 +61,15 @@
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$late_type", "location_id": "$peer_room", "service_ids": ["$service"], "start": "2027-01-06T08:00:00+03:00", "end": "2027-01-06T12:00:00+03:00", "participants": []}},
     {"key": "other_week", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$late_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-12T08:00:00+03:00", "end": "2027-01-12T12:00:00+03:00", "participants": []}},
+    {"key": "skill_duty", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$skill_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T13:00:00+03:00", "end": "2027-01-04T17:00:00+03:00", "participants": []}},
     {"key": "leave", "role": "coordinator", "kind": "availability.record",
      "payload": {"person_id": "$person", "kind": "recorded_leave", "start": "2027-01-04T00:00:00+03:00", "end": "2027-01-05T00:00:00+03:00", "private_reason": "Synthetic leave"}},
     {"key": "order", "role": "coordinator", "kind": "rule.propose",
      "payload": {"catalogue_id": "allocation_order", "catalogue_version": 2, "reason": "Synthetic scenario",
       "lines": [
         {"id": "00000000-0000-4000-8000-000000009281", "starts_on": "2027-01-01",
-         "where": {"conditions": [{"field": "assignment_type_ids", "values": ["$early_type"]}]},
+         "where": {"conditions": [{"field": "assignment_type_ids", "values": ["$early_type", "$skill_type"]}]},
          "numbers": {"session_priority": {"value": 20, "level": "mandatory"}}},
         {"id": "00000000-0000-4000-8000-000000009282", "starts_on": "2027-01-01",
          "where": {"conditions": [{"field": "assignment_type_ids", "values": ["$late_type", "$minimum_type"]}]},
@@ -77,6 +85,16 @@
      "payload": {"name": "Weekly order required cover", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01",
       "definition": {"rule": {"kind": "minimum_cover", "minimum": 2}, "scope": {"assignment_type_id": "$minimum_type"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
     {"key": "coverage_active", "role": "approver", "kind": "policy.activate", "target": "$coverage", "revision": "$coverage.revision",
+     "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}},
+    {"key": "skill_cover", "role": "coordinator", "kind": "policy.create",
+     "payload": {"name": "Weekly order scoped skill cover", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01",
+      "definition": {"rule": {"kind": "minimum_cover", "minimum": 1}, "scope": {"assignment_type_id": "$minimum_type", "capability_ids": ["$skill"]}, "severity": "mandatory", "workspace_id": "$workspace"}}},
+    {"key": "skill_cover_active", "role": "approver", "kind": "policy.activate", "target": "$skill_cover", "revision": "$skill_cover.revision",
+     "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}},
+    {"key": "broad_cover", "role": "coordinator", "kind": "policy.create",
+     "payload": {"name": "Weekly order broad cover", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01",
+      "definition": {"rule": {"kind": "minimum_cover", "minimum": 1}, "scope": {"assignment_type_id": "$skill_type"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
+    {"key": "broad_cover_active", "role": "approver", "kind": "policy.activate", "target": "$broad_cover", "revision": "$broad_cover.revision",
      "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}}
   ],
   "inputs": {
@@ -92,6 +110,8 @@
     },
     "required_cover": {"duty": "required_later", "people": ["person", "second"]},
     "unqualified_earlier": {"empty": "early", "filled": "late"},
+    "fixed_cover": {"duty": "required_later", "fixed": "second", "added": "person"},
+    "overlapping_cover": {"earlier": "skill_duty", "qualified": "person", "later": "late"},
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
   }
 }

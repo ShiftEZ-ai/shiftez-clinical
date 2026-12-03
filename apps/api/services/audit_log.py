@@ -264,6 +264,9 @@ def subject_detail(db, kind, result, *, department_id=None):
         label = value.get("display_name") or value.get("username") or identity_id or "Account"
         return {"target_label": f"{label} · {', '.join(s.ROLE_LABELS.get(role, role) for role in roles)}" if roles else label,
                 "roles": roles}
+    if kind == "identity.link_person":
+        return {'target_label': _subject(head, value, {}), 'person_id': value.get('person_id'),
+                'previous_person_id': result.get('previous_person_id')}
     if head in RELATIONSHIP_ITEMS:
         return {'subject': {key: json_value(value[key]) for key in SUBJECT_FIELDS if value.get(key) is not None}}
     ids = {value[key] for key in ('identity_id', 'delegator_id', 'delegate_id') if value.get(key)}

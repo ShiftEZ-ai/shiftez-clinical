@@ -1,6 +1,7 @@
 import {TERMS} from './terms.js';
 import {openPicker,LONG_LIST} from './picker.js';
 import type {NotPerson,Catalogues} from './types.js';
+import type {TableViewDefaults} from './generated.js';
 import {ApiError,get,sessionChanged,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay} from './date_picker.js';
 import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
@@ -630,6 +631,9 @@ let phoneList:MediaQueryList|null=null;
 const phoneMedia=()=>phoneList||=typeof matchMedia==='function'?matchMedia('(max-width: 720px)'):null;
 export const phoneQuery={get matches(){return !!phoneMedia()?.matches;},addEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.addEventListener(type,listener),
   removeEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.removeEventListener(type,listener)};
+/** The viewer's own default for the screen size in use: a person keeps one for a desktop and one for a phone.
+ *  Here, not in table_view.ts, so print_presets.ts reads it without importing the lists (an import cycle). */
+export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
 export const empty = (title: string, description: string, action?: Node|null, glyph: IconName = 'plus') => el('div', {class:'empty-state'}, el('span',{class:'empty-icon','aria-hidden':'true'},icon(glyph)), el('div',{class:'empty-text'},el('h2',{},title),description?el('p',{},description):null),action);
 /** "Best on a desktop" for a page made for a computer, on a phone: one line naming the page, then
  *  the page's way on (Back to Home, Continue anyway) when it has one. The only builder of this notice. */
@@ -1022,6 +1026,12 @@ export function notYet<T extends HTMLElement>(n:T,why:string):T{
 /** A disabled button's reason is visible beside it and referenced by aria-describedby. */
 export function disabledWhy<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
   b.disabled=!!why;return because(b,why,more,at);
+}
+/** An action a role can never take, decided here for every screen (DESIGN.md › Interaction contract): a reader who may
+ *  take it gets it; one with a stake in the record (owner, co-editor or assignee) sees it disabled with `why` in words;
+ *  anyone else does not see it. */
+export function roleAction<T extends HTMLButtonElement>(b:T,may:boolean,stake:boolean,why:string):T|null{
+  return may?b:stake?disabledWhy(b,why):null;
 }
 /** One menu item as data (menu() builds it with menuItem); `armed`: the same-button confirm. An element built by
  *  menuItem() may stand in for one when the caller updates it after opening (a count arriving later). */
@@ -1472,8 +1482,10 @@ export function notify(message: string, tone = 'success', action?: {label:string
   return done;
 }
 /** What an Undo did; a draft's Undo offers Redo (SW3-A-06), whose own message then offers Undo again. */
-export function notifyUndone(done:Undone,message:string){
-  const w=redoable(done);notify(message,'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined);}
+export function notifyUndone(done:Undone,message:string|[before:string,name:string,after:string]){
+  const w=redoable(done);
+  notify(typeof message==='string'?message:message[0]+isolate(message[1])+message[2],
+    'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined);}
 /** Toasts live in the top-most open modal dialog (a modal makes the rest of the page inert, so an Undo behind it could
  *  not be pressed, e.g. a change made from the People side panel), else in the page. Dialogs open in document order. */
 function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog')].filter(d=>d.open&&d.matches(':modal'));return open[open.length-1]||document.body;}
@@ -2497,8 +2509,8 @@ function addStepRail(form:HTMLFormElement,body:HTMLElement){
  *  `final` (irreversible, e.g. publish) also makes the last button a two-step armed() confirm. */
 export function confirmAction(title: string, description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
   const d=formDialog(title,description,form=>{if(intro)form.append(intro);const reason=area(reasonLabel,'',routine?2:3);reason.input.maxLength=500;
-    // The label says what to write ("Why are you withdrawing? (optional)"); an optional note says so once, in its placeholder.
-    if(routine)reason.input.placeholder='Optional note, recorded in the history';else{reason.input.required=true;reason.input.minLength=3;}
+    // An optional note says so once: markFields' cue when the intro has required fields, else its placeholder.
+    if(!routine){reason.input.required=true;reason.input.minLength=3;}else if(!form.querySelector('[required]'))reason.input.placeholder='Optional note, recorded in the history';
     form.append(reason.wrap);return()=>run(preserveNote?reason.input.value.trim():routineReason(reason.input.value,routine));},label);
   if(final){const submit=d.dialog.querySelector<HTMLButtonElement>('button[type=submit]');if(submit)armed(submit,`Confirm ${label.toLowerCase()}?`);}
 }

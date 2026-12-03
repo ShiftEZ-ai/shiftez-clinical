@@ -196,6 +196,7 @@ def require_workspace_command(db, actor, command):
 
 
 def dispatch(db, actor, command, settings, *, github_check=None, github_export=None):
+    db.info['_draft_edit_action'] = command.kind
     require_workspace_command(db, actor, command)
     if command.kind == "department.create":
         from .services import departments
@@ -789,6 +790,9 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None):
         result = overlap_labels(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
+    if db is not None and kind in {'notification.ack', 'notification.acknowledge'}:
+        from .services import notifications
+        result = notifications.read_command_result(db, actor, result)
     if db is not None and kind.startswith(('person.contact.', 'catalogue.', 'bulk.', 'staff_import.')):
         from .services.contacts import redact_reply
         result = redact_reply(db, actor, result)
@@ -1189,9 +1193,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                   else str(command.payload.get("reason", command.kind))[:500])
         if command.kind == 'request.create' and command.payload.get('kind') == 'absence_report':
             reason = 'Absence reported'
-        if command.kind in {'workspace.approve', 'policy.activate', 'policy.activate_many'}:
-            approval_schema = (s.ReviewDecisionInput if command.kind == 'workspace.approve' else
-                               s.PolicyManyActivation if command.kind == 'policy.activate_many' else s.PolicyActivationDecision)
+        if command.kind == 'workspace.approve':
+            reason = s.ReviewDecisionInput.model_validate(command.payload).recorded_reason
+        if command.kind in {'policy.activate', 'policy.activate_many'}:
+            approval_schema = s.PolicyManyActivation if command.kind == 'policy.activate_many' else s.PolicyActivationDecision
             reason = approval_schema.model_validate(command.payload).reason
         request_decisions = {'request.decide': s.RequestDecision, 'request.decide_many': s.RequestManyDecision,
                              'availability_pattern.decide': s.PatternDecision}
@@ -1236,7 +1241,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         automatic_check = command.payload.get('automatic') is True and (command.kind == 'workspace.validate'
             or command.kind == 'job.create' and command.payload.get('kind') == 'validation')
         if not automatic_check and not conditional_cancel_missed:
-            if (command.kind in {'account.invite', 'role.grant', 'rule.propose'}
+            if (command.kind in {'account.invite', 'identity.bind', 'role.grant', 'rule.propose'}
                     or command.kind == 'availability.record' and result['record'].get('self_approved')):
                 target_id = result['record']['id']
             elif command.kind == 'date_set.copy_next_year' or command.kind.startswith(('planning_group.', 'planning.settings')):

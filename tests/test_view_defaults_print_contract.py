@@ -25,7 +25,7 @@ def test_print_defaults_and_optional_definition_preserve_old_views():
     ('scale', ['fit_width', 'fit_page', 'actual', 'custom']), ('margins', ['narrow', 'normal', 'wide']),
     ('colour', ['colour', 'greyscale']), ('text_size', ['small', 'normal', 'large']),
     ('page_break', ['none', 'group', 'week', 'month']), ('range', ['view', 'week', '2weeks', 'month', 'rota']),
-    ('format', ['print', 'png', 'csv']),
+    ('format', ['print', 'png', 'csv', 'text']),
 ])
 def test_print_choices_are_explicit_and_round_trip(field, values):
     for value in values:
@@ -44,6 +44,24 @@ def test_print_choices_are_explicit_and_round_trip(field, values):
 def test_invalid_print_settings_are_rejected(settings):
     with pytest.raises(ValidationError):
         s.PrintSettings.model_validate(settings)
+
+
+def test_print_groups_are_images_only_unique_and_within_the_set_limit():
+    ids = [str(uuid.uuid4()) for _ in range(s.PRINT_SETS_LIMIT + 1)]
+    kept = s.PrintSettings(format='png', groups={'view_ids': ids[:2], 'everyone_else': True})
+    assert kept.model_dump(mode='json')['groups'] == {'view_ids': ids[:2], 'everyone_else': True}
+    assert s.PrintSettings(format='png', groups={'view_ids': ids[:-1]}).groups.everyone_else is False
+    assert s.PrintSettings(format='png', groups={'everyone_else': True}).groups.view_ids == []
+    assert 'groups' not in s.PrintSettings(format='png', groups=None).model_dump(mode='json')
+    for bad in ({'format': 'print', 'groups': {}}, {'format': 'csv', 'groups': {'view_ids': ids[:1]}},
+                {'format': 'png', 'groups': {'view_ids': [ids[0], ids[0]]}},
+                {'format': 'png', 'groups': {'view_ids': ids[:-1], 'everyone_else': True}},
+                {'format': 'png', 'groups': {'view_ids': ids}}, {'format': 'png', 'groups': {'everyone_else': 'yes'}},
+                {'format': 'png', 'groups': {'view_ids': ['invalid']}}, {'format': 'png', 'groups': {'unknown': True}}):
+        with pytest.raises(ValidationError):
+            s.PrintSettings.model_validate(bad)
+    source, _ = render()
+    assert f'export const PRINT_SETS_LIMIT = {s.PRINT_SETS_LIMIT} as const;' in source
 
 
 def test_print_bounds_and_all_inclusions():
@@ -91,6 +109,8 @@ def test_time_axes_and_absent_dimensions_remain_valid():
     {'table_key': 'people'}, {'table_key': 'people', 'view_id': 'invalid'},
     {'table_key': 'People!', 'view_id': None}, {'table_key': 'people', 'scope': 'organisation', 'view_id': None},
     {'table_key': 'people', 'clear': True, 'view_id': str(uuid.uuid4())},
+    {'table_key': 'people', 'scope': 'department', 'screen': 'phone', 'view_id': None},
+    {'table_key': 'people', 'screen': 'tablet', 'view_id': None},
 ])
 def test_default_choice_rejects_ambiguous_or_invalid_inputs(payload):
     with pytest.raises(ValidationError):
@@ -100,6 +120,9 @@ def test_default_choice_rejects_ambiguous_or_invalid_inputs(payload):
 def test_default_choice_and_print_types_are_generated():
     assert s.TableViewDefaultInput(table_key='people', view_id=None).clear is False
     assert s.TableViewDefaultInput(table_key='people', clear=True).view_id is None
+    assert s.TableViewDefaultInput(table_key='people', view_id=None).screen == 'desktop'
+    assert s.TableViewDefaultInput(table_key='people', screen='phone', view_id=None).scope == 'personal'
+    assert s.TableViewDefaults().model_dump()['phone_set'] is False
     typescript, _ = render()
     for name in ('PrintSettings', 'TableViewDefaultInput', 'TableViewDefaults'):
         assert 'export type ' + name + ' = ' in typescript

@@ -243,6 +243,27 @@ def test_baseline_reports_partial_or_unavailable_mapping_without_inventing_stabi
     assert details['state'] == 'partial' and details['matched_sessions'] == details['unmatched_sessions'] == 1
 
 
+def test_archived_publication_stops_supplying_an_imported_draft_baseline(h):
+    published = h.publish(h.shift(h.workspace('Published baseline'))['workspace'])
+    publication_id = published['publication_id']
+    source = imported(h, publication_id)
+
+    def baseline():
+        with transaction(h.app.state.engine) as db:
+            workspace = db.get(m.Workspace, source['id'])
+            return snapshots.publication_score_baseline(db, workspace)
+
+    issued = baseline()
+    assert issued['publication_id'] == publication_id
+    archived = h.lifecycle(published['workspace'], 'archive')['workspace']
+    assert baseline() is None
+    with transaction(h.app.state.engine) as db, pytest.raises(Problem) as error:
+        benchmark._baseline(db, actor(h), db.get(m.Workspace, source['id']))
+    assert error.value.code == 'BENCHMARK_BASELINE'
+    h.lifecycle(archived, 'restore')
+    assert baseline() == issued
+
+
 def test_permissions_and_department_isolation_cover_all_entry_points(h):
     source = imported(h)
     with transaction(h.app.state.engine, write=True) as db:

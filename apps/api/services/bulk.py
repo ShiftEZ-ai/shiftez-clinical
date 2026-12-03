@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from packages.contracts import schemas as s
 from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_person, require_role
 from apps.api.errors import VALUE_INVALID_MESSAGE, Problem, integrity_problem, require, safe_message, validation_issues
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import snapshot_hash
@@ -587,11 +587,13 @@ def _preload(db, actor, items, value):
                         reference_ids[cls].update(ident for ident in multiple if isinstance(ident, str))
     loaded = []
     for model, targets in ids.items():
-        # Person access is checked by the original handler, including shared department membership.
+        if model is m.Person:
+            reference_ids[m.Person].update(targets)
+            continue
         query = select(model).where(model.id.in_(targets))
         if model is m.Shift:
             query = query.join(m.Workspace, m.Shift.workspace_id == m.Workspace.id).where(m.Workspace.department_id == actor.department_id)
-        elif model not in {m.Person, m.Identity}:
+        elif model is not m.Identity:
             query = query.where(model.department_id == actor.department_id)
         loaded.extend(db.scalars(query))
     for cls, field in ((m.Person, "person_id"), (m.Service, "service_id"),
@@ -599,8 +601,12 @@ def _preload(db, actor, items, value):
         references = reference_ids[cls] | {getattr(row, field) for row in loaded if getattr(row, field, None)}
         if references:
             query = select(cls).where(cls.id.in_(references))
-            query = query.where(cls.organisation_id == actor.organisation_id) if cls is m.Person else query.where(cls.department_id == actor.department_id)
-            loaded.extend(db.scalars(query))
+            if cls is m.Person:
+                people = list(db.scalars(query.where(department_person(actor.organisation_id, actor.department_id))))
+                db.info.setdefault('bulk_department_people', {})[actor.department_id] = {row.id: row for row in people}
+                loaded.extend(people)
+            else:
+                loaded.extend(db.scalars(query.where(cls.department_id == actor.department_id)))
     # SQLAlchemy's identity map is weak. Keep the preload graph alive for the
     # whole batch so scoped/reference checks do not re-read each target.
     db.info.setdefault('bulk_preloaded_rows', []).extend(loaded)
@@ -950,7 +956,8 @@ def _finish_session_creation(db, actor, groups):
         # changed supplies the last revision increment and the one ChangeSet/Undo for the whole draft.
         workspace.revision -= 1
         workspace.content_revision -= 1
-        result = planning.changed(db, actor, workspace, group['before'], 'Create session')
+        result = planning.changed(db, actor, workspace, group['before'], 'Create session',
+                                  edit_action='shift.create' if len(group['replies']) == 1 else 'bulk.apply')
         shifts = {row['id']: row for row in result.pop('shifts')}
         created = {reply['shift_id'] for reply in group['replies']}
         peers = [row for sid, row in shifts.items() if sid not in created]

@@ -13,6 +13,7 @@ from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import departments
 from packages.contracts import schemas as s
+from packages.domain.leave_types import DEFAULT_LEAVE_TYPES
 from tests.conftest import TEST_PASSWORD
 
 
@@ -233,6 +234,11 @@ def test_creation_is_audited_atomic_idempotent_and_does_not_grant_the_creator_ac
         assert response.status_code == 200, response.text
         me = client.get('/api/me').json()
         assert me['department']['id'] == department['id'] and 'admin' in me['roles']
+        leave_types = client.get('/api/leave-types')
+        assert leave_types.status_code == 200, leave_types.text
+        choices = leave_types.json()['leave_types']
+        assert [(row['name'], row['short_code'], row['colour']) for row in choices] == list(DEFAULT_LEAVE_TYPES)
+        assert all(row['department_id'] == department['id'] for row in choices)
         response = client.post('/auth/login', json={'username': 'operator', 'password': TEST_PASSWORD,
                                                    'department_id': department['id']})
         assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN', response.text
@@ -286,15 +292,16 @@ def test_preview_lists_org_settings_holders_lost_before_confirmation(department_
     value = payload(h)
     h.client('operator')
     admin, other = (h.seed['identities'][role] for role in ('admin', 'coordinator'))
+    new_person = h.configure('people', {'display_name': 'Synthetic administrator'})['record'] if new_first_admin else None
     with transaction(h.app.state.engine, write=True) as db:
         second = m.Department(organisation_id=h.seed['organisation_id'], name='Second department (test)')
         db.add(second)
         db.flush()
         for who, department_id in ((admin, second.id), (other, second.id), (other, h.seed['department_id'])):
             db.add(m.RoleBinding(identity_id=who, department_id=department_id, role='admin', starts_on=date(2020, 1, 1)))
-        if new_first_admin:
+        if new_person is not None:
             identity = m.Identity(issuer='local-development', subject='new-admin', display_name='New administrator (test)',
-                                  password_hash=db.get(m.Identity, admin).password_hash)
+                                  password_hash=db.get(m.Identity, admin).password_hash, person_id=new_person['id'])
             db.add(identity)
             db.flush()
             db.add(m.Account(identity_id=identity.id, username='new-admin', email='new@example.test', accepted_at=m.now()))

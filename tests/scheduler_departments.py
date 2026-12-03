@@ -6,6 +6,7 @@ up in the immutable snapshot, as the four-week department tests do.
 """
 import copy
 import uuid
+from collections import defaultdict
 from datetime import date, timedelta
 from random import Random
 
@@ -128,6 +129,57 @@ def department(h, seed, people=20, days=7, rules='full', leave_rate=0.05, clinic
     data['focus_ids'] = [shift['id'] for shift in data['shifts']]
     data.pop('generation_session_ids', None)
     return data, {'types': types, 'policies': names, 'trainees': trainees, 'away': away, 'minimum': minimum}
+
+
+def distinct_clinic_session_quota_department(h):
+    from packages.domain.validation import index_person_rows
+
+    policy = h.policy({'kind': 'block_quota', 'starts_on': START.isoformat(),
+        'ends_on': (START + timedelta(days=28)).isoformat(), 'metric': 'duties', 'comparison': 'minimum',
+        'amount': 1, 'proration_basis': 'countable_session_days', 'participation': ['trainee']})
+    data, info = department(h, 7, people=150, days=28, rules='none', leave_rate=0, clinics=9)
+    trainee = min(info['trainees'] - {info['away']})
+    for row in data['memberships']:
+        if row['person_id'] != trainee and row['category_id'] == h.seed['trainee_category']:
+            row['category_id'] = h.seed['category']
+
+    staffed = [shift for shift in data['shifts'] if shift['assignment_type_id'] != info['types']['night']]
+    [source_clinic] = staffed[0]['service_ids']
+    clinics = [source_clinic, *(_id('quota-clinic', index) for index in range(1, 9))]
+    for clinic in clinics[1:]:
+        data['services'][clinic] = {**data['services'][source_clinic], 'id': clinic, 'name': 'Synthetic parallel clinic'}
+    for key in ('eligibilities', 'grants'):
+        matching = [row for row in data[key] if row.get('service_id') == source_clinic]
+        data[key].extend({**row, 'id': _id(row['id'], clinic), 'service_id': clinic}
+                         for row in matching for clinic in clinics[1:])
+    for index, duty in enumerate(staffed):
+        duty['service_ids'] = [clinics[index % len(clinics)]]
+    data['_person_rows'] = index_person_rows(data)
+    return data, policy['id'], trainee
+
+
+def weekly_supervision_department(h):
+    """Month of parallel clinics with shared trainees and supervisors across each clinic's week."""
+    h.policy({'kind': 'spread_evenly', 'holder': 'supervisors', 'within': 'calendar_week',
+              'mode': 'levelled', 'maximum_gap': 1})
+    clinics = 9
+    data, info = department(h, 7, people=150, days=28, rules='none', leave_rate=0, clinics=clinics)
+    data['policies'].append(h.policy({'kind': 'minimum_cover', 'minimum': 1},
+        {'assignment_type_id': info['types']['pm'], 'category_ids': [h.seed['trainee_category']]}))
+    trainees = {row['person_id'] for row in data['memberships']
+                if row['category_id'] == h.seed['trainee_category']}
+    supervisors = sorted(set(data['people']) - trainees - {info['away']})
+    trainees = sorted(trainees - {info['away']})
+    groups = [supervisors[i::clinics] + trainees[i::clinics] for i in range(clinics)]
+    next_clinic = defaultdict(int)
+    population = {}
+    # Parallel rooms use distinct staff pools and the same pool recurs on successive days.
+    for shift in data['shifts']:
+        key = shift['start'][:10], shift['assignment_type_id']
+        population[shift['id']] = supervisors[:clinics] if key[1] == info['types']['night'] else groups[next_clinic[key]]
+        next_clinic[key] += 1
+    data['planning_population'] = population
+    return data
 
 
 def apply(data, result):
