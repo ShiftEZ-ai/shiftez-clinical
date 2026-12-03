@@ -140,11 +140,31 @@ CLAMP_AFTER_REDRAW = """() => { window.clampedAfterRedraw = new Promise(done => 
       const top = g.scrollTop;
       grid.style.removeProperty('display'); done(top); });
   }).observe(document.querySelector('#main'), {childList: true, subtree: true}); }); }"""
-# A frame registered before the redraw runs ahead of its landing callback. Exercise the clamp on each fitting frame
-# with a restored offset, so the last one crosses the actual handoff however many size deliveries the grid needed.
+# Exercise the clamp on each fitting frame with a restored offset, and once more at the handoff itself. The landing
+# clears the marker in its own animation-frame callback, which can run before this script's in that frame (whichever
+# was registered first), so a per-frame clamp alone can miss the last fitting frame: its scroll event then arrives
+# while the marker is still set and no later clamp is made. Test instrumentation only: the hook on #main (an own
+# property, removed once used) clamps the new grid just before the native removeAttribute clears the marker.
 LATE_CLAMP = """() => {
   const main = document.querySelector('#main'), grid = () => main.querySelector('.wk-scroller'), old = grid();
   let pending;
+  const clamp = g => {
+    const before = g.scrollTop, range = g.scrollHeight - g.clientHeight;
+    if (before <= 1) return;
+    const child = g.firstElementChild;
+    child.style.setProperty('display', 'none');
+    const short = g.scrollTop;
+    child.style.removeProperty('display');
+    pending = {before, range, short, regrown: g.scrollHeight - g.clientHeight};
+  };
+  main.removeAttribute = function (name) {
+    const g = grid();
+    if (name === 'data-placing-scroll' && this.hasAttribute(name) && g && g !== old) {
+      delete main.removeAttribute;
+      clamp(g);
+    }
+    return Element.prototype.removeAttribute.call(this, name);
+  };
   const heard = e => {
     if (!pending || e.target !== grid() || !e.isTrusted) return;
     if (!main.hasAttribute('data-placing-scroll')) {
@@ -158,14 +178,7 @@ LATE_CLAMP = """() => {
     const g = grid();
     if (g && g !== old) {
       if (!main.hasAttribute('data-placing-scroll')) return;
-      const before = g.scrollTop, range = g.scrollHeight - g.clientHeight;
-      if (before > 1) {
-        const child = g.firstElementChild;
-        child.style.setProperty('display', 'none');
-        const short = g.scrollTop;
-        child.style.removeProperty('display');
-        pending = {before, range, short, regrown: g.scrollHeight - g.clientHeight};
-      }
+      clamp(g);
     }
     requestAnimationFrame(frame);
   });
