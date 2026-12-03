@@ -834,6 +834,19 @@ def bootstrap(data, kind, base):
     return True
 
 
+def require_pr_body(body):
+    sections = ("What", "Why", "Test", "Changelog")
+    body = (body or "").replace("\r\n", "\n")
+    visible = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[ \t]*$|\Z)"
+                     r"|<!--.*?(?:-->|\Z)", "", body)
+    names = "|".join(sections)
+    headings = re.findall(rf"(?m)^(?:({names}):| {{0,3}}#{{1,6}}[ \t]+({names})[ \t]*:?[ \t]*$)", visible)
+    present = {label or heading for label, heading in headings}
+    missing = [section for section in sections if section not in present]
+    if missing:
+        raise ValueError("PR body is missing required sections: " + ", ".join(missing))
+
+
 def guard():
     data = event()
     default = default_branch(data)
@@ -846,6 +859,8 @@ def guard():
             return
         if pr["base"]["repo"]["id"] != REPOSITORY or type(data["number"]) is not int or data["number"] < 1:
             raise ValueError("Unexpected PR identity")
+        if os.environ.get("POLICY_CHECK_PR_BODY") == "true":
+            require_pr_body(pr.get("body"))
         base, head = commit(pr["base"]["sha"]), commit(pr["head"]["sha"])
         fetch(base, base)
         fetch("refs/pull/" + str(data["number"]) + "/head", head)
