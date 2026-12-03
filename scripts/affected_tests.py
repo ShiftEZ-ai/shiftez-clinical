@@ -440,9 +440,9 @@ def direct_test_owners(changed, candidate_tests, *, direct_only=False):
     return selected
 
 
-def web_graph():
+def web_graph(root=ROOT):
     """The source dependency graph shared by browser and compiled-client readers."""
-    web = {p.resolve(): p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "apps/web/src").rglob("*.ts")}
+    web = {p.resolve(): p.read_text(encoding="utf-8", errors="replace") for p in (root / "apps/web/src").rglob("*.ts")}
     importers = {p: set() for p in web}
     for source, text in web.items():
         try:
