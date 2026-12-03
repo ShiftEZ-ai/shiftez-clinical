@@ -240,7 +240,6 @@ def test_known_line_effect_approves_and_activates_in_one_command_without_checkbo
     pending = propose(h, 'duties_per_week', [broad, extra], policy_id=current['id'], revision=current['revision'],
         acknowledged=[broad['id']])['record']
     use_checked_activation(h)
-    h.clients.clear()
     refused = h.command('approver', 'policy.activate', {'reason': 'Missing receipt cannot approve'},
         pending['id'], pending['revision'], status=409)
     assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'

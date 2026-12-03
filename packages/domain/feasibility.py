@@ -250,9 +250,10 @@ INFEASIBLE_BASELINE_REPAIR = 'infeasible_baseline_repair'
 
 
 def repair_evidence_required(checks):
-    baseline, proposed = (checks.get(phase, {}) for phase in ('baseline', 'proposed'))
-    return (baseline.get('status') in {'requirements_conflict', 'unknown_time_limit'}
-            and proposed.get('status') != 'requirements_conflict')
+    baseline, proposed = (checks.get(phase, {}).get('status') for phase in ('baseline', 'proposed'))
+    # Two timeouts follow the ordinary incomplete-comparison rules.
+    return ((baseline == 'requirements_conflict' and proposed != 'requirements_conflict')
+            or (baseline == 'unknown_time_limit' and proposed not in {'unknown_time_limit', 'requirements_conflict'}))
 
 
 def _repair_baseline(check):

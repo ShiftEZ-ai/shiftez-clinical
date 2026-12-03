@@ -86,6 +86,9 @@ def test_reviewed_repair_requires_a_proven_baseline_and_a_current_receipt(h, mon
 
     if scenario == 'timeout':
         assert 'repair_evidence' not in result
+        review = h.get('approver', f"/api/policies/{policy['id']}/review")
+        assert not review['can_decide']
+        assert review['effect'][0]['activation_blocker'] == 'RULE_CHECK_UNRESOLVED'
         refused = h.command('approver', 'policy.activate', {**payload, 'acknowledge_unresolved': True},
                             policy['id'], policy['revision'], status=409)
         assert refused['error']['code'] == 'RULE_CHECK_UNRESOLVED'
@@ -374,6 +377,7 @@ def shortage_review(h, *, rule=None, scope=None):
 def use_checked_activation(h):
     h.settings = replace(h.settings, generation_engine='cp_sat')
     h.app = create_app(h.settings, engine=h.app.state.engine)
+    h.clients.clear()  # Cached clients still point at the old app.
 
 
 @pytest.mark.parametrize('drop_choice', [False, True])
