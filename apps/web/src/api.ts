@@ -32,7 +32,7 @@ type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
 function sessionLock<T>(run:()=>Promise<T>,signal?:AbortSignal){
   const locks=globalThis.navigator?.locks;
-  return locks?locks.request(SESSION_LOCK,{signal},run):run();
+  return locks?Promise.resolve(locks.request(SESSION_LOCK,{signal},run)):run();
 }
 async function sessionDeadline<T>(path:string,run:(signal:AbortSignal)=>Promise<T>){
   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),readTimeout(path));
