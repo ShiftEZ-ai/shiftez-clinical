@@ -108,7 +108,7 @@ def test_worker_releases_completed_resume_graph_on_success_or_failure(h, monkeyp
                     revision=workspace['revision'])['job']
     references, reclaimed = [], []
     original_claim, original_release = worker.claim_job, worker._release_job_memory
-    class ResumeGraph:
+    class ResumeGraph(dict):
         pass
     def claim(*args, **kwargs):
         value = original_claim(*args, **kwargs)

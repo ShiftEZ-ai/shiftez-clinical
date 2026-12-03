@@ -250,8 +250,8 @@ def test_job_list_reports_stored_candidate_evidence_count(h):
     assert listed['result']['candidate_evidence_count'] == stored_count == len(rows)
 
 
-@pytest.mark.postgres
-def test_department_generation_finish_prepares_before_the_writer(scale_harness, monkeypatch):
+@pytest.fixture
+def department_generation_finish(scale_harness, monkeypatch):
     from apps.api import serialization, snapshots
     from apps.worker import generation_evidence
     from packages.domain import cp_sat
@@ -412,22 +412,36 @@ def test_department_generation_finish_prepares_before_the_writer(scale_harness, 
     finally:
         event.remove(engine, 'before_cursor_execute', reads)
 
-    assert writer_work == []
-    assert len(saves) == 3 and max(saves) < 5
-    assert {(phase, shared) for phase, shared, _ in timings} == {
-        ('checkpoint', True), ('heartbeat', True), ('stage_candidate', False), ('finish', True)}
-    assert max(seconds for _, shared, seconds in timings if shared) < 5
     print('Generation writer seconds by phase:', {phase: max(seconds for name, _, seconds in timings if name == phase)
           for phase, _, _ in timings}, 'concurrent save seconds:', saves)
+    return engine, job_id, len(rows), writer_work, finish_reads, timings, saves
+
+
+@pytest.mark.postgres
+def test_department_generation_finish_prepares_before_the_writer(department_generation_finish):
+    engine, job_id, evidence_count, writer_work, finish_reads, timings, saves = department_generation_finish
+    assert writer_work == []
+    assert len(saves) == 3
+    # The lease heartbeat can commit the last checkpoint before the explicit flush.
+    assert {(phase, shared) for phase, shared, _ in timings} - {('checkpoint', True)} == {
+        ('heartbeat', True), ('stage_candidate', False), ('finish', True)}
     assert 0 < len(finish_reads) <= 12
     assert not any(re.search(r'jobs\.(?:input_snapshot|result)\b|FROM workspace_baselines', sql)
                                     for sql in finish_reads)
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
         assert job.status == 'succeeded' and worker.validated_proposal(job.result, job.input_fingerprint)
-        assert job.result[CANDIDATE_EVIDENCE_REF]['count'] == len(rows)
+        assert job.result[CANDIDATE_EVIDENCE_REF]['count'] == evidence_count
         assert db.scalar(select(func.count()).select_from(m.JobCandidateEvidence).where(
-            m.JobCandidateEvidence.job_id == job_id)) == len(rows)
+            m.JobCandidateEvidence.job_id == job_id)) == evidence_count
+
+
+@pytest.mark.postgres
+@pytest.mark.wall_benchmark
+def test_department_generation_writer_and_concurrent_save_budgets(department_generation_finish):
+    *_, timings, saves = department_generation_finish
+    assert max(saves) < 5
+    assert max(seconds for _, shared, seconds in timings if shared) < 5
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
