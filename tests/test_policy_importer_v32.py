@@ -450,6 +450,56 @@ TestReport.__init__ = conceal
         with self.assertRaisesRegex(ValueError, 'Unlisted disappeared'):
             node_census.compare({old}, {new}, set(), renames=renames)
 
+    def test_census_reserves_continuing_identities_in_mixed_module_edits(self):
+        path = "tests/test_example.py"
+        base, candidate = "a" * 40, "b" * 40
+        function = b"def test_old():\n    assert 7 > 3\n\n"
+        renamed = function.replace(b"test_old", b"test_new")
+        kept = b"def test_kept():\n    assert True\n"
+        retired = b"def test_retired():\n    assert 2 > 1\n"
+        parameter = (b'import pytest\n@pytest.mark.parametrize("value", [7], ids=["old"])\n'
+                     b"def test_case(value):\n    assert value > 3\n\n")
+        relabelled = parameter.replace(b'ids=["old"]', b'ids=["new"]')
+        kept_node = f"{path}::test_kept"
+        retired_node = f"{path}::test_retired"
+        cases = (
+            ("module_docstring", function + kept, b'"""Arithmetic examples."""\n' + renamed + kept,
+             "test_old", "test_new", {kept_node}, {kept_node}),
+            ("relabel_and_retire", parameter + retired, relabelled,
+             "test_case[old]", "test_case[new]", {retired_node}, set()),
+            ("rename_and_retire", function + retired, renamed,
+             "test_old", "test_new", {retired_node}, set()),
+        )
+
+        def ledger(nodes):
+            return json.dumps({"schema": 2, "removed": [], "removed_nodes": [
+                {"node": node, "owner": "test-owner", "reason": "Reviewed removal"} for node in sorted(nodes)
+            ]})
+
+        for edit, base_source, head_source, old_name, new_name, base_other, head_other in cases:
+            with self.subTest(edit=edit):
+                old, new = (maker.canonical_node(f"{path}::{name}") for name in (old_name, new_name))
+                before, after = {old} | base_other, {new} | head_other
+                possible, automatic = node_census.source_renames(
+                    before, after, lambda _: (base_source, head_source), maker.canonical_node)
+                self.assertEqual(possible, {old: new})
+                self.assertEqual(automatic, {})
+
+                retirements = base_other - head_other
+                retirement_ledger = ledger(retirements)
+                disguised_ledger = ledger(retirements | {old})
+                sources = {(base, path): base_source, (candidate, path): head_source}
+                with patch.object(policy, "read_file", side_effect=lambda rev, file: sources[rev, file]), \
+                     patch.object(trusted_verdict, "git") as git:
+                    with self.assertRaisesRegex(ValueError, "only add nodes"):
+                        trusted_verdict.compare_census(before, after, retirement_ledger, disguised_ledger,
+                                                       base, candidate, maker)
+                    for prior, proposed in ((ledger(set()), retirement_ledger), (disguised_ledger, disguised_ledger)):
+                        with self.assertRaises(ValueError) as refusal:
+                            trusted_verdict.compare_census(before, after, prior, proposed, base, candidate, maker)
+                        self.assertEqual(str(refusal.exception), f"Unlisted disappeared nodes: {old}")
+                git.assert_not_called()
+
     def test_identity_dependent_fixtures_and_wrappers_never_prove_renames(self):
         path = 'tests/test_a.py'
         fixture = ('import pytest\n@pytest.fixture\ndef state(request):\n    return request.node.callspec.id\n'
@@ -494,9 +544,17 @@ TestReport.__init__ = conceal
     def test_ambiguous_census_renames_are_refused_in_both_directions(self):
         single={'tests/test_a.py::test_old[x]'}
         multiple={'tests/test_a.py::test_new[x]','tests/test_a.py::test_other[x]'}
-        for before,after in ((single,multiple),(multiple,single)):
+        single_source = ('import pytest\n@pytest.mark.parametrize("case", ["x"])\n'
+                         'def test_old(case):\n    assert case\n')
+        multiple_source = (single_source.replace("test_old", "test_new")
+                           + single_source.removeprefix("import pytest\n").replace("test_old", "test_other"))
+        for before, after, base_source, head_source in (
+            (single, multiple, single_source, multiple_source),
+            (multiple, single, multiple_source, single_source),
+        ):
             with self.subTest(before=before):
-                _, renames = node_census.source_renames(before, after, lambda _: self.fail("ambiguous match"), str)
+                possible, renames = node_census.source_renames(before, after, lambda _: (base_source, head_source), str)
+                self.assertEqual(possible, {})
                 with self.assertRaisesRegex(ValueError,'Unlisted disappeared'):
                     node_census.compare(before,after,set(),renames=renames)
                 self.assertEqual(node_census.compare(before,after,before)['removed'],sorted(before))

@@ -1,5 +1,6 @@
 """Compare target-base and candidate collection; no unlisted in-file disappearance."""
 import ast
+from copy import copy
 import json
 import hashlib
 import os
@@ -190,23 +191,58 @@ def standalone_module(module):
     return True
 
 
+def declaration_groups(module, names):
+    groups = {}
+    for name in names:
+        definition = declaration(module, name)
+        if definition is not None:
+            normalized = copy(definition)
+            normalized.name = ""
+            groups.setdefault(ast.dump(normalized), []).append((name, definition))
+    return groups
+
+
+def relabelled_nodes(name, base_def, head_def, old_cases, new_cases, canonical):
+    if base_def is None or head_def is None:
+        return {}, False
+    base_table = explicit_labels(base_def, literal_only=False)
+    head_table = explicit_labels(head_def, literal_only=False)
+    if base_table is None or head_table is None or ast.dump(base_def) != ast.dump(head_def):
+        return {}, False
+    _, base_labels = base_table
+    _, head_labels = head_table
+    base_nodes = [canonical(f"{name}[{label}]") for label in base_labels]
+    head_nodes = [canonical(f"{name}[{label}]") for label in head_labels]
+    if (set(base_nodes) != {name + case for case in old_cases}
+            or set(head_nodes) != {name + case for case in new_cases}):
+        return {}, False
+    changed = {left: right for left, right in zip(base_nodes, head_nodes) if left != right}
+    if (changed.keys() != set(base_nodes) - set(head_nodes)
+            or set(changed.values()) != set(head_nodes) - set(base_nodes)):
+        return {}, False
+    # The collection hook derives PostgreSQL marks from this ID token.
+    same_marks = all(("postgresql" in left.split("-")) == ("postgresql" in right.split("-"))
+                     for left, right in zip(base_labels, head_labels))
+    return changed, same_marks
+
+
 def source_renames(before, after, read_sources, canonical):
-    """Find source rename pairs and the subset independent of module-level dispatch and fixtures."""
+    """Find continuing identities and the subset eligible for automatic approval."""
     if not (before - after and after - before):
         return {}, {}
     old, new = function_nodes(before), function_nodes(after)
-    candidates = {}
     old_groups, new_groups = rename_groups(old, new), rename_groups(new, old)
+    declaration_candidates, label_candidates = {}, {}
     for signature in old_groups.keys() & new_groups.keys():
-        if len(old_groups[signature]) == len(new_groups[signature]) == 1:
-            previous, = old_groups[signature]
-            current, = new_groups[signature]
-            candidates.setdefault(previous.split("::", 1)[0], []).append((previous, current))
+        scope, suffixes = signature
+        path = scope.split("::", 1)[0]
+        declaration_candidates.setdefault(path, []).append((old_groups[signature], new_groups[signature], suffixes))
     for name in old.keys() & new.keys():
         if len(old[name]) == len(new[name]) and old[name] != new[name]:
-            candidates.setdefault(name.split("::", 1)[0], []).append((name, name))
+            label_candidates.setdefault(name.split("::", 1)[0], []).append(name)
+
     possible, proven = {}, {}
-    for path, pairs in candidates.items():
+    for path in declaration_candidates.keys() | label_candidates.keys():
         base_source, head_source = read_sources(path)
         if base_source is None or head_source is None:
             continue
@@ -216,49 +252,40 @@ def source_renames(before, after, read_sources, canonical):
             if path.count("/") == 1:
                 try:
                     standalone = standalone_module(base_module) and standalone_module(head_module)
-                except (ValueError, TypeError):
+                except (SyntaxError, TypeError, ValueError, RecursionError):
                     pass  # Nonliteral inputs do not support automatic proof.
+
             renames = {}
-            for previous, current in pairs:
-                base_def = declaration(base_module, previous)
-                head_def = declaration(head_module, current)
-                if base_def is None or head_def is None:
-                    break
-                if previous != current:
-                    if standalone and old[previous] != {""}:
+            for base_names, head_names, suffixes in declaration_candidates.get(path, ()):
+                base_defs = declaration_groups(base_module, base_names)
+                head_defs = declaration_groups(head_module, head_names)
+                for shape in base_defs.keys() & head_defs.keys():
+                    if len(base_defs[shape]) != 1 or len(head_defs[shape]) != 1:
+                        continue
+                    (previous, base_def), = base_defs[shape]
+                    (current, head_def), = head_defs[shape]
+                    if standalone and suffixes != {""}:
                         table = explicit_labels(base_def, normalize=False)
                         standalone = table is not None and (
                             {canonical(f"{previous}[{label}]") for label in table[1]} ==
-                            {previous + suffix for suffix in old[previous]})
+                            {previous + suffix for suffix in suffixes})
                     base_def.name = head_def.name
-                    renames.update((previous + suffix, current + suffix) for suffix in old[previous])
-                    continue
-                base_table = explicit_labels(base_def, literal_only=standalone)
-                head_table = explicit_labels(head_def, literal_only=standalone)
-                if base_table is None or head_table is None:
-                    break
-                _, base_labels = base_table
-                _, head_labels = head_table
-                base_nodes = [canonical(f"{previous}[{label}]") for label in base_labels]
-                head_nodes = [canonical(f"{current}[{label}]") for label in head_labels]
-                if (set(base_nodes) != {previous + case for case in old[previous]}
-                        or set(head_nodes) != {current + case for case in new[current]}):
-                    break
-                # The collection hook in tests/conftest.py derives marks from this ID token.
-                if any(("postgresql" in left.split("-")) != ("postgresql" in right.split("-"))
-                       for left, right in zip(base_labels, head_labels)):
+                    renames.update((previous + suffix, current + suffix) for suffix in suffixes)
+            for name in label_candidates.get(path, ()):
+                try:
+                    changed, same_marks = relabelled_nodes(name, declaration(base_module, name),
+                                                           declaration(head_module, name),
+                                                           old[name], new[name], canonical)
+                except (SyntaxError, TypeError, ValueError, RecursionError):
                     standalone = False
-                changed = {left: right for left, right in zip(base_nodes, head_nodes) if left != right}
-                if (changed.keys() != set(base_nodes) - set(head_nodes)
-                        or set(changed.values()) != set(head_nodes) - set(base_nodes)):
-                    break
+                    continue
                 renames.update(changed)
-            else:
-                # Include module helpers, marks, and enclosing fixtures in the proof.
-                if ast.dump(base_module) == ast.dump(head_module):
-                    possible.update(renames)
-                    if standalone:
-                        proven.update(renames)
+                standalone = standalone and same_marks
+
+            # Other edits can prevent proof without turning a continuing declaration into a retirement.
+            possible.update(renames)
+            if standalone and renames and ast.dump(base_module) == ast.dump(head_module):
+                proven.update(renames)
         except (SyntaxError, TypeError, ValueError, RecursionError):
             continue
     return possible, proven

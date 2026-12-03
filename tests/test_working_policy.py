@@ -1548,14 +1548,27 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                    "GITHUB_REF": "refs/pull/1/merge" if event == "pull_request" else "refs/heads/" + branch,
                    "TRUSTED_BOOTSTRAP": "false", "RUNNER_TEMP": str(folder),
                    "UNIT_COUNT": "1", "BROWSER_COUNT": "1", "GITHUB_RUN_ID":"1", "GITHUB_RUN_ATTEMPT":"1"}
-            with patch.object(node_census,"base_nodes",return_value={"tests/test_a.py::test_a","tests/test_browser_a.py::test_a"}), patch.object(node_census,"removed_nodes",return_value=set()), patch.object(node_census,"emit") as emit_census, patch.object(verifier, "TRUSTED", trusted_root), patch.object(canaries, "verify_directory"), patch.object(sys, "argv", argv), patch.object(sys, "path", list(sys.path)), patch.dict(os.environ, env), \
-                 patch.object(verifier, "rename_context", return_value=True), \
-                 patch.object(verifier, "settings", return_value=config), \
-                 patch.dict(sys.modules, {"make_known_failures": maker}), patch.object(verifier, "git", side_effect=fake_git), \
-                 patch.object(policy, "git", fake_git), patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted) as fetched, \
-                 patch.object(policy, "accepted_dev_commit", return_value=base), \
-                 patch.object(policy, "event", return_value=payload), \
-                 patch.object(policy, "read_file", side_effect=object_read), contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(node_census, "base_nodes", return_value={
+                    "tests/test_a.py::test_a", "tests/test_browser_a.py::test_a"}))
+                stack.enter_context(patch.object(node_census, "removed_nodes", return_value=set()))
+                emit_census = stack.enter_context(patch.object(node_census, "emit"))
+                stack.enter_context(patch.object(verifier, "TRUSTED", trusted_root))
+                stack.enter_context(patch.object(canaries, "verify_directory"))
+                stack.enter_context(patch.object(sys, "argv", argv))
+                stack.enter_context(patch.object(sys, "path", list(sys.path)))
+                stack.enter_context(patch.dict(os.environ, env))
+                stack.enter_context(patch.object(verifier, "rename_context", return_value=True))
+                stack.enter_context(patch.object(verifier, "settings", return_value=config))
+                stack.enter_context(patch.dict(sys.modules, {"make_known_failures": maker}))
+                stack.enter_context(patch.object(verifier, "git", side_effect=fake_git))
+                stack.enter_context(patch.object(policy, "git", fake_git))
+                fetched = stack.enter_context(
+                    patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted))
+                stack.enter_context(patch.object(policy, "accepted_dev_commit", return_value=base))
+                stack.enter_context(patch.object(policy, "event", return_value=payload))
+                stack.enter_context(patch.object(policy, "read_file", side_effect=object_read))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 if old_base_pr:
                     import trusted_ci
                     with patch.object(trusted_ci, "settings", return_value=config), \
@@ -1716,8 +1729,9 @@ class BootstrapControlTests(unittest.TestCase):
         base, head = "a" * 40, "b" * 40
         source = "tests/test_a.py"
         old, renamed, kept = (f"{source}::test_{name}" for name in ("old", "renamed", "kept"))
-        before_code = b"def test_old():\n    assert True\n\ndef test_kept():\n    assert True\n"
-        after_code = before_code.replace(b"test_old", b"test_renamed")
+        removed_code = b"def test_kept():\n    assert True\n"
+        before_code = b"def test_old():\n    assert True\n\n" + removed_code
+        renamed_code = before_code.replace(b"test_old", b"test_renamed")
         old_ledger = b'{"schema":1,"removed":[]}'
         empty = b'{"schema":2,"removed":[],"removed_nodes":[]}'
 
@@ -1726,15 +1740,15 @@ class BootstrapControlTests(unittest.TestCase):
                 {"node": node, "owner": "test-owner", "reason": "Reviewed removal"}]}).encode()
 
         cases = (
-            ("initial_kept", None, removal(kept), {renamed, kept}, "only add nodes"),
-            ("initial_renamed", None, removal(old), {renamed, kept}, "only add nodes"),
-            ("appended_renamed", empty, removal(old), {renamed, kept}, "only add nodes"),
-            ("unlisted_renamed", None, empty, {renamed, kept}, "Unlisted disappeared"),
-            ("initial_removed", None, removal(old), {kept}, None),
-            ("existing_reviewed", removal(old), removal(old), {kept}, None),
-            ("legacy_unchanged", old_ledger, old_ledger, {old, kept}, None),
+            ("initial_kept", None, removal(kept), renamed_code, {renamed, kept}, "only add nodes"),
+            ("initial_renamed", None, removal(old), renamed_code, {renamed, kept}, "only add nodes"),
+            ("appended_renamed", empty, removal(old), renamed_code, {renamed, kept}, "only add nodes"),
+            ("unlisted_renamed", None, empty, renamed_code, {renamed, kept}, "Unlisted disappeared"),
+            ("initial_removed", None, removal(old), removed_code, {kept}, None),
+            ("existing_reviewed", removal(old), removal(old), removed_code, {kept}, None),
+            ("legacy_unchanged", old_ledger, old_ledger, before_code, {old, kept}, None),
         )
-        for name, previous, candidate, collected, refusal in cases:
+        for name, previous, candidate, after_code, collected, refusal in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
                 root = Path(folder)
                 files = {(head, policy.KNOWN): None, (base, source): before_code, (head, source): after_code,
@@ -1758,6 +1772,10 @@ class BootstrapControlTests(unittest.TestCase):
                             verifier.bootstrap_verdict(*args)
                 self.assertIn((base, "ci/removed-tests.json"), [call.args for call in read.call_args_list])
                 self.assertEqual((root / "out/verdict.json").is_file(), refusal is None)
+                if refusal is None:
+                    census = json.loads((root / "out/node-census.json").read_bytes())
+                    self.assertEqual(census["removed"], sorted({old, kept} - collected))
+                    self.assertEqual(census["renamed"], [])
 
 
     def test_findings_request_the_control_label_only_for_tier1_rows(self):
