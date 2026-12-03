@@ -25,8 +25,10 @@ def request(h, policy, starts='2026-10-04', ends='2026-10-11'):
 
 
 def issued_publication(h, publication_id):
-    # `operational.as_of` is the read time of the live absence overlay (d32430440), not issued evidence.
+    # The live read stamps and overlay time are separate from issued evidence.
     read = h.get('auditor', '/api/publications/' + publication_id)
+    read.pop('current_input_revision')
+    read.pop('current_availability_revision')
     return {**read, 'operational': {k: v for k, v in read['operational'].items() if k != 'as_of'}}
 
 

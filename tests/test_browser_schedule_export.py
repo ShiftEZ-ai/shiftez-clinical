@@ -517,7 +517,7 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
             if cells != 'codes':
                 expect(dialog.get_by_role('radio', name='This view', exact=True)).to_be_checked()
         else:
-            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=re.compile('^(Print / PDF|PDF)$')).click()
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=re.compile(r'^(Print \/ PDF|PDF)$')).click()
         dialog.get_by_label('Range', exact=True).select_option('dates')
         dialog.get_by_label('Page break', exact=True).select_option('none')
         action = dialog.get_by_role('button', name='Save PNG' if image else 'Print…', exact=True)

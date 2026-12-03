@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import Text, cast, delete, func, or_, select
-from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.auth import department_roles, require_role
@@ -817,16 +816,18 @@ def reported_duties(db, department_id, *filters):
                      R.person_id == A.person_id, R.start == A.start, R.end == A.end,
                      P.id == action['publication_id'].as_string(),
                      S.id == action['shift_id'].as_string(), *filters).cte(recursive=True))
-    old_shift, old_assignment = aliased(S), aliased(A)
+    # These predecessor IDs already passed the scoped query. Match only those exact rows.
+    shifts, assignments = S.__table__, A.__table__
+    old_shift, old_assignment = shifts.alias('reported_shift'), assignments.alias('reported_assignment')
 
     def services(shift):
-        return select(m.ShiftService.service_id).where(m.ShiftService.shift_id == shift.id).correlate(shift)
+        return select(m.ShiftService.service_id).where(m.ShiftService.shift_id == shift.c.id).correlate(shift)
 
     def same_values(left, right):
         return ~left.except_(right).exists() & ~right.except_(left).exists()
 
     def same_json(model, old, field):
-        left, right = getattr(model, field), getattr(old, field)
+        left, right = model.c[field], old.c[field]
         # Snapshot objects can carry the same fields in another order. Array order is significant.
         if db.get_bind().dialect.name == 'postgresql':
             from sqlalchemy.dialects.postgresql import JSONB
@@ -839,30 +840,31 @@ def reported_duties(db, department_id, *filters):
         return (cast(left, Text) == cast(right, Text)) | same_values(entries(left, model), entries(right, old))
 
     def unique_lineage(shift):
-        sibling = aliased(S)
-        return ~select(sibling.id).where(sibling.workspace_id == shift.workspace_id, sibling.id != shift.id,
-            func.coalesce(sibling.lineage_id, sibling.id) == func.coalesce(shift.lineage_id, shift.id)).correlate(shift).exists()
+        sibling = shifts.alias()
+        return ~select(sibling.c.id).where(sibling.c.workspace_id == shift.c.workspace_id, sibling.c.id != shift.c.id,
+            func.coalesce(sibling.c.lineage_id, sibling.c.id) == func.coalesce(shift.c.lineage_id, shift.c.id)
+        ).correlate(shift).exists()
 
-    old_services, new_services = services(old_shift), services(S)
+    old_services, new_services = services(old_shift), services(shifts)
     return duties.union_all(
         select(duties.c.request_id, P.id, S.id, A.id).select_from(duties)
-        .join(old_shift, old_shift.id == duties.c.shift_id)
-        .join(old_assignment, old_assignment.id == duties.c.assignment_id)
+        .join(old_shift, old_shift.c.id == duties.c.shift_id)
+        .join(old_assignment, old_assignment.c.id == duties.c.assignment_id)
         .join(P, P.supersedes_id == duties.c.publication_id)
         .join(S, S.workspace_id == P.workspace_id).join(A, A.shift_id == S.id)
         .where(P.department_id == department_id, S.cancelled.is_(False),
-               S.lineage_id == func.coalesce(old_shift.lineage_id, old_shift.id),
-               S.start == old_shift.start, S.end == old_shift.end, S.location_id == old_shift.location_id,
-               unique_lineage(old_shift), unique_lineage(S), S.assignment_type_id == old_shift.assignment_type_id,
-               S.type_revision == old_shift.type_revision, S.series_id.is_not_distinct_from(old_shift.series_id),
-               S.occurrence_on.is_not_distinct_from(old_shift.occurrence_on),
-               same_json(S, old_shift, 'attributes'), same_json(S, old_shift, 'type_snapshot'),
+               S.lineage_id == func.coalesce(old_shift.c.lineage_id, old_shift.c.id),
+               S.start == old_shift.c.start, S.end == old_shift.c.end, S.location_id == old_shift.c.location_id,
+               unique_lineage(old_shift), unique_lineage(shifts), S.assignment_type_id == old_shift.c.assignment_type_id,
+               S.type_revision == old_shift.c.type_revision, S.series_id.is_not_distinct_from(old_shift.c.series_id),
+               S.occurrence_on.is_not_distinct_from(old_shift.c.occurrence_on),
+               same_json(shifts, old_shift, 'attributes'), same_json(shifts, old_shift, 'type_snapshot'),
                same_values(old_services, new_services),
-               A.person_id == old_assignment.person_id, A.start == old_assignment.start,
-               A.end == old_assignment.end, A.participation == old_assignment.participation,
-               A.overtime == old_assignment.overtime, A.team_lead == old_assignment.team_lead,
-               A.supervisor_person_id.is_not_distinct_from(old_assignment.supervisor_person_id),
-               same_json(A, old_assignment, 'segments')))
+               A.person_id == old_assignment.c.person_id, A.start == old_assignment.c.start,
+               A.end == old_assignment.c.end, A.participation == old_assignment.c.participation,
+               A.overtime == old_assignment.c.overtime, A.team_lead == old_assignment.c.team_lead,
+               A.supervisor_person_id.is_not_distinct_from(old_assignment.c.supervisor_person_id),
+               same_json(assignments, old_assignment, 'segments')))
 
 
 def current_reported_duties(db, actor, *filters):

@@ -417,12 +417,12 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
         check(cleared, '', grid=viewport == PHONE)
         check(weekly, generic, grid=viewport == PHONE)
         navigate(page, 'schedule/list/2026-10-05?range=week')
-        clear_row = view.locator(f'tbody tr[data-session="{cleared}"]')
+        clear_row = view.locator(f'[data-row][data-session="{cleared}"]')
         expect(clear_row).to_be_visible()
         expect(clear_row).not_to_contain_text('Absent · needs cover')
         expect(clear_row).not_to_contain_text('(absent)')
         for sid in (weekly, approved, other, reported):
-            expect(view.locator(f'tbody tr[data-session="{sid}"]')).to_contain_text('Absent · needs cover')
+            expect(view.locator(f'[data-row][data-session="{sid}"]')).to_contain_text('Absent · needs cover')
         assert sum('/api/availability?' in url for url in reads) == warmed + int(role == 'staff')
         if viewport != PHONE:
             navigate(page, 'schedule/day/2026-10-07')
@@ -734,6 +734,7 @@ def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browse
     assert [r['kind'] for r in page_data['availability'] if r['counts_as_unavailable']] == ['approved_leave']
     shifts = h.get('staff', '/api/schedule/sessions?' + window)['shifts']
     assert {s['id'] for s in shifts} == {omitted, approved, unaffected}
+    assignments = {s['id']: next(p['id'] for p in s['participants'] if p['person_id'] == person) for s in shifts}
     assert {s['id'] for s in shifts if any(c['code'] == 'UNAVAILABLE' and c['person_id'] == person
                                            for c in s.get('double_booking_conflicts', []))} == {omitted, approved}
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
@@ -759,7 +760,7 @@ def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browse
                         expect(notice).to_have_count(0)
                 else:
                     cell = view.locator(f'.wk-cell[data-session~="{shift}"]')
-                    duty = cell.locator(f'.pchip[data-person="{person}"]')
+                    duty = cell.locator(f'.pchip[data-assignment="{assignments[shift]}"]')
                     expect(duty).to_be_visible()
                     absent = re.compile(r'\babsent\b')
                     if blocked:

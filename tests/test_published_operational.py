@@ -212,7 +212,9 @@ def test_report_needs_an_unchanged_unambiguous_amendment(h, change):
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_legacy_shorter_reservation_uses_own_bounds_on_published_reads(h):
+def test_legacy_shorter_reservation_uses_own_bounds_on_published_reads(h, monkeypatch):
+    from apps.api.services import schedule_view
+
     person, peer = h.seed['people'][:2]
     identity(h, 'staff_peer', ['staff'], peer)
     workspace = h.workspace('Issued reservations')
@@ -225,21 +227,26 @@ def test_legacy_shorter_reservation_uses_own_bounds_on_published_reads(h):
     pub = h.publish(workspace)['publication_id']
     staff = '/api/schedule/sessions?start=2026-10-05&end=2026-10-07'
     publication = '/api/publications/'+pub
-    # Begin with valid full reservations. Present older, shorter reservations only at the read boundary.
-    with transaction(h.app.state.engine, write=True) as db:
-        from copy import deepcopy
-        issued = db.get(m.Publication, pub)
-        snapshot = deepcopy(issued.snapshot)
-        for shift in snapshot['shifts']:
-            assert shift['id'] in duties
-            owner = next(p for p in shift['participants'] if p['person_id'] == person)
-            assert aware(owner['start']) == aware(shift['start']) and aware(owner['end']) == aware(shift['end'])
-            shorter = aware(shift['start']) + timedelta(hours=1)
-            assignment = db.get(m.Assignment, owner['id'])
-            assignment.start = shorter
-            owner['start'] = shorter.isoformat()
-            owner['segments'] = assignment.segments = []
-        issued.snapshot = snapshot
+    # Supply the legacy reservation to the real overlap reader without changing the issued rows or snapshot.
+    overlap_flags = schedule_view.session_overlap_flags
+
+    def legacy_reservation(db, actor, shifts, zone, **kwargs):
+        def shorten(row):
+            if row['id'] not in duties:
+                return row
+            participants = []
+            for assignment in row['participants']:
+                if assignment['person_id'] == person:
+                    assert aware(assignment['start']) == aware(row['start'])
+                    assert aware(assignment['end']) == aware(row['end'])
+                    start = (aware(row['start']) + timedelta(hours=1)).isoformat()
+                    assignment = {**assignment, 'start': start, 'segments': []}
+                participants.append(assignment)
+            return {**row, 'participants': participants}
+
+        return overlap_flags(db, actor, [shorten(row) for row in shifts], zone, **kwargs)
+
+    monkeypatch.setattr(schedule_view, 'session_overlap_flags', legacy_reservation)
 
     # Both overlap the enclosing session. Only the second overlaps this person's actual reservation.
     absence(h, 'leave', '2026-10-05T09:00:00+03:00', '2026-10-05T10:00:00+03:00')
