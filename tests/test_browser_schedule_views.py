@@ -467,10 +467,17 @@ def restored_week(page, day='2026-12-09', edit='none', *, live_checked=False):
     return count
 
 
-@pytest.mark.parametrize('fail', [False, True], ids=['year-loaded', 'year-read-failed'])
-def test_opening_another_rota_never_mixes_its_bar_with_the_old_body(browser, live_server, h, fail):
+def test_opening_another_rota_never_mixes_its_bar_with_the_old_body(browser, live_server, h):
     """S-27: from the published week, opening a draft's Year view while its days still load: the top bar names the draft
     and the old body (its New rota toolbar, its empty week) has already given way to the loading skeleton."""
+    open_another_rotas_year(browser, live_server, h, fail=False)
+
+
+def test_a_year_read_failure_releases_the_outgoing_grid_scroll_listener(browser, live_server, h):
+    open_another_rotas_year(browser, live_server, h, fail=True)
+
+
+def open_another_rotas_year(browser, live_server, h, *, fail):
     _, d = october(h)
     held = []
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -501,10 +508,17 @@ def test_opening_another_rota_never_mixes_its_bar_with_the_old_body(browser, liv
         context.close()
 
 
-@pytest.mark.parametrize('from_draft', [False, True], ids=['published-week', 'another-draft'])
-def test_a_rota_that_fails_to_load_is_a_page_error_not_stale_data(browser, live_server, h, from_draft):
+def test_a_rota_that_fails_to_load_is_a_page_error_not_stale_data(browser, live_server, h):
     """S-28 (lane test "500 → page error"): opening a draft whose read fails says this page didn't load, with Retry and a
     way to the schedule without it, instead of "Couldn't refresh" over the previous, unrelated page."""
+    open_a_rota_that_fails_to_load(browser, live_server, h, from_draft=False)
+
+
+def test_a_rota_read_failure_releases_the_previous_drafts_scroll_listener(browser, live_server, h):
+    open_a_rota_that_fails_to_load(browser, live_server, h, from_draft=True)
+
+
+def open_a_rota_that_fails_to_load(browser, live_server, h, *, from_draft):
     _, d = october(h)
     origin = 'none'
     if from_draft:
