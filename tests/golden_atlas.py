@@ -49,7 +49,7 @@ def check_first_place_choices(data, ids, spec):
             assert names.index('fill:trainee_places:10') < names.index('staffing')
 
     def with_fair_share(snapshot):
-        fair = deepcopy(policy(snapshot, ids['prefer_first']))
+        fair = deepcopy(policy(original, ids['prefer_first']))
         fair.update(id=str(uuid5(NAMESPACE_URL, fair['id'] + ':equal-share')), kind='balance_goal',
                     name='Fair share')
         fair['definition'] = PolicyDefinition.model_validate({
