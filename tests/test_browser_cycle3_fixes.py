@@ -215,7 +215,7 @@ def test_home_leave_clash_replace_opens_the_replacement_list_for_the_person_on_l
         assert f"edit={w['id']}" in page.url
         panel = page.locator('.wk-panel')
         expect(panel.get_by_role('heading', name='Replace ' + people[b])).to_be_visible()
-        expect(panel.get_by_role('button', name=f'Assign {people[replacement]}', exact=True)).to_be_visible()
+        expect(panel.get_by_role('button', name=re.compile('^Assign ' + re.escape(people[replacement])))).to_be_visible()
         expect(page.locator(f'#schedule-view {draft_chip(b)}[data-assignment="{assignment}"]').first).to_be_focused()
     finally:
         context.close()

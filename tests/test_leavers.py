@@ -1,5 +1,6 @@
 """person.anonymise: a leaver's personal details are removed; rotas, publications and the audit log stay intact."""
 import json
+import re
 import pytest
 from sqlalchemy import select
 from apps.api import models as m
@@ -17,6 +18,8 @@ CONTACT_VALUES = {
     "work_extension": "1234",
     "pager": "4321",
 }
+# Short digit values can occur inside an ID, so whole-row searches drop IDs first.
+ID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def set_contact(h, person_id, legacy_field, value):
@@ -63,6 +66,9 @@ def test_anonymised_leaver_is_absent_from_other_directory_and_people_reads(reque
         for field in leavers.ANONYMISED_FIELDS:
             assert row.get(field, "") == "", field
         assert not row.get("contacts")
+        if reader == role:
+            text = ID_TEXT.sub("", json.dumps(row)).replace(person["id"][:8], "")
+            assert all(value not in text for value in (*original.values(), *CONTACT_VALUES.values())), text
 
 
 def test_anonymise_a_leaver(h, tmp_path):
