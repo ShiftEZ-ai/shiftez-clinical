@@ -262,7 +262,7 @@ def test_hours_reuse_keeps_counted_and_focal_intervals_distinct():
 def test_create_impact_reuses_workload_calculations_at_department_scale(scale_harness, monkeypatch, backend):
     freeze_clock(monkeypatch, datetime(2026, 10, 15, 12, tzinfo=timezone.utc))
     h = scale_harness(backend)
-    read_department(h)
+    read_department(h, quota=True)
     h.client('admin')
     evaluate_preview = preview_service.evaluate_preview
     workload_actual = validation.workload_actual
@@ -308,7 +308,7 @@ def test_create_impact_reuses_workload_calculations_at_department_scale(scale_ha
 def spread_department(h):
     """The standard department with its duty rows spread across forty forward rotas."""
     engine = h.app.state.engine
-    source = read_department(h)
+    source = read_department(h, quota=True)
     with transaction(engine, write=True) as db:
         first = db.get(m.Workspace, source['id'])
         workspaces = [m.Workspace(department_id=first.department_id, name=f'Impact rota {i:02}',

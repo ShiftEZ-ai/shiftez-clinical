@@ -240,7 +240,7 @@ def test_department_scale_workload_bounds_duty_applicability(scale_harness, monk
     from packages.domain import validation
 
     h = scale_harness(backend)
-    w = read_department(h)
+    w = read_department(h, quota=True)
     with transaction(h.app.state.engine) as db:
         shifts = workspace_shifts(db, w['id'])
     assert len(shifts) >= 500

@@ -80,21 +80,23 @@ def insert_read_policies(h, policies):
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
 
 
-def read_department(h, goals=False):
+def read_department(h, goals=False, *, quota=False):
+    # Write benchmarks share this fixture and require eligible replacements. Read benchmarks opt in to quotas.
     w, data, _, _ = scale_department(h)
     people = list(data['people'])
     policies = [rule(data, f'Scale read rule {n}', {'kind': 'max_hours', 'hours': 40 + n % 10},
                      {'person_ids': [people[n % len(people)]]} if n < 850 else
                      {'service_ids': [h.seed['services'][n % 2]]} if n < 930 else {})
                 for n in range(1000)]
-    policies.append(scale_read_quota(h, data['workspace']))
+    if quota:
+        policies.append(scale_read_quota(h, data['workspace']))
     if goals:
         policies += [rule(data, f'Scale {period} {metric}', {'kind': 'balance_goal', 'metric': metric,
                      'aim': 'equal_share', 'period': period, **({'period_days': 84} if period == 'rolling' else {})},
                      severity='advisory') for period in ('rota', 'month', 'rolling')
                      for metric in ('duties', 'hours', 'session_units', 'weekends')]
     insert_read_policies(h, policies)
-    return h.refresh_draft_baseline(w)
+    return h.refresh_draft_baseline(w) if quota else w
 
 
 def test_full_workspace_does_not_walk_the_projection_in_fastapi(scale_harness, monkeypatch):
@@ -146,7 +148,7 @@ def test_full_workspace_shift_rows_avoid_deep_json_conversion(scale_harness, mon
 @pytest.fixture(scope='module', params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def person_fairness_measurement(request, scale_harness):
     h = scale_harness(request.param)
-    w = read_department(h, goals=True)
+    w = read_department(h, goals=True, quota=True)
     with transaction(h.app.state.engine) as db:
         data = person_fairness.domain_snapshot(db, db.get(m.Workspace, w['id']), current_scheduling=True)
     person = data['shifts'][0]['participants'][0]['person_id']
@@ -201,7 +203,7 @@ def test_department_person_fairness_wall_benchmark(person_fairness_measurement):
 @pytest.fixture(scope='module', params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def department_rule_map_measurement(request, scale_harness):
     h = scale_harness(request.param)
-    w = read_department(h, goals=True)
+    w = read_department(h, goals=True, quota=True)
     data = h.snapshot(w)
     h.client('coordinator')
     with pytest.MonkeyPatch.context() as monkeypatch:
@@ -237,7 +239,7 @@ def test_department_rule_map_wall_benchmark(department_rule_map_measurement):
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_department_boot_catalogues(database, request):
     h = request.getfixturevalue(database)
-    read_department(h)
+    read_department(h, quota=True)
     client = h.client('coordinator')
     boot, metrics = measure(h, 'catalogues-boot', lambda: client.get('/api/catalogues?boot=true'))
     assert boot.status_code == 200
