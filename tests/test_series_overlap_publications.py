@@ -12,7 +12,7 @@ from apps.api.db import transaction
 from apps.api.snapshots import publication_snapshot
 from packages.contracts.schemas import MAX_DUTY_DURATION_MINUTES, PERMISSIONS, ROLE_NAMES
 from packages.domain.time import aware
-from tests.governance_support import add_department_people, identity
+from tests.governance_support import add_department_people, identity, without_current_duty_revisions
 from tests.test_leave_disclosure import setting
 from tests.test_schedule_window import _big_month
 from tests.test_series_overlap_leave_flags import absence, leave_values, NOTE
@@ -53,7 +53,7 @@ def test_publication_leave_flags_obey_the_reader_and_display_setting_without_cha
     workspace = h.shift(h.workspace(), *DAY, people=[own, other])['workspace']
     publication = h.publish(workspace)['publication_id']
     path = '/api/publications/' + publication
-    before = h.get('coordinator', path)
+    before = without_current_duty_revisions(h, 'coordinator', h.get('coordinator', path))
     with transaction(h.app.state.engine) as db:
         issued = db.get(m.Publication, publication)
         evidence = copy.deepcopy((issued.snapshot, issued.validation))
@@ -90,7 +90,8 @@ def test_publication_leave_flags_obey_the_reader_and_display_setting_without_cha
             assert flags(body['snapshot']['shifts']) == flags(h.get(role, WINDOW)['shifts'])
     for row in recorded:
         h.command('coordinator', 'availability.retract', {'reason': 'Synthetic leave cancelled'}, row['id'], row['revision'])
-    assert h.get('coordinator', path) == before
+    after = without_current_duty_revisions(h, 'coordinator', h.get('coordinator', path))
+    assert after == before
     with transaction(h.app.state.engine) as db:
         issued = db.get(m.Publication, publication)
         assert (issued.snapshot, issued.validation) == evidence

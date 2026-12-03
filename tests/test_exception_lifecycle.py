@@ -14,6 +14,7 @@ from packages.contracts import schemas as s
 from packages.domain.rule_catalogue_migration import lines_of
 from packages.domain.time import now, pin_clock
 from packages.domain.validation import evaluate
+from .governance_support import without_current_duty_revisions
 
 
 REASON = 'Synthetic exception lifecycle review'
@@ -26,9 +27,7 @@ def request(h, policy, starts='2026-10-04', ends='2026-10-11'):
 
 def issued_publication(h, publication_id):
     # The live read stamps and overlay time are separate from issued evidence.
-    read = h.get('auditor', '/api/publications/' + publication_id)
-    read.pop('current_input_revision')
-    read.pop('current_availability_revision')
+    read = without_current_duty_revisions(h, 'auditor', h.get('auditor', '/api/publications/' + publication_id))
     return {**read, 'operational': {k: v for k, v in read['operational'].items() if k != 'as_of'}}
 
 

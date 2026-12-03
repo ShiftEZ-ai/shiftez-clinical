@@ -10,11 +10,10 @@ SRC = Path(__file__).resolve().parents[1] / "apps" / "web" / "src"
 
 # module -> caches its onSessionReset callbacks must forget
 CACHES = {
-    "app.ts": ["keptAccess", "accessRead", "academicCache", "liveChecks", "pillCounts", "leaveRead", "draftChoice", "baselineDriftCache"],
+    "app.ts": ["keptAccess", "accessRead", "academicCache", "liveChecks", "pillCounts", "draftChoice", "baselineDriftCache"],
     "baseline_drift.ts": ["seenInputs"],  # its epoch is a counter: keys from a past account are cleared with baselineDriftCache
     "planner_week.ts": ["ruleCache"],  # held fill asks: asks.reset(), guarded in test_web_ssot_guards.py
     "planner_why.ts": ["cache"],
-    "planner_people.ts": ["leaveCache"],
     "person_timeline.ts": ["available"],
     "requests.ts": ["choiceNames"],
     "rule_catalogue.ts": ["proposedDrafts", "pendingLines", "schema", "drafts", "checked"],
@@ -44,6 +43,19 @@ def test_per_account_caches_are_forgotten_on_session_reset():
             definition = src[src.index(f"const {helper}="):][:300].split(chr(10), 1)[0]
             missing = [n for n in names if not re.search(rf"\b{n}\s*=\s*null", definition)]
             assert not missing, f"{owner}: {helper}() does not forget {missing}"
+
+
+def test_schedule_leave_uses_the_shared_cache_cleared_on_session_reset():
+    schedule = (SRC / "schedule.ts").read_text(encoding="utf-8")
+    start = schedule.index("export function scheduleLeave(")
+    assert "return keptRead(" in schedule[start:schedule.index("\n}", start)]
+
+    api = (SRC / "api.ts").read_text(encoding="utf-8")
+    reset = api.split("export function clearSessionState()", 1)[1].splitlines()[0]
+    assert "forgetKept()" in reset
+    forget = api.split("const forgetKept=", 1)[1].splitlines()[0]
+    assert "keptGroups.values()" in forget
+    assert all(f"g.{name}.clear()" in forget for name in ("entries", "running", "queued"))
 
 
 def test_sign_in_screen_clears_the_session():

@@ -12,7 +12,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .governance_support import developer, identity, route
+from .governance_support import developer, identity, route, without_current_duty_revisions
 from .test_browser import expect_loaded, browser, live_server, sign_in, navigate, save_dialog, decide, open_rota  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -33,8 +33,8 @@ def command_response(kind):
 
 
 def issued_evidence(h, publication_id):
-    """The publication as read, without the live absence overlay's read time (its fingerprint still covers its content)."""
-    read = h.get('coordinator', '/api/publications/' + publication_id)
+    """The publication with its live revision stamps and observation time accounted for separately."""
+    read = without_current_duty_revisions(h, 'coordinator', h.get('coordinator', '/api/publications/' + publication_id))
     return {**read, 'operational': {k: v for k, v in (read.get('operational') or {}).items() if k != 'as_of'}}
 
 
