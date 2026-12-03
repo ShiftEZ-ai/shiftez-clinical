@@ -1110,16 +1110,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_overflow.py::test_no_page_overflows_overlaps_or_clips[case-cneflnfndhjgkipajclafdpoelocnealdjgepjbfcahmoipmfmijaonmbdpghlfh]",
-    "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 975,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_p2_groups.py::test_a_private_draft_is_created_from_the_rota_shared_one_way_and_view_only_for_others",
     "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
     "owner": "maintainers",
