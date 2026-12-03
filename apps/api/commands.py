@@ -1133,6 +1133,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                 payload_hash=payload_hash, result=receipt_result(command.kind, result)))
         override_blockers = db.info.pop('_assignment_override_blockers', [])
         reason = str(command.payload.get("reason", command.kind))[:500]
+        if command.kind == 'workspace.baseline.refresh.apply':
+            reason = result['reason']
         if command.kind == 'request.create' and command.payload.get('kind') == 'absence_report':
             reason = 'Absence reported'
         if command.kind in {'workspace.approve', 'policy.activate', 'policy.activate_many'}:
@@ -1204,10 +1206,11 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            'contact_id': result['record']['id']}
                                                           if command.kind == 'person.contact.set' else {}),
                                                        **({'baseline_refresh': {
+                                                           'comparison_hash': result['comparison_hash'],
                                                            'decisions': result.get('decisions', {}),
-                                                           'conflicts': result.get('conflicts', []),
+                                                           'conflicts': result['reviewed_conflicts'],
                                                            'snapshot_hash': result.get('snapshot_hash') or (result.get('baseline') or {}).get('snapshot_hash')
-                                                       }} if command.kind.startswith('workspace.baseline.refresh.') else {}),
+                                                       }} if command.kind == 'workspace.baseline.refresh.apply' else {}),
                                                        **({'context_check_evidence': result['context_check_evidence']}
                                                           if result.get('context_check_evidence') else {}),
                                                        **({"batch_id": result["batch_id"], "count": result["count"]}
@@ -1309,6 +1312,9 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
+            if command.kind == 'workspace.baseline.refresh.preview':
+                planner_tools.assert_precondition(db, actor, command)
+                return dispatch(db, actor, command, settings)
             if command.kind == 'department.create':
                 from .services.departments import require_test_deployment
                 require_test_deployment(settings)
@@ -1338,7 +1344,8 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             submitted = command.model_dump(mode='json')
             if command.expected_fingerprint is None:
                 submitted.pop('expected_fingerprint')
-            error.details = {**(error.details or {}), 'recoverable': True, 'submitted_edit': submitted}
+            error.details = {**(error.details or {}),
+                             'recoverable': command.kind != 'workspace.baseline.refresh.apply', 'submitted_edit': submitted}
             # Draft editors can keep their optimistic copy only when the
             # command replaced exactly the revision they displayed.  Make the
             # concurrency outcome explicit so the client performs a full read.

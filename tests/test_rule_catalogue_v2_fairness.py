@@ -10,9 +10,11 @@ from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.serialization import record
 from apps.api.snapshots import domain_snapshot
+from apps.api.workspace_baselines import latest, verify
 from packages.domain import fairness as f
 from packages.domain.conditions import active_rules
 from tests.test_rule_catalogue_v2_api import proposed
+from tests.test_workspace_baselines import refresh_state
 
 
 def convert(h):
@@ -21,13 +23,14 @@ def convert(h):
               change['id'], change['revision'])
 
 
-def test_current_fairness_reads_updated_person_target_and_keeps_publication_aim(h):
+def personal_goal(h):
     person = h.seed['people'][0]
-    source = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'period': 'rota',
-                       'amount': 10, 'person_amounts': {person: 7}}, severity='advisory')
-    workspace = h.shift(h.workspace(), people=[person])['workspace']
-    publication = h.publish(workspace)['publication_id']
-    convert(h)
+    return h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'period': 'rota',
+                     'amount': 10, 'person_amounts': {person: 7}}, severity='advisory')
+
+
+def revise_personal_target(h):
+    person = h.seed['people'][0]
     with transaction(h.app.state.engine) as db:
         fact = record(db.scalar(select(m.SchedulingFact).where(m.SchedulingFact.kind == 'target',
                       m.SchedulingFact.person_id == person, m.SchedulingFact.status == 'active')))
@@ -42,6 +45,79 @@ def test_current_fairness_reads_updated_person_target_and_keeps_publication_aim(
         'reason': 'Reviewed new personal amount'})['fact']
     h.command('approver', 'person.workload.activate', {'reason': 'Independent personal target review'},
               waiting['id'], waiting['revision'])
+
+
+def paused_target_draft(h):
+    source = personal_goal(h)
+    convert(h)
+    draft = h.workspace('Review a paused goal')
+    draft = h.command('coordinator', 'workspace.rule_adjust', {
+        'policy_id': source['id'], 'mode': 'off', 'reason': 'Pause the advisory goal locally',
+    }, draft['id'], draft['revision'])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = db.get(m.Department, h.seed['department_id'])
+        previous = dept.display_settings or {}
+        dept.display_settings = {**previous, 'rule_catalogue': not previous.get('rule_catalogue', False)}
+        dept.revision += 1
+    return draft, source
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_paused_converted_goal_compares_each_sides_target_and_binds_fresh_apply(h):
+    draft, source = paused_target_draft(h)
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    first = h.get('coordinator', path)
+    revise_personal_target(h)
+    fresh = h.get('coordinator', path)
+    assert first['comparison_hash'] != fresh['comparison_hash']
+    for comparison, amount in ((first, 7), (fresh, 9)):
+        rules, = [row for row in comparison['changes'] if row['source'] == 'rules']
+        assert rules['status'] == 'draft' and rules['snapshot_hash'] == rules['department_hash']
+        goal, = [change for change in rules['rule_changes'] if change['id'] == source['id']]
+        assert goal['draft'] == []
+        for side, target in (('baseline', 7), ('department', amount)):
+            rule, = goal[side]
+            assert rule['definition']['rule']['person_amounts'][h.seed['people'][0]] == target
+    reason = 'Use the reviewed display setting and keep the paused goal'
+    payload = {'decisions': {'display': 'use_department'}, 'reason': '  ' + reason + '  '}
+    before = refresh_state(h, draft)
+    refused = h.command('coordinator', 'workspace.baseline.refresh.apply',
+                        {**payload, 'expected_comparison_hash': first['comparison_hash']},
+                        draft['id'], draft['revision'], status=409)
+    assert refused['error']['code'] == 'STALE_BASELINE' and refresh_state(h, draft) == before
+    result = h.command('coordinator', 'workspace.baseline.refresh.apply',
+                       {**payload, 'expected_comparison_hash': fresh['comparison_hash']},
+                       draft['id'], draft['revision'])
+    workspace, rows, events = refresh_state(h, draft)
+    assert workspace['revision'] == draft['revision'] + 1 and workspace['rule_adjustments'] == before[0]['rule_adjustments']
+    assert rows[:-1] == before[1] and rows[-1][0] == result['baseline']['id']
+    assert events[-1].reason == reason and events[-1].detail['baseline_refresh']['comparison_hash'] == fresh['comparison_hash']
+    with transaction(h.app.state.engine) as db:
+        saved = verify(latest(db, draft['id']))
+        dept = db.get(m.Department, h.seed['department_id'])
+        assert saved['departments'][dept.id]['display_settings'] == dept.display_settings
+        active, = [fact for fact in saved['scheduling_facts'] if fact['status'] == 'active'
+                   and (fact['data'].get('goal_ref') or {}).get('policy_id') == source['id']]
+        assert active['data']['line']['numbers']['target']['value'] == 9
+    assert source['id'] not in {rule['id'] for rule in active_rules(h.snapshot(result['workspace']))}
+
+
+def test_current_fairness_reads_updated_person_target_and_keeps_publication_aim(h):
+    person = h.seed['people'][0]
+    source = personal_goal(h)
+    workspace = h.shift(h.workspace(), people=[person])['workspace']
+    publication = h.publish(workspace)['publication_id']
+    draft = h.workspace('Draft awaiting a target revision')
+    convert(h)
+    revise_personal_target(h)
+    review = h.get('coordinator', f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    rules = next(group for group in review['changes'] if group['source'] == 'rules')
+    comparison = next(rule for rule in rules['rule_changes'] if rule['id'] == source['id'])
+    effective, = [rule for rule in active_rules(h.snapshot(draft)) if rule['id'] == source['id']]
+    assert effective['definition']['rule']['person_amounts'][person] == 9
+    for side, amount in (('baseline', 7), ('department', 9), ('draft', 9)):
+        [goal] = comparison[side]
+        assert goal['definition']['rule']['person_amounts'][person] == amount
     for suffix in ('', '?workspace_id=' + workspace['id']):
         goals = h.get('coordinator', '/api/fairness/goals' + suffix)['goals']
         [goal] = [value for value in goals if value['policy_id'] == source['id']]

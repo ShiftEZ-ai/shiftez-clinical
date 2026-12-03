@@ -39,18 +39,28 @@ const labels=[{status:'conflict',safety:true},{status:'conflict',safety:false},{
 console.log(JSON.stringify({plans,labels,keep:m.SAFETY_KEEP,decided:m.SAFETY_DECIDED,undecided:m.UNDECIDED}));""")
     none, draft_only, plain, conflicts = out['plans']
     empty = 'No department changes since this draft was created'
-    assert none == draft_only == {'empty': empty, 'decide': False, 'apply': False}, out
-    assert plain == {'empty': '', 'decide': False, 'apply': True} and conflicts == {'empty': '', 'decide': True, 'apply': True}, out
-    assert out['labels'] == ['Conflict · mandatory safety', 'Conflict', 'Department changed'], out
-    assert out['keep'] == 'mandatory safety rules stay with the department'
-    assert out['decided'] == 'Use department · mandatory safety rules stay with the department'
-    assert out['undecided'] == 'Choose an outcome for each conflict'
+    assert none == draft_only == {'empty': empty, 'apply': False}, out
+    assert plain == conflicts == {'empty': '', 'apply': True}, out
+    assert out['labels'] == ['Conflict · mandatory rule', 'Conflict', 'Department changed · mandatory rule'], out
+    assert out['keep'] == 'mandatory rules stay with the department'
+    assert out['decided'] == 'Use department · mandatory rules stay with the department'
+    assert out['undecided'] == 'Choose an outcome for each change'
 
 
 # D-068: the owner ruled helper text out of exactly these dialogs; system words never reach them.
 GONE = ['Review the frozen snapshot', 'The preview is read-only until', 'No source groups have changed',
         'Refresh the draft baseline after reviewing', 'frozen snapshot', 'source group', 'department inputs',
         'Nothing has changed since', 'No conflicts to decide']
+
+
+def test_review_scope_preserves_group_count_join_and_exclusions(client_modules):
+    out = node(client_modules, """const m=await mod('conditions.js'), name=(_f,v)=>v;
+const group={match:'any',count:'each',conditions:[
+  {field:'tags',op:'all',values:['one','two']},{field:'tags',op:'none',values:['three']}]};
+const describe=s=>m.conditionsText(m.scopeAsConditions(s),name);
+console.log(JSON.stringify([describe({conditions:group}),describe({service_id:'Clinic',conditions:group})]));""")
+    words = '(Tag has all of one + two or except tag three) each'
+    assert out == [words, 'Clinic is Clinic · ' + words]
 
 
 def test_draft_dialogs_carry_no_helper_text():
