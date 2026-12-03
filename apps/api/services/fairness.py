@@ -106,7 +106,7 @@ def distribution_etag(db, actor, metric='duties', who=None, type_ids=None, servi
                       starts_on=None, ends_on=None, group_by=None, location_ids=None, within=True,
                       workspace_id=None, goal_id=None):
     first, last = period(starts_on, ends_on)
-    return _dashboard_etag(db, actor, "fairness-distribution", metric, who, type_ids, service_ids,
+    return _dashboard_etag(db, actor, "fairness-distribution-v2", metric, who, type_ids, service_ids,
                            first, last, group_by, location_ids, within, workspace_id, goal_id,
                            workspace_id=workspace_id)
 
@@ -951,11 +951,13 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
         catalogue, name = SESSION_GROUPS[group_by]
         base = f.keys_for({'metric': metric})[0]
         group_keys = {f'{base}|{name}:{gid}': gid for gid in (rule[group_by] or data[catalogue])}
-    people = matching(data, parse_tree(who), first, last)
+    who_filter = parse_tree(who)
+    people = matching(data, who_filter, first, last)
     # Work-dimension groups report what was done, so their rows have no expected
     # audience.  Eligibility is only needed for the people-facing comparison.
     if metric not in f.WISH_METRICS and group_by not in SESSION_GROUPS:
-        people = sorted(_eligible_distribution_people(db, actor, data, rule, first, last, people))
+        people = sorted(_eligible_distribution_people(db, actor, data, rule, first, last, people,
+                                                       filtered=who_filter is not None))
     L = m.FairnessLedger
     monthly = defaultdict(lambda: defaultdict(float))
     per_group = defaultdict(float)  # (group id, person) -> value
@@ -1030,7 +1032,7 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
             'groups': groups(data, rows, group_by, first, last, per_group) if group_by and sees_everyone(actor) else []}
 
 
-def _eligible_distribution_people(db, actor, data, rule, first, last, people):
+def _eligible_distribution_people(db, actor, data, rule, first, last, people, *, filtered=False):
     """Use the solver's candidate eligibility for the duties being measured."""
     snapshots = published_snapshots(db, actor.department_id, first, last)
     lo, hi = (local_midnight(day, data['organisation']['timezone']) for day in (first, last))
@@ -1057,7 +1059,8 @@ def _eligible_distribution_people(db, actor, data, rule, first, last, people):
                     if f.counts(rule, shift):
                         shifts.append(shift)
     if not shifts:
-        return set()
+        # An explicit audience still has a zero count when there are no duties to measure.
+        return set(people) if filtered else set()
     policy = {'id': 'distribution-audience', 'name': 'Distribution audience', 'status': 'active', 'active': True,
               'department_id': actor.department_id, 'definition': {'scope': {}, 'rule': rule}}
     # Issued participation is historical eligibility, even after an absence is reported.
