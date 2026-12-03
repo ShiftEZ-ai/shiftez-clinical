@@ -101,6 +101,9 @@ def test_continue_anyway_switches_a_reported_conflict_to_flagged_mode(h):
 
     continued = h.command('coordinator', 'job.continue',
                           {'reason': 'Continue with every break flagged'}, job['id'])['job']
+    assert continued['id'] == job['id']
+    assert continued['status'] == 'queued' and continued['result'] is None
+    assert continued['revision'] > reported['revision']
     assert continued['effective_options']['on_conflict'] == 'continue_flagged'
     assert continued['diagnostic_proposal']
     with transaction(h.app.state.engine) as db:
@@ -113,3 +116,6 @@ def test_continue_anyway_switches_a_reported_conflict_to_flagged_mode(h):
         assert row.result['status'] == 'candidate_with_gaps'
         assert row.result['diagnostic_proposal']
         assert row.result['validation']['valid'] is False
+        assert row.attempts == reported['attempts'] + 1
+    jobs = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+    assert [row['id'] for row in jobs if row['kind'] == 'generation'] == [job['id']]

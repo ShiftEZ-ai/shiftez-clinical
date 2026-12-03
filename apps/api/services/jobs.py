@@ -18,7 +18,7 @@ from .common import scoped, expected
 from .planning import draft, changed, chunks, assignment_source
 from .generation_resume import (clear_generation_resume, generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
-                                generation_resume_days, generation_admitted)
+                                generation_resume_days, generation_admitted, requeue_conflicted_generation)
 from packages.domain.generation import assignment_fixed, can_promote_usual_assignee, keep_assignment
 from packages.domain.generation_scope import population_allows, selected_session_ids
 from apps.api.workspace_baselines import baseline_reference, generation_manifest
@@ -626,7 +626,8 @@ def continue_generation(db, actor, command, settings):
         'max_search_minutes': baseline_defaults.max_search_minutes}
     if value.minutes is not None:
         snapshot['generation_options']['search_minutes'] = value.minutes
-    if (previous.result or {}).get('status') == 'requirements_conflict' and has_generation_checkpoint(previous):
+    conflict_with_checkpoint = (previous.result or {}).get('status') == 'requirements_conflict' and checkpoint_candidate
+    if conflict_with_checkpoint:
         # This is the explicit "Continue anyway" transition: retain the
         # prepared model and tell the worker to enter least-breaks mode.
         snapshot['diagnostic_proposal'] = True
@@ -654,11 +655,19 @@ def continue_generation(db, actor, command, settings):
     if scope.get('_generation_authority_pending'):
         snapshot['_generation_authority_pending'] = True
     expired = resume_expired(previous, settings.generation_resume_days)
+    prepared = None if expired else previous.resume_state
+    checkpoint = None if expired else previous.resume_checkpoint
+    search_control = {'minutes': minutes, 'stop': False, 'spent_seconds': 0}
+    if conflict_with_checkpoint and previous.status == 'succeeded' and options.on_conflict == 'report':
+        snapshot.pop('generation_manifest', None)
+        requeue_conflicted_generation(previous, actor.identity_id, snapshot, search_control,
+                                      prepared=prepared, checkpoint=checkpoint)
+        db.flush()
+        return {'job': job_record(previous), 'preparation_expired': expired}
+
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
         kind='generation', input_fingerprint=previous.input_fingerprint, input_snapshot=snapshot,
-        resume_state=None if expired else previous.resume_state,
-        resume_checkpoint=None if expired else previous.resume_checkpoint,
-        search_control={'minutes': minutes, 'stop': False, 'spent_seconds': 0},
+        resume_state=prepared, resume_checkpoint=checkpoint, search_control=search_control,
         created_at=generation_created_at(db, workspace.id), supersedes=[])
     if not snapshot.get('_generation_authority_pending'):
         clear_generation_resume(db, workspace_id=workspace.id)
