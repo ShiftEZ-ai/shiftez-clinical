@@ -660,7 +660,7 @@ def continue_generation(db, actor, command, settings):
     search_control = {'minutes': minutes, 'stop': False, 'spent_seconds': 0}
     if conflict_with_checkpoint and previous.status == 'succeeded' and options.on_conflict == 'report':
         snapshot.pop('generation_manifest', None)
-        requeue_conflicted_generation(previous, actor.identity_id, snapshot, search_control,
+        requeue_conflicted_generation(previous, snapshot, search_control,
                                       prepared=prepared, checkpoint=checkpoint)
         db.flush()
         return {'job': job_record(previous), 'preparation_expired': expired}

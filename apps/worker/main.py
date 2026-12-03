@@ -342,12 +342,9 @@ def recipients_of(db, event, publication, roles, identities=None):
         from apps.api.services.workspace_access import access_record
         job = db.get(m.Job, event.payload['job_id'], options=[defer(m.Job.input_snapshot), defer(m.Job.result)])
         if (job is None or job.kind != 'generation' or job.department_id != event.department_id
-                or job.workspace_id != event.payload['workspace_id']):
+                or job.workspace_id != event.payload['workspace_id'] or 'coordinator' not in roles.get(job.requested_by, ())):
             return set()
-        requester_id = event.payload.get('requested_by', job.requested_by)
-        if 'coordinator' not in roles.get(requester_id, ()):
-            return set()
-        identity = db.get(m.Identity, requester_id)
+        identity = db.get(m.Identity, job.requested_by)
         workspace = db.get(m.Workspace, job.workspace_id)
         if identity is None or identity.disabled or workspace is None:
             return set()
@@ -534,8 +531,7 @@ def queue_generation_outcome(db, job):
         if prior_attempts is not None:
             event_key += f':{prior_attempts}'
         db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
-                        payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome,
-                                 'requested_by': job.requested_by}))
+                        payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome}))
 
 
 def resume_days(db, claim=None):
