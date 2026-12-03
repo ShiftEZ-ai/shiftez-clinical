@@ -3,9 +3,24 @@
   "removed": [],
   "removed_nodes": [
     {
+      "node": "tests/test_audit_input_boundaries.py::test_representable_offset_boundary_is_normalized[case-pnonhgbillfeffopbiccebjbifcobkdbbhoeamoknpaijknaihbkfoegoldlhmfj]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-gdeoihbpaikcmcffpifcginppdgbohpkgfcfpphlppajhnmilghbfkhlpieajhoe]."
+    },
+    {
       "node": "tests/test_autoschedule_budget_api.py::test_increasing_runtime_limit_preserves_preparation_fingerprint_and_continue_uses_new_limit",
       "owner": "maintainer",
       "reason": "The replacement test keeps the input revision, refused over-limit request, accepted at-limit request, effective options and fingerprint assertions. Continuing uses the limit captured by the draft so a later department limit does not change its prepared run."
+    },
+    {
+      "node": "tests/test_autoschedule_budget_worker.py::test_resume_sweep_uses_configured_ttl_without_deleting_results[case-hdcdcfhdldjkahebebjibkbglekboojcnnpophhpkljmpmjbpnekgbkfldgmpnfo]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-benjcgpegmogpigdlmhmnicdoehpfekalodobidefcophdfpoaklkaidnfhnlopc]."
+    },
+    {
+      "node": "tests/test_autoschedule_budget_worker.py::test_resume_sweep_uses_configured_ttl_without_deleting_results[case-ofcblljekejbganglkmajbbndpcbeboenhepkclfpmgdakpffaokhkhdlfeolmbo]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-obpblmjcjifhhjbinagmbfebmibeefjibmgbejdlpjmpfajlkhapgcfnaifbdeoh]."
     },
     {
       "node": "tests/test_browser_audit_rules_layout.py::test_search_keeps_horizontal_scroll_and_row_actions_capture_immediate_native_scroll",
@@ -21,6 +36,16 @@
       "node": "tests/test_browser_audit_rules_layout.py::test_switching_rule_and_issue_columns_starts_at_their_identifying_facts[case-mpcjdkfjjaijoajdmcflimcglcekebkfggkfbmfmkpkpagjnfinpcbkcinoemndg]",
       "owner": "maintainer",
       "reason": "The Rules table is replaced by the one-row Rules list, which has no columns, column menus or sideways scroll; the list layout and fit are asserted in the Rules page layout tests."
+    },
+    {
+      "node": "tests/test_browser_people_timeline.py::test_a_conflict_is_drawn_on_the_departments_day[case-ieaclcnleecjnpkcignolloliaepfclecebaplfepncmiocpkcjhdgfjkibihpef]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-eakjllhhigcakdgcloadihbnbpljnhgampmcanmkmnlnjkmghlnmomjkklpbbchd]."
+    },
+    {
+      "node": "tests/test_browser_people_timeline.py::test_a_conflict_is_drawn_on_the_departments_day[case-pkphibpglmmgbffpgmiedbekkjnkfjoenjbkingpbanbinjlcobkmpjppaooidaj]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-facaiblblccmbcpdjfjgommggceblblghcobfoniihapnimgkfelfbpjdigiaken]."
     },
     {
       "node": "tests/test_browser_rule_balance.py::test_read_only_roles_read_balance_as_a_fact[case-hebibgoofehanmlbhoebkjkhpkfblijoondplpmlkaebljfgmegkdmlommhlging]",
@@ -78,9 +103,34 @@
       "reason": "A group line that outranks a personal line is not a conflict, so bulk add offers no end-or-keep resolution for it; the case remains as the group-None parameter and the keep label is still asserted."
     },
     {
+      "node": "tests/test_catalogue_dates.py::test_session_exactly_within_local_day_is_allowed[case-ianajmcabnompjgjeaigppheadfcdfmibanilaaolfogclaclmlibdapokheeoam]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-kkendiaibkckaanohcoadjkgiebjkikljchggjhehbnpgncggdedfhphkodialmn]."
+    },
+    {
+      "node": "tests/test_catalogue_dates.py::test_session_exactly_within_local_day_is_allowed[case-lpbjcpnmndbjmhmilabgdbempbihiallhacldhfkmgalgiljffdklcinchmmndmk]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-lfgdgfkcjddhpclkckooidngnpoboigogfbcalkpofkpapmaibllnaiaocdkkkco]."
+    },
+    {
+      "node": "tests/test_catalogue_dates.py::test_session_exactly_within_local_day_is_allowed[case-lpcaopjcncliodieeiojlbiapkfajgljmlppccjmaoijjjdbepmmllfckomodcke]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-dmejejafabapmlaccledjjoapdmnpooiildnhjddcgookempdeiamjmfhiaaghna]."
+    },
+    {
+      "node": "tests/test_catalogue_dates.py::test_session_exactly_within_local_day_is_allowed[case-pkfbobbipddmghfghhdfphmbihlpoomiiaadbkgcnjicifdifcpimfckhgllbccl]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-jjlmlodcijefhhblodepljeehjohhpbmfdjbaaadjhodeogmjdibgnoajnlmnecj]."
+    },
+    {
       "node": "tests/test_ci_install_deps.py::test_browser_falls_back_when_dpkg_fails",
       "owner": "maintainer",
       "reason": "Issue 1842: the offline browser packages install through APT, not raw dpkg. Renamed to test_browser_falls_back_when_the_offline_install_fails; it still asserts that a failed offline install warns and falls back to the online install, now naming the APT step and the offline-install warning."
+    },
+    {
+      "node": "tests/test_client_dates_roles.py::test_plain_days_keep_their_calendar_day_in_every_zone[case-dhhclpopodlbpnkeiolgaihmhidgfhhpdkjeanpemjbhcalohcheanlbebaoekcg]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-npnmdogjappkfdeleookchnidlpgcddhojnklfjjipolfjljainnpincgaccelfd]."
     },
     {
       "node": "tests/test_codeowners.py::test_an_ownerless_rule_unowns_its_paths",
@@ -188,9 +238,34 @@
       "reason": "Owner decision 22 Nov, item 6: code-owner review removed (ruleset require_code_owner_review=false); protected pipeline files land with one full-diff review plus tests. .github/CODEOWNERS and the guard's CODEOWNERS parser are deleted, so this test of their content and matching has nothing left to assert; Tier 1 classification stays asserted in tests/test_working_policy.py."
     },
     {
+      "node": "tests/test_condition_cases.py::test_shared_condition_case[case-gnfnlkdicebocdlobbpilgehmpgonafikaiighminpoecddlhaidhfmogdocbnkb]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-hifcnemcpoadoigbeobfmginnnffafjfojfnbbpoclepimcdlokibohipdhlpncp]."
+    },
+    {
       "node": "tests/test_engine_restriction_boundaries.py::test_unrelated_midnight_membership_does_not_multiply_advisory_restriction_cost",
       "owner": "maintainer",
       "reason": "Renamed to test_unrelated_midnight_membership_does_not_multiply_advisory_workload_cost. Restrictions are always mandatory. The advisory workload limit keeps the assignment, score parity and stable cost assertions."
+    },
+    {
+      "node": "tests/test_event_blocking.py::test_event_protection_uses_exact_overnight_instants_and_exclusive_end[case-cdodmpfgnmjfhaakfbpjnjodjfldepegjfhappkkpdpbjmckljnbnaifgeokmfin]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-pjihefemafodaihglojnnmgkoaeaihkiekdkhjebdlnajcfmnehgmkmehcfllgld]."
+    },
+    {
+      "node": "tests/test_event_blocking.py::test_event_protection_uses_exact_overnight_instants_and_exclusive_end[case-ciiebbhkgijnapokmcmhjhnnmpnjjpdpcldfhojnkghjfgakpldjnjgodkedkmje]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-nghpobikbhbanppfekikggecmdjcikegkahfdibaiaipgjoboghcibppeehaghep]."
+    },
+    {
+      "node": "tests/test_event_blocking.py::test_event_protection_uses_exact_overnight_instants_and_exclusive_end[case-fllfalikpkilofghljmcmkgbjfpifacfjmoolnaimkgbkackgomnoaghjnfgcodm]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-hgdpdfllklhmlmcemninljpojnihoopnijdjaneebecbpoieibeenapaicadohbl]."
+    },
+    {
+      "node": "tests/test_event_blocking.py::test_event_protection_uses_exact_overnight_instants_and_exclusive_end[case-llcffkffdjkgopfilajnhiebgkkkopmcijdplblopcelleeagbamnoapkjpmkggd]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-dhlankbccjmnfklapioghpcechfocohefebonebpgplpmbkcnmmlhkncidkkniko]."
     },
     {
       "node": "tests/test_finding_causes.py::test_leave_keeps_commitment_while_a_full_away_rotation_prorates_to_zero[case-mkicgenckemaiffgbhhkdkigkfdfjbccepiinhmngenmhgmnfbjdicnjpcpcfobg]",
@@ -203,9 +278,29 @@
       "reason": "Renamed to test_leave_and_full_away_rotation_prorate_commitment_to_zero[away], which keeps all three assertions for zero quota, zero working days and no below-minimum finding."
     },
     {
+      "node": "tests/test_finding_identity.py::test_substance_keeps_obligation_context[case-fncpnamekmnpepkephahaiacajafgdojkikokaogmngjaepciiaephehjcaimiac]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-aflnhghmjikppmdldmakenankigeigbkdgbnpjckbggaclpmnlejdehedipndhpn]."
+    },
+    {
+      "node": "tests/test_finding_identity.py::test_substance_keeps_obligation_context[case-idleohaagbomaaffjhmogdffbjfommonlpokimpdpeidahomnfcbieogmdepjblk]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ekjameaelpmjapngfcekkflcmonnpenngnnhinlcchanooocmnkhlknlpdpdecgi]."
+    },
+    {
       "node": "tests/test_general_requests.py::test_nonleave_approval_does_not_invent_absence_or_publish[case-adjkkoepaclilcgmlngliojpfggpcpbmedmoaoeicdloonlkfoohhfgldebdbbof]",
       "owner": "maintainer",
       "reason": "The meeting case moved to test_approved_meeting_opens_cover_in_a_reloaded_draft. It still checks approval status, request kind and no publication, and verifies that the protected time opens cover."
+    },
+    {
+      "node": "tests/test_github_integrations.py::test_connect_and_test_record_expiry_success_failure_and_current_revision[case-dcipihlalkpblbakaflonfniaffgbolgddppfpfgoolaoacnekffgalbbambgpob]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-jgdlnigflnbgnpbkoafogfeedhmakplnmchiplldibdbkpgfebgolgdmcnoahabg]."
+    },
+    {
+      "node": "tests/test_github_integrations.py::test_connect_and_test_record_expiry_success_failure_and_current_revision[case-iofdfehmeknolfglmbklhckbfkonchidmcgbecedaikjpbeclkggpnhoiindeaog]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-lbkcpjhjheobcliccciknadcddmplmhcgdaijdkefckeeldpicejkhijabcanpcj]."
     },
     {
       "node": "tests/test_greedy_limits_label.py::test_startup_warns_once_only_for_implicit_greedy_outside_tests[case-admnnhekioipcdjgmljcnilfhiglmbdbhgppfbkhbfnnkhehbpnoggbdjegjecnn]",
@@ -283,6 +378,381 @@
       "reason": "Original root test identity restored as test_two_run_difference_and_seed_membership_define_unstable; assertions remain."
     },
     {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-abomkcophaibafeljegjemiadjidohbdmopfhgjkgcnnifnmoeepcjmdobndkjef]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-poicndokbmcaifgmoihodbdigmbpfllghfplcekhinkflejbeeodngfapdjignjp]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-affjglfgecodlbplabbcmllploopcimjbhmpfkinnfmjaonbmjijaeifkcodgbji]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-dgccccmamfhjcaddkfemhdgkkbbikmgdkfafjdfemjilmbdnjpfdfnhiklmglkch]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-afmjjcfmcnnnmkclkhijhcihkpijhhlmjngfpafgfbedlffbpiakjdohbnapneka]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ecdhcbaglfpkpiogbjcjdkphnkfneahelpnhggnegamclcicjpabiopbjbdojpdb]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-agkmemeliaofjjkibjadognblkadkabeilpmkfcieopificjdfnelkpoaocdpmjd]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-clkochpodphcdmanpcjgdfjmgnnlchmfiajinbndljipoflimkfcgopipmfdaamg]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-akcjalcfepenlmojkaaodflabnboceajcodplehengjaomeeggpfhddcobgfhoob]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-idpkffbcdopdbjinjlggllkeighodbcpnjnmjkkhhomlpknblhfkgecmbknjikpa]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-aobeoagldkhppgllendknnchbdlkgakddnndccjjcggnphlakolljkikbcioofoh]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-odaolchbdkjnhdplaeidaondohflocfdgcjemncfbgneebiaaffjeojbjcflffdg]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-aoklpokkieefeegkeoaaiddndcfagkbokmhkmnbddgobfgeclodflmealgplgnje]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-pmmjlmmlhgejeggojfaalkcdafpbpdgphhceefpdpndnnlcoilcfjhbjfagndmmb]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-bcejlacgmiiakogikahdigaggbogbgbpphincgdnaafkhdicabocppeeedhbgalb]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-opibilegkpionfjcnpmhceiahibdeeaoebninfmajmkncjmmbapbkbpodgiaogie]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-bebcgicagmknnmkcilphcplamkekepdgihneopflajdedhdimennanbppbdjijkj]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-iafdafcdfcaligfacbdgidfoadaahdaglgjggkodjgdbfdlmaoccidhpaloamboo]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-beldggbmbgaaammopmapoghngipohbpmghkkbgejfcafehdhllbledfklgaeipfo]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-fncdkejhhgngfiphcnmfioccpakgkalohomohbfkjeckmejanfiggjgcccbbkkca]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-bgdlfbnijcocchmjghamgpfhopcpolpcbibdeldnklmfhiiacdojjpkahgbkobmd]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-oljebmfpadiigghkilieilieidjpeicbhdcajpjoglcmlejcdmedcoaobhiicohm]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-bhffflpjpmfbciggnkcodohemhofdloagipakcgmfeigcmkpkghjoikolcdpbebc]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-lakfmjppmgijpaalflleacellbafdphjpngiffkfoiplnchiapkoijegbdhkldbf]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-bnlbamfpnlhppkelmoddbkngahmcohglalkibohaofjfnflpidejomlcpfpcmdbj]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-bpdnmclkpkiccggefajhnmfneabflahkghojfhbkacejmkgieganffeanfocfagk]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-boijnjfiidllfohodbncjmbcednahefhbedjhlbkfpggmoaldobcdbpbkjgdfedf]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ccfbhhipgcfalpeiaoomaoeddekpkohlffbpcfkjeaoplmkmlinnpchdcbgoeoif]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-bpmjhnnkbmfeipfflafafhlpjfeiopdnddklfphjpjkdjbblpnpapihnjopcfieh]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-lflgikflbcacndljhhbfcejpbagfjdjbhmnambnhnkpihjempnofcomilelnjphl]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-cbalffhjlbpepdmkghhbbnbahgglbnfbmkpbnhoimojhhiffachdfedgnhjgnldo]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-blpipelacpbhfahignkpeghibmddiplpfkmopjfhcejfnkjhainndcghbalnjfcc]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-cdcpahaadedooigfbnafjkfnljgbimmiehljedogkmjfblofnhelomofainlfgem]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-geigoiapdidojfpnalkfkebjaaamcdopfdalfmhocgoneboeinpanippoaibnaff]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-cjfelidmafjnhkokfehkmadopiabbclbgelgajnjikobnfcfdecmlcckfffpchnf]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-icgdaehbgacfigdppikpilnebpainmlmkcfohgobbmpmmbnfkmgnfpdcofhlihna]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-dhlpomikmeihghehglbhkkphjgnajjdbnokockacjkegnbkjnkcpojjamgmfoeib]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-hajoaieonmmmefmgehkbgbjeoobloaklopifhjgjhnoleeiljeckeajddcadkdcj]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-dkpjbogiefckehnfiijeldkecnponojbblhpbhhbpenmadblbfpodlkpafbbgfai]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-lpehdjhimkjdkebhapiimgljojgnejacinbnblmpfkmfoaonpjfljlmkfgaeolaa]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-doglamlimcjknbimkfbpgpkfppbnhelofhnpajjheojjlaajlkpbgphjjmalmhpg]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-fhgdfcailgkbmjiljkciebheipebhmpjjahdggfdaaejnclkdeleeiaiinbndnnf]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-ednnaojbibkhhhojnkbokijjolhaaflpohpcpegflmaenmafkbiomdhdjifbhndf]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-cmekmbgkpolhncmifghejbhnallbdpiibdoekkjclkpdlppbbkdfhlenbdipcilf]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-efkfmlaapnimekbiajfiggpebankcjejlhahanjdndbleodnffipabclhakmgbdc]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-gcmhncldakidnmmldahajcopmniedmjlcdmefkmapkhlplbkfhjaalfjgflhfhen]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-eocaalaieigopihlndmacmppakblmhkbgkajelalakppbcjfddlccjahjmgfieem]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-hoomagnadkkjhifhnaepliockjlegbbpeepnmlmjacpddeefjhkcphojokhmokjg]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-ffhbgffobjembcdmdghbnphhjpkfibadmnencgpjkmjfokecbnmieicchbjgbdmi]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-cangbcnlpkemeckkgikjpojindkbmaabaiobflbneacplpeamhnffmlehknleljk]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-fgdaemfdjjlodlobppcjgoicgbkfnhijnadfipaninaajgdlaccdfndcjclioflj]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ieffmnmbajjkgkpeababiblmboanfcdgcbamlabmemlhoaompichmbpjkikleknh]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-fnokkllcmlohmmjgajbakhnnjhegndojflgibmegjcidjihagbhmplejaomlahkg]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-mjkifknjimondmgcclocglgacnppgjfdbpnbdillbhbmofigfcenmfdghammbfba]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-gbbbhifpgicnghdcdebieaenmfiookkfpkojmgcoobgohepgkjdfcpjlllciidba]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-heogcglgjdhebglaabjheokaeigjhpheaaiobbgodphdgplmoamiodlnknplfcnd]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-gloibnbmnkiehebdoibghcdkphpihmfhcglijhjknckdheiejikodmnkghephedi]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-nkigppmpkhabdakcomcbadoimpohdogniiejjjdmnfpojdkgoddmeooajjfchlfe]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-hincgjlaeoahnpinjifpmfcadkpcigblbhpmidobgkmjbpgpkdomajnjgabkjccd]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-mbhnibcdnkokhdfdeoknbpfjonickneefocjbkgdklkdnhmplpmkgnokgjfehjbl]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-hjcobdidolpkbjchmmadgckjejgjkkpkkgghciepfellgdjialhdopdpldmahpif]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-nchmknngkgfmlohafielicndchjnabkcobmedemihpbcijddhgcjjglhjihmmcjn]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-hknofhfghooogdpenndhopbnhgkldjdifjgbjogopjljcinhndiklhnbboblieka]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-kikkebmmdohadomlccggkmolobjmbmajibliebdglclhehbcgciocbpbejippfdg]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-ighocgogkajghmimioegjjpbbpeoicdkpkamjigjcjbjlepadioghdiffbehbaog]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-elojnkfifkplekagpjdihnbiklgigpbfhobhealbgpjkbekapjfgopaakimanbcc]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-igochdalmdmbcegmehkcdjlcmfdefmgbcefanldkfibcklnemngkcnldningbbce]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-llmjlojgkjjjjdjpimnjofbepbekobdbldijpcemogcnlmfambffaadnilgjicmk]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-ilabaiipiiadnkikkbeooolocekmohigeaphnhhfafladlcgpmjohcbjalbacbge]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ghlmdebaddblbadoahcbaecohhiepnmeeoikmghjnhdboejlmlicdkdakacoppom]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-ipkifafocmckickmncachgllkhkbjpblhkmmkglkibpblgifmogffjghigjliokh]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ddlkcjpckojpomeafdikcgmdlaccabminjleaaodglhmnillkfjmfgohphlmeojl]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-jbcikjbdoocpneophglpadlgpcajbbgfeoedpcjmlohkegpohhfneooeagmolamb]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-hcakbokaefnncmpjfapgndfjbkieklkbhbdickcgpplhdmiodgflglnppdpoench]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-jefphpfcjpgnmcnpapnclcajfcfakcincejmdngecjckehbfhnlejddfoepmihjm]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-hbhdbdfiohbkkjimfmidkepjapmidlcomhmfjpohggcofodflncalmgjfmnjocla]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-jelplmbemhfdpdhjlcionoceleooldiicpckpmpknangcbplgkpefmnfmgenmjlh]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-laihkjklamhkompdjkdghedadapflnbohfcpbgklbfgkgelpgmjpnjmhglbegepm]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-jhggnfidgceebgiobnjilgfjaafdbclcbmhiipmpfhnmponcikiiicmgfkdmebap]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-hdofeckkcmhhgjnkemdoeneamidpdakejjhkkmamcodddmaghkmhlkiiiaeodbeb]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-jjebanpgkdibiafnpngaoencgklglbholdeecpmnagjficeemheoaaahekiekgcn]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-amfffbafpjcooflmjgbofhffdecambffjjphaelmdlejcfffpneackolipdijdfi]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-kbfapchnkfmlemmdbkankbfengnkpoodfgokhdadkfllgfammhbcpocikcjkogfe]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-idcbnmeojobjiahillokhjknlabolgonlckgkmchcfgjckknealepjgabeidcmlb]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-keleehmgjhafmphgajpligoapjebeklcmgaldgkafkejomjbhhcpcdajhiohoknl]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ljioiiebbfmbpomgdkoheneadllanjjgeokjeakdpfedmihoofngjohigabcfpne]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-kkcagnhjncfggliofnfkmdjdmdchpohpblefbiebkkleglechaabfjfiknllmhec]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-aohgpldlanomhmjekmemlkjppkihnhjafgibdkidbelbnnlkcaeofcokcfiljfba]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-klkemamcglaffmanlijdcebdmofackngkejjoocfainhlphkbdfhmaeklonooild]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-nebmlffkockgeihljeojdafpepachjfaojnjgffmoahhgdoibbofgoenldfbgeaa]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-kmknhaogmjcnpjkiocjadnjcmnehmejliklhkoicfndmfhegljggeebmojegndgp]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-koepmknmbhgacabbodpmbllfhhjmpjdjkanchodcfongpbcpekkfcjfjbjjcimpd]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-lfgadpikoefghbhpgoiclkljpcnbmeblhofmdilbmpeocagekpflpbdhfpcekaka]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-gjklcmopfpdoomcckogfcmonjkpejhbnjlaeaghhgcchlbhljhibgjcncheokcpp]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-lgoahmclllpnemdkdciicadjoeafjoejihibgcmfckngbimkjmkdafbkdfhdnaij]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ondbpclcbmcjokpjndeggadghkmmlbdhcpeamaapcgcmoklkfgnnphhhpoeakkhn]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-lkjdnjmmebccpmdkjeeeojcbpegkfbcjnbljdkcbglclaknlbhljleeheggndehk]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-djeiiclcfnmmpoahenakbodfkhpblkpagflfjjcjkhfefmdfogacghccjccaoekf]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-lknkdkfhhkimplhhhdikfcblchpaaphedghichdjnppjppndipedoaammnfegkni]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-obameiiljhiapgnjmomcnjehgnadamomknlchookhohjmajmpamjkjelmplebjbd]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-lnnfapodcokonapohleachilphndnienpklbopiailignblifkhijfdopgomgjho]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-apojdbheclagkbjplohbpnfbeiamofkofiffkdpfmkclacnbbnbpijloocegmmdm]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-lnppokmfjoplognjhidlepnhijgchdlfofnohdnigmojkckelnjpaebckjhfomhi]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-iejkkdgkfempjanifhkcjbdmeomdaiekicneoabfngbnlknhmjkhenmobfdamblk]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-mchkakaloncoembfannonlillocolbeobgpjhnflmppblekcibefniiicbdnofpi]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-hiileepegmacfmhckbafgcaighjcbkmahengogeichjmbhlgjajdkpfnbpjlfdfo]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-minjkhhbhchmkajkiehgehepobfhkmhckpabdfmgkffgkenahcpgcplbjgcoepme]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-lkneamlnbhickidcbcchimjbpldinpglcncoaiblpbikchodnafmmdimhljlmkmm]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-mnbngcabbcifnoikddaaehaomnffhhadmdgldenljffiehoeccollnjlcoaghgdp]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ekohcpambfcpgjhfljemkkhdoepinpdojbknhiakojhhhgojofdedcjlolobjppp]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-nflajickbnhnnngfafhenjcndifddhfbpbobhcijlialccjdcfhbogjldmlcoidj]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-mlmhgdiengcfgjdfbalighogbnfampkhblmoacddidcejaajcmphjmgidgdfcppj]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-njnidpemcjebfelkgmpnhhebjneggclhedooekjhcfbakgdomjnfjoaclhfoffcg]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ilapedgelpoimldnfkpiibaffjedaaokgeblendlldoiamlpppmfpfgkneeapfhj]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-nodgnnlnkmaaiofbdcndlpjekcdijhocjogfbaebekcaenlijhbaaaafipboopjj]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-pkdchndlncbmjankonkhigiaehjbjbfipbnhahfillnjebjhoiedkepdiegocdeh]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-nolbgapmnfilkaghhoofkcnanjecnbbdcifankcmmpdicdajccnbmadfggcohope]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-cfhaioffjogloojghplcoilgcganhlekeikjgpmgliaknadhidalfgknemjbcpfc]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-ocndgkldiiioegenlmpgmkljedelcncnejgkoimkchhjcaknafigfppopdmbenjh]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-jknpembjenjgdpeehehhohgolecanmcbglbiiogkdkphechoigjaemdociingdbh]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-ofchfkkhchafbepihfdnhpojoojhhapkllghnomcmdhjdamjlipdeamedfeccpoo]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ppliabkomjfijmglbefepkknfbmcfbcgagpkdfjpmlmchhdlfdebhebmcacebdle]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-ojknbmkcabbpkbmpbkgbgpmcdlbaofpbjkmijpdfajoancicfkdibilbhkfnikda]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-bjijldobjmkancdcnjbgpkojdapkeilkglblhpplambacahekiaelgdgbcbbpnhg]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-okchkknmpddcnbpfkeakfmjflkhkhegdngfmmmbcilnbfhbgbejoocbcoifpjjek]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ckahkkhbmdigacnmdedegjafememmfffgaophhpjcdgnbhdgfebdocnlkcmcepbm]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-ooedmlickmkappbbnjmpjlicghnmbioipklpgdbhinjfbanennabhhnmphfebbac]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-nagkoonacjcjcffhhmjhdnfjpambdhhdoccoanbdnnphaeloonlnakobpoidclab]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-plloeebpbjmjefjcbbmenopgpoakgglkmbljohcemdibbkjaehlgnjcgmblioeod]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-fhlidolmgdplnfobbekjcfbeheibmingndppoimjcmikjnabhdeoechimecajjom]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-pnpepimgalgckjgnpbnhidebmcffeehgdpfnlbdbajffjmjkahjmdmfmdhfknpbb]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-acldonkmmmcacmfnhdoambhgaipadnkgeeolfhbhbcjfjjfflgbcdmdlnjpffjpa]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-popddabcaekcjdjikbgdfapobfnpoldddoikfighbhdmondmdifnnlpicjbecfih]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-heglndgiclnaheonfgjilbjoihbfgleoebedpikkkhdfpmlalfodkomdnodbnaad]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_exclusive_last_day_fields_use_the_shown_day_once[case-ppglapbggejkjhddokmnnlbfkcpbppmielenmagnjemjkadgjkhndafnkilkofbp]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-klfmhfccihphnpenckiifahhjifbllgbcfcfdifiaekeahnfcildjcjigbppeahk]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_legacy_date_literal_lists_have_the_same_inclusive_day[case-aebepoakjkelpppgcegoigbckkhoebjidklmdkckecmlcaakocjejcejgiajmifm]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-beebiiffoegcbicofjplniaahoffcnifoliknegdapljnembpphfojodhicmhilo]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_legacy_date_literal_lists_have_the_same_inclusive_day[case-cbohdhcagbeodgjdmcckmdpmiflcoibooikffffnkgnfelehfmghfieemabcmifd]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ddneohnfblgadflgneacolomnegpcpfgafindlganeggpkjghgigkaaccapjgckh]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_legacy_date_literal_lists_have_the_same_inclusive_day[case-dobjiejafkjimaohngmfidneolbiljgmplkkdelofiehcojchmpejkemljahichp]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-fghjkbeemboeicocgelhcbnilciingogamkfogeaoaflnlljahegcajfgmligkei]."
+    },
+    {
+      "node": "tests/test_last_day_conditions.py::test_legacy_date_literal_lists_have_the_same_inclusive_day[case-nlencldpgddbggfimakbmcfpbpjfnlnfciibofaglglpfiiohekmkhelglojkbjo]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-eeifgaipmhgabedkhkjadlbeokmddhmaokmkajjgkepmfcaeopagmlgpecdfkbee]."
+    },
+    {
+      "node": "tests/test_operations.py::test_import_row_errors_never_become_assignments[case-gcmbmkbphoangbpjoaemacnkoaijienkhfnnafjljkelipncbgigdphlgnkmocpn]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-pefgjkachpdfdggelliohfnpcdplaijnfjhpkopcchjdhgdflmfepeaghecmhhmn]."
+    },
+    {
+      "node": "tests/test_operations.py::test_import_row_errors_never_become_assignments[case-keogcaiofgflmgdphbccakfhakbgjiboblbihinannlbfhiieloihecloegiilai]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-infpiahpdfbdokhgkcfijkmonjljibipkipgebejgfdmnedoijhojeljelbghaae]."
+    },
+    {
+      "node": "tests/test_operations.py::test_import_row_errors_never_become_assignments[case-pikihikpkofggogacpkkichacmibdoobcoeoplgnongfphcdlonnpddbkofacnjl]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-jdklffjmpcmaegjoddmgkdpbfgdadifoapdibimkiccpbkpmdhfaoijhjnnhpnhk]."
+    },
+    {
       "node": "tests/test_planning_context.py::test_home_never_labels_applied_dismissed_or_stale_artifacts_current[case-dabioglbkkkcninpiihdhnmocljhclgabjgogbbndhojhkceomgddckibmhkceep]",
       "owner": "maintainer",
       "reason": "Case id follows the greedy version, which moves once for release 0.1.0; the same case runs under its new id with every assertion."
@@ -336,6 +806,16 @@
       "node": "tests/test_policy_v34.py::ImporterV34Tests::test_expiry_extension_changes_nothing_except_existing_date",
       "owner": "maintainer",
       "reason": "Expiry renewal of a known-failures entry is now refused (the list is removal-only); renamed to test_expiry_extension_is_refused_even_without_other_changes, which keeps every changed-field case and asserts the bare extension is refused."
+    },
+    {
+      "node": "tests/test_qa_backend_history.py::test_session_history_tracks_assignment_fields_without_private_provenance[case-hikimdgaankmjfainkijjpbcpflhdnpmmonlnkaijongnhpoalflclnbbhkaaiin]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-iabomeienmcafjaipfgabhipdajmkbipndldadnlpmjlnlekpmeponolmafhfcbi]."
+    },
+    {
+      "node": "tests/test_qa_backend_history.py::test_session_history_tracks_assignment_fields_without_private_provenance[case-jejifkibfnffflbljpekfnfpkahiflddjopnknnboklclalhdmbpaegejfobmino]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-oiaibanhjmaggaeeoagbejgecmpaehemahkffphmonbbllokdjijnjaflkkhifkg]."
     },
     {
       "node": "tests/test_queue_reuse.py::test_absent_or_unavailable_proof_enables_full_suites[case-bgbknhpianonfooigomjiblipkapffdambcpjmjcileaeamgeidemjhaapabkdfi]",
@@ -446,6 +926,46 @@
       "node": "tests/test_quota_working_day_proration.py::test_leave_does_not_reduce_partial_window_commitment",
       "owner": "maintainer",
       "reason": "Merged into test_validator_away_kinds_prorate_partial_window_minimum_and_finding[approved_leave], which keeps the exact amount and proration metadata assertions with three working days and an amount of four under leave-aware proration."
+    },
+    {
+      "node": "tests/test_relative_filter_api.py::test_api_today_is_the_department_calendar_day[case-nnhomfeknjookpklajnjakfelieiijkdpmkgbpammoconjbginijnphfndliimpm]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-hofodiejmdgfhcaabbljldnclangogifeikjomgdndefocpflbeiibbbjjdkjoel]."
+    },
+    {
+      "node": "tests/test_relative_filter_domain.py::test_today_uses_department_timezone_and_shared_clock[case-bgncikhpljllihggklpoekepmjjbjiejmiiffnplgmoophhchbgaclfhlnldcamg]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-mlhcgbiebpcfnknjdgikgphpdabnncckdidhfjkedjgmlobnnakiajjihlmnfbmc]."
+    },
+    {
+      "node": "tests/test_relative_filter_domain.py::test_today_uses_department_timezone_and_shared_clock[case-egagocmgpjglihfidndmeckeghfbijhankccplajkkkkbiblomflnngngkkifgpa]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-bdeglnmodnegaabmcjlfbdbaijajnjknodaifbnmhdmnmcamalgmlahoignmihao]."
+    },
+    {
+      "node": "tests/test_relative_filter_witnesses.py::test_date_witnesses_split_at_local_midnight_across_dst[case-ejhnhpmdbcpdgoklemodfgcmcamlpgiognccljegdddhcljampnimpjgbkhkcihh]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-eknfemljpoabgnplnacoflafnlfbaoggiaolmdhecbkpgoopccmflkjfjnfejcpm]."
+    },
+    {
+      "node": "tests/test_relative_filter_witnesses.py::test_date_witnesses_split_at_local_midnight_across_dst[case-jamlkhckkihcnkepoollnckaofnpdhdlhenihomojflajfdiceempgdjkfdfpkne]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-fggcdehkodcgmggpgenphbcpagpkandhnmefhhlpokoiidhgjjbimknfionjknbb]."
+    },
+    {
+      "node": "tests/test_relative_filter_witnesses.py::test_date_witnesses_split_at_local_midnight_across_dst[case-mcjijhbpnlcmbdbjbjdpgackcombfchnnpkibpmedefbghgpgbnfbbcddghomajd]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-gfjkklckbglgpehbcfinamilpnobolmmnbccamgkoilfbnifpdchelponnhgnpnk]."
+    },
+    {
+      "node": "tests/test_residency.py::test_rotation_catalogues_keep_recent_window_and_board_keeps_history[case-ilmbmnpmnbbhmlkdkhgiahhoaajecfbecifjcigbhhohjmdecdcgohlnabldammn]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-pddkamlmldbmcebdnddmggnaanpmbcihefbgbfceolglghplbdaepnpdgjeijioe]."
+    },
+    {
+      "node": "tests/test_residency.py::test_rotation_catalogues_keep_recent_window_and_board_keeps_history[case-lfleikcljfkaffkdmphjnclokhfgjnnllhbfafdckkkcjjeieebionnpkbmdfibh]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-dkcijnmdjpojobfpbkogaacebmhncbgpecflocglfdjbghmlhnmpbeiemfclpifi]."
     },
     {
       "node": "tests/test_rule_catalogue_audience.py::test_different_rights_have_separate_bodies_in_both_read_orders[case-hebibgoofehanmlbhoebkjkhpkfblijoondplpmlkaebljfgmegkdmlommhlging]",
@@ -943,14 +1463,69 @@
       "reason": "Renamed to test_protected_time_requires_mandatory_level_to_convert. Issue #144 refuses advisory protected-time restrictions. Mandatory cases retain the rule and fact assertions."
     },
     {
+      "node": "tests/test_rule_map.py::test_session_days_use_local_start_and_exclude_outside_rota[case-embdalhhkdpcckadfbjmjfkkkhdhbghhnjippeeghlchihjmpifpkgmcealibelh]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-akijomhhielbalmlfkgmecdpfohbkeamojneoemkhiifkldfogloagiekpaaapai]."
+    },
+    {
       "node": "tests/test_rules_explained_contract.py::test_department_explained_conflicts_are_server_bound_and_reached",
       "owner": "maintainer",
       "reason": "Renamed by parametrisation over safety and non-safety rules; every assertion remains in both parameters."
     },
     {
+      "node": "tests/test_series_overlaps_domain.py::test_overlap_envelope_includes_both_overnight_margins[case-dhhclpopodlbpnkeiolgaihmhidgfhhpdkjeanpemjbhcalohcheanlbebaoekcg]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-npnmdogjappkfdeleookchnidlpgcddhojnklfjjipolfjljainnpincgaccelfd]."
+    },
+    {
       "node": "tests/test_solver_search_budget.py::test_stopped_resume_checks_incumbent_without_relabelling_unknown_solver_status",
       "owner": "maintainer",
       "reason": "Renamed to test_stopped_resume_reports_valid_incumbent_without_completed_score: a stopped search that keeps a validated complete rota now reports FEASIBLE with score_completed false (one status meaning), so the UNKNOWN status assertion became FEASIBLE and two score-completion assertions were added; the other assertions remain."
+    },
+    {
+      "node": "tests/test_solver_supervision_cache.py::test_repeated_cache_reads_keep_supervisor_dependencies_when_reservation_is_removed[case-affallbifpbjomfgfedlnkpnehcgjhpfgfhejndpalcoglanmhnfphfnjmgbndpd]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-lfnekofjlgebagfdngjgnmceidfpakhgkonbpdflfkjhfgnhabakgcacnibcobka]."
+    },
+    {
+      "node": "tests/test_solver_supervision_cache.py::test_repeated_cache_reads_keep_supervisor_dependencies_when_reservation_is_removed[case-fjhoafjggaodhapbgieipnkffibijcndokkafbcjceflipnlhpncjlifbfkgccej]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-jfjpgaaacgomkkakdhfkecgefdiigdkencgajfemnfkhkfiddpdfpjbdkeldnnbj]."
+    },
+    {
+      "node": "tests/test_solver_supervision_cache.py::test_repeated_cache_reads_keep_supervisor_dependencies_when_reservation_is_removed[case-odmcakicmfgjoifnpeoofjijidaibkmpkpljdggolddhijfjhngkcjiomnjbbgpc]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-eafbnagffeoahknmgiahjmdbhjmfecgbfgbnmnhkccknjngmpbogcekcodmamjlo]."
+    },
+    {
+      "node": "tests/test_solver_supervision_cache.py::test_repeated_cache_reads_keep_supervisor_dependencies_when_reservation_is_removed[case-oinopkkiookomhpfdchamaalkmalfcgeoflcjcaamnplohlmlalfgjknpiapfmba]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-bbgamaapmphmgilalkadbjfgoibleiknodmaendhkcpjighmoddnjmgfiipjfkfh]."
+    },
+    {
+      "node": "tests/test_solver_supervision_cache.py::test_repeated_cache_reads_keep_supervisor_dependencies_when_reservation_is_removed[case-pamhiaoihcjhcdgabdcbgkapiiecfodlebeaojlcmplbebehjphapkjdnclfcfnc]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-phfhmhhohkibdicngglohjpdclgpjcodnaenenbmijfafklmiajaeeibhhjoadoc]."
+    },
+    {
+      "node": "tests/test_solver_supervision_cache.py::test_repeated_cache_reads_keep_supervisor_dependencies_when_reservation_is_removed[case-pocekiminmpjhhnobdioejbgpghamiokpeepoabeemofboeglfnbpfclkhbifoil]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-mioaeefdmniaohlbkckalhkoegbfglannhafkaopnccjncmodmdofcfjknjieonh]."
+    },
+    {
+      "node": "tests/test_solver_supervision_cache.py::test_supervision_cache_uses_half_open_reservation_boundaries[case-beeddedfphipallhockjpcpdllonokbdmenfbgnmpompmipbiablpeeiljfnbpeg]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-jghephglkjfjcopliojmlmkjfgfobjdoajenfmpcegjacjggbmfjoamdgkedhhhj]."
+    },
+    {
+      "node": "tests/test_solver_supervision_cache.py::test_supervision_cache_uses_half_open_reservation_boundaries[case-iioeeaikkhohfjpjphlcpgejafpjiobmnclhangnaboblfdemmejbimdiaoeecha]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-mbihlfkkpgcdmbdnaiflmodadmlecmpemdencemihhdcjejlofmhibkgcbbeloph]."
+    },
+    {
+      "node": "tests/test_solver_supervision_cache.py::test_supervision_cache_uses_half_open_reservation_boundaries[case-oddbmbomcbpgoagcojemmgmfpnagadiphdnddpbidocfniolplflcajeeeaeimjk]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-gghlmggomcoejimbaifimokdbjiaalkpjailjfdkphngbibejacjgnncglooofkf]."
     },
     {
       "node": "tests/test_staff_swaps.py::test_a_give_away_is_accepted_confirmed_and_withdrawn_without_typed_text",
@@ -963,6 +1538,21 @@
       "reason": "Renamed to test_give_away_acceptance_checks_recipient_revision_and_original_proposer because the recipient reason is now optional; the body is unchanged and every assertion remains."
     },
     {
+      "node": "tests/test_timestamp_contract.py::test_timestamp_comparison_keeps_the_exact_instant_across_offsets[case-hdpnhomkgcdjfcciiegdjiljocgglkiolbcipofafjajmgajfpmoeiophjlcdjlc]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ejnblallnbaminflpdpblphknadbfkbcljnlddchnennojgipeohnadleilooain]."
+    },
+    {
+      "node": "tests/test_timestamp_contract.py::test_timestamp_comparison_refuses_missing_naive_or_different_instants[case-bgimfkahjhhmnfghaladfpankmmnnkkaagkijhabafmmingalmkalgenofkinbpf]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-cajpcigoklfolbaibggldnnggbihfffbeojmfcdjimjdhgoonbghegmcofnjjkjh]."
+    },
+    {
+      "node": "tests/test_timestamp_contract.py::test_timestamp_comparison_refuses_missing_naive_or_different_instants[case-fhgijcbcfkdimijnlmalhhgnnkiomlmbjilhmmhgdajcmhnekdmjmninkakdhigp]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-oaadphhciiccdohhadpbidcfikfnkfdomgblfljpfomlpimjkfldemibbihicffp]."
+    },
+    {
       "node": "tests/test_two_observation_gate.py::TwoObservationGateTests::test_plan_and_reader_use_two_replicas_on_every_event",
       "owner": "maintainer",
       "reason": "Renamed for event-specific replica counts. The selector and two-replica assertions outside ordinary pull requests remain."
@@ -971,6 +1561,56 @@
       "node": "tests/test_undo_single_step.py::test_second_undo_is_refused_not_a_redo",
       "owner": "maintainer",
       "reason": "The test is renamed to test_undo_walks_back_available_edits_then_refuses and keeps every assertion."
+    },
+    {
+      "node": "tests/test_weekend_rules.py::test_weekends_count_once_cross_period_and_respect_overtime_condition[case-aimadgjejoljjdlokaoogabdonckgllpjgofkmplcdkhplhgjabmooabgmobaipl]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-eoefomhhfmamaoidgigmcafclhipajliljnlfoilbngphcabadnmgaglbinnphbe]."
+    },
+    {
+      "node": "tests/test_weekend_rules.py::test_weekends_count_once_cross_period_and_respect_overtime_condition[case-fhenglelolaimeipbdhldfpekpkeddgmffaimleiejembnflpiejkbnkljofdldp]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-olgabimemhnmljjcohohikdgdkbhfpjpbabiknkcljcbfophhfoilcoainmdjhjk]."
+    },
+    {
+      "node": "tests/test_weekend_rules.py::test_weekends_count_once_cross_period_and_respect_overtime_condition[case-fmajkaoldjanaagpdfkjholflkmoeajlobjfngiiocdoeinceldbngihjcllebdc]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-bcefgflpfnkphbmdkbonhofonloobohdeelkagffncaiafelcnfpeglemcbbcfpd]."
+    },
+    {
+      "node": "tests/test_weekend_rules.py::test_weekends_count_once_cross_period_and_respect_overtime_condition[case-joamplacngahheohjcjgjdfgkoimfhchhgbmgeogbnlfhhonafkofiapcbocmafe]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-mganfmhpkajllpopidmnafogmhbiajdebcnegocnjldkoffbpmbkppijccdcpjac]."
+    },
+    {
+      "node": "tests/test_weekend_rules.py::test_weekends_count_once_cross_period_and_respect_overtime_condition[case-kgpefbfcjopjandgihhplnjbmclcoajiaaakanlgdjkchbphcobncahjhkfbeopb]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-lpodeclmkibfkmkajpibjoapjaompghbbdlldglhjnlmmdbmdlmlakigkigebjej]."
+    },
+    {
+      "node": "tests/test_weekend_rules.py::test_weekends_count_once_cross_period_and_respect_overtime_condition[case-nehdcpfcfmcccgejhifnfdmdjjfnhdehiebfhejemgdmbieihaaghidamfnemicc]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-fkcneljdilgagdoofoidkdjmahonbjifcdeajmanmpdaglkgcmdhbpihohbbaoen]."
+    },
+    {
+      "node": "tests/test_worker_check_finish.py::test_an_overnight_occurrence_ending_after_the_window_end_follows_the_clock_like_the_full_rebuild[case-bclagabiobpmkjpcakemdmaamllhencjkimgdahmbepejhmlepjmhgjoobflhkcc]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-blofbgiejpcbjomdgdchafdehogfilkkgbepkodhangeipolgpnkadjkjlhckfcn]."
+    },
+    {
+      "node": "tests/test_worker_check_finish.py::test_an_overnight_occurrence_ending_after_the_window_end_follows_the_clock_like_the_full_rebuild[case-eheknilnhnpjnpmdfklndajobkdigloonnlbilnoiaonobocjigfjgakalemgpjj]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ejbeklibjnodlnkfhhcdncphjhpppjolgdhgklibjkhfdhelehpdemklhkhloemf]."
+    },
+    {
+      "node": "tests/test_worker_check_finish.py::test_an_overnight_occurrence_ending_after_the_window_end_follows_the_clock_like_the_full_rebuild[case-gbcfecefdmlflfanhfoimmmmihkpmpndcdoblnicfnbibmdhlmmibmnkdaiohpmo]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-anebgkpmkpejckdnlopkdkckkikgncceghkooohiddflendfnggbmlfonhoiapij]."
+    },
+    {
+      "node": "tests/test_worker_check_finish.py::test_an_overnight_occurrence_ending_after_the_window_end_follows_the_clock_like_the_full_rebuild[case-kadbmmgdgcghfbhmbmbemgecalcmpdkcifcaieememikfgfdmglfkepegbihkhlo]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-cgjmlccgenkacglllkgdkppoghcafkglonajacdkccodmbepahmcfbebmplpnnal]."
     },
     {
       "node": "tests/test_worker_write_timeouts.py::test_heartbeat_timeouts_cancel_only_near_lease_expiry",
