@@ -58059,6 +58059,19 @@
         "title": "Note",
         "type": "string"
       },
+      "apply_max_deficit": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Apply Max Deficit"
+      },
       "source_bindings": {
         "additionalProperties": {
           "$ref": "#/$defs/RuleSourceBinding"
@@ -58323,6 +58336,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {
