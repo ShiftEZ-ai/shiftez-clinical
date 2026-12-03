@@ -473,6 +473,16 @@ class FillPriority:
         terms = [(quantity, chosen, sources) for quantity, chosen, sources in terms if quantity > 0]
         if not any(self.include_unranked or self.tiers[key] for _, _, sources in terms for key, _ in sources):
             return
+
+        def fixed_presence(choice):
+            return choice == 1 if isinstance(choice, int) else choice.domain.min() == 1
+
+        # Fixed work already fills this target. Later objectives can request
+        # additional assignments without altering its credit or excess.
+        if sum(quantity for quantity, chosen, _ in terms if fixed_presence(chosen)) >= amount:
+            terms = [(quantity, fixed_presence(chosen), [(key, fixed_presence(source)) for key, source in sources])
+                     for quantity, chosen, sources in terms]
+
         unit = gcd(amount, *(quantity for quantity, _, _ in terms))
         amount //= unit
         terms = [(quantity // unit, chosen, sources) for quantity, chosen, sources in terms]
