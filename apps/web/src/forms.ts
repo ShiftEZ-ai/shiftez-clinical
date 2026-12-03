@@ -118,7 +118,7 @@ export function staffNeeded(type:Row|undefined){const q=(type?.definition?.requi
 /** The fewest people a session of this duty type needs at its busiest (0: no minimum). */
 export const placesOf=(type:Row|undefined)=>Math.max(0,...((type?.definition?.requirements||[]) as Row[]).map(x=>x.minimum||0));
 // SW3-D-12: a section's explanation sits behind ⓘ beside its heading, not as a paragraph under every heading.
-const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('h3',{class:'form-section-head'},title,description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
+const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('div',{class:'form-section-head'},el('h3',{},title),description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
 
 function customFieldsBuilder(initial:CustomField[]=[]){
   const body=el('div',{class:'span-2'}),rows:{node:HTMLElement;read:()=>CustomField}[]=[];

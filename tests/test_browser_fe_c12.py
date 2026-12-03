@@ -474,6 +474,8 @@ def test_configuration_explanations_sit_behind_help_and_no_empty_review_step(bro
         expect(dialog.locator('.stepper')).not_to_contain_text('Review')
         expect(dialog.get_by_text('All supported purposes reserve', exact=False)).to_have_count(0)
         expect(dialog.get_by_role('button', name='About Participation and time')).to_have_attribute('data-tip', re.compile('All supported purposes reserve'))
+        # The About button sits beside the heading, so the heading is named by its title alone.
+        expect(dialog.get_by_role('heading', name='Participation and time', exact=True)).to_be_visible()
         dialog.get_by_role('button', name='Cancel').click()
         open_config(page, 'Department settings')
         pane = page.locator('.config-pane')
