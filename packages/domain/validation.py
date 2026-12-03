@@ -226,10 +226,10 @@ def categories_for(data, person_id, a, b, *, for_duty=False):
     if cache is not None and key in cache:
         return cache[key]
     zone = data["organisation"]["timezone"]
-    definitions = data.get("_duty_categories", data["categories"]) if for_duty else data["categories"]
+    definitions_key = "_duty_categories" if for_duty and "_duty_categories" in data else "categories"
     result = {r["category_id"] for r in person_rows(data, "memberships", person_id)
-              if valid_dates(r, a, b, zone) and r["category_id"] in definitions
-              and valid_dates(definitions[r["category_id"]], a, b, zone)}
+              if valid_dates(r, a, b, zone) and r["category_id"] in data[definitions_key]
+              and valid_dates(data[definitions_key][r["category_id"]], a, b, zone)}
     if cache is not None:
         cache[key] = result
     return result
@@ -242,11 +242,11 @@ def capabilities_for(data, person_id, shift, a, b, *, for_scope=False):
     if cache is not None and key in cache:
         return cache[key]
     zone = data["organisation"]["timezone"]
-    definitions = data["capabilities"] if for_scope else data.get("_duty_capabilities", data["capabilities"])
+    definitions_key = "_duty_capabilities" if not for_scope and "_duty_capabilities" in data else "capabilities"
     grants = [r for r in person_rows(data, "grants", person_id) if not r.get("revoked")
               and r["department_id"] == department
-              and valid_dates(r, a, b, zone) and r["capability_id"] in definitions
-              and valid_dates(definitions[r["capability_id"]], a, b, zone)]
+              and valid_dates(r, a, b, zone) and r["capability_id"] in data[definitions_key]
+              and valid_dates(data[definitions_key][r["capability_id"]], a, b, zone)]
     services = shift["service_ids"] or [None]
     sets = [{r["capability_id"] for r in grants if r["service_id"] is None or r["service_id"] == service} for service in services]
     result = set.intersection(*sets) if sets else set()
@@ -1195,8 +1195,14 @@ def location_authorities(data, location_id):
     for key in ("locations", "_captured_locations", "_current_locations"):
         places = data.get(key) or {}
         if location_id in places:
-            yield [places.get(ident, {"id": ident, "active": False})
-                   for ident in ancestor_ids({"locations": places}, location_id)]
+            chain = [places.get(ident, {"id": ident, "active": False})
+                     for ident in ancestor_ids({"locations": places}, location_id)]
+            if key == "_captured_locations":
+                # Captured parent links remain binding, with each location's live validity.
+                states = data.get("locations") or {}
+                chain = [{**states.get(row["id"], row), "parent_id": row.get("parent_id")}
+                         for row in chain]
+            yield chain
 
 
 def location_validity_findings(data, location_id, start, end):

@@ -126,8 +126,9 @@ def test_writer_reuses_each_opening_basis_without_reusing_the_other(harness, mon
     monkeypatch.setattr(snapshots, '_domain_snapshot', acquire)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, draft['id'])
+        shared = snapshots._fingerprint_shared_inputs(db, row)
         for check_live in (False, True, False, True):
-            data = snapshots.domain_snapshot(db, row, current_openings=check_live)
+            data = snapshots.domain_snapshot(db, row, shared_inputs=shared, current_openings=check_live)
             assert ('_current_openings' in data) is check_live
     assert acquired == [False, True]
 

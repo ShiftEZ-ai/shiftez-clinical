@@ -337,8 +337,9 @@ def test_submit_refusal_offers_refresh_for_a_revised_department_limit(browser, l
 
 def test_missing_baseline_can_be_reviewed_by_a_peer_and_recorded_by_its_owner(browser, live_server, h):
     identity(h, "other_coordinator", ["coordinator"])
+    cookie = h.client("coordinator").cookies.get("rota_session")
     with transaction(h.app.state.engine, write=True) as db:
-        actor = authenticate(db, h.client("coordinator").cookies.get("rota_session"), settings=h.settings)
+        actor = authenticate(db, cookie, settings=h.settings)
         workspace = m.Workspace(department_id=actor.department_id, created_by=actor.identity_id,
                                 last_edited_by=actor.identity_id, name="Shared draft without a baseline",
                                 starts_on=date(2027, 10, 3), ends_on=date(2027, 10, 10),
@@ -484,6 +485,7 @@ def test_fresh_review_shows_the_current_personal_target_for_a_paused_goal(browse
                      "amount": 10, "person_amounts": {person: 7}}, severity="advisory")
     convert(h)
     save_animation(h, {"mode": "off"})
+    goal_rota = h.shift(h.workspace("Current Fair share goal"), people=[person])["workspace"]
     draft = h.workspace("Review a paused goal")
     h.command("coordinator", "workspace.rule_adjust", {"policy_id": rule["id"], "mode": "off",
               "reason": "Pause the goal in this draft"}, draft["id"], draft["revision"])
@@ -507,7 +509,7 @@ def test_fresh_review_shows_the_current_personal_target_for_a_paused_goal(browse
         reason.fill("Review the current target")
 
         revise_person_target(h, person, 9)
-        goals = h.get("coordinator", "/api/fairness/goals")["goals"]
+        goals = h.get("coordinator", f"/api/fairness/goals?workspace_id={goal_rota['id']}")["goals"]
         [goal] = [g for g in goals if g["policy_id"] == rule["id"]]
         assert next(p["expected"] for p in goal["people"] if p["person_id"] == person) == 9
         requests = []

@@ -223,7 +223,7 @@
     },
     {
       "key": "programme_tag", "role": "admin", "kind": "catalogue.create",
-      "payload": {"catalogue": "tags", "value": {"name": "Synthetic programme group", "labels": ["programmes"]},
+      "payload": {"catalogue": "tags", "value": {"name": "Programme group", "labels": ["programmes"]},
                   "reason": "Reviewed synthetic golden scenario"}
     },
     {

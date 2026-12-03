@@ -66,6 +66,7 @@ def test_refresh_review_of_paused_converted_goal_uses_current_personal_target(h)
     source = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'period': 'rota',
                        'amount': 10, 'person_amounts': {person: 7}}, severity='advisory')
     convert(h)
+    goal_rota = h.shift(h.workspace('Current Fair share goal'), people=[person])['workspace']
     draft = h.workspace('Captured converted Fair share')
     path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
     draft = h.command('coordinator', 'workspace.rule_adjust', {
@@ -92,7 +93,7 @@ def test_refresh_review_of_paused_converted_goal_uses_current_personal_target(h)
     assert any('aim for 7 duties' in value for value in goal['baseline'])
     assert any('aim for 9 duties' in value for value in goal['department'])
     assert goal['draft'] is None
-    department_goals = h.get('coordinator', '/api/fairness/goals')['goals']
+    department_goals = h.get('coordinator', f"/api/fairness/goals?workspace_id={goal_rota['id']}")['goals']
     [current] = [row for row in department_goals if row['policy_id'] == source['id']]
     assert next(row for row in current['people'] if row['person_id'] == person)['expected'] == 9
     assert all(row['id'] != source['id'] for row in active_rules(h.snapshot(draft)))

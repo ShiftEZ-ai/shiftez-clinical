@@ -18,6 +18,7 @@ from .snapshots import SNAPSHOT_INPUT_BASELINE, checked_policy_shapes, snapshot_
 from packages.contracts import schemas as s
 from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, safety_scope_uses_changes
 from packages.domain.generation_scope import selected_session_ids
+from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
 
@@ -1409,7 +1410,7 @@ def projection(row):
         "snapshot_hash": row.payload_hash,
         "baseline_hash": row.payload_hash,
         "workspace_revision": row.workspace_revision,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "created_at": aware(row.created_at).isoformat() if row.created_at else None,
         "provenance": row.provenance or {},
     }
 
@@ -1423,7 +1424,7 @@ def baseline_reference(row):
         "hash": row.payload_hash,
         "snapshot_hash": row.payload_hash,
         "schema_version": row.schema_version,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "created_at": aware(row.created_at).isoformat() if row.created_at else None,
         "included_sources": row.included_sources or [],
     }
 
@@ -1554,7 +1555,8 @@ def _mandatory_rules_hash(payload, workspace, *, reviewed=None):
 def _changes_mandatory_rule(*payloads):
     """Conservatively classify changed raw rules when captured binding evidence is incomplete."""
     groups = [_drift_group(payload, "rules") for payload in payloads]
-    ancillary = [{key: value for key, value in group.items() if key != "policies"} for group in groups]
+    ancillary = [{key: value for key, value in group.items()
+                  if key != "policies" and (key != "exceptions" or value)} for group in groups]
     if any(value != ancillary[0] for value in ancillary):
         return True
 
@@ -2184,8 +2186,10 @@ def refresh(db, actor, command):
     scope = {"mode": row.scope_mode, "sources": row.requested_sources} if row is not None else None
     new_row = capture_draft_baseline(db, workspace, actor.identity_id, scope, payload=merged,
                                      reason="Refreshed draft baseline after reviewed source decisions")
+    from .services.people import with_adjustment_names
+    workspace_record = with_adjustment_names(db, actor, record(workspace, exclude=("validation",)))
     return {"workspace_id": workspace.id, "revision": workspace.revision, "applied": True, "decisions": selected,
-            "workspace": attach(db, workspace, record(workspace, exclude=("validation",)), baseline=new_row),
+            "workspace": attach(db, workspace, workspace_record, baseline=new_row),
             "baseline": projection(new_row), "snapshot_hash": new_row.payload_hash, "reason": value.reason,
             "reviewed_conflicts": preview["conflicts"], "comparison_hash": preview["comparison_hash"],
             "captured_initial": row is None}

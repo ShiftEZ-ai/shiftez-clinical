@@ -555,6 +555,8 @@ def check_policy(db, actor, definition, *, preview=True):
                               'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
             check_definition_count_budget(data, preview_record['definition'])
             data['policies'] = [preview_record]
+            # This preview contains only the proposed rule, without other rules' source bindings.
+            data['_catalogue_v2_materialized'] = True
             result['reach_details'] = reach(data, with_tags(data)['policies'], a, b, details=True)['details'].get('preview', {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)

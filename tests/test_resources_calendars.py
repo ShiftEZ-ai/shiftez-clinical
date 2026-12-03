@@ -330,7 +330,7 @@ def test_publication_preserves_explicit_restrictions_across_location_parent_chan
     if restriction == "current-rule":
         from .test_tags import members
 
-        tag = h.configure("tags", {"name": "Synthetic parent rule group", "labels": ["locations"]})["record"]
+        tag = h.configure("tags", {"name": "Parent rule group", "labels": ["locations"]})["record"]
         members(h, tag, add=[("locations", new["id"])])
         h.policy({"kind": "restriction"}, {"conditions": {"conditions": [
             {"field": "location_ids", "op": "any", "values": [tag["id"]]},
@@ -408,7 +408,7 @@ def test_reparenting_preserves_both_location_rule_bases_through_publication(h, f
     old, new = (open_parent, restricted) if inward else (restricted, open_parent)
     room = update(h, "locations", room, parent_id=old["id"])
     person = h.seed["people"][0]
-    tag = h.configure("tags", {"name": "Synthetic restriction group", "labels": ["people"]})["record"]
+    tag = h.configure("tags", {"name": "Restriction group", "labels": ["people"]})["record"]
     if inward:
         tag = members(h, tag, add=[("people", person)])["record"]
     where = ({"location_id": restricted["id"]} if form == "flat" else
@@ -494,13 +494,17 @@ def test_proposed_location_restriction_checked_and_activated_on_the_same_ancestr
                 and row["person_id"] == person and row["severity"] == "error"}
 
     def excluded_sessions(check_result):
-        checks = check_result["result"]["checks"]
-        assert all(row["eligible_and_available"] for row in checks["baseline"]["candidate_evidence"]
-                   if row["person_id"] == person)
-        choices = {row["shift_id"]: row["eligible_and_available"] for row in checks["proposed"]["candidate_evidence"]
-                   if row["person_id"] == person}
-        assert choices.keys() == {first["shift_id"], second["shift_id"]}
-        return {ident for ident, eligible in choices.items() if not eligible}
+        path = f"/api/jobs/{check_result['id']}/evidence"
+        excluded = set()
+        for ident in (first["shift_id"], second["shift_id"]):
+            baseline = h.get("approver", f"{path}?phase=baseline&shift_id={ident}")["candidates"]
+            proposed = h.get("approver", f"{path}?phase=proposed&shift_id={ident}")["candidates"]
+            [before] = [row for row in baseline if row["person_id"] == person and row["shift_id"] == ident]
+            [after] = [row for row in proposed if row["person_id"] == person and row["shift_id"] == ident]
+            assert before["eligible_and_available"]
+            if not after["eligible_and_available"]:
+                excluded.add(ident)
+        return excluded
 
     def activate(job, status=200):
         return h.command("approver", "policy.activate", {"reason": "Reviewed both location changes",

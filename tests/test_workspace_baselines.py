@@ -138,7 +138,7 @@ def test_current_programme_effective_dates_bind_safety_through_an_unchanged_tag(
 
     person = h.seed["people"][0]
     programme = h.configure("programmes", {"name": "Synthetic future programme", "starts_on": "2026-10-07"})["record"]
-    tag = h.configure("tags", {"name": "Synthetic programme group", "labels": ["programmes"]})["record"]
+    tag = h.configure("tags", {"name": "Programme group", "labels": ["programmes"]})["record"]
     members(h, tag, add=[("programmes", programme["id"])])
     rule = h.policy({"kind": "min_rest", "hours": 24}, {"conditions": {"conditions": [
         {"field": "programme_ids", "op": "any", "values": [tag["id"]]},
@@ -1193,7 +1193,7 @@ def test_review_and_keep_scoped_duty_and_calendar_values(h, choice):
     result = apply_preview(h, draft, fresh, decisions=decisions)
     with transaction(h.app.state.engine) as db:
         stored = verify(latest(db, draft["id"]))
-        old = verify(db.get(m.WorkspaceBaseline, draft["baseline"]["id"]))
+        old = verify(db.get(m.WorkspaceBaseline, first["baseline"]["id"]))
         assert result["decisions"] == decisions
         start = lambda payload, ident: payload["types"][ident]["definition"]["default_timing"]["start_time"]
         keep = choice == "keep_draft"
@@ -1505,8 +1505,9 @@ def test_shared_legacy_sandbox_preview_is_read_only_and_only_creator_can_write_b
     from apps.api.auth import authenticate
     from apps.api.services.workspace_access import append_access
 
+    cookie = h.client("coordinator").cookies.get("rota_session")
     with transaction(h.app.state.engine, write=True) as db:
-        actor = authenticate(db, h.client("coordinator").cookies.get("rota_session"), settings=h.settings)
+        actor = authenticate(db, cookie, settings=h.settings)
         workspace = m.Workspace(department_id=actor.department_id, created_by=actor.identity_id,
             last_edited_by=actor.identity_id, name="Synthetic shared legacy sandbox", starts_on=date(2027, 10, 3),
             ends_on=date(2027, 10, 10), status="draft", revision=1, content_revision=1,
@@ -1641,12 +1642,12 @@ def test_draft_configuration_rows_keep_their_values_until_refresh(h, key, group)
     else:
         value = {"name": "Synthetic captured definition", "starts_on": "2026-01-01"}
         if key == "tags":
-            value = {"name": value["name"], "labels": ["services"]}
+            value = {"name": "Captured service group", "labels": ["services"]}
         if key == "cohorts":
             programme = h.configure("programmes", value)["record"]
             value.update(programme_id=programme["id"], ends_on="2027-01-01")
         original = h.configure(key, value)["record"]
-        changes = {"name": "Synthetic revised definition"}
+        changes = {"name": "Revised service group" if key == "tags" else "Synthetic revised definition"}
         field = "name"
 
     draft = h.workspace("Captured catalogue")
@@ -1684,7 +1685,7 @@ def test_draft_department_defaults_keep_their_values_until_refresh(h, field, gro
 def test_omitted_calendar_group_detects_an_isolated_own_tag_edit(h, edit):
     from .test_tags import members
 
-    tag = h.configure("tags", {"name": "Synthetic original grouping", "labels": ["services"]})["record"]
+    tag = h.configure("tags", {"name": "Original service group", "labels": ["services"]})["record"]
     service1, service2 = h.seed["services"][:2]
     tag = members(h, tag, add=[("services", service1)])["record"]
     draft = h.command("coordinator", "workspace.create", {
@@ -1694,7 +1695,7 @@ def test_omitted_calendar_group_detects_an_isolated_own_tag_edit(h, edit):
     path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
     assert h.get("coordinator", path)["changes"] == []
     if edit == "rename":
-        h.configure("tags", {"name": "Synthetic renamed grouping", "labels": ["services"]},
+        h.configure("tags", {"name": "Renamed service group", "labels": ["services"]},
                     tag["id"], tag["revision"])
     else:
         members(h, tag, add=[("services", service2)], remove=[("services", service1)])
@@ -1705,7 +1706,7 @@ def test_legacy_captured_tag_without_owner_uses_current_ownership(h):
     from apps.api.workspace_baselines import capture_draft_baseline
     from .test_tags import members
 
-    tag = h.configure("tags", {"name": "Synthetic legacy grouping", "labels": ["services"]})["record"]
+    tag = h.configure("tags", {"name": "Legacy service group", "labels": ["services"]})["record"]
     service1, service2 = h.seed["services"][:2]
     tag = members(h, tag, add=[("services", service1)])["record"]
     with transaction(h.app.state.engine, write=True) as db:
