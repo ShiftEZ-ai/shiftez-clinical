@@ -37,7 +37,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
         .outerjoin(m.AnnouncementReceipt, ((m.AnnouncementReceipt.content_id == m.DepartmentContent.id)
             | (m.AnnouncementReceipt.event_occurrence_id == m.EventOccurrence.id))
             & (m.AnnouncementReceipt.identity_id == N.identity_id))
-        .where(*_scope(db, actor), *filters).order_by(N.created_at.desc(), N.seq.desc()).limit(limit).offset(offset))
+        .where(*_scope(db, actor), *filters).order_by(N.created_at.desc(), N.seq.desc()).limit(limit).offset(offset)).all()
     from .published_changes import approved_replace_actions
     actions = approved_replace_actions(db, actor, {payload['request_id'] for _, _, payload, *_ in rows
         if payload and payload.get('request_id') and payload.get('replace_action')}) if actor.permits('coordinator') else {}

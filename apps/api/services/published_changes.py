@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, or_, select
-from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.auth import require_role
@@ -735,25 +734,27 @@ def reported_duties(department_id, *filters):
                      R.person_id == A.person_id, R.start == A.start, R.end == A.end,
                      P.id == action['publication_id'].as_string(),
                      S.id == action['shift_id'].as_string(), *filters).cte(recursive=True))
-    old_shift, old_assignment = aliased(S), aliased(A)
+    # Predecessor IDs came from the scoped CTE. Use table aliases only to read those exact rows.
+    old_shift = S.__table__.alias('reported_shift')
+    old_assignment = A.__table__.alias('reported_assignment')
 
     def services(shift):
-        return select(m.ShiftService.service_id).where(m.ShiftService.shift_id == shift.id).correlate(shift)
+        return select(m.ShiftService.service_id).where(m.ShiftService.shift_id == shift.c.id).correlate(shift)
 
-    old_services, new_services = services(old_shift), services(S)
+    old_services, new_services = services(old_shift), services(S.__table__)
     return duties.union_all(
         select(duties.c.request_id, P.id, S.id, A.id).select_from(duties)
-        .join(old_shift, old_shift.id == duties.c.shift_id)
-        .join(old_assignment, old_assignment.id == duties.c.assignment_id)
+        .join(old_shift, old_shift.c.id == duties.c.shift_id)
+        .join(old_assignment, old_assignment.c.id == duties.c.assignment_id)
         .join(P, P.supersedes_id == duties.c.publication_id)
         .join(S, S.workspace_id == P.workspace_id).join(A, A.shift_id == S.id)
         .where(P.department_id == department_id, S.cancelled.is_(False),
-               S.lineage_id == func.coalesce(old_shift.lineage_id, old_shift.id),
-               S.start == old_shift.start, S.end == old_shift.end, S.location_id == old_shift.location_id,
-               S.assignment_type_id == old_shift.assignment_type_id,
+               S.lineage_id == func.coalesce(old_shift.c.lineage_id, old_shift.c.id),
+               S.start == old_shift.c.start, S.end == old_shift.c.end, S.location_id == old_shift.c.location_id,
+               S.assignment_type_id == old_shift.c.assignment_type_id,
                ~old_services.except_(new_services).exists(), ~new_services.except_(old_services).exists(),
-               A.person_id == old_assignment.person_id, A.start == old_assignment.start,
-               A.end == old_assignment.end, A.participation == old_assignment.participation))
+               A.person_id == old_assignment.c.person_id, A.start == old_assignment.c.start,
+               A.end == old_assignment.c.end, A.participation == old_assignment.c.participation))
 
 
 def _replace_action(publication_id, shift_id, assignment_id):

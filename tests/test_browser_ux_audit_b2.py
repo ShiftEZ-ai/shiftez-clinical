@@ -344,8 +344,8 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
 
 @DUTY_DATABASES
 @pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
-def test_historical_attendance_uses_the_shorter_reservation(browser, live_server, h, viewport, monkeypatch):
-    from apps.api.services import schedule_view
+def test_historical_attendance_uses_the_shorter_reservation(browser, live_server, h, viewport):
+    from sqlalchemy import select
     from packages.domain.time import aware
 
     viewer, _, colleague = h.seed['people']
@@ -356,17 +356,14 @@ def test_historical_attendance_uses_the_shorter_reservation(browser, live_server
     created = h.shift(h.workspace(), at('08:00'), at('14:00'), people=[viewer, colleague])
     h.publish(created['workspace'])
     shift = created['shift_id']
-    original_reader = schedule_view.viewer_published_shifts
     reservation = {'start': at('09:00'), 'end': at('12:00')}
-
-    def historical_reader(*args, **kwargs):
-        rows = original_reader(*args, **kwargs)
-        # Simulate a historical reservation at the published reader boundary using the issued duty and assignment IDs.
-        return [{**row, 'participants': [
-            {**person, **reservation, 'segments': [reservation]} if person['person_id'] == viewer else person
-            for person in row['participants']]} if row['id'] == shift else row for row in rows]
-
-    monkeypatch.setattr(schedule_view, 'viewer_published_shifts', historical_reader)
+    # Seed the historical row after valid publication so the browser server sees the same reservation.
+    with transaction(h.app.state.engine, write=True) as db:
+        assignment = db.scalars(select(m.Assignment).where(
+            m.Assignment.shift_id == shift, m.Assignment.person_id == viewer)).one()
+        assert (aware(assignment.start), aware(assignment.end)) == (aware(at('08:00')), aware(at('14:00')))
+        assignment.start, assignment.end = aware(reservation['start']), aware(reservation['end'])
+        assignment.segments = [reservation]
     before = absence(h, start=at('08:30'), end=at('09:00'))
     after = absence(h, start=at('12:00'), end=at('12:30'))
     path = '/api/schedule/sessions?start=2026-10-05&end=2026-10-06'
@@ -801,16 +798,17 @@ def test_open_coordinator_home_replace_resolves_the_original_report(browser, liv
     path = f"/api/requests/{report['id']}/replacement"
     identity(h, 'home_coordinator', ['coordinator'])
     pulse = h.get('home_coordinator', '/api/pulse')
+    stale_home = h.get('home_coordinator', '/api/home')
     context, page = sign_in(browser, live_server, 'home_coordinator', viewport=viewport)
     try:
         page.add_init_script('window.EventSource = undefined')
         page.route('**/api/pulse', lambda route: route.fulfill(json=pulse))
+        page.route('**/api/home', lambda route: route.fulfill(json=stale_home))
         page.clock.set_fixed_time(page.evaluate('new Date().toISOString()'))
         restart_app(page)
         row = page.locator('#main .home-needs-list li[data-need=absence_reported]')
         replace = row.get_by_role('button', name='Replace', exact=True)
         expect(replace).to_be_visible()
-        open_button = replace.element_handle()
         home_url = page.url
 
         if replacement == 'unchanged-amendment':
@@ -828,7 +826,7 @@ def test_open_coordinator_home_replace_resolves_the_original_report(browser, liv
         assert history['details']['replace_action'] == report['details']['replace_action']
 
         with page.expect_response(lambda reply: reply.url.endswith(path) and reply.ok) as resolved:
-            open_button.click()
+            replace.click()
         action = resolved.value.json()['replace_action']
         panel = page.locator('.dock-panel')
         if replacement == 'unchanged-amendment':

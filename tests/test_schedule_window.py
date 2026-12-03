@@ -345,8 +345,12 @@ def test_events_never_add_duties_cover_or_workload_to_a_published_schedule(h):
     after_days, after_sessions = days(h), sessions(h)
     assert {key: value for key, value in without_operational_timestamp(after_days).items() if key != 'events'} == {
         key: value for key, value in without_operational_timestamp(before_days).items() if key != 'events'}
-    assert {key: value for key, value in without_operational_timestamp(after_sessions).items() if key != 'events'} == {
-        key: value for key, value in without_operational_timestamp(before_sessions).items() if key != 'events'}
+    revisions = ('input_revision', 'availability_revision')
+    for key in revisions:
+        assert after_sessions[key] > before_sessions[key]
+    changed = {'events', *revisions}
+    assert {key: value for key, value in without_operational_timestamp(after_sessions).items() if key not in changed} == {
+        key: value for key, value in without_operational_timestamp(before_sessions).items() if key not in changed}
     assert h.get('coordinator', f'/api/reports/{pub_id}')['rows'] == before_workload
 
 
