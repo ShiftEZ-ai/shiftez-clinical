@@ -1,4 +1,4 @@
-import {el,field,select,check,button,armed,tabs,icon,plural,sparkline,duration,durationField,type DurationField} from './dom.js';
+import {probeValidity,el,field,select,check,button,armed,tabs,icon,plural,sparkline,duration,durationField,type DurationField} from './dom.js';
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,AUTO_SCHEDULE_LIMITS,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,SCORE_WEIGHT_HELP,STRENGTH_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,MAX_SCORE_INPUT,MAX_WISH_POINTS,WISH_PRIORITY_FIELDS,type GenerationOptions,type ScoringSettings} from './generated.js';
 import type {Row} from './types.js';
 import {GENERATION_FILL_FIELDS} from './generated.js';
@@ -70,7 +70,7 @@ export function stopFields(initial:Partial<StopOptions>,now?:()=>string){
     if(f)f.input.value=v==null?'':String(v);clock?.input.setCustomValidity('');sync();};
   const inputs=[stall,gap,score,...(clock?[clock]:[]),conflict];
   clock?.input.addEventListener('input',sync);clock?.input.addEventListener('change',sync);sync();
-  return {stall,gap,score,clock,conflict,inputs,read,set,valid:()=>inputs.every(f=>f.input.checkValidity())};
+  return {stall,gap,score,clock,conflict,inputs,read,set,valid:()=>inputs.every(f=>probeValidity(f.input))};
 }
 /** Whether a run's stop conditions all equal the department's (unset optional ones are equal). */
 export const stopsDefault=(o:Partial<StopOptions>,d:Partial<StopOptions>)=>{const v=(x:Partial<StopOptions>,k:typeof STOP_KEYS[number])=>x[k]??GENERATION_STOP_FIELDS[k].default??null;
@@ -206,7 +206,7 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
     // The tabs and Reset share one row (Reset applies to both tabs).
     sections.prepend(el('div',{class:'auto-options-head'},sections.querySelector('[role=tablist]')!,reset||''));return el('div',{class:'auto-options'},sections);};
   // A wrong number on a tab not shown: open its tab so the browser can point at it.
-  const valid=()=>{const bad=numbers.find(f=>!f.input.checkValidity())?.input||preferences.querySelector<HTMLInputElement>('input:invalid');
+  const valid=()=>{const bad=numbers.find(f=>!probeValidity(f.input))?.input||preferences.querySelector<HTMLInputElement>('input:invalid');
     if(bad&&!bad.isConnected)sections?.querySelector<HTMLElement>(`[role=tab][id$="-${preferences.contains(bad)?'preferences':advanced.contains(bad)?'advanced':timing.contains(bad)?'timing':'decides'}-tab"]`)?.click();
     return !bad||bad.reportValidity();};
   return {root,tabbed,read,set,valid,timing};
@@ -279,7 +279,7 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
   const hybrid=group('Big moves','',rows.wrap,swaps.wrap,fills.wrap,cross.wrap,big.wrap,small.wrap);
   const numbers=[rows,flights,rate,speed];
   // The preview plays what is typed while it is valid; the saved settings otherwise.
-  const shown=()=>numbers.every(f=>f.input.checkValidity())?value():initial;
+  const shown=()=>numbers.every(f=>probeValidity(f.input))?value():initial;
   const stage=el('div',{class:'asl-preview-stage'});let replay:(()=>void)|null=null,wait=0;
   const play=()=>{if(replay)replay();else void import('./autoschedule_live.js').then(m=>{replay=m.preview(stage,shown);});};
   const sync=()=>{hybrid.disabled=mode.input.value!=='hybrid';};
@@ -292,7 +292,7 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
     el('section',{class:'asl-preview','aria-label':'Preview'},el('div',{class:'asl-preview-head'},el('strong',{},'Preview'),button('Play preview',play,'secondary small')),stage));
   // It plays once when first shown (its tab is drawn when opened), then after each change and on Play preview.
   const seen=new IntersectionObserver(e=>{if(e.some(x=>x.isIntersecting)){seen.disconnect();play();}});seen.observe(stage);
-  const valid=()=>{const bad=numbers.find(f=>!f.input.checkValidity());return !bad||bad.input.reportValidity();};
+  const valid=()=>{const bad=numbers.find(f=>!probeValidity(f.input));return !bad||bad.input.reportValidity();};
   return {root,value,valid,play};
 }
 
