@@ -299,6 +299,14 @@ def test_strict_probe_charges_native_attempts_only(h, clock, monkeypatch, search
 
 @pytest.mark.parametrize('stop', [False, True], ids=['widen', 'stop-before-widening'])
 def test_shortlist_infeasibility_is_not_a_strict_verdict(h, clock, monkeypatch, stop):
+    _check_shortlist_infeasibility(h, monkeypatch, stop=stop)
+
+
+def test_shortlist_infeasibility_still_searches_every_candidate(h, clock, monkeypatch):
+    _check_shortlist_infeasibility(h, monkeypatch, stop=False)
+
+
+def _check_shortlist_infeasibility(h, monkeypatch, *, stop):
     data, _ = department(h, 7, people=10, days=7, rules='full', leave_rate=.05)
     data['generation_options'] = {'shortlist_width': 1}
     original, attempts = SolverControl.solve, []

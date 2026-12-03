@@ -35,7 +35,8 @@ from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.errors import Problem
 from apps.api.services.generation_resume import (clear_generation_resume, prune_generation_resume, resume_current,
-                                                 resume_expired, has_generation_checkpoint, generation_resume_available, may_run)
+                                                 resume_expired, has_generation_checkpoint, generation_resume_available,
+                                                 may_run, RESUMABLE_GENERATION_RESULTS)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE
@@ -627,9 +628,11 @@ def recover_checkpoint_candidate(snapshot, result):
 
 
 def recover_saved_checkpoint(job, checkpoint, result):
+    key = (job.resume_state or {}).get('key')
     if (checkpoint.get('has_solution') is not True or not result.get('checkpointed')
+            or not key or checkpoint.get('key') != key
             or not compatible_generation_candidate(job, result)
-            or checkpoint.get('key') != job.read_metadata['_candidate_preparation_key']
+            or key != job.read_metadata['_candidate_preparation_key']
             or bool(checkpoint.get('diagnostic_proposal')) != bool(result.get('diagnostic_proposal'))
             or checkpoint.get('candidate_digest') != digest([result, checkpoint.get('checkpoint_assignments')])):
         return None
@@ -637,8 +640,7 @@ def recover_saved_checkpoint(job, checkpoint, result):
     if checkpoint.get('diagnostic_proposal') and checkpoint.get('strict_conflict'):
         from packages.domain.solver_resume import checkpoint_strict_conflict
 
-        key = (job.resume_state or {}).get('key')
-        if key and (conflict := checkpoint_strict_conflict(checkpoint, key, job.input_fingerprint)):
+        if conflict := checkpoint_strict_conflict(checkpoint, key, job.input_fingerprint):
             result['conflict'] = conflict
     return result
 
@@ -781,9 +783,12 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             continue
         validated = old.result if native_cp_sat else None
         checkpoint = (old.resume_checkpoint or {}) if native_cp_sat else {}
+        days = resume_days(db) if native_cp_sat else None
+        expired_cache = native_cp_sat and resume_expired(old, days)
         if validated:
             if validated.get('checkpointed'):
-                validated = recover_saved_checkpoint(old, checkpoint, validated) if resume_current(db, old) else None
+                validated = (recover_saved_checkpoint(old, checkpoint, validated)
+                             if not expired_cache and resume_current(db, old) else None)
             elif compatible_generation_candidate(old, validated):
                 validated = coerce_diagnostic_candidate(old.input_snapshot, validated)
             else:
@@ -807,8 +812,6 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         has_hint = checkpoint.get('checkpoint_assignments') or checkpoint.get('has_solution', bool(checkpoint.get('hint')))
         budget_exhausted = (controls.get('minutes') is not None and controls.get('spent_seconds', 0) >= controls['minutes'] * 60
                             and not has_hint)
-        days = resume_days(db) if native_cp_sat else None
-        expired_cache = native_cp_sat and resume_expired(old, days)
         if native_cp_sat and (has_proposal or old.status == "failed" or budget_exhausted or expired_cache):
             identity = db.get(m.Identity, old.requested_by)
             if identity and not identity.disabled and may_run(db, identity, old):
@@ -1045,10 +1048,15 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     if job.kind == 'generation' and error != 'STALE_SCHEDULER':
         result = coerce_diagnostic_candidate(job.input_snapshot, result)
         terminal = result or {}
-        if (can_recover and terminal.get('status') != 'cancelled'
-                and not validated_proposal(result, job.input_fingerprint)):
+        terminal_status = terminal.get('status')
+        translation_failed = terminal_status == 'translation_error'
+        validated = validated_proposal(result, job.input_fingerprint)
+        compact = terminal.get('checkpointed') and not validated
+        if (can_recover and not cache_expired
+                and (result is None or terminal_status in RESUMABLE_GENERATION_RESULTS
+                     or translation_failed or compact)
+                and not validated):
             saved = job.result or {}
-            translation_failed = terminal.get('status') == 'translation_error'
             has_edits = saved.get('additions') or saved.get('removals')
             if saved.get('checkpointed') and (not translation_failed or has_edits):
                 recovered = recover_saved_checkpoint(job, job.resume_checkpoint or {}, saved)
@@ -1060,6 +1068,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                     for key in ('solver_status', 'stop_reason', 'search_stop', 'search_elapsed_seconds'):
                         if key in terminal:
                             result[key] = terminal[key]
+        if compact and result is terminal:
+            result = needs_more_time(job) if not error else None
         if result is None and validated_proposal(job.result, job.input_fingerprint):
             result = job.result
     job.status = "failed" if error else "succeeded"

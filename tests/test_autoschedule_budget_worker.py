@@ -16,7 +16,7 @@ from packages.domain import cp_sat
 from packages.domain.solver_control import SolverControl
 from packages.domain.solver_rules import COMPILER_VERSION
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
-from packages.domain.solver_resume import decompress_state
+from packages.domain.solver_resume import compress_state, decompress_state
 from tests.test_autoschedule_budget_api import budget_h, start
 
 
@@ -597,6 +597,38 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
         assert not (detail['result'] or {}).get('resume_available')
 
 
+@pytest.mark.parametrize('status', ['model_invalid', 'needs_more_time'])
+def test_finish_preserves_terminal_receipt_over_compact_checkpoint(budget_h, status):
+    h = budget_h
+    _, job = start(h)
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    saved = {'status': 'candidate_with_gaps', 'checkpointed': True,
+             'input_fingerprint': claim['input_fingerprint'], 'additions': [], 'removals': []}
+    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {
+        'key': worker.generation_preparation_key(claim['input']),
+        'hint': [1], 'has_solution': True, 'checkpoint_assignments': [], 'result': saved,
+    }))
+    stopped = status == 'needs_more_time'
+    receipt = {'status': status, 'solver_status': 'UNKNOWN', 'additions': [], 'removals': [],
+               'search_stop': {'reason': 'operator_stop' if stopped else 'failed',
+                               'search_seconds': 1, 'detail': ''}}
+    if stopped:
+        with transaction(engine, write=True) as db:
+            db.get(m.Job, job['id']).created_at -= timedelta(days=h.settings.generation_resume_days + 1)
+    assert retry_write(engine, lambda db: worker.finish_job(db, claim, receipt, None))
+    with transaction(engine) as db:
+        row = db.get(m.Job, job['id'])
+        assert row.result == receipt
+        assert row.resume_state is None and row.resume_checkpoint is None
+    for suffix in ('', '/status'):
+        view = h.get('coordinator', f"/api/jobs/{job['id']}{suffix}")['job']
+        assert view['result']['status'] == status
+        assert view['solver_status'] == 'UNKNOWN'
+        assert view['search_stop'] == receipt['search_stop']
+        assert view['outcome'] == ('needs_more_time' if stopped else 'failed')
+
+
 def test_generation_result_metadata_retains_immutable_manifest(h):
     job_id = generation_job(h)
     engine = h.app.state.engine
@@ -905,7 +937,7 @@ def test_worker_recovers_finalized_continuation_receipt_after_checkpoint_commit(
             assert view['result']['optimality_proven'] == final['optimality_proven']
 
 
-@pytest.mark.parametrize('mismatch', [None, 'proof', 'assignments'])
+@pytest.mark.parametrize('mismatch', [None, 'proof', 'assignments', 'model', 'expired'])
 def test_worker_recovers_automatic_diagnostic_incumbent_with_its_strict_proof(budget_h, monkeypatch, mismatch):
     from tests.test_solver_diagnostic_continuation import shortfall
 
@@ -934,16 +966,21 @@ def test_worker_recovers_automatic_diagnostic_incumbent_with_its_strict_proof(bu
 
     with pytest.raises(SystemExit, match='first diagnostic incumbent'):
         cp_sat.generate(claim['input'], 5, deterministic=True, checkpoint=save)
+    reject_candidate = mismatch in {'assignments', 'model', 'expired'}
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, job_id)
         if mismatch == 'assignments':
             row.resume_checkpoint = {**row.resume_checkpoint, 'checkpoint_assignments': []}
-        expire(db, job_id, exhausted=mismatch == 'assignments')
+        if mismatch == 'model':
+            row.resume_state = compress_state({**decompress_state(row.resume_state), 'key': 'different-model'})
+        if mismatch == 'expired':
+            row.created_at -= timedelta(days=h.settings.generation_resume_days + 1)
+        expire(db, job_id, exhausted=mismatch in {'assignments', 'model'})
 
     assert retry_write(engine, worker.claim_job) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        if mismatch == 'assignments':
+        if reject_candidate:
             assert row.result['status'] == 'needs_more_time'
             assert not row.result['additions']
         else:
@@ -954,11 +991,11 @@ def test_worker_recovers_automatic_diagnostic_incumbent_with_its_strict_proof(bu
     for suffix in ('', '?full=true', '/status'):
         view = h.get('coordinator', f'/api/jobs/{job_id}{suffix}')['job']
         assert view['status'] == 'succeeded'
-        assert view['outcome'] == ('needs_more_time' if mismatch == 'assignments' else 'partial')
+        assert view['outcome'] == ('needs_more_time' if reject_candidate else 'partial')
         outcome = view['result']['generation_outcome']
-        if mismatch != 'assignments':
+        if not reject_candidate:
             assert outcome['strict_status'] == ('INFEASIBLE' if not mismatch else None)
-        assert outcome['candidate'] == ('none' if mismatch == 'assignments' else 'with_gaps')
+        assert outcome['candidate'] == ('none' if reject_candidate else 'with_gaps')
         assert not outcome['optimality_proven']
         assert 'candidate_digest' not in view['result'] and 'checkpoint_assignments' not in view['result']
 
