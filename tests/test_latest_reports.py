@@ -1,8 +1,10 @@
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
 import subprocess
+from zipfile import ZipFile
 
 import pytest
 import yaml
@@ -12,6 +14,7 @@ sys.path[:0] = [str(ROOT / ".github/scripts"), str(ROOT / "ci")]
 import latest_reports
 import make_known_failures as maker
 import node_census
+import stale_evidence
 
 
 def write_shard(reports, plan, shard, attempt, *, replica=1, red=False, error=False, retry=None):
@@ -334,21 +337,23 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
                             names.add(prefix)
                             assert name == prefix + attempt
     assert names == {"ci-plan-", "ci-dependencies-", "ci-browser-", "ci-web-"}
+    assert not any(
+        step.get("uses", "").startswith("actions/download-artifact@")
+        for step in ci["static"]["steps"]
+    )
     steps = ci["ci-gate"]["steps"]
     run_verdict = "steps.producers.outputs.run_verdict == 'true'"
     ordinary = f"{run_verdict} && needs.checks.outputs.queue_run == ''"
-    detect = next(step for step in steps if step.get("id") == "reports")
-    download = next(step for step in steps if "artifact-ids" in step.get("with", {}))
+    download = next(step for step in steps if step.get("id") == "reports")
     verify = next(step for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
-    assert detect["if"] == download["if"] == verify["if"] == ordinary
-    assert download["with"] == {"artifact-ids": "${{ steps.reports.outputs.ids }}",
-                                "path": "${{ steps.reports.outputs.path }}", "merge-multiple": "false"}
+    assert download["if"] == verify["if"] == ordinary
+    assert all("artifact-ids" not in step.get("with", {}) for step in steps)
     assert verify["env"]["EXPECTED_NAMES"] == "${{ steps.reports.outputs.names }}"
     seal = next(step for step in steps if "Plan seal differs" in step.get("run", ""))
     verdict = next(step for step in steps if "trusted_verdict.py" in step.get("run", ""))
     reuse = next(step for step in steps if step.get("name") == "Verify reused merge-group reports")
     assert seal["if"] == run_verdict
-    assert steps.index(seal) < steps.index(detect) < steps.index(download) < steps.index(verify) < steps.index(verdict)
+    assert steps.index(seal) < steps.index(download) < steps.index(verify) < steps.index(verdict)
     assert steps.index(seal) < steps.index(reuse)
     verdict_run = verdict["run"]
     assert verdict_run.index("python3 -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")
@@ -358,43 +363,60 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
 @pytest.fixture
 def download_steps(tmp_path, monkeypatch):
     steps = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]["steps"]
-    select = next(step["run"] for step in steps if step.get("id") == "reports")
+    download = next(step["run"] for step in steps if step.get("id") == "reports")
     verify = next(step["run"] for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
     monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(ROOT / ".github/scripts"))
     monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
     monkeypatch.setenv("GITHUB_RUN_ID", "10")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
 
-    def select_artifacts(names):
-        artifacts = [{"id": i, "name": name, "expired": False} for i, name in enumerate(names, 1)]
+    def download_artifacts(names, files=None, *, bad_digest=False):
+        archives = {}
+        artifacts = []
+        for artifact_id, name in enumerate(names, 1):
+            data = BytesIO()
+            with ZipFile(data, "w") as archive:
+                for path, raw in (files or {}).get(name, {"junit.xml": b"report"}).items():
+                    archive.writestr(path, raw)
+            payload = archives[artifact_id] = data.getvalue()
+            digest = "0" * 64 if bad_digest else hashlib.sha256(payload).hexdigest()
+            artifacts.append({"id": artifact_id, "name": name, "expired": False, "digest": "sha256:" + digest})
+
         def list_artifacts(command):
             assert command == ["gh", "api", "--paginate", "--slurp",
                                "repos/example/project/actions/runs/10/artifacts?per_page=100"]
             return json.dumps([{"artifacts": artifacts[:1]}, {"artifacts": artifacts[1:]}])
+
+        def get_archive(repository, resource):
+            assert repository == "example/project"
+            assert resource.startswith("artifacts/") and resource.endswith("/zip")
+            artifact_id = int(resource.split("/")[1])
+            assert artifacts[artifact_id - 1]["name"].startswith("ci-test-")
+            return archives[artifact_id]
+
         monkeypatch.setattr(subprocess, "check_output", list_artifacts)
-        exec(select, {})
+        monkeypatch.setattr(stale_evidence, "github_get", get_archive)
+        exec(download, {})
         values = dict(line.split("=", 1) for line in output.read_text().splitlines())
         monkeypatch.setenv("EXPECTED_NAMES", values["names"])
         return values
 
-    return select_artifacts, verify
+    return download_artifacts, verify
 
 
 @pytest.mark.parametrize("red", [False, True])
 def test_single_download_retains_provider_identity_and_test_outcome(download_steps, tmp_path, plan, current, red):
-    select, verify = download_steps
+    download, verify = download_steps
     name = "ci-test-1-unit-1-1"
-    values = select(["ci-plan-1", name])
     root = Path(".candidate-evidence/test-results")
-    assert values["ids"] == "2" and Path(values["path"]) == root / name
     plan["suites"]["unit"]["shards"] = plan["suites"]["unit"]["shards"][:1]
-    # Model the pinned action extracting the single archive directly into its destination.
     source = write_shard(tmp_path / "upload", plan, 1, 1, red=red)
-    destination = Path(values["path"])
-    destination.mkdir(parents=True)
-    source.rename(destination / "reports")
+    files = {f"reports/{p.name}": p.read_bytes() for p in source.iterdir()}
+    values = download(["ci-plan-1", name], {name: files})
+    assert values == {"names": name}
     exec(verify, {})
     latest_reports.keep_latest(root, plan)
     latest_reports.validate_selected_reports(plan, root)
@@ -409,18 +431,19 @@ def test_single_download_retains_provider_identity_and_test_outcome(download_ste
 
 
 def test_download_inventory_binds_all_attempts_and_refuses_partial_or_extra_directories(download_steps):
-    select, verify = download_steps
+    download, verify = download_steps
     trusted = Path(".trusted-verdict/.github/scripts/latest_reports.py")
     trusted.parent.mkdir(parents=True)
     trusted.touch()
     names = ["ci-test-1-unit-1-1", "ci-test-2-unit-1-1"]
-    values = select(names)
+    values = download(names)
     root = Path(".candidate-evidence/test-results")
-    assert values["ids"] == "1,2" and Path(values["path"]) == root
-    (root / names[0]).mkdir(parents=True)
+    assert values["names"].split(",") == names
+    exec(verify, {})
+    (root / names[1]).rename("temporary-report")
     with pytest.raises(SystemExit, match="differ"):
         exec(verify, {})
-    (root / names[1]).mkdir()
+    Path("temporary-report").rename(root / names[1])
     exec(verify, {})
     (root / "unexpected").touch()
     with pytest.raises(SystemExit, match="differ"):
@@ -429,6 +452,12 @@ def test_download_inventory_binds_all_attempts_and_refuses_partial_or_extra_dire
 
 @pytest.mark.parametrize("names", [[], ["ci-test-1-../unit"], ["ci-test-1-unit-1-1"] * 2])
 def test_download_inventory_refuses_invalid_provider_metadata(download_steps, names):
-    select, _ = download_steps
+    download, _ = download_steps
     with pytest.raises(SystemExit):
-        select(names)
+        download(names)
+
+
+def test_download_refuses_bytes_that_differ_from_the_provider_digest(download_steps):
+    download, _ = download_steps
+    with pytest.raises(ValueError, match="digest differs"):
+        download(["ci-test-1-unit-1-1"], bad_digest=True)

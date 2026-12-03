@@ -619,43 +619,62 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         QUEUE_RUN: ${{ needs.checks.outputs.queue_run }}
       run: python3 -I .trusted-verdict/.github/scripts/queue_reuse.py .candidate-evidence/plan/shard-plan.json --require-run "$QUEUE_RUN" --reports .run/ratchet
-    - name: Identify test artifacts for the protected verdict
+    - name: Download test artifacts for the protected verdict
       id: reports
       if: steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run == ''
       env:
         GH_TOKEN: ${{ github.token }}
       shell: python
       run: |
-        import json, os, re, subprocess
+        from concurrent.futures import ThreadPoolExecutor
+        import json, os, re, subprocess, sys
         from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        sys.path.insert(0, str(Path(".trusted-verdict/.github/scripts").resolve()))
+        from cut_root_measurements import unpack
+        from stale_evidence import github_get
 
         mixed = Path(".trusted-verdict/.github/scripts/latest_reports.py").is_file()
         prefix = "ci-test-" if mixed else f"ci-test-{os.environ['GITHUB_RUN_ATTEMPT']}-"
-        endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts?per_page=100"
+        repository = os.environ["GITHUB_REPOSITORY"]
+        endpoint = f"repos/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts?per_page=100"
         pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", endpoint]))
         artifacts = [a for page in pages for a in page["artifacts"] if a["name"].startswith(prefix)]
         if not artifacts:
             raise SystemExit("No test artifacts found for the protected verdict")
         for a in artifacts:
             if (not re.fullmatch(r"ci-test-[0-9]+-[a-z]+-[0-9]+-[0-9]+", a["name"])
-                    or type(a["id"]) is not int or a["id"] < 1 or a["expired"]):
+                    or type(a["id"]) is not int or a["id"] < 1 or a["expired"] is not False
+                    or not isinstance(a.get("digest"), str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", a["digest"])):
                 raise SystemExit("Invalid test artifact metadata")
         if len({a["name"] for a in artifacts}) != len(artifacts) or len({a["id"] for a in artifacts}) != len(artifacts):
             raise SystemExit("Duplicate test artifact metadata")
-        # The download action omits the artifact directory when exactly one ID matches.
-        destination = Path(".candidate-evidence/test-results")
-        if len(artifacts) == 1:
-            destination /= artifacts[0]["name"]
+
+        # The artifact action can hold the step open after reporting every transfer complete.
+        root = Path(".candidate-evidence/test-results")
+        root.mkdir(parents=True)
+        with TemporaryDirectory(dir=root.parent) as folder:
+            scratch = Path(folder)
+
+            def download(artifact):
+                artifact_id = artifact["id"]
+                archive = scratch / f"{artifact_id}.zip"
+                archive.write_bytes(github_get(repository, f"artifacts/{artifact_id}/zip"))
+                digest = artifact["digest"]
+                return {"id": artifact_id, "path": archive, "sha256": digest[7:], "github_digest": digest}
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                try:
+                    captures = list(pool.map(download, artifacts))
+                except subprocess.SubprocessError:
+                    raise SystemExit("GitHub did not return the complete shard artifact inventory") from None
+            unpack({"artifacts": captures}, scratch)
+            for artifact in artifacts:
+                (scratch / str(artifact["id"])).rename(root / artifact["name"])
+
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            print("ids=" + ",".join(str(a["id"]) for a in artifacts), file=output)
-            print("path=" + destination.as_posix(), file=output)
             print("names=" + ",".join(a["name"] for a in artifacts), file=output)
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      if: steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run == ''
-      with:
-        artifact-ids: ${{ steps.reports.outputs.ids }}
-        path: ${{ steps.reports.outputs.path }}
-        merge-multiple: false
     - name: Verify the downloaded test artifact directories
       if: steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run == ''
       env:
@@ -788,17 +807,6 @@ jobs:
           set -- "$GROUP_BASE" "$GROUP_HEAD"
         fi
         python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py" "$@"
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        name: ci-dependencies-${{ needs.checks.outputs.artifact_attempt }}
-        path: ${{ runner.temp }}/hosted-shared
-    - name: Use the shared hash-locked package downloads
-      run: |
-        tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-shared/ci-dependencies.tar"
-        {
-          printf 'PIP_NO_INDEX=1\nPIP_FIND_LINKS=%s/public-ci-wheels\n' "$RUNNER_TEMP"
-          printf 'npm_config_offline=true\nnpm_config_cache=%s/public-ci-npm\n' "$RUNNER_TEMP"
-        } >> "$GITHUB_ENV"
     - name: Install the committed runtime pins
       run: |
         python3 .github/scripts/hosted_ci.py runtime --tool python
