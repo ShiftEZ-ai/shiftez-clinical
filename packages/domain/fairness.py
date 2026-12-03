@@ -1654,10 +1654,8 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
             continue
         if report.get('workload_spread'):
             continue  # Workload spread keeps the former built-in's scoring-only behavior.
+        # Goal IDs already distinguish calendar fragments and quota windows, so the window is not part of the identity.
         identity = {key: report[key] for key in ('goal_id', 'count_bucket') if key in report}
-        # Standalone goal IDs already distinguish calendar fragments. Quota findings also carry their bound's window.
-        if parse_quota_goal_id(report['goal_id']) is not None:
-            identity.update(period_start=report['period_start'], period_end=report['period_end'])
         for r in report['people']:
             quota_bounds = r.pop('quota_bounds', None)
             if r['status'] != 'within':
