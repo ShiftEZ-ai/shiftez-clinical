@@ -28,6 +28,7 @@ from apps.worker import main as worker, score_check
 from packages.contracts import schemas as s
 from packages.domain.generation import ALGORITHM_VERSION
 from tests.conftest import Harness
+from tests.test_be18_command_latency import worker_up
 from tests.test_backend_scale import scale_department
 from tests.test_draft_edit_scale import department_draft
 from tests.test_fix_list_performance import backend
@@ -198,6 +199,7 @@ def measure_saved_draft_open(h, inputs):
         metrics.update(workspace_matches=saved['id'] == workspace_id and saved['revision'] == inputs['revision'],
                        sessions=len(payload['shifts']), assignments=sum(len(row['participants']) for row in payload['shifts']),
                        validation_current=saved['validation_current'], validation_valid=saved['validation']['valid'],
+                       validation_scope=saved['validation'].get('scope'),
                        fingerprint_matches=payload['current_fingerprint'] == inputs['fingerprint'],
                        job_status=applied.get('status'), proposal_input_stale=applied.get('result_stale'),
                        retained_evidence=result.get('candidate_evidence_count'))
@@ -271,10 +273,14 @@ def test_cold_department_draft_open_after_apply(pg, request, capsys):
         assert worker.finish_job(db, claim, {'status': 'candidate_feasible', 'algorithm_version': ALGORITHM_VERSION,
             'input_fingerprint': claim['input']['fingerprint'], 'additions': additions, 'removals': [],
             'candidate_evidence': evidence}, None)
+    worker_up(pg)
     applied = pg.command('coordinator', 'generation.apply', {'workspace_id': workspace_id, 'job_id': job['id'],
         'reason': 'Apply synthetic department proposal'}, revision=workspace['revision'])
     assert applied['reconciliation']['status'] == 'applied' and applied['validation']['valid']
+    fingerprint = applied['delta']['current_fingerprint']
     with transaction(engine, write=True) as db:
+        check_id = db.execute(select(m.Job.id).where(m.Job.workspace_id == workspace_id,
+            m.Job.kind == 'validation', m.Job.status == 'queued')).scalar_one()
         db.execute(delete(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.workspace_id == workspace_id))
 
     loading = Path(__file__).resolve().parents[1] / 'apps/web/src/loading.ts'
@@ -282,7 +288,7 @@ def test_cold_department_draft_open_after_apply(pg, request, capsys):
     budget_bytes = pg.settings.memory_reclaim_threshold_mb * 1024 * 1024
     metrics = draft_memory_measurement(pg, 'open_after_apply', cookies=dict(pg.client('coordinator').cookies),
         workspace_id=workspace_id, revision=applied['workspace']['revision'], job_id=job['id'],
-        fingerprint=applied['validation']['fingerprint'])
+        fingerprint=fingerprint)
     metrics.update(read_deadline_ms=deadline_ms, memory_growth_budget_bytes=budget_bytes)
     with capsys.disabled():
         print('cold_department_draft_open_after_apply', json.dumps(metrics, sort_keys=True))
@@ -292,9 +298,19 @@ def test_cold_department_draft_open_after_apply(pg, request, capsys):
     assert 0 <= growth <= budget_bytes, metrics
     assert metrics['detail_status'] == metrics['jobs_status'] == 200, metrics
     assert metrics['workspace_matches'] and metrics['sessions'] == sessions and metrics['assignments'] == len(additions)
-    assert metrics['validation_valid'] and metrics['validation_current'] and metrics['fingerprint_matches']
+    assert metrics['validation_valid'] and metrics['fingerprint_matches'], metrics
+    assert not metrics['validation_current'] and metrics['validation_scope'] == 'command_changes', metrics
     assert metrics['job_status'] == 'applied' and metrics['proposal_input_stale'] is True
     assert metrics['retained_evidence'] == len(evidence)
+
+    # Once the queued worker checks the whole rota, the same read must show the result as current.
+    assert worker.process_one(engine, settings=pg.settings, kinds=('validation',))
+    with transaction(engine) as db:
+        assert db.get(m.Job, check_id).status == 'succeeded'
+    checked = pg.get('coordinator', f'/api/workspaces/{workspace_id}?view=schedule')
+    assert checked['workspace']['validation_current']
+    assert checked['workspace']['validation']['valid']
+    assert checked['workspace']['validation']['fingerprint'] == checked['current_fingerprint'] == fingerprint
     for path in (f'/api/workspaces/{workspace_id}?view=schedule', f'/api/jobs?workspace_id={workspace_id}'):
         assert pg.client('staff').get(path).status_code == 403
 
