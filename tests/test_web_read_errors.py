@@ -70,15 +70,18 @@ assert.equal(d.couldntLoad('the rotas','Service unavailable'),'Couldn’t load t
 
 
 def test_a_busy_reply_to_a_read_never_says_not_saved(client_modules):
-    """A read answered busy (the server's write timeout, or any 503) says the system is busy, never the server's "this
-    change was not saved", which is a command's; other server sentences still follow as they are."""
+    """A read answered with a write-not-saved reply (the write timeout, or the database unavailable) says the system is
+    busy, never the server's "this change was not saved", which is a command's; other server sentences, another 503's
+    included, still follow as they are."""
     source = (f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
               f"const a=await import({json.dumps((client_modules / 'api.js').as_uri())});"
               """const w=(code,message,status)=>d.couldntLoad('Requests',new a.ApiError(code,message,status));
 console.log(JSON.stringify([w('COMMAND_WRITE_TIMEOUT','The system is busy, so this change was not saved. Try again.',503),
-  w('DATABASE_UNAVAILABLE','The database is unavailable, so nothing was saved.',503),
-  w('INTERNAL_ERROR','The service had a problem. Try again in a moment.',500)]));""")
+  w('DATABASE_UNAVAILABLE','The system is unavailable, so we could not confirm whether this change was saved. Try again.',503),
+  w('INTERNAL_ERROR','The service had a problem. Try again in a moment.',500),
+  w('UNAVAILABLE','The people list is being rebuilt. Try again in a moment.',503)]));""")
     done = subprocess.run(['node', '--input-type=module', '-e', source], capture_output=True, text=True, timeout=15)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == ['Couldn’t load Requests. The system is busy; try again in a moment.'] * 2 + [
-        'Couldn’t load Requests. The service had a problem. Try again in a moment.']
+        'Couldn’t load Requests. The service had a problem. Try again in a moment.',
+        'Couldn’t load Requests. The people list is being rebuilt. Try again in a moment.']
