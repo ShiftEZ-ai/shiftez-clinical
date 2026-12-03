@@ -2305,6 +2305,9 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   const settle=(job?:Row|null)=>{if(view!=='schedule'||workspaceId!==w.id)return;
     // The result is taken in as it lands (its job is this page's own from now: onPulse skips its pulse); only the redraw
     // waits for someone mid-task.
+    // The check landed: replies kept for opening pages predate it, so the next opening (the Fix list) reads them again
+    // (api.ts keptEpoch). Its pulse never says so: it is skipped as this page's own and moves no revision.
+    if(job)forgetReads(new Set());
     // A complete-check delta replaces the held validation in place. This is the
     // same authority boundary as an edit delta; missing/stale/partial deltas
     // fall back to the authoritative workspace read.
