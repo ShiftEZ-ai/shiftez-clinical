@@ -1,0 +1,127 @@
+name: Weighted scheduler benchmark
+
+'on':
+  workflow_dispatch:
+    inputs:
+      baseline_sha:
+        description: Baseline commit SHA
+        required: true
+        type: string
+      baseline_tree:
+        description: Baseline tree SHA
+        required: true
+        type: string
+      candidate_sha:
+        description: Candidate commit SHA
+        required: true
+        type: string
+      candidate_tree:
+        description: Candidate tree SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weighted-scheduler-benchmark
+  queue: max
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BASE_SHA: ${{ inputs.baseline_sha }}
+      BASE_TREE: ${{ inputs.baseline_tree }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      CANDIDATE_TREE: ${{ inputs.candidate_tree }}
+      PYTHONHASHSEED: '0'
+    steps:
+      - name: Require GitHub-hosted execution
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        working-directory: .
+        run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify and check out both source trees
+        run: |
+          for object in "$BASE_SHA" "$BASE_TREE" "$CANDIDATE_SHA" "$CANDIDATE_TREE"; do
+            [[ "$object" =~ ^[0-9a-f]{40}$ ]] || { echo 'Full lowercase Git SHAs required'; exit 1; }
+          done
+          test "$BASE_SHA" != "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "$BASE_SHA^{commit}")" = "$BASE_SHA"
+          test "$(git rev-parse "$CANDIDATE_SHA^{commit}")" = "$CANDIDATE_SHA"
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = "$BASE_TREE"
+          test "$(git rev-parse "$CANDIDATE_SHA^{tree}")" = "$CANDIDATE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
+          test -n "$(git for-each-ref --contains "$CANDIDATE_SHA" --format='%(refname)' refs/remotes/origin)"
+          git worktree add -q --detach "$RUNNER_TEMP/weighted-base" "$BASE_SHA"
+          git worktree add -q --detach "$RUNNER_TEMP/weighted-candidate" "$CANDIDATE_SHA"
+          for pin in ci-runtimes.json build.lock test.lock runtime.lock; do
+            cmp "$RUNNER_TEMP/weighted-base/requirements/$pin" "$RUNNER_TEMP/weighted-candidate/requirements/$pin"
+          done
+      - name: Install the shared pinned runtime
+        working-directory: ${{ runner.temp }}/weighted-base
+        run: python3 .github/scripts/hosted_ci.py runtime --tool python
+      - name: Install hash-locked dependencies
+        working-directory: ${{ runner.temp }}/weighted-base
+        run: |
+          python -m venv "$RUNNER_TEMP/weighted-venv"
+          "$RUNNER_TEMP/weighted-venv/bin/python" -m pip install --only-binary=:all: --require-hashes \
+            -r requirements/build.lock -r requirements/test.lock
+          echo "$RUNNER_TEMP/weighted-venv/bin" >> "$GITHUB_PATH"
+      - name: Capture one synthetic weighted snapshot
+        working-directory: ${{ runner.temp }}/weighted-base
+        run: |
+          python -B -m pytest -q -p no:cacheprovider --basetemp "$RUNNER_TEMP/weighted-fixture" \
+            tests/test_scheduler_performance.py::test_weighted_objective_is_bounded_for_150_people_and_532_sessions \
+            > "$RUNNER_TEMP/weighted-fixture.log" 2>&1
+          mapfile -t snapshots < <(find "$RUNNER_TEMP/weighted-fixture" -type f -name department-150-532.json)
+          test "${#snapshots[@]}" -eq 1
+          cp -- "${snapshots[0]}" "$RUNNER_TEMP/weighted-snapshot.json"
+          digest=$(sha256sum "$RUNNER_TEMP/weighted-snapshot.json" | cut -d ' ' -f 1)
+          test "$digest" = "$(cat "${snapshots[0]%.json}.sha256")"
+          chmod a-w "$RUNNER_TEMP/weighted-snapshot.json"
+          echo "SNAPSHOT_SHA256=$digest" >> "$GITHUB_ENV"
+      - name: Measure three serial pairs and verify model equivalence
+        run: |
+          results="$RUNNER_TEMP/weighted-build-results.jsonl"
+          for side in base candidate candidate base base candidate; do
+            if [[ "$side" = base ]]; then
+              commit="$BASE_SHA"
+              tree="$BASE_TREE"
+            else
+              commit="$CANDIDATE_SHA"
+              tree="$CANDIDATE_TREE"
+            fi
+            python -B scripts/benchmark_scheduler_build.py "$RUNNER_TEMP/weighted-$side" \
+              "$commit" "$tree" "$RUNNER_TEMP/weighted-snapshot.json" "$SNAPSHOT_SHA256" >> "$results"
+          done
+          python -B - "$results" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          rows = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
+          keys = ('file_sha256', 'snapshot_sha256', 'model_sha256', 'objective_sha256', 'variables',
+                  'constraints', 'workers', 'allowance_seconds', 'options', 'python', 'ortools',
+                  'hash_seed', 'cgroups', 'visible_cpus', 'visible_memory_bytes')
+          if len(rows) != 6 or any(row[key] != rows[0][key] for row in rows for key in keys):
+              raise SystemExit('Pair rejected: frozen input, model, options, or runtime differ')
+          PY
+      - name: Upload synthetic measurement results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: weighted-build-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weighted-build-results.jsonl
+          if-no-files-found: error
+          retention-days: 7
