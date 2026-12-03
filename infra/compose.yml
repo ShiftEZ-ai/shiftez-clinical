@@ -1,7 +1,6 @@
-# The receiver verifies and pulls each digest before starting any service.
 x-container: &container
   platform: linux/amd64
-  pull_policy: never
+  pull_policy: missing
   cgroup_parent: ${CGROUP_PARENT:?required}
   security_opt: [no-new-privileges:true]
 
@@ -55,6 +54,7 @@ services:
     environment:
       ROTA_ENV: production
       DATABASE_URL_FILE: /run/runtime-inputs/database-url
+      FORWARDED_ALLOW_IPS: ${EDGE_IPV4:?required}
     volumes:
       - type: bind
         source: ${API_INPUT_DIR:?required}
@@ -140,13 +140,27 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ${EDGE_TLS_DIR:?required}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
     tmpfs: [/config]
     cpus: ${EDGE_CPUS:?required}
     mem_limit: ${EDGE_MEMORY:?required}
+    networks:
+      default:
+        ipv4_address: ${EDGE_IPV4:?required}
     healthcheck:
       test: [CMD, wget, -qO, /dev/null, 'http://localhost:8080/live']
 
 networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${RUNTIME_SUBNET:?required}
+          ip_range: ${RUNTIME_DYNAMIC_SUBNET:?required}
   data:
     internal: true
 

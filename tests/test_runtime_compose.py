@@ -1,4 +1,4 @@
-"""The product Compose graph must keep runtime and receiver responsibilities distinct."""
+"""Check the shared Compose runtime contract."""
 
 import http.client
 import os
@@ -22,21 +22,29 @@ def test_runtime_uses_pinned_images_without_host_exposure():
     services = config["services"]
     assert set(services) == {"api", "worker", "db", "edge", "migration"}
     assert "name" not in config
-    for service in services.values():
+    for name, service in services.items():
         assert re.fullmatch(r"\$\{[A-Z_]+:\?required\}@sha256:\$\{[A-Z0-9_]+:\?required\}", service["image"])
-        assert service["pull_policy"] == "never"
+        assert service["pull_policy"] == "missing"
         assert service["cgroup_parent"] == "${CGROUP_PARENT:?required}"
-        assert service["cpus"].endswith(":?required}")
-        assert service["mem_limit"].endswith(":?required}")
+        assert re.fullmatch(r"\$\{[A-Z_]+:\?required\}", service["cpus"])
+        assert re.fullmatch(r"\$\{[A-Z_]+:\?required\}", service["mem_limit"])
         assert not {"build", "ports", "container_name", "network_mode", "pid", "privileged"} & service.keys()
         assert all(mount["read_only"] and mount["bind"]["create_host_path"] is False
                    for mount in service["volumes"] if isinstance(mount, dict))
         assert all(mount.split(":")[0] in config["volumes"] for mount in service["volumes"] if isinstance(mount, str))
         assert "devices" not in service
         assert service.get("cap_add", []) == (["NET_BIND_SERVICE"] if service is services["edge"] else [])
+        if name == "migration":
+            assert service["profiles"] == ["ops"]
+            assert "restart" not in service
+        else:
+            assert "profiles" not in service
+            assert service["restart"] == "unless-stopped"
+            healthcheck = service["healthcheck"]
+            assert not healthcheck.get("disable", False)
+            mode, executable, *_ = healthcheck["test"]
+            assert mode in {"CMD", "CMD-SHELL"} and executable.strip()
     assert services["api"]["image"] == services["worker"]["image"] == services["migration"]["image"]
-    assert all(services[name]["restart"] == "unless-stopped" for name in ("db", "api", "worker", "edge"))
-    assert "restart" not in services["migration"]
     for volume in config["volumes"].values():
         assert volume["external"] is True
         assert re.fullmatch(r"\$\{[A-Z_]+:\?required\}", volume["name"])
@@ -49,7 +57,6 @@ def test_migration_is_explicit_and_runtime_roles_have_separate_inputs():
     assert services["db"]["networks"] == services["migration"]["networks"] == ["data"]
     assert "data" not in services["edge"].get("networks", [])
     assert all("data" in services[name]["networks"] for name in ("api", "worker"))
-    assert services["migration"]["profiles"] == ["ops"]
     assert services["migration"]["command"] == ["python", "scripts/manage.py", "check-migrations"]
     input_dirs = set()
     for name in ("api", "worker", "migration"):
@@ -61,6 +68,20 @@ def test_migration_is_explicit_and_runtime_roles_have_separate_inputs():
         assert service["environment"]["DATABASE_URL_FILE"].startswith(mount["target"] + "/")
         input_dirs.add(mount["source"])
     assert len(input_dirs) == 3
+
+
+def test_edge_uses_a_fixed_private_address_and_mounts_tls_files():
+    config = compose()
+    api = config["services"]["api"]
+    edge = config["services"]["edge"]
+    assert api["environment"]["FORWARDED_ALLOW_IPS"] == "${EDGE_IPV4:?required}"
+    assert edge["networks"] == {"default": {"ipv4_address": api["environment"]["FORWARDED_ALLOW_IPS"]}}
+    assert config["networks"]["default"]["ipam"]["config"] == [{
+        "subnet": "${RUNTIME_SUBNET:?required}",
+        "ip_range": "${RUNTIME_DYNAMIC_SUBNET:?required}",
+    }]
+    tls, = (mount for mount in edge["volumes"] if isinstance(mount, dict) and mount["target"] == "/run/tls")
+    assert tls["source"] == "${EDGE_TLS_DIR:?required}"
 
 
 def test_database_and_edge_probes_check_their_local_listeners():
