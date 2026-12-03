@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 from .test_browser import browser, live_server, sign_in, navigate, save_dialog, open_session, route_fetch, wait_held  # noqa: F401
 
-from .test_governed_leadership import activate, proposal, line
+from .test_governed_leadership import activate, proposal, line, ordered_line
 
 pytestmark = pytest.mark.browser
 
@@ -125,7 +125,7 @@ def test_filled_session_lead_context_is_fresh_or_visibly_unavailable(browser, li
     typ = h.configure('assignment_types', {'name': 'Shared governed clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}], 'allow_shared_services': True,
                        'shared_duty_reason': 'One fictional shared team'}})['record']
-    activate(h, proposal(h, [line(typ['id'], [b])]))
+    activate(h, proposal(h, [ordered_line(typ['id'], [b], [a])]))
     w = h.workspace('Filled headcount without lead')
     start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
     w = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': typ['id'],
@@ -181,6 +181,8 @@ def test_filled_session_lead_context_is_fresh_or_visibly_unavailable(browser, li
                 return
         candidate = picker.locator('.wk-cand').filter(has_text='Staff 02(test)')
         expect(candidate.get_by_role('button', name='Make team lead')).to_be_enabled()
+        fallback = picker.locator('.wk-cand').filter(has_text='Staff 01(test)')
+        expect(fallback.get_by_role('button', name='Make team lead')).to_have_count(0)
         expect(picker).to_contain_text(re.compile('does not meet who may lead', re.I))
         candidate.get_by_role('button', name='Make team lead').click()
         expect(page.locator('.wk-panel')).to_contain_text('leads this session')

@@ -1,14 +1,22 @@
 """Golden witnesses for the advisory score of qualified team leads."""
 import copy
+from datetime import timedelta
 
 from packages.domain.allocation_score import SCALE, allocation_score_items
 from packages.domain.conditions import active_rules
 from packages.domain.generation import _generate, generate as greedy
 from packages.domain.rule_lines import expand
 from packages.domain.score import schedule_score
+from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from tests.golden_checks import feasible, place, register_check, shift, solve
 from tests.scheduler_departments import _id
+
+
+def partial_presence(duty):
+    start = aware(duty['start'])
+    return [{'start': duty['start'], 'end': (start + timedelta(hours=1)).isoformat()},
+            {'start': (start + timedelta(hours=2)).isoformat(), 'end': duty['end']}]
 
 
 def check_required_lead_order(data, ids, spec):
@@ -36,6 +44,14 @@ def check_required_lead_order(data, ids, spec):
     place(wrong, sid, [first, {'person_id': fallback, 'team_lead': True}])
     ordered_errors = lead_errors(wrong)
     assert ordered_errors == {'LEAD_NOT_QUALIFIED', 'LEAD_GAP'}
+
+    rebalance = copy.deepcopy(wrong)
+    rebalance['generation_options']['mode'] = 'rebalance'
+    repaired = _generate(rebalance, 5)
+    assert any(row['person_id'] == fallback and row['reason'] == 'Changed team lead'
+               for row in repaired['removals'])
+    assert lead_on(feasible(rebalance, repaired)) == [first]
+
     [wrong_line] = next(p for p in wrong['policies'] if p['id'] == policy['id'])['definition']['rule']['lines']
     wrong_line['settings']['team_lead_requirement'].pop('selection_order')
     unordered_errors = lead_errors(wrong)
@@ -48,6 +64,18 @@ def check_required_lead_order(data, ids, spec):
         definition['requirements'][0].update(minimum=1, maximum=1)
     place(only_fallback, sid, [fallback])
     check_engines(only_fallback, fallback)
+
+    whole = copy.deepcopy(ordered)
+    whole_duty = shift(whole, sid)
+    for definition in (whole_duty['type_snapshot']['definition'], whole['types'][ids['type']]['definition']):
+        definition['requirements'][0].update(minimum=1, maximum=2)
+    [whole_line] = next(p for p in whole['policies'] if p['id'] == policy['id'])['definition']['rule']['lines']
+    whole_line['settings']['team_lead_requirement']['continuity'] = 'whole_duty'
+    partial = {'person_id': first, 'segments': partial_presence(whole_duty)}
+    place(whole, sid, [{**partial, 'team_lead': True}, fallback])
+    assert lead_errors(whole) == {'LEAD_NOT_QUALIFIED', 'LEAD_GAP'}
+    place(whole, sid, [partial, fallback])
+    check_engines(whole, fallback)
 
     no_eligible = copy.deepcopy(only_fallback)
     [row] = next(p for p in no_eligible['policies'] if p['id'] == policy['id'])['definition']['rule']['lines']
@@ -162,6 +190,33 @@ def check_lead_preference(data, ids, spec):
     assert [p['person_id'] for duty in candidate['shifts'] for p in duty['participants'] if p.get('team_lead')] == [
         ids[spec['expect']['concurrent_lead']]]
     assert_margin(candidate, second['id'], sid, alternate)
+
+    # The concurrent line is continuous, but its candidate pool must also obey
+    # the whole-duty line on the first duty. A higher-tier attendee with a break
+    # cannot disqualify the fallback during the parts where both are present.
+    ordered_first = ids[spec['expect']['required_lead_order']['first']]
+    ordered_fallback = ids[spec['expect']['required_lead_order']['fallback']]
+    line['settings']['team_lead_requirement'].update(continuity='continuous', selection_order=[
+        {'conditions': [{'field': 'person_ids', 'values': [pid]}]} for pid in (ordered_first, ordered_fallback)])
+    whole_line = copy.deepcopy(line)
+    whole_line.update(id=_id('golden-lead-preference', 'whole-duty-line'),
+        numbers={'max': {'value': 1, 'level': 'mandatory'}},
+        settings={'team_lead_requirement': {'continuity': 'whole_duty'}})
+    whole_line['where']['conditions'][0]['values'] = [first['assignment_type_id']]
+    shared_lead['definition']['rule']['lines'].append(whole_line)
+    shared['types'][second_type]['definition'] = copy.deepcopy(shared['types'][second_type]['definition'])
+    for definition in (first['type_snapshot']['definition'], shared['types'][ids['type']]['definition']):
+        definition['requirements'][0].update(minimum=1, maximum=2)
+    for definition in (second['type_snapshot']['definition'], shared['types'][second_type]['definition']):
+        definition['requirements'][0].update(minimum=0, maximum=1)
+    place(shared, second['id'], [])
+    partial = {'person_id': ordered_first, 'segments': partial_presence(first)}
+    place(shared, sid, [partial, {'person_id': ordered_fallback, 'team_lead': True}])
+    assert evaluate(shared)['valid']
+    place(shared, sid, [partial, ordered_fallback])
+    candidate = feasible(shared, solve(shared, 11))
+    assert [(duty['id'], p['person_id']) for duty in candidate['shifts']
+            for p in duty['participants'] if p.get('team_lead')] == [(sid, ordered_fallback)]
     return {'assertions': {'preferred_lead', 'seed_robustness', 'score_item', 'mixed_levels', 'concurrent_lead',
                            'score_margin', 'required_lead_order'},
             'bindings': {'pref': bindings, 'lead': lead_bindings}}

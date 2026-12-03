@@ -1,10 +1,10 @@
 {
   "id": "A-LEAD-PREF-01",
   "check": "check_lead_preference",
-  "revision": 3,
+  "revision": 4,
   "title": "Prefer a qualified team lead",
   "intent": "Prefer a lead using the allocation rule's Who and Where conditions.",
-  "pressure": "Both people must work and either may lead. Reversing the preference must change only the lead.",
+  "pressure": "Both people must work. Preferences can change the lead, but mandatory groups and whole-duty attendance constrain who can lead.",
   "covers": {
     "kind.allocation_preference.lead_priority": ["preferred_lead"],
     "kind.team_lead_requirement.selection_order": ["required_lead_order"]

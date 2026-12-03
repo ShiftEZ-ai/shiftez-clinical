@@ -2592,7 +2592,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         continue
                     if requirement.get('count_scope', 'duty') == 'concurrent_duties':
                         groups = [g for g in lead.get('_groups', ())
-                                  if g['key'] == leadership._requirement_key(requirement)
+                                  if g['key'] == leadership.requirement_key(requirement)
                                   and g['start'] < b and a < g['end']]
                         if not groups or not leadership.is_group_anchor(data, shift, requirement, a, b):
                             continue

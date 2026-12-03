@@ -564,6 +564,8 @@ def lead_eligible(data, type_ids, people):
         if not lead:
             continue
         a, b = aware(shift['start']), aware(shift['end'])
+        # Set a stable Who-based fairness audience before staffing changes. A fallback can
+        # lead when the higher group is absent; the lead constraints decide on each actual duty.
         hits = {pid for pid in left if lead_qualified(data, pid, shift, lead, a, b)}
         found |= hits
         left -= hits

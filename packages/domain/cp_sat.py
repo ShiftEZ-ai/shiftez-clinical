@@ -1139,19 +1139,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return {}
         shift = shift_lookup[sid]
         lead = leadership.summary(data, shift, a, b)
-        ordered = [r for r in (lead or {}).get('_requirements', ()) if r.get('selection_order')]
-        if not ordered:
-            return {}
-        pool = leadership.eligible_leads(data, shift,
-            (participants[sid, pid] for pid in present_at(shift, a, b, True)), a, b,
-            whole=lead['continuity'] == 'whole_duty')
+        pool, orders = leadership.lead_order(data, shift, a, b,
+            (participants[sid, pid] for pid in present_at(shift, a, b, True)), lead)
         memberships = {}
-        for requirement in ordered:
-            key = leadership._requirement_key(requirement)
+        for requirement, groups in orders:
+            key = leadership.requirement_key(requirement)
             if sid not in editable:
-                memberships[key] = leadership.selected_people(data, shift, requirement, pool, a, b)
+                memberships[key] = leadership.first_eligible_group(groups)
                 continue
-            groups = leadership.candidate_groups(data, shift, requirement, pool, a, b)
             memberships[key] = set().union(*groups)
             for pid in sorted(pool - memberships[key]):
                 model.add(lead_terms[sid, pid] == 0).with_name('duty:' + sid)
