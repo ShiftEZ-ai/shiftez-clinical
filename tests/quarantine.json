@@ -3105,16 +3105,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_score_check_parser.py::test_fuzzy_matching_normalizes_aliases_but_never_confidently_accepts_typoes",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 705,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_scoring_c2_equivalence.py::test_admin_edited_migrated_lead_cap_participates_in_score[case-dpjnneecklgebackpndfabmgnmckmapbijbioadfgilhnpbdiimfcgidhniohkol]",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
