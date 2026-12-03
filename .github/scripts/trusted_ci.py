@@ -19,6 +19,7 @@ import hosted_ci as hosted
 import working_policy as policy
 import canary_evidence as canaries
 import hardening
+import impact_coverage
 import make_known_failures as maker
 from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, SAFE_NODE, canonical_node, decode_registry, utc_today
 
@@ -375,6 +376,13 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
         # The parent retains the collection snapshot; the test process cannot change this in-memory copy.
         env.pop("TRUSTED_COLLECTION_OUTPUT")
         env["PW_TRACE_MODE"] = "off"
+        capture = os.getenv("CI_RECORD_TEST_IMPACT") == "true" and not partial
+        if capture:
+            coverage_data = folder / "coverage"
+            env["COVERAGE_FILE"] = str(coverage_data)
+            command += ["--cov=apps", "--cov=packages", "--cov=migrations", "--cov-context=test", "--cov-report="]
+            if suite == "browser":
+                env["CI_IMPACT_ASSET_DIR"] = str(folder)
         code = subprocess.call([*command, "-n", workers, "--dist", "worksteal", "--hosted-deselected-output=" + str(deselected),
                                 "--junitxml=" + str(raw)], env=env)
         if flags['canaries'] and code != 1:
@@ -397,6 +405,20 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
             for attribute, value in (("failures", "failed"), ("errors", "error"), ("skipped", "skipped")):
                 parent.set(attribute, str(sum(canaries.outcome(c) == value for c in cases)))
         parsed.write(report, encoding="utf-8", xml_declaration=True)
+        if capture:
+            from coverage.exceptions import CoverageException
+
+            try:
+                passed = {canaries.node(c) for c in parsed.getroot().iter("testcase") if canaries.outcome(c) == "passed"}
+                observed = set(selected)
+                impact = impact_coverage.observations(coverage_data, Path.cwd(), observed)
+                if suite == "browser":
+                    impact_coverage.add_browser_observations(impact, folder, Path.cwd(), observed,
+                                                             TRUSTED / "scripts/affected_tests.py")
+                impact["incomplete"] = sorted({node.split("::", 1)[0] for node in set(selected) - passed})
+                report.with_suffix(".impact.json").write_text(json.dumps(impact) + "\n", encoding="utf-8")
+            except (CoverageException, OSError, ValueError) as error:
+                print("::warning::Test impact data unavailable (" + type(error).__name__ + ")")
         census.write_text(json.dumps(collected) + "\n", encoding="utf-8")
         report.with_suffix(".selection.json").write_text(json.dumps(selected) + "\n", encoding="utf-8")
         filtered_deselected = [n for n in json.loads(deselected.read_text()) if not any(t in n for t in manifest.values())]
@@ -412,6 +434,9 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
 def invocation_receipt(targets, suite, report, extra, workers, base_targets, *, partial=False, nightly_nodes=()):
     code = invocation(targets, suite, report, extra, workers, base_targets, partial=partial, nightly_nodes=nightly_nodes)
     files = (report, report.with_suffix(".selection.json"), report.with_suffix(".deselected.json"))
+    impact = report.with_suffix(".impact.json")
+    if os.getenv("CI_RECORD_TEST_IMPACT") == "true" and impact.is_file():
+        files += (impact,)
     return {"file": report.name, "exit_code": code, "sha256": {p.name: canaries.sha(p) for p in files}}
 
 
