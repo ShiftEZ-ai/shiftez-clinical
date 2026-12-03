@@ -4,9 +4,10 @@ The fixture keeps the seeded organisation, adds a second department inside it th
 adds a second organisation with its own department, people, sign-ins and catalogue. On PostgreSQL the API runs as
 the production-shaped non-owner role from infra/database-roles.sql; setup and the side-effect digest use the owner.
 """
-from datetime import date
+from datetime import date, timedelta
 import hashlib
 import json
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -125,6 +126,51 @@ def tenants(request):
         other = second_organisation(db, password_hash)
     h.seed["identities"].update(other["identities"])
     return h, owner, other, create_sibling_department(h)
+
+
+def test_home_expiring_credentials_is_bounded_and_department_scoped(tenants):
+    h, owner, other, _ = tenants
+    dept, people = h.seed['department_id'], h.seed['people']
+    clinic, skill = h.seed['services'][0], h.seed['capability']
+    with transaction(owner, write=True) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        today = m.now().astimezone(ZoneInfo(org.timezone)).date()
+        dates = {'starts_on': today - timedelta(days=5), 'department_id': dept}
+        for n in range(1, 7):
+            db.add(m.Eligibility(**dates, person_id=people[0], service_id=clinic, ends_on=today + timedelta(days=n)))
+        db.add(m.Eligibility(**dates, person_id=people[1], service_id=clinic, ends_on=today + timedelta(days=1)))
+        db.add(m.Eligibility(**dates, person_id=people[2], service_id=clinic, ends_on=today + timedelta(days=1),
+                             withdrawn=True))
+        for n, revoked in ((0, False), (2, False), (3, True), (31, False), (32, False)):
+            db.add(m.CapabilityGrant(**dates, person_id=people[0], capability_id=skill,
+                                     granted_by=h.seed['identities']['credentialer'], evidence='Synthetic evidence',
+                                     ends_on=today + timedelta(days=n), revoked=revoked))
+        other_today = m.now().date()
+        db.add(m.Eligibility(department_id=other['department_id'], person_id=other['people'][0],
+                             service_id=other['service'], starts_on=other_today - timedelta(days=1),
+                             ends_on=other_today + timedelta(days=1)))
+    path = '/api/home/expiring-credentials'
+    h.get('staff', path, status=403)
+    h.get('coordinator', path, status=403)
+    result = h.get('credentialer', path)
+    assert h.get('admin', path) == result
+    assert result['count'] == 9
+    assert result['groups'] == [
+        {'kind': kind, 'item_id': item_id, 'last_day': (today + timedelta(days=n)).isoformat(),
+         'count': count, 'person_id': person_id}
+        for kind, item_id, n, count, person_id in (
+            ('clinic', clinic, 0, 2, None),
+            ('clinic', clinic, 1, 1, people[0]),
+            ('skill', skill, 1, 1, people[0]),
+            ('clinic', clinic, 2, 1, people[0]),
+            ('clinic', clinic, 3, 1, people[0]),
+            ('clinic', clinic, 4, 1, people[0]),
+        )
+    ]
+    assert h.get(OTHER + 'admin', path) == {'count': 1, 'groups': [
+        {'kind': 'clinic', 'item_id': other['service'], 'last_day': other_today.isoformat(),
+         'count': 1, 'person_id': other['people'][0]},
+    ]}
 
 
 def content(h, prefix, service, location, typ, person, marker):

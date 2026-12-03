@@ -720,16 +720,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_catalogue_hydration.py::test_lean_pages_load_setup_counts_without_hydrating_lists[case-ngoicaolbhpdbgnfmoiaafiiddcocpojgielpfcgclcgjnefeidhoagcckabjldl]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 810,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_correctness.py::test_the_fix_list_page_rereads_when_the_complete_check_lands",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
