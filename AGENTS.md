@@ -31,6 +31,7 @@ Current goal: one ~150-person department, fast on desktop and phone: admins mana
 - `packages/contracts/schemas.py` generates `apps/web/src/generated.ts`; never copy kinds, fields, limits or `ROLE_NAMES` into the frontend. Brand strings only in `BRANDING_DEFAULTS`.
 
 ## Must-follow rules
+- Every open PR is watched by its lane; a red PR gets action within 1 h; a lane finishes or closes its open PRs before opening new ones; a PR whose issue is Done is closed.
 - PR, commit, test and finding rules: DELIVERY.md § Branching and merging, § Test policy. UI: DESIGN.md (CSP: no inline styles).
 - Only real blockers block (stopped core job, lost or exposed data, broken safety rule); record the rest. Parallelise independent work; clear file owners.
 - Follow the checkout's rules; ask only on a real scope conflict; cite official docs; challenge instructions, this file too, for user, developer and agent experience.
