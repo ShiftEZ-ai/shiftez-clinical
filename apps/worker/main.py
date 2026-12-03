@@ -342,9 +342,12 @@ def recipients_of(db, event, publication, roles, identities=None):
         from apps.api.services.workspace_access import access_record
         job = db.get(m.Job, event.payload['job_id'], options=[defer(m.Job.input_snapshot), defer(m.Job.result)])
         if (job is None or job.kind != 'generation' or job.department_id != event.department_id
-                or job.workspace_id != event.payload['workspace_id'] or 'coordinator' not in roles.get(job.requested_by, ())):
+                or job.workspace_id != event.payload['workspace_id']):
             return set()
-        identity = db.get(m.Identity, job.requested_by)
+        requester_id = event.payload.get('requested_by', job.requested_by)
+        if 'coordinator' not in roles.get(requester_id, ()):
+            return set()
+        identity = db.get(m.Identity, requester_id)
         workspace = db.get(m.Workspace, job.workspace_id)
         if identity is None or identity.disabled or workspace is None:
             return set()
@@ -526,8 +529,13 @@ def queue_generation_outcome(db, job):
     from apps.api.serialization import job_outcome
     outcome = job_outcome(job.status, job.result)
     if outcome != 'cancelled':
-        db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=f'generation-finished:{job.id}',
-                        payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome}))
+        prior_attempts = (job.search_control or {}).get('attempts_before_requeue')
+        event_key = f'generation-finished:{job.id}'
+        if prior_attempts is not None:
+            event_key += f':{prior_attempts}'
+        db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
+                        payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome,
+                                 'requested_by': job.requested_by}))
 
 
 def resume_days(db, claim=None):
@@ -675,7 +683,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 old.progress = job_progress_record(old.progress)
                 old.revision += 1
                 continue
-        old.status = "queued" if old.attempts < 3 else "failed"
+        prior_attempts = (old.search_control or {}).get('attempts_before_requeue', 0)
+        old.status = "queued" if old.attempts - prior_attempts < 3 else "failed"
         old.error_code = "WORKER_LEASE_EXPIRED"
         native_cp_sat = old.kind == "generation" and old.input_snapshot.get('generation_engine') == 'cp_sat'
         if native_cp_sat and stale_generation_compiler(old.input_snapshot):

@@ -1,5 +1,5 @@
 """Keep only the current generation's private, disposable preparation and hint."""
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import and_, exists, func, not_, null, or_, select, update
 from sqlalchemy.orm import aliased, load_only
@@ -84,8 +84,23 @@ def generation_created_at(db, workspace_id):
     return max(now, aware(previous) + timedelta(microseconds=1)) if previous else now
 
 
+def requeue_conflicted_generation(job, requester_id, snapshot, search_control, *, prepared, checkpoint):
+    """Continue the same run with a fresh phase, keeping the worker lease sequence monotonic."""
+    job.status = 'queued'
+    job.requested_by = requester_id
+    job.input_snapshot = snapshot
+    job.resume_state, job.resume_checkpoint = prepared, checkpoint
+    job.search_control = {**search_control, 'attempts_before_requeue': job.attempts,
+                          'requeued_at': m.now().isoformat()}
+    job.started_at = job.completed_at = job.heartbeat_at = job.worker_id = None
+    job.result = job.progress = job.error_code = None
+    job.revision += 1
+
+
 def resume_expired(job, days):
-    return aware(job.completed_at or job.created_at) < m.now() - timedelta(days=days)
+    requeued_at = (job.search_control or {}).get('requeued_at')
+    since = job.completed_at or (datetime.fromisoformat(requeued_at) if requeued_at else job.created_at)
+    return aware(since) < m.now() - timedelta(days=days)
 
 
 def generation_admitted(job):
@@ -123,7 +138,10 @@ def prune_generation_resume(db, *, days, limit=None):
              m.Job.resume_checkpoint['strict_conflict']['strict_status'].as_string() == 'INFEASIBLE'))
     terminal = and_(m.Job.status.not_in(['queued', 'running']), not_(checkpoint_candidate),
         func.coalesce(m.Job.result['status'].as_string(), '').not_in(RESUMABLE_GENERATION_RESULTS))
-    expired = func.coalesce(m.Job.completed_at, m.Job.created_at) < m.now() - timedelta(days=days)
+    deadline = m.now() - timedelta(days=days)
+    requeued_at = m.Job.search_control['requeued_at'].as_string()
+    expired = and_(func.coalesce(m.Job.completed_at, m.Job.created_at) < deadline,
+                   or_(requeued_at.is_(None), requeued_at < deadline.isoformat()))
     eligible = m.Job.kind == 'generation'
     eligible = and_(eligible, or_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None)),
                     or_(expired, terminal, superseded, invalid_workspace))
