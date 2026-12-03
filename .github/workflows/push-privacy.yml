@@ -2,6 +2,7 @@ name: Push privacy
 'on':
   push:
     branches: ['**']
+    tags: ['**']
 permissions:
   contents: read
 concurrency:
@@ -12,7 +13,7 @@ jobs:
     name: Pushed commit privacy
     if: github.event.deleted == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
     - name: Require GitHub-hosted execution
       env:
@@ -23,19 +24,82 @@ jobs:
       env:
         BEFORE: ${{ github.event.before }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        FORCED: ${{ github.event.forced }}
+        GH_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -eu
+        if test "$FORCED" != false; then
+          echo "Privacy check requires a new ref or a fast-forward push" >&2
+          exit 1
+        fi
         case "$BEFORE" in
           ''|*[!0-9a-f]*) exit 1 ;;
         esac
         test "${#BEFORE}" -eq 40
         git init -q
         git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-        git fetch --quiet --no-tags origin "$GITHUB_SHA" "refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+        git fetch --quiet --no-tags --depth=1 origin "refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
         trusted=$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH")
+        head="$GITHUB_SHA"
+        tag=
+        case "$GITHUB_REF" in
+          refs/tags/*)
+            git fetch --quiet --no-tags --depth=1 origin "$GITHUB_REF:refs/push-event/tag"
+            tag=$(git rev-parse refs/push-event/tag)
+            head=$(git rev-parse 'refs/push-event/tag^{commit}')
+            test "$GITHUB_SHA" = "$tag" || test "$GITHUB_SHA" = "$head"
+            ;;
+        esac
         if test -z "${BEFORE//0/}"; then
           BEFORE="$trusted"
         fi
-        git cat-file -e "$BEFORE^{commit}" || git fetch --no-tags origin "$BEFORE"
         git show "$trusted:scripts/privacy_check.py" > "$RUNNER_TEMP/privacy_check.py"
-        python3 -I "$RUNNER_TEMP/privacy_check.py" "$BEFORE" "$GITHUB_SHA"
+        range="$BEFORE...$head"
+        evidence="${RUNNER_TEMP}/push-range.json"
+        gh api --paginate --slurp -X GET "repos/{owner}/{repo}/compare/$range" \
+          -F per_page=100 > "$evidence"
+        PRIVACY_ENTRY="$RUNNER_TEMP/privacy_check.py" PUSH_RANGE="$evidence" PUSH_TAG="$tag" \
+          env -u GH_TOKEN python3 -I - <<'PY'
+        import json
+        import os
+        import re
+        import runpy
+        import subprocess
+
+        checker = runpy.run_path(os.environ["PRIVACY_ENTRY"])
+        git = checker["git"]
+        with open(os.environ["PUSH_RANGE"], encoding="utf-8") as evidence:
+            pages = json.load(evidence)
+        commits = [row["sha"] for page in pages for row in page["commits"]]
+        if (not pages or len(commits) != pages[0]["total_commits"] or len(commits) != len(set(commits))
+                or any(not re.fullmatch("[0-9a-f]{40}", sha) for sha in commits)):
+            raise SystemExit("Privacy check could not establish the complete pushed range")
+        if commits:
+            # Fetch each new commit and its parents without fetching their history.
+            subprocess.run(["git", "fetch", "--quiet", "--no-tags", "--depth=2", "--stdin", "origin"],
+                           input="\n".join(commits) + "\n", text=True, check=True)
+
+        hits = []
+        for sha in commits:
+            raw = git("cat-file", "commit", sha)
+            headers, separator, message = raw.partition(b"\n\n")
+            if not separator:
+                raise SystemExit("Privacy check could not read a pushed commit")
+            parents = [value[7:].decode("ascii") for value in headers.split(b"\n") if value.startswith(b"parent ")]
+            checker["scan_commit"](sha, parents, hits)
+            location = f"commit {sha:.12}"
+            for value in headers.split(b"\n"):
+                if value.startswith((b"author ", b"committer ")):
+                    checker["scan_text"](location, value.decode("utf-8", "replace"), hits)
+            checker["scan_text"](location, message.decode("utf-8", "replace"), hits)
+
+        tag = os.environ["PUSH_TAG"]
+        if tag:
+            checker["scan_text"]("tag ref", os.environ["GITHUB_REF"], hits)
+            if git("cat-file", "-t", tag).strip() == b"tag":
+                checker["scan_text"]("tag object", git("cat-file", "tag", tag).decode("utf-8", "replace"), hits)
+        for finding in hits:
+            print(finding)
+        raise SystemExit(int(bool(hits)))
+        PY

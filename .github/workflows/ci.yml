@@ -2,7 +2,7 @@ name: CI
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   PYTHON_VERSION: 3.13.5
@@ -384,14 +384,9 @@ jobs:
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.checks.outputs.queue_run == ''
       && needs.checks.outputs.quota_scope == ''
-    # A shard shares its slot with every run and replica. Overflow shares the last slot.
-    concurrency:
-      group: ci-unit-slot-${{ matrix.shard < 32 && matrix.shard || 32 }}
-      cancel-in-progress: false
-      queue: max
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 8 || github.event_name == 'push' && 10 || 32 }}
+      max-parallel: ${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 10 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -419,13 +414,9 @@ jobs:
       && needs.checks.outputs.queue_run == ''
       && needs.checks.outputs.quota_scope == ''
       && needs.checks.outputs.browser_count != '0'
-    concurrency:
-      group: ci-browser-slot-${{ matrix.shard < 32 && matrix.shard || 32 }}
-      cancel-in-progress: false
-      queue: max
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 10 || github.event_name == 'push' && 8 || 32 }}
+      max-parallel: ${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 8 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}

@@ -10,9 +10,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - A change lands only as a pull request through the merge queue with auto-merge, once its required check is green on
   the exact head; the queue's run on the combined tree squash-merges it. No human approval click, no merge train or
   batch gate. Workflow job limits and the merge queue control concurrency.
-- Set `git config --local core.hooksPath .githooks` once per clone. Set the local Git key
-  `shiftez.privateChecker` to the absolute path provided with the private checker. Use the App publisher for
-  pushes and pull requests. Git runs the hook during the push and returns a refusal directly to the caller.
+- Use the lane publisher for App pushes and pull requests. It runs the protected copy of the hook on every
+  App push through that path and returns refusals directly to the caller.
+- For an early local warning, set `git config --local core.hooksPath .githooks` once per clone and set
+  `shiftez.privateChecker` to the configured absolute path. This setting runs the current worktree's hook
+  wherever that checkout includes it.
 - The publisher ends a successful push with `WATCH <url> head=<sha>`. The pushing thread starts its PR watch
   from that line so check results and merges wake it.
 - Fetch the target before cutting or updating a change. The pushed head must contain the current target tip.
@@ -91,8 +93,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   A pull-request job has no secret and no write token; never run pull-request code with either, and never use
   `pull_request_target` on untrusted code. Workflows from forks get no secrets and need approval to run.
 - The pre-push hook runs the public commit scan, the configured private text and privacy check, critical review
-  verification and target freshness. Tests run in CI. CI also scans every branch push, checks the merge-group
-  commits and requires a pull request opener listed in `.github/privacy-pr-openers.json`.
+  verification and target freshness. Tests run in CI. The public privacy check also scans branch and tag
+  pushes and merge-group commits. Required CI checks the pull request opener against `.github/privacy-pr-openers.json`.
 - The policy guard and trusted verdict run from `main`'s copy. They read policy data from the event's target base
   for pull requests and merge groups, and from the previous commit on a branch push. A newly created release
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
@@ -406,7 +408,6 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   resources.
 - Compare PR feedback and merge-queue wall time with the engineering standard's targets using the timing
   sample linked under Checks.
-- **The one admission rule (fair share):** workflow concurrency groups queue unit and browser shards across events
-  and runs in GitHub Actions. Matrix limits also bound each run. Size the slots from the runner measurements and
-  reserve capacity for other jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at
-  least once per release. Track the job-pickup p95 against 30 s.
+- **The one admission rule (fair share):** the CI workflow groups runs by ref and cancels superseded pull request
+  runs. Matrix limits cap the test jobs within each run, and GitHub queues excess jobs. Re-measure when runner
+  capacity, jobs per run or pickup time changes, and at least once per release. Track the job-pickup p95 against 30 s.
