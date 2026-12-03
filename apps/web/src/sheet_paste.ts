@@ -212,10 +212,10 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       const keys=goes.map((k,c)=>uses[c]==='match'?c:-1).filter(c=>c>=0);
       // Names, staff numbers and codes go to the server's one name matcher (one call per such column: each pasted
       // line → the records it names); other keys (a clinic) are read as the field's own values.
-      const named=o.resolve?keys.filter(c=>o.identity?.(goes[c])):[],other=keys.filter(c=>!named.includes(c));
+      const matchCols=o.resolve?keys.filter(c=>o.identity?.(goes[c])):[],other=keys.filter(c=>!matchCols.includes(c));
       const said:Map<string,string[]>[]=[];
-      if(rows&&named.length){summary.replaceChildren('Matching names…');hold();
-        try{for(const c of named){const vals=[...new Set(data.map(r=>(r[c]||'').trim()).filter(Boolean))];
+      if(rows&&matchCols.length){summary.replaceChildren('Matching names…');hold();
+        try{for(const c of matchCols){const vals=[...new Set(data.map(r=>(r[c]||'').trim()).filter(Boolean))];
           said.push(new Map(vals.length?(await o.resolve!(vals)).map(m=>[m.line,m.ids] as [string,string[]]):[]));}}
         catch(e){if(sessionChanged(e))return;if(reads.current(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}
       // Only the latest reading of the text now pasted may enable Stage.
@@ -223,10 +223,10 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       reading=false;
       const index=new Map<string,SheetRow[]>(),byId=new Map((rows||[]).map(r=>[r.id,r]));
       const keyOf=(cols:number[],cell:(c:number)=>string)=>cols.map(c=>fold(cell(c))).join('\u0001');
-      if(rows&&other.length&&!named.length)for(const r of rows){const k=keyOf(other,c=>o.text(r,goes[c]));index.set(k,[...(index.get(k)||[]),r]);}
+      if(rows&&other.length&&!matchCols.length)for(const r of rows){const k=keyOf(other,c=>o.text(r,goes[c]));index.set(k,[...(index.get(k)||[]),r]);}
       lines=data.map(cells=>{const bad=goes.flatMap((key,c)=>uses[c]==='value'&&!readValue(by.get(key)!,cells[c]||'')?[`${by.get(key)!.label}: “${cells[c]||''}” ${unreadWhy(by.get(key)!,cells[c]||'')}`]:[]);
         let found:SheetRow[]=[];
-        if(named.length){const sets=named.map((c,n)=>new Set(said[n]?.get((cells[c]||'').trim())||[]));
+        if(matchCols.length){const sets=matchCols.map((c,n)=>new Set(said[n]?.get((cells[c]||'').trim())||[]));
           found=[...sets[0]].filter(id=>sets.every(x=>x.has(id))).map(id=>byId.get(id)).filter((r):r is SheetRow=>!!r)
             .filter(r=>keyOf(other,c=>o.text(r,goes[c]))===keyOf(other,c=>cells[c]||''));}
         else if(other.length)found=index.get(keyOf(other,c=>cells[c]||''))||[];
