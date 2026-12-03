@@ -30,7 +30,11 @@ def address_for(db, identity):
 def _address(identity, person, account):
     if identity is None or identity.disabled:
         return ''
-    value = (person.work_email if person else '') or (account.email if account else '')
+    return recipient_address(person.work_email if person else None, account.email if account else None)
+
+
+def recipient_address(work_email, account_email):
+    value = work_email or account_email
     try:
         return TypeAdapter(s.Email).validate_python(value) if value else ''
     except ValidationError:

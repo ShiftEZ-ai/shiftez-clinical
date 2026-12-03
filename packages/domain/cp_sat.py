@@ -26,7 +26,7 @@ from .validation import (effective_type_definition, forbidden_transition_pairs, 
 from .participation import presence_intervals
 from .generation import (allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
-                         repair_minima)
+                         has_supervisor_preference, repair_minima)
 from .time import aware, duration_hours, local_midnight, overlaps
 from .conditions import active_rules, counting_views, cover_trigger_ids, scope_matches_throughout
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
@@ -1196,7 +1196,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     pairing_sensitive = any(
         p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
         or p['definition']['rule']['kind'] == 'allocation_preference' and (
-            p['definition']['rule'].get('supervisor_ids') or p['definition']['rule'].get('supervisor_relationship') == 'mentor'
+            has_supervisor_preference(p['definition']['rule'])
             or generating and p['definition']['rule'].get('first_trainee_places')
             or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'})
         or supervised_goal(p)
@@ -1337,7 +1337,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly'} or
             p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
             or p['definition']['rule']['kind'] == 'allocation_preference' and (
-                p['definition']['rule'].get('supervisor_ids') or p['definition']['rule'].get('supervisor_relationship') == 'mentor'
+                has_supervisor_preference(p['definition']['rule'])
                 or generating and p['definition']['rule'].get('first_trainee_places')
                 or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'}) or supervised_goal(p))
             and any(policy_applies(data, p, pid, shift, a, b)

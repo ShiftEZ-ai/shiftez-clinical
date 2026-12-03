@@ -141,6 +141,7 @@ export type AllocationPreference = {
   "overtime_priority"?: number;
   "supervisor_relationship"?: "any" | "mentor";
   "supervisor_ids"?: Array<string>;
+  "supervisor_conditions"?: Conditions | null;
   "balance_by"?: "none" | "duties" | "supervisor" | "supervisor_group" | "service_mode";
   "balance_weight"?: number;
   "balance_window"?: "week" | "rolling" | "rota";
@@ -885,6 +886,48 @@ export type BulkWhere = {
   "filters"?: Record<string, unknown>;
 };
 
+export type CalendarAvailability = {
+  "id": string;
+  "person_id": string;
+  "label": string;
+  "start": string;
+  "end": string;
+  "state": string;
+  "kind": "availability";
+  "counts_as_unavailable": boolean;
+  "leave_type_id"?: string | null;
+  "leave_type_name"?: string | null;
+  "absence_reason"?: string | null;
+  "note"?: string | null;
+  "document_reference"?: string | null;
+  "leave"?: ScheduleReadLeave | null;
+};
+
+export type CalendarDuty = {
+  "id": string;
+  "person_id": string;
+  "label": string;
+  "start": string;
+  "end": string;
+  "state": string;
+  "kind": "duty";
+  "colour": string;
+  "source_id": string;
+  "shift_id": string;
+  "service_ids": Array<string>;
+  "location_id": string;
+  "location_name": string;
+  "services": Array<CalendarService>;
+  "participation": string;
+  "supervisor_person_id": string | null;
+  "rank": string;
+  "trainee_ids": Array<string>;
+  "supervisor_not_on_session": boolean;
+  "pair_ranks": Record<string, string>;
+  "team_lead": boolean;
+  "overtime": boolean;
+};
+
 export type CalendarFeedSettingsInput = {
   "hidden_event_type_ids"?: Array<string>;
 };
@@ -893,6 +936,75 @@ export type CalendarOverride = {
   "on": string;
   "label": string;
   "windows"?: Array<OpeningWindow>;
+};
+
+export type CalendarPerson = {
+  "id": string;
+  "display_name": string;
+};
+
+export type CalendarProgrammeEntry = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "department_id": string;
+  "programme_id": string;
+  "programme_name": string;
+  "name": string;
+  "description": string;
+  "kind": string;
+  "starts_on": string;
+  "ends_on": string;
+  "confirmed_members"?: number | null;
+};
+
+export type CalendarResponse = {
+  "starts_on": string;
+  "ends_on": string;
+  "timezone": string;
+  "people": Array<CalendarPerson>;
+  "pair_names": Record<string, string>;
+  "events": Array<CalendarDuty | CalendarRotation | CalendarAvailability>;
+  "sessions": Array<CalendarSession>;
+  "date_set_markers": Record<string, Array<DateSetMarker>>;
+  "programme_calendar": Array<CalendarProgrammeEntry>;
+  "team_view": boolean;
+  "input_revision": number;
+  "availability_revision": number;
+};
+
+export type CalendarRotation = {
+  "id": string;
+  "person_id": string;
+  "label": string;
+  "start": string;
+  "end": string;
+  "state": string;
+  "kind": "rotation";
+};
+
+export type CalendarService = {
+  "id": string;
+  "name": string;
+  "mode": string;
+};
+
+export type CalendarSession = {
+  "shift_id": string;
+  "source_id": string;
+  "state": string;
+  "label": string;
+  "start": string;
+  "end": string;
+  "location_id": string;
+  "location_name": string;
+  "services": Array<CalendarService>;
+  "assigned_people": number;
+  "cancelled": boolean;
+  "cancellation_reason": string | null;
+  "closed": boolean | null;
+  "closure_reason": string | null;
+  "double_booking_conflicts"?: Array<ScheduleReadOverlap>;
 };
 
 export type CapabilityClause = {
@@ -1364,6 +1476,13 @@ export type DeclinedWish = {
   "reasons": Array<WishReason>;
 };
 
+export type DepartmentContentCounts = {
+  "audience": number;
+  "delivered": number;
+  "read": number;
+  "acknowledged": number;
+};
+
 export type DepartmentContentInput = {
   "starts_on": string;
   "ends_on"?: string | null;
@@ -1378,6 +1497,54 @@ export type DepartmentContentInput = {
   "also_email"?: boolean | null;
   "email_sender"?: "smtp" | "microsoft" | null;
   "email_sender_identity_id"?: string | null;
+};
+
+export type DepartmentContentItem = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "department_id": string;
+  "name": string;
+  "description": string;
+  "kind": "announcement" | "link";
+  "url": string;
+  "starts_on": string;
+  "ends_on": string | null;
+  "active": boolean;
+  "audience": Record<string, unknown>;
+  "importance": "normal" | "important" | "must_acknowledge";
+  "sent_outbox_id": string | null;
+  "receipts_checked_on": string | null;
+  "last_reminded_at": string | null;
+  "reminder_empty_checked_on": string | null;
+  "also_email": boolean | null;
+  "email_sender": string | null;
+  "email_sender_identity_id": string | null;
+  "receipt": DepartmentContentReceipt | null;
+  "acknowledgement_required": boolean;
+  "receipts"?: DepartmentContentCounts | null;
+};
+
+export type DepartmentContentPage = {
+  "items": Array<DepartmentContentItem>;
+  "page": number;
+  "page_size": number;
+  "total": number;
+};
+
+export type DepartmentContentReceipt = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "content_id": string | null;
+  "event_occurrence_id": string | null;
+  "identity_id": string;
+  "person_id": string | null;
+  "delivered_at": string | null;
+  "read_at": string | null;
+  "acknowledged_at": string | null;
+  "response": string | null;
+  "responded_at": string | null;
 };
 
 export type DepartmentContentSeen = {
@@ -1456,6 +1623,39 @@ export type DepartmentSettingsInput = {
   "event_horizon_days"?: number | null;
   "event_receipt_window_days"?: number | null;
   "reason": string;
+};
+
+export type DirectoryContact = {
+  "id"?: string | null;
+  "revision"?: number | null;
+  "contact_type_id": string;
+  "name": string;
+  "kind": string;
+  "icon": string;
+  "sort_order": number;
+  "value": string;
+  "dial_target"?: string | null;
+  "can_edit": boolean;
+  "legacy_field"?: string | null;
+};
+
+export type DirectoryPerson = {
+  "id": string;
+  "display_name": string;
+  "given_name": string;
+  "family_name": string;
+  "title": string;
+  "directory_section": string;
+  "directory_order": number;
+  "contacts"?: Array<DirectoryContact> | null;
+  "work_phone"?: string | null;
+  "work_extension"?: string | null;
+  "work_email"?: string | null;
+  "pager"?: string | null;
+};
+
+export type DirectoryResponse = {
+  "people": Array<DirectoryPerson>;
 };
 
 export type DisplaySettingsInput = {
@@ -2802,6 +3002,7 @@ export type LineNumber = {
 export type LineSettings = {
   "when_person_ids"?: Array<string> | null;
   "supervisor_ids"?: Array<string> | null;
+  "supervisor_conditions"?: Conditions | null;
   "mode"?: "allowed_ranks" | "capacity" | null;
   "trainee_category_ids"?: Array<string> | null;
   "overflow_maximum"?: number | null;
@@ -3562,6 +3763,49 @@ export type PersonRecordWorkspace = {
   "ends_on": string;
 };
 
+export type PersonRequestItem = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "department_id": string;
+  "person_id": string;
+  "person_name": string;
+  "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired";
+  "decided_at": string | null;
+  "self_approved"?: boolean;
+  "impact"?: Array<RequestImpact>;
+  "impact_count"?: number;
+  "schedule_impact"?: RequestScheduleImpact | null;
+  "source": "request";
+  "type": "leave" | "other";
+  "status": string;
+  "kind": string;
+  "leave_type_id": string | null;
+  "leave_type_name": string;
+  "counts_as_unavailable": boolean;
+  "overtime": Record<string, unknown> | null;
+  "start": string;
+  "end": string;
+  "private_reason"?: string | null;
+  "created_by": string;
+  "decided_by": string | null;
+  "decision_reason": string | null;
+  "workspace_id"?: string | null;
+  "rotation_id": string | null;
+  "details": Record<string, unknown> | null;
+  "rota_status": string | null;
+  "can_decide": boolean;
+  "record_id"?: string | null;
+  "record_revision"?: number | null;
+  "record_retracted"?: boolean | null;
+  "can_withdraw_approved_leave"?: boolean | null;
+  "summary"?: string | null;
+  "absence_progress"?: string | null;
+  "assignment_id"?: string | null;
+  "absence_category"?: string | null;
+  "note"?: string | null;
+};
+
 export type PersonRotations = {
   "rotations": Array<RotationRecord>;
 };
@@ -3983,6 +4227,12 @@ export type PublicationChangeInput = {
   "absence_reason"?: string;
 };
 
+export type PublicationChangeReach = {
+  "outside": number;
+  "inbox_only": number;
+  "unknown": number;
+};
+
 export type PublicationChangeUndo = {
   "reason": string;
   "change_id": string;
@@ -3999,6 +4249,20 @@ export type PublishedAbsenceReport = {
   "person_id": string;
   "assignment_id": string;
   "status": "submitted" | "approved";
+};
+
+export type PublishedCoverageInterval = {
+  "shift_id": string;
+  "status": string;
+  "places_needed"?: number | null;
+  "places_filled"?: number | null;
+  "places_open"?: number | null;
+  "start"?: string | null;
+  "end"?: string | null;
+  "scheduled"?: number | null;
+  "available_eligible"?: number | null;
+  "required"?: number | null;
+  "availability_basis"?: string | null;
 };
 
 export type PublishedOperationalAction = {
@@ -4041,6 +4305,96 @@ export type PublishedOperationalWarning = {
   "start": string;
   "end": string;
   "action"?: PublishedOperationalAction | null;
+};
+
+export type PublishedScheduleColleague = {
+  "id": string;
+  "person_id": string;
+  "start": string;
+  "end": string;
+  "segments": Array<ScheduleReadSegment>;
+  "participation": "staff" | "trainee" | "supervisor";
+  "team_lead": boolean;
+  "overtime": boolean;
+  "rank": string;
+};
+
+export type PublishedScheduleParticipant = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "shift_id": string;
+  "person_id": string;
+  "start": string;
+  "end": string;
+  "participation": "staff" | "trainee" | "supervisor";
+  "overtime": boolean;
+  "fixed": boolean;
+  "source": string | null;
+  "source_run_id": string | null;
+  "source_actor_id": string | null;
+  "source_at": string | null;
+  "override_reason"?: string | null;
+  "supervisor_person_id": string | null;
+  "team_lead": boolean;
+  "segments": Array<ScheduleReadSegment>;
+  "rank": string;
+};
+
+export type PublishedScheduleShift = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "workspace_id": string;
+  "publication_id": string;
+  "lineage_id": string | null;
+  "assignment_type_id": string;
+  "type_revision": number;
+  "type_snapshot": Record<string, unknown>;
+  "location_id": string;
+  "start": string;
+  "end": string;
+  "cancelled": boolean;
+  "cancellation_reason": string | null;
+  "locked": boolean;
+  "attributes": Record<string, unknown>;
+  "series_id": string | null;
+  "series_revision": number | null;
+  "series_snapshot"?: Record<string, unknown> | null;
+  "occurrence_on": string | null;
+  "series_modified": boolean;
+  "template_skipped"?: Array<Record<string, unknown>> | null;
+  "service_ids": Array<string>;
+  "participants": Array<PublishedScheduleParticipant>;
+  "colleagues"?: Array<PublishedScheduleColleague>;
+  "closed"?: boolean | null;
+  "closure_reason"?: string | null;
+  "series_state_frozen"?: boolean;
+  "usual_assignee_unavailability"?: Array<Record<string, unknown>> | null;
+  "double_booking_conflicts"?: Array<ScheduleReadOverlap>;
+  "absence_reports": Array<PublishedAbsenceReport>;
+  "staffing"?: PublishedScheduleStaffing | null;
+};
+
+export type PublishedScheduleSource = {
+  "id": string;
+  "kind": "published";
+  "workspace_id": string;
+  "name": string;
+  "status": "published";
+  "starts_on": string;
+  "ends_on": string;
+  "in_force_until": string;
+  "sequence": number;
+  "checked": boolean;
+  "base_publication_id": string | null;
+  "replaces_publication_id": string | null;
+  "operational": PublishedOperationalSummary;
+};
+
+export type PublishedScheduleStaffing = {
+  "on_duty": number;
+  "places_open": number;
 };
 
 export type PublishedScheduleSummary = {
@@ -4242,6 +4596,36 @@ export type ReadingContext = {
   "cell_ref": string;
 };
 
+export type RecordedAvailabilityItem = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "department_id": string;
+  "person_id": string;
+  "person_name": string;
+  "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired";
+  "decided_at": string | null;
+  "self_approved"?: boolean;
+  "impact"?: Array<RequestImpact>;
+  "impact_count"?: number;
+  "schedule_impact"?: RequestScheduleImpact | null;
+  "source": "availability";
+  "type": "leave" | "weekly";
+  "kind": string;
+  "start": string;
+  "end": string;
+  "leave_type": string;
+  "leave_type_id": string | null;
+  "leave_type_name": string;
+  "manual_type_override": boolean;
+  "counts_as_unavailable": boolean;
+  "private_reason"?: string | null;
+  "recorded_by": string;
+  "created_by": string;
+  "request_id": string | null;
+  "retracted": boolean;
+};
+
 export type ReferenceRotaPreview = {
   "workspace_id": string;
   "reference_import_id": string;
@@ -4299,6 +4683,54 @@ export type RequestEditUndo = {
   "receipt_id": string;
 };
 
+export type RequestHistoryItem = {
+  "action": string;
+  "at": string;
+  "actor": string;
+  "reason": string;
+  "self_approved"?: boolean;
+  "leave_balance_overdrawn"?: boolean;
+};
+
+export type RequestImpact = {
+  "day": string;
+  "type": string;
+  "publication_id": string;
+};
+
+export type RequestImpactDuty = {
+  "assignment_id": string;
+  "day": string;
+  "start": string;
+  "end": string;
+  "type": string;
+  "status": string;
+  "publication_id"?: string | null;
+  "workspace_id"?: string | null;
+  "rota_name"?: string | null;
+};
+
+export type RequestListCounts = {
+  "to_decide": number;
+  "stages": Record<string, number>;
+};
+
+export type RequestListDetail = {
+  "item": PersonRequestItem | RecordedAvailabilityItem | WeeklyRequestItem | WishRequestItem | SwapRequestItem | SchedulingFactRequestItem;
+  "history": Array<RequestHistoryItem>;
+  "fact"?: Record<string, unknown> | null;
+};
+
+export type RequestListPage = {
+  "items": Array<PersonRequestItem | RecordedAvailabilityItem | WeeklyRequestItem | WishRequestItem | SwapRequestItem | SchedulingFactRequestItem>;
+  "total": number;
+  "limit": number;
+  "offset": number;
+  "has_more": boolean;
+  "counts": RequestListCounts;
+  "wishes": RequestWishPoints | null;
+};
+
 export type RequestManyDecision = {
   "note"?: string | null;
   "reason"?: string;
@@ -4311,9 +4743,25 @@ export type RequestRotaLink = {
   "workspace_id": string | null;
 };
 
+export type RequestScheduleImpact = {
+  "count": number;
+  "published_count": number;
+  "draft_count": number;
+  "duties": Array<RequestImpactDuty>;
+};
+
 export type RequestUndo = {
   "reason": string;
   "batch_id"?: string | null;
+};
+
+export type RequestWishPoints = {
+  "budget_points": number;
+  "period": string;
+  "start"?: string;
+  "end"?: string;
+  "used"?: number;
+  "multiplier"?: number;
 };
 
 export type RequiredWhen = {
@@ -4971,6 +5419,13 @@ export type RunLength = {
   "maximum"?: number | null;
 };
 
+export type ScheduleContactLabel = {
+  "id": string;
+  "display_name": string;
+  "short_code": string;
+  "pager"?: string | null;
+};
+
 export type ScheduleEventRow = {
   "id": string;
   "revision": number;
@@ -5003,6 +5458,50 @@ export type ScheduleParticipant = {
   "override_reason": string | null;
   "rank"?: string;
   "wish_effects"?: Array<Record<string, unknown>>;
+};
+
+export type SchedulePlace = {
+  "id": string;
+  "name": string;
+};
+
+export type ScheduleReadLeave = {
+  "type": string;
+  "starts_on": string;
+  "ends_on": string;
+  "note"?: string | null;
+};
+
+export type ScheduleReadOverlap = {
+  "code": "TIME_OVERLAP" | "UNAVAILABLE" | "EXTERNAL_ROTATION";
+  "date": string;
+  "start": string;
+  "end": string;
+  "person_id": string;
+  "person_name": string;
+  "shift_id": string;
+  "workspace_id"?: string | null;
+  "series_id"?: string | null;
+  "occurrence_on"?: string | null;
+  "session_name": string;
+  "clinic_ids": Array<string>;
+  "clinic_names": Array<string>;
+  "other_shift_id"?: string | null;
+  "other_workspace_id"?: string | null;
+  "other_series_id"?: string | null;
+  "other_occurrence_on"?: string | null;
+  "other_session_name"?: string | null;
+  "other_clinic_ids"?: Array<string>;
+  "other_clinic_names"?: Array<string>;
+  "availability_id"?: string | null;
+  "label"?: string | null;
+  "leave"?: ScheduleReadLeave | null;
+  "cancel_actions"?: Array<OverlapCancelAction>;
+};
+
+export type ScheduleReadSegment = {
+  "start": string;
+  "end": string;
 };
 
 export type ScheduleScore = {
@@ -5044,6 +5543,23 @@ export type ScheduleSession = {
   "usual_assignee_unavailability"?: Array<Record<string, unknown>>;
   "double_booking_conflicts"?: Array<SeriesOverlapConflict>;
   "absence_reports"?: Array<PublishedAbsenceReport>;
+};
+
+export type ScheduleWindow = {
+  "starts_on": string;
+  "ends_on": string;
+  "timezone": string;
+  "sources": Array<PublishedScheduleSource>;
+  "shifts": Array<PublishedScheduleShift>;
+  "coverage": Array<PublishedCoverageInterval>;
+  "findings": Array<Record<string, unknown>>;
+  "events": Array<ScheduleEventRow>;
+  "summary"?: PublishedScheduleSummary | null;
+  "people": Record<string, ScheduleContactLabel>;
+  "colleague_people"?: Record<string, ScheduleContactLabel>;
+  "locations": Record<string, SchedulePlace>;
+  "services": Record<string, SchedulePlace>;
+  "date_set_markers": Record<string, Array<DateSetMarker>>;
 };
 
 export type SchedulingFactApproval = {
@@ -5092,6 +5608,40 @@ export type SchedulingFactInput = {
   "on"?: boolean;
   "replaces_id"?: string | null;
   "expected_revision"?: number | null;
+};
+
+export type SchedulingFactRequestItem = {
+  "id": string;
+  "revision": number;
+  "source": "scheduling_fact";
+  "type": "other";
+  "stage": "waiting" | "approved" | "declined" | "withdrawn";
+  "status": "proposed" | "active" | "declined" | "retired";
+  "kind": "workload" | "target" | "overtime_offer" | "protected_time";
+  "title": string;
+  "catalogue_id": string;
+  "person_id": string | null;
+  "person_name": string | null;
+  "calendar_entry_id": string | null;
+  "calendar_entry_name": string | null;
+  "proposed_by": string;
+  "proposer_name": string;
+  "proposed_at": string;
+  "decided_at": string | null;
+  "starts_on": string | null;
+  "ends_on": string | null;
+  "start_time": string | null;
+  "end_time": string | null;
+  "weekdays": Array<number>;
+  "numbers": Record<string, LineNumber>;
+  "overtime_duty_cap": number | null;
+  "measure": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends" | null;
+  "period": WorkloadPeriod | null;
+  "goal_measure": "duties" | "hours" | "session_units" | "weekends" | "overtime_duties" | "overtime_hours" | "lead_turns" | "supervision" | "pair_exposure" | "workload" | null;
+  "goal_period": BalanceGoalPeriod | null;
+  "link_target": string;
+  "can_decide": boolean;
+  "self_approved"?: boolean;
 };
 
 export type Scope = {
@@ -5927,6 +6477,63 @@ export type SwapPrepareInput = {
   "urgency"?: "routine" | "urgent";
 };
 
+export type SwapRequestDuty = {
+  "assignment_id": string;
+  "person_id": string;
+  "start": string;
+  "end": string;
+  "type": string;
+  "location": string;
+  "publication_id": string;
+  "person"?: string | null;
+  "participation"?: string | null;
+  "overtime"?: boolean | null;
+  "segments"?: Array<ScheduleReadSegment>;
+  "publication_sequence"?: number | null;
+};
+
+export type SwapRequestItem = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "department_id"?: string | null;
+  "person_id": string;
+  "person_name": string;
+  "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired";
+  "decided_at": string | null;
+  "self_approved"?: boolean;
+  "source": "swap";
+  "type": "swap";
+  "status": string;
+  "kind": string;
+  "open_offer": boolean;
+  "publication_id": string;
+  "proposer_id"?: string | null;
+  "proposer_person_id": string;
+  "recipient_person_id": string | null;
+  "recipient_id"?: string | null;
+  "first_assignment_id"?: string | null;
+  "second_assignment_id": string | null;
+  "expires_at": string;
+  "reason"?: string | null;
+  "counteroffered_at"?: string | null;
+  "confirmed_at"?: string | null;
+  "workspace_id"?: string | null;
+  "result_publication_id"?: string | null;
+  "reopened_from_id"?: string | null;
+  "effective_status": string;
+  "proposer_name": string;
+  "recipient_name": string | null;
+  "offered_assignment": SwapRequestDuty | null;
+  "counteroffered_assignment": SwapRequestDuty | null;
+  "audience_pending": boolean;
+  "audience_failed"?: boolean | null;
+  "audience_count"?: number | null;
+  "no_eligible_recipients"?: boolean | null;
+  "no_eligible_recipients_reason"?: string | null;
+  "delivery_status"?: string | null;
+};
+
 export type SystemStatusFiles = {
   "health": string | null;
   "alerts": Array<string>;
@@ -6304,6 +6911,33 @@ export type WeekendShape = {
   "weekend_days"?: number;
 };
 
+export type WeeklyRequestItem = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "department_id": string;
+  "person_id": string;
+  "person_name": string;
+  "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired";
+  "decided_at": string | null;
+  "self_approved"?: boolean;
+  "impact"?: Array<RequestImpact>;
+  "impact_count"?: number;
+  "schedule_impact"?: RequestScheduleImpact | null;
+  "source": "pattern";
+  "type": "weekly";
+  "status": string;
+  "weekdays": Array<number>;
+  "start_time": string;
+  "end_time": string;
+  "starts_on": string;
+  "ends_on": string | null;
+  "note": string;
+  "created_by": string;
+  "decided_by": string | null;
+  "can_decide": boolean;
+};
+
 export type WhereaboutsSettings = {
   "area_share"?: number;
   "max_areas"?: number;
@@ -6438,6 +7072,37 @@ export type WishRepeat = {
   "starts_on": string;
   "ends_on"?: string | null;
   "number"?: number | null;
+};
+
+export type WishRequestItem = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "department_id": string;
+  "person_id": string;
+  "person_name": string;
+  "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired";
+  "decided_at": string | null;
+  "self_approved"?: boolean;
+  "source": "wish";
+  "type": "wish";
+  "status": string;
+  "kind": string;
+  "first_day": string;
+  "last_day": string;
+  "assignment_type_id": string | null;
+  "duty_type": string;
+  "limit": number | null;
+  "weekend_start": number | null;
+  "weekend_days": number | null;
+  "points": number;
+  "repeat": Record<string, unknown> | null;
+  "note": string;
+  "outcome": string | null;
+  "outcome_reasons": Array<Record<string, unknown>> | null;
+  "publication_id": string | null;
+  "created_by": string;
+  "locked"?: boolean | null;
 };
 
 export type WishSettings = {
@@ -6719,13 +7384,13 @@ export const PER_PERSON_KINDS: readonly string[] = ["allocation_overtime", "allo
 export const LINE_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "maximum_participants", "min_rest", "minimum_cover", "restriction", "spread_evenly", "supervision_limit"];
 export const NEVER_OVERRIDDEN: readonly string[] = ["forbidden_transition", "maximum_participants", "min_rest", "minimum_cover", "restriction", "spread_evenly", "supervision_limit", "team_lead_requirement"];
 export const LINE_NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["priority", "session_priority"], "block_quota": ["amount"], "max_consecutive_days": ["maximum"], "max_consecutive_weekends": ["maximum"], "max_duties": ["maximum"], "max_hours": ["hours"], "maximum_participants": ["maximum"], "min_rest": ["hours"], "minimum_cover": ["minimum"], "spread_evenly": ["maximum_gap"], "supervision_limit": ["maximum"]};
-export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["supervisor_ids"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
+export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
 export const ANY_LINE_SETTINGS: readonly string[] = ["block_quota"];
 export const QUOTA_AMOUNT_MAX = 100000 as const;
 export const RULE_NUMBERS: Readonly<Record<string, readonly [string, string | null, string | null]>> = {"block_quota": ["amount", null, null], "max_consecutive_days": ["maximum", "days", "lower"], "max_consecutive_weekends": ["maximum", "weekends", "lower"], "max_duties": ["maximum", "duties", "lower"], "max_hours": ["hours", "hours", "lower"], "maximum_participants": ["maximum", "people", "lower"], "min_rest": ["hours", "hours", "higher"], "minimum_cover": ["minimum", "people", "higher"], "spread_evenly": ["maximum_gap", "gap", "lower"], "travel_buffer": ["minutes", "minutes", "higher"]};
 export const RULE_FAMILIES: readonly (readonly [string, string])[] = [["staffing", "Staffing on a session"], ["workload", "Workload over time"], ["pattern", "Work pattern"], ["gaps", "Gaps between duties"], ["together", "Who works together"], ["protected", "Protected time"], ["preferences", "Preferences & fairness"]];
-export const RULE_CATALOGUE: readonly RuleCatalogueEntry[] = [{"id": "team_leads", "family": "staffing", "name": "Team leads", "description": "Qualified named leaders for a duty.", "unit": "people", "numbers": {"min": [{"kind": "team_lead_requirement", "field": "minimum", "fixed": {}, "advisory": false}], "max": [{"kind": "team_lead_requirement", "field": "maximum", "fixed": {}, "advisory": false}]}, "levels": ["mandatory"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}, "max": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{sessions_subject} need qualified team leads.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"team_lead_requirement": ["continuity", "count_scope"]}, "setting_labels": {"continuity": "Continuity", "count_scope": "Count leaders"}, "setting_help": {"count_scope": "Count leaders per duty, or across these concurrent duties together."}, "setting_option_labels": {"count_scope": {"duty": "Per duty", "concurrent_duties": "Across these concurrent duties together"}}, "count_sides": [], "catalogue_version": 1, "authorable": true, "replacement_id": "team_leads"}, {"id": "people_per_session", "family": "staffing", "name": "People per session", "description": "How many people a session needs and holds.", "unit": "people", "numbers": {"min": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": false}], "max": [{"kind": "maximum_participants", "field": "maximum", "fixed": {}, "advisory": false}], "target": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{coverage_sentence}", "meta": "{dates} \u00b7 {rules}", "missing": "{where} need {missing}", "eligibility": "No {who_label} is set up for {where}"}, "safety": true, "line_settings": {"minimum_cover": ["aggregation", "when_person_ids", "credit_conditions", "credit_minimum_others", "selection_order", "selection_period"], "maximum_participants": ["aggregation", "overflow_maximum", "overflow_category_ids"]}, "count_sides": ["who", "where"], "catalogue_version": 1, "authorable": false, "replacement_id": "people_per_session"}, {"id": "kind_per_session", "family": "staffing", "name": "People of a kind per session", "description": "How many people of a rank, skill or programme a session needs and holds (who says who counts).", "unit": "people", "numbers": {"min": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": false}], "max": [{"kind": "maximum_participants", "field": "maximum", "fixed": {}, "advisory": false}], "target": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{coverage_sentence}", "meta": "{dates} \u00b7 {rules}", "missing": "{where} need {missing}", "eligibility": "No {who_label} is set up for {where}"}, "safety": true, "line_settings": {"minimum_cover": ["aggregation", "when_person_ids", "credit_conditions", "credit_minimum_others", "selection_order", "selection_period"], "maximum_participants": ["aggregation", "overflow_maximum", "overflow_category_ids"]}, "count_sides": ["who", "where"], "catalogue_version": 1, "authorable": false, "replacement_id": "people_per_session"}, {"id": "supervision", "family": "staffing", "name": "Supervision", "description": "Which trainees a supervisor may take, and how many.", "unit": "trainees", "numbers": {"max": [{"kind": "supervision_limit", "field": "maximum", "fixed": {"mode": "capacity"}, "advisory": false}], "apply": [{"kind": "supervision_limit", "field": null, "fixed": {"mode": "allowed_ranks"}, "advisory": false}]}, "levels": ["mandatory"], "default_line": {"numbers": {"max": {"value": 2, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} suitable supervision.", "meta": "{dates} \u00b7 {rules}", "supervision": "{person} has no supervisor in {where}"}, "safety": true, "line_settings": {"supervision_limit": ["trainee_category_ids", "overflow_maximum", "overflow_category_ids"]}, "count_sides": ["who", "where"], "catalogue_version": 1, "authorable": false, "replacement_id": "supervision"}, {"id": "duties_per_week", "family": "workload", "name": "Duties per week", "description": "How many duties a person works each week.", "unit": "duties", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "duties"}, "advisory": false}], "max": [{"kind": "max_duties", "field": "maximum", "fixed": {"window": "week"}, "advisory": false}, {"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "duties"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "duties"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 5, "level": "mandatory"}}}, "default_settings": {"max_duties": {}, "block_quota": {"window_alignment": "calendar_week"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"], "max_duties": ["window_days", "include_overtime", "group_by"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "duties_per_month", "family": "workload", "name": "Duties per month", "description": "How many duties a person works each calendar month.", "unit": "duties", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "duties"}, "advisory": false}], "max": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "duties"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "duties"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 20, "level": "mandatory"}}}, "default_settings": {"block_quota": {"window_alignment": "calendar_month"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "duties_per_period", "family": "workload", "name": "Duties per period", "description": "How many duties a person works in a day, a rolling run of days or a block.", "unit": "duties", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "duties"}, "advisory": false}], "max": [{"kind": "max_duties", "field": "maximum", "fixed": {}, "advisory": false}, {"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "duties"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "duties"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 1, "level": "mandatory"}}}, "default_settings": {"max_duties": {"window": "day"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"], "max_duties": ["window", "window_days", "include_overtime", "group_by"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "hours_per_week", "family": "workload", "name": "Hours per week", "description": "How many hours a person works each week.", "unit": "hours", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "scheduled_hours"}, "advisory": false}], "max": [{"kind": "max_hours", "field": "hours", "fixed": {"window": "week"}, "advisory": false}, {"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "scheduled_hours"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "scheduled_hours"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 48, "level": "mandatory"}}}, "default_settings": {"max_hours": {}, "block_quota": {"window_alignment": "calendar_week"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"], "max_hours": ["window_days", "include_overtime"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "hours_per_period", "family": "workload", "name": "Hours per period", "description": "How many hours a person works in a day, a rolling run of days or a block.", "unit": "hours", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "scheduled_hours"}, "advisory": false}], "max": [{"kind": "max_hours", "field": "hours", "fixed": {}, "advisory": false}, {"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "scheduled_hours"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "scheduled_hours"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 12, "level": "mandatory"}}}, "default_settings": {"max_hours": {"window": "day"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"], "max_hours": ["window", "window_days", "include_overtime"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "session_units_per_week", "family": "workload", "name": "Session units per week", "description": "How many session units a person works each week.", "unit": "units", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "session_units"}, "advisory": false}], "max": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "session_units"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "session_units"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 10, "level": "mandatory"}}}, "default_settings": {"block_quota": {"window_alignment": "calendar_week"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "other_counts_per_period", "family": "workload", "name": "Other counts per period", "description": "Session units, reserved hours, workload or training credit and lead turns over a period.", "unit": "units", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum"}, "advisory": false}], "max": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 10, "level": "mandatory"}}}, "default_settings": {"block_quota": {"metric": "session_units"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "metric", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "days_in_a_row", "family": "pattern", "name": "Days in a row", "description": "How many days in a row a person works.", "unit": "days", "numbers": {"min": [{"kind": "run_length", "field": "minimum", "fixed": {}, "advisory": true}], "max": [{"kind": "max_consecutive_days", "field": "maximum", "fixed": {}, "advisory": false}, {"kind": "run_length", "field": "maximum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 6, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} a different run of working days.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"run_length": [], "max_consecutive_days": ["include_overtime", "overtime_extension_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "days_in_a_row"}, {"id": "days_off_together", "family": "pattern", "name": "Days off together", "description": "How many days off a person has together.", "unit": "days", "numbers": {"min": [{"kind": "days_off_run", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 2, "level": "medium"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} more days off together.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"days_off_run": []}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "days_off_together"}, {"id": "weekends_in_a_row", "family": "pattern", "name": "Weekends in a row", "description": "How many weekends in a row a person works.", "unit": "weekends", "numbers": {"max": [{"kind": "max_consecutive_weekends", "field": "maximum", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} fewer consecutive weekends.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"max_consecutive_weekends": ["weekend_start", "weekend_days", "overtime_only"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "weekends_in_a_row"}, {"id": "weekend_shape", "family": "pattern", "name": "Weekend shape", "description": "Whole weekends, or the same duties on each weekend day.", "unit": null, "numbers": {"apply": [{"kind": "weekend_shape", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} a different weekend pattern.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"weekend_shape": ["shape", "weekend_start", "weekend_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "weekend_shape"}, {"id": "shift_order", "family": "pattern", "name": "Shift order", "description": "The next day\u2019s duty is not earlier (early \u2192 late \u2192 night).", "unit": null, "numbers": {"apply": [{"kind": "shift_succession", "field": null, "fixed": {"mode": "forward"}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"shift_succession": ["type_order"]}, "fix_template": {"sentence": "{people_subject} {need} a different order of duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "shift_order"}, {"id": "rest_between_duties", "family": "gaps", "name": "Rest between duties", "description": "How many hours of rest a person has between duties.", "unit": "hours", "numbers": {"min": [{"kind": "min_rest", "field": "hours", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 11, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} more rest between duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"min_rest": []}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "duty_spacing"}, {"id": "not_after", "family": "gaps", "name": "Not after", "description": "A duty type is not followed by another (next day, or within days).", "unit": null, "numbers": {"apply": [{"kind": "forbidden_transition", "field": null, "fixed": {}, "advisory": false}, {"kind": "shift_succession", "field": null, "fixed": {"mode": "avoid"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "mandatory"}}}, "default_settings": {}, "needs": {"forbidden_transition": ["from_type_ids", "to_type_ids"]}, "fix_template": {"sentence": "{people_subject} {need} a different next duty.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"forbidden_transition": ["overtime_only", "from_type_ids", "to_type_ids", "protected_side"], "shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "duty_spacing"}, {"id": "rest_after_series", "family": "gaps", "name": "Rest after a series", "description": "Days off after a run of night (or other) duties.", "unit": null, "numbers": {"apply": [{"kind": "shift_succession", "field": null, "fixed": {"mode": "rest_after_series"}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"shift_succession": ["from_type_ids"]}, "fix_template": {"sentence": "{people_subject} {need} more rest after a run of duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "rest_after_series"}, {"id": "travel_between_places", "family": "gaps", "name": "Travel between places", "description": "Minutes between duties at two places.", "unit": "minutes", "numbers": {"min": [{"kind": "travel_buffer", "field": "minutes", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 30, "level": "mandatory"}}}, "default_settings": {}, "needs": {"travel_buffer": ["from_location_id", "to_location_id"]}, "fix_template": {"sentence": "{people_subject} {need} more time to travel between duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"travel_buffer": ["from_location_id", "to_location_id"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "travel_between_places"}, {"id": "together_apart", "family": "together", "name": "Together or apart", "description": "Named people work the same days (or sessions), or not.", "unit": null, "numbers": {"apply": [{"kind": "together_apart", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"together_apart": ["mode", "person_ids"]}, "fix_template": {"sentence": "{people_subject} {need} different working partners.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"together_apart": ["mode", "person_ids", "level"]}, "count_sides": ["who", "where"], "catalogue_version": 1, "authorable": false, "replacement_id": "together_apart"}, {"id": "companion_cover", "family": "together", "name": "Companion cover", "description": "Require companions when selected people are on duty.", "unit": "people", "numbers": {"min": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": false}], "target": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{coverage_sentence}", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"minimum_cover": ["aggregation", "when_person_ids", "when_conditions", "companion_count", "credit_conditions", "credit_minimum_others", "selection_order", "selection_period"]}, "setting_labels": {"when_conditions": "Who triggers cover", "companion_count": "Count companions"}, "setting_option_labels": {"companion_count": {"session": "Once per session", "supervisor": "For each selected supervisor"}}, "count_sides": ["who", "where"], "catalogue_version": 1, "authorable": false, "replacement_id": "companion_cover"}, {"id": "protected_time", "family": "protected", "name": "Protected time", "description": "Academic and protected time: no duties.", "unit": null, "numbers": {"apply": [{"kind": "restriction", "field": null, "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {have} duties during protected time.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"restriction": ["leave_buffer_days", "weekdays", "start_time", "end_time"]}, "count_sides": [], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "keep_off", "family": "protected", "name": "Keep off", "description": "No duties for these people at these times or places.", "unit": null, "numbers": {"apply": [{"kind": "restriction", "field": null, "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {have} duties at a time they should be off.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"restriction": ["leave_buffer_days", "weekdays", "start_time", "end_time"]}, "count_sides": [], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "allocation_order", "family": "preferences", "name": "Allocation order", "description": "Which sessions are filled first.", "unit": "priority", "numbers": {"priority": [{"kind": "allocation_preference", "field": "priority", "fixed": {}, "advisory": true}], "session_priority": [{"kind": "allocation_preference", "field": "session_priority", "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"session_priority": {"value": 1, "level": "medium"}}}, "default_settings": {"allocation_preference": {"priority": 0}}, "needs": {}, "fix_template": {"sentence": "Some sessions could be filled in a better order.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"allocation_preference": ["overtime_priority", "supervisor_relationship", "supervisor_ids", "balance_by", "balance_weight", "balance_window", "balance_window_days", "balance_target_mode", "balance_target_share"]}, "count_sides": [], "catalogue_version": 1, "authorable": false, "replacement_id": "allocation_order"}, {"id": "preferences", "family": "preferences", "name": "Preferred people", "description": "Who is preferred for which sessions or supervisors.", "unit": "priority", "numbers": {"priority": [{"kind": "allocation_preference", "field": "priority", "fixed": {}, "advisory": true}], "session_priority": [{"kind": "allocation_preference", "field": "session_priority", "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"priority": {"value": 1, "level": "medium"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "Some duties could better match people\u2019s preferences.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"allocation_preference": ["overtime_priority", "supervisor_relationship", "supervisor_ids", "balance_by", "balance_weight", "balance_window", "balance_window_days", "balance_target_mode", "balance_target_share"]}, "count_sides": [], "catalogue_version": 1, "authorable": false, "replacement_id": "preferences"}, {"id": "overtime_offers", "family": "preferences", "name": "Overtime offers", "description": "Who is offered overtime, and under which limits.", "unit": null, "numbers": {"apply": [{"kind": "allocation_overtime", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}, "settings": {"allocation_overtime": {"volunteer_required": true}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "Some overtime duties need a different placement.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"allocation_overtime": ["required_policy_ids", "volunteer_required"]}, "count_sides": [], "catalogue_version": 1, "authorable": false, "replacement_id": null}, {"id": "fair_share", "family": "preferences", "name": "Fair share", "description": "Share eligible workload, duties, hours, lead turns, supervision, overtime, weekends or pairings fairly; adjust shares and tolerance per line.", "unit": null, "numbers": {"target": [{"kind": "balance_goal", "field": "amount", "fixed": {}, "advisory": true}], "apply": [{"kind": "balance_goal", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low", "off"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "duties"}}, "needs": {}, "fix_template": {"sentence": "Work could be shared more evenly.", "meta": "{dates} \u00b7 {rules}"}, "suggested_lines": {"overtime_duties": {"default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "overtime_duties", "period": "quarter", "share_by": "offered"}}}, "overtime_hours": {"default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "overtime_hours", "period": "quarter", "share_by": "offered"}}}}, "safety": false, "line_settings": {"balance_goal": ["comparison", "distribution", "weight", "optimize_greedy", "within", "target_share", "distribution_period", "metric", "assignment_type_ids", "service_ids", "partners", "pairing", "weekend_start", "weekend_days", "period", "period_days", "period_months", "starts_on", "ends_on", "aim", "person_amounts", "share_by", "share_adjustment", "tolerance_percent", "tolerance_units"]}, "setting_labels": {"metric": "What to count", "comparison": "Groups"}, "setting_option_labels": {"comparison": {"within_group": "Each group on its own", "pooled": "Pool these groups together"}}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "fair_share"}];
-export const RULE_CATALOGUE_V2: readonly RuleCatalogueEntry[] = [{"id": "team_leads", "family": "staffing", "name": "Team leads", "description": "Qualified named leaders for a duty.", "unit": "people", "numbers": {"min": [{"kind": "team_lead_requirement", "field": "minimum", "fixed": {}, "advisory": false}], "max": [{"kind": "team_lead_requirement", "field": "maximum", "fixed": {}, "advisory": false}]}, "levels": ["mandatory"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}, "max": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{sessions_subject} need qualified team leads.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"team_lead_requirement": ["continuity", "count_scope"]}, "setting_labels": {"continuity": "Continuity", "count_scope": "Count leaders"}, "setting_help": {"count_scope": "Count leaders per duty, or across these concurrent duties together."}, "setting_option_labels": {"count_scope": {"duty": "Per duty", "concurrent_duties": "Across these concurrent duties together"}}, "count_sides": [], "question_group": "B Staffing in each session", "catalogue_version": 2, "authorable": true, "replaces": ["team_leads"], "mixed_safety": false}, {"id": "people_per_session", "family": "staffing", "name": "People per session", "description": "How many people a session needs and holds.", "unit": "people", "numbers": {"min": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": false}], "max": [{"kind": "maximum_participants", "field": "maximum", "fixed": {}, "advisory": false}], "target": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{coverage_sentence}", "meta": "{dates} \u00b7 {rules}", "missing": "{where} need {missing}", "eligibility": "No {who_label} is set up for {where}"}, "safety": true, "line_settings": {"minimum_cover": ["aggregation", "when_person_ids", "credit_conditions", "credit_minimum_others", "selection_order", "selection_period"], "maximum_participants": ["aggregation", "overflow_maximum", "overflow_category_ids"]}, "count_sides": ["who", "where"], "question_group": "B Staffing in each session", "catalogue_version": 2, "authorable": true, "replaces": ["people_per_session", "kind_per_session"], "mixed_safety": false}, {"id": "supervision", "family": "staffing", "name": "Supervision", "description": "Which trainees a supervisor may take, and how many.", "unit": "trainees", "numbers": {"max": [{"kind": "supervision_limit", "field": "maximum", "fixed": {"mode": "capacity"}, "advisory": false}], "apply": [{"kind": "supervision_limit", "field": null, "fixed": {"mode": "allowed_ranks"}, "advisory": false}]}, "levels": ["mandatory"], "default_line": {"numbers": {"max": {"value": 2, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} suitable supervision.", "meta": "{dates} \u00b7 {rules}", "supervision": "{person} has no supervisor in {where}"}, "safety": true, "line_settings": {"supervision_limit": ["trainee_category_ids", "overflow_maximum", "overflow_category_ids"]}, "count_sides": ["who", "where"], "question_group": "C Supervision", "catalogue_version": 2, "authorable": true, "replaces": ["supervision"], "mixed_safety": false}, {"id": "spread_evenly", "family": "staffing", "name": "Spread evenly", "description": "Distribute selected members evenly across supported holders within a bounded period.", "unit": null, "numbers": {"max": [{"kind": "spread_evenly", "field": "maximum_gap", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 1, "level": "medium"}}}, "default_settings": {"spread_evenly": {"holder": "supervisors", "within": "session", "mode": "levelled"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} a more even distribution.", "meta": "{dates} \u00b7 {rules}"}, "setting_labels": {"holder": "Across", "within": "Within", "mode": "How even", "maximum_gap": "Maximum gap"}, "setting_help": {"maximum_gap": "Levelled means a maximum gap of one; a supervision adjustment may only tighten the configured gap."}, "setting_option_labels": {"holder": {"supervisors": "Supervisors in each session"}, "within": {"session": "Each session", "calendar_week": "Each session and calendar week"}, "mode": {"levelled": "Levelled", "maximum_gap": "Maximum gap"}}, "question_group": "C Supervision", "catalogue_version": 2, "authorable": true, "replaces": [], "safety": true, "mixed_safety": false, "line_settings": {"spread_evenly": ["holder", "within", "mode"]}, "count_sides": ["who", "where"]}, {"id": "workload_limit", "family": "workload", "name": "Workload limit", "description": "Counts over time, or no duties at the selected times and places.", "unit": null, "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum"}, "advisory": false}], "max": [{"kind": "max_duties", "field": "maximum", "fixed": {}, "advisory": false}, {"kind": "max_hours", "field": "hours", "fixed": {}, "advisory": false}, {"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target"}, "advisory": true}], "apply": [{"kind": "restriction", "field": null, "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 5, "level": "mandatory"}}}, "default_settings": {"max_duties": {"window": "week"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "measures": ["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"], "periods": ["day", "calendar_week", "calendar_month", "rolling", "fixed", "block"], "modes": ["count", "no_duties"], "question_group": "D Workload per person", "question_group_aliases": {"protected_time": "A Who may work where", "keep_off": "A Who may work where"}, "question_group_by_slot": {"restriction": "A Who may work where"}, "question_group_by_slot_level": {"block_quota": {"advisory": "F Fairness and preferences"}}, "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["duties_per_week", "duties_per_month", "duties_per_period", "hours_per_week", "hours_per_period", "session_units_per_week", "other_counts_per_period", "protected_time", "keep_off"], "safety": true, "mixed_safety": true, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "metric", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"], "max_duties": ["window", "window_days", "include_overtime", "group_by"], "max_hours": ["window", "window_days", "include_overtime"], "restriction": ["leave_buffer_days", "weekdays", "start_time", "end_time"]}, "count_sides": ["where"]}, {"id": "days_in_a_row", "family": "pattern", "name": "Days in a row", "description": "How many days in a row a person works.", "unit": "days", "numbers": {"min": [{"kind": "run_length", "field": "minimum", "fixed": {}, "advisory": true}], "max": [{"kind": "max_consecutive_days", "field": "maximum", "fixed": {}, "advisory": false}, {"kind": "run_length", "field": "maximum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 6, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} a different run of working days.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"run_length": [], "max_consecutive_days": ["include_overtime", "overtime_extension_days"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["days_in_a_row"], "mixed_safety": false}, {"id": "days_off_together", "family": "pattern", "name": "Days off together", "description": "How many days off a person has together.", "unit": "days", "numbers": {"min": [{"kind": "days_off_run", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 2, "level": "medium"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} more days off together.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"days_off_run": []}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["days_off_together"], "mixed_safety": false}, {"id": "weekends_in_a_row", "family": "pattern", "name": "Weekends in a row", "description": "How many weekends in a row a person works.", "unit": "weekends", "numbers": {"max": [{"kind": "max_consecutive_weekends", "field": "maximum", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} fewer consecutive weekends.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"max_consecutive_weekends": ["weekend_start", "weekend_days", "overtime_only"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["weekends_in_a_row"], "mixed_safety": false}, {"id": "weekend_shape", "family": "pattern", "name": "Weekend shape", "description": "Whole weekends, or the same duties on each weekend day.", "unit": null, "numbers": {"apply": [{"kind": "weekend_shape", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} a different weekend pattern.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"weekend_shape": ["shape", "weekend_start", "weekend_days"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["weekend_shape"], "mixed_safety": false}, {"id": "shift_order", "family": "pattern", "name": "Shift order", "description": "The next day\u2019s duty is not earlier (early \u2192 late \u2192 night).", "unit": null, "numbers": {"apply": [{"kind": "shift_succession", "field": null, "fixed": {"mode": "forward"}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"shift_succession": ["type_order"]}, "fix_template": {"sentence": "{people_subject} {need} a different order of duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["shift_order"], "mixed_safety": false}, {"id": "duty_spacing", "family": "gaps", "name": "Rest between duties", "description": "Elapsed rest, next-day combinations, or preferred duty spacing.", "unit": null, "numbers": {"min": [{"kind": "min_rest", "field": "hours", "fixed": {}, "advisory": false}], "apply": [{"kind": "forbidden_transition", "field": null, "fixed": {}, "advisory": false}, {"kind": "shift_succession", "field": null, "fixed": {"mode": "avoid"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 11, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} more space between duties.", "meta": "{dates} \u00b7 {rules}"}, "modes": ["elapsed_rest", "next_day_combination", "avoid_within_days"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["rest_between_duties", "not_after"], "safety": true, "mixed_safety": true, "line_settings": {"min_rest": [], "forbidden_transition": ["overtime_only", "from_type_ids", "to_type_ids", "protected_side"], "shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"]}, {"id": "rest_after_series", "family": "gaps", "name": "Rest after a series", "description": "Days off after a run of night (or other) duties.", "unit": null, "numbers": {"apply": [{"kind": "shift_succession", "field": null, "fixed": {"mode": "rest_after_series"}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"shift_succession": ["from_type_ids"]}, "fix_template": {"sentence": "{people_subject} {need} more rest after a run of duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["rest_after_series"], "mixed_safety": false}, {"id": "travel_between_places", "family": "gaps", "name": "Travel between places", "description": "Minutes between duties at two places.", "unit": "minutes", "numbers": {"min": [{"kind": "travel_buffer", "field": "minutes", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 30, "level": "mandatory"}}}, "default_settings": {}, "needs": {"travel_buffer": ["from_location_id", "to_location_id"]}, "fix_template": {"sentence": "{people_subject} {need} more time to travel between duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"travel_buffer": ["from_location_id", "to_location_id"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["travel_between_places"], "mixed_safety": false}, {"id": "together_apart", "family": "together", "name": "Together or apart", "description": "Named people work the same days (or sessions), or not.", "unit": null, "numbers": {"apply": [{"kind": "together_apart", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"together_apart": ["mode", "person_ids"]}, "fix_template": {"sentence": "{people_subject} {need} different working partners.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"together_apart": ["mode", "person_ids", "level"]}, "count_sides": ["who", "where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["together_apart"], "mixed_safety": false}, {"id": "companion_cover", "family": "together", "name": "Companion cover", "description": "Require companions when selected people are on duty.", "unit": "people", "numbers": {"min": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": false}], "target": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{coverage_sentence}", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"minimum_cover": ["aggregation", "when_person_ids", "when_conditions", "companion_count", "credit_conditions", "credit_minimum_others", "selection_order", "selection_period"]}, "setting_labels": {"when_conditions": "Who triggers cover", "companion_count": "Count companions"}, "setting_option_labels": {"companion_count": {"session": "Once per session", "supervisor": "For each selected supervisor"}}, "count_sides": ["who", "where"], "question_group": "B Staffing in each session", "catalogue_version": 2, "authorable": true, "replaces": ["companion_cover"], "mixed_safety": false}, {"id": "allocation_order", "family": "preferences", "name": "Allocation order", "description": "Which sessions are filled first. Mandatory places are filled in order within each week and place.", "unit": "priority", "numbers": {"priority": [{"kind": "allocation_preference", "field": "priority", "fixed": {}, "advisory": true}], "session_priority": [{"kind": "allocation_preference", "field": "session_priority", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"session_priority": {"value": 1, "level": "medium"}}}, "default_settings": {"allocation_preference": {"priority": 0}}, "needs": {}, "fix_template": {"sentence": "Some sessions could be filled in a better order.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"allocation_preference": ["first_trainee_places", "overtime_priority", "supervisor_relationship", "supervisor_ids", "balance_by", "balance_weight", "balance_window", "balance_window_days", "balance_target_mode", "balance_target_share", "priority", "session_priority"]}, "count_sides": [], "setting_labels": {"first_trainee_places": "Fill first trainee places"}, "setting_help": {"first_trainee_places": "At the same session rank, fill the first trainee place per supervisor before filling a second."}, "question_group": "F Fairness and preferences", "catalogue_version": 2, "authorable": true, "replaces": ["allocation_order"], "mixed_safety": false}, {"id": "preferences", "family": "preferences", "name": "Preferred people", "description": "Who is preferred for which sessions or supervisors.", "unit": "priority", "numbers": {"priority": [{"kind": "allocation_preference", "field": "priority", "fixed": {}, "advisory": true}], "session_priority": [{"kind": "allocation_preference", "field": "session_priority", "fixed": {}, "advisory": true}], "lead_priority": [{"kind": "allocation_preference", "field": "lead_priority", "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"priority": {"value": 1, "level": "medium"}}}, "default_settings": {"allocation_preference": {"priority": 0}}, "needs": {}, "fix_template": {"sentence": "Some duties could better match people\u2019s preferences.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"allocation_preference": ["overtime_priority", "supervisor_relationship", "supervisor_ids", "balance_by", "balance_weight", "balance_window", "balance_window_days", "balance_target_mode", "balance_target_share", "priority", "session_priority"]}, "count_sides": [], "question_group": "F Fairness and preferences", "question_group_aliases": {"overtime_offers": "F Fairness and preferences"}, "catalogue_version": 2, "authorable": true, "replaces": ["preferences"], "mixed_safety": false}, {"id": "fair_share", "family": "preferences", "name": "Fair share", "description": "Share eligible workload, duties, hours, lead turns, supervision, overtime, weekends or pairings fairly; adjust shares and tolerance per line.", "unit": null, "numbers": {"target": [{"kind": "balance_goal", "field": "amount", "fixed": {}, "advisory": true}], "apply": [{"kind": "balance_goal", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low", "off"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "duties"}}, "needs": {}, "fix_template": {"sentence": "Work could be shared more evenly.", "meta": "{dates} \u00b7 {rules}"}, "suggested_lines": {"overtime_duties": {"default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "overtime_duties", "period": "quarter", "share_by": "offered"}}}, "overtime_hours": {"default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "overtime_hours", "period": "quarter", "share_by": "offered"}}}}, "safety": false, "line_settings": {"balance_goal": ["comparison", "distribution", "weight", "optimize_greedy", "within", "target_share", "distribution_period", "metric", "assignment_type_ids", "service_ids", "partners", "pairing", "weekend_start", "weekend_days", "period", "period_days", "period_months", "starts_on", "ends_on", "aim", "person_amounts", "share_by", "share_adjustment", "tolerance_percent", "tolerance_units"]}, "setting_labels": {"metric": "What to count", "comparison": "Groups"}, "setting_option_labels": {"comparison": {"within_group": "Each group on its own", "pooled": "Pool these groups together"}}, "count_sides": ["where"], "question_group": "F Fairness and preferences", "catalogue_version": 2, "authorable": true, "replaces": ["fair_share"], "mixed_safety": false}];
+export const RULE_CATALOGUE: readonly RuleCatalogueEntry[] = [{"id": "team_leads", "family": "staffing", "name": "Team leads", "description": "Qualified named leaders for a duty.", "unit": "people", "numbers": {"min": [{"kind": "team_lead_requirement", "field": "minimum", "fixed": {}, "advisory": false}], "max": [{"kind": "team_lead_requirement", "field": "maximum", "fixed": {}, "advisory": false}]}, "levels": ["mandatory"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}, "max": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{sessions_subject} need qualified team leads.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"team_lead_requirement": ["continuity", "count_scope"]}, "setting_labels": {"continuity": "Continuity", "count_scope": "Count leaders"}, "setting_help": {"count_scope": "Count leaders per duty, or across these concurrent duties together."}, "setting_option_labels": {"count_scope": {"duty": "Per duty", "concurrent_duties": "Across these concurrent duties together"}}, "count_sides": [], "catalogue_version": 1, "authorable": true, "replacement_id": "team_leads"}, {"id": "people_per_session", "family": "staffing", "name": "People per session", "description": "How many people a session needs and holds.", "unit": "people", "numbers": {"min": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": false}], "max": [{"kind": "maximum_participants", "field": "maximum", "fixed": {}, "advisory": false}], "target": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{coverage_sentence}", "meta": "{dates} \u00b7 {rules}", "missing": "{where} need {missing}", "eligibility": "No {who_label} is set up for {where}"}, "safety": true, "line_settings": {"minimum_cover": ["aggregation", "when_person_ids", "credit_conditions", "credit_minimum_others", "selection_order", "selection_period"], "maximum_participants": ["aggregation", "overflow_maximum", "overflow_category_ids"]}, "count_sides": ["who", "where"], "catalogue_version": 1, "authorable": false, "replacement_id": "people_per_session"}, {"id": "kind_per_session", "family": "staffing", "name": "People of a kind per session", "description": "How many people of a rank, skill or programme a session needs and holds (who says who counts).", "unit": "people", "numbers": {"min": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": false}], "max": [{"kind": "maximum_participants", "field": "maximum", "fixed": {}, "advisory": false}], "target": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{coverage_sentence}", "meta": "{dates} \u00b7 {rules}", "missing": "{where} need {missing}", "eligibility": "No {who_label} is set up for {where}"}, "safety": true, "line_settings": {"minimum_cover": ["aggregation", "when_person_ids", "credit_conditions", "credit_minimum_others", "selection_order", "selection_period"], "maximum_participants": ["aggregation", "overflow_maximum", "overflow_category_ids"]}, "count_sides": ["who", "where"], "catalogue_version": 1, "authorable": false, "replacement_id": "people_per_session"}, {"id": "supervision", "family": "staffing", "name": "Supervision", "description": "Which trainees a supervisor may take, and how many.", "unit": "trainees", "numbers": {"max": [{"kind": "supervision_limit", "field": "maximum", "fixed": {"mode": "capacity"}, "advisory": false}], "apply": [{"kind": "supervision_limit", "field": null, "fixed": {"mode": "allowed_ranks"}, "advisory": false}]}, "levels": ["mandatory"], "default_line": {"numbers": {"max": {"value": 2, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} suitable supervision.", "meta": "{dates} \u00b7 {rules}", "supervision": "{person} has no supervisor in {where}"}, "safety": true, "line_settings": {"supervision_limit": ["trainee_category_ids", "overflow_maximum", "overflow_category_ids"]}, "count_sides": ["who", "where"], "catalogue_version": 1, "authorable": false, "replacement_id": "supervision"}, {"id": "duties_per_week", "family": "workload", "name": "Duties per week", "description": "How many duties a person works each week.", "unit": "duties", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "duties"}, "advisory": false}], "max": [{"kind": "max_duties", "field": "maximum", "fixed": {"window": "week"}, "advisory": false}, {"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "duties"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "duties"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 5, "level": "mandatory"}}}, "default_settings": {"max_duties": {}, "block_quota": {"window_alignment": "calendar_week"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"], "max_duties": ["window_days", "include_overtime", "group_by"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "duties_per_month", "family": "workload", "name": "Duties per month", "description": "How many duties a person works each calendar month.", "unit": "duties", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "duties"}, "advisory": false}], "max": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "duties"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "duties"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 20, "level": "mandatory"}}}, "default_settings": {"block_quota": {"window_alignment": "calendar_month"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "duties_per_period", "family": "workload", "name": "Duties per period", "description": "How many duties a person works in a day, a rolling run of days or a block.", "unit": "duties", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "duties"}, "advisory": false}], "max": [{"kind": "max_duties", "field": "maximum", "fixed": {}, "advisory": false}, {"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "duties"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "duties"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 1, "level": "mandatory"}}}, "default_settings": {"max_duties": {"window": "day"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"], "max_duties": ["window", "window_days", "include_overtime", "group_by"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "hours_per_week", "family": "workload", "name": "Hours per week", "description": "How many hours a person works each week.", "unit": "hours", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "scheduled_hours"}, "advisory": false}], "max": [{"kind": "max_hours", "field": "hours", "fixed": {"window": "week"}, "advisory": false}, {"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "scheduled_hours"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "scheduled_hours"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 48, "level": "mandatory"}}}, "default_settings": {"max_hours": {}, "block_quota": {"window_alignment": "calendar_week"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"], "max_hours": ["window_days", "include_overtime"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "hours_per_period", "family": "workload", "name": "Hours per period", "description": "How many hours a person works in a day, a rolling run of days or a block.", "unit": "hours", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "scheduled_hours"}, "advisory": false}], "max": [{"kind": "max_hours", "field": "hours", "fixed": {}, "advisory": false}, {"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "scheduled_hours"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "scheduled_hours"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 12, "level": "mandatory"}}}, "default_settings": {"max_hours": {"window": "day"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"], "max_hours": ["window", "window_days", "include_overtime"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "session_units_per_week", "family": "workload", "name": "Session units per week", "description": "How many session units a person works each week.", "unit": "units", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum", "metric": "session_units"}, "advisory": false}], "max": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum", "metric": "session_units"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target", "metric": "session_units"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 10, "level": "mandatory"}}}, "default_settings": {"block_quota": {"window_alignment": "calendar_week"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "other_counts_per_period", "family": "workload", "name": "Other counts per period", "description": "Session units, reserved hours, workload or training credit and lead turns over a period.", "unit": "units", "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum"}, "advisory": false}], "max": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 10, "level": "mandatory"}}}, "default_settings": {"block_quota": {"metric": "session_units"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "safety": false, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "metric", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "days_in_a_row", "family": "pattern", "name": "Days in a row", "description": "How many days in a row a person works.", "unit": "days", "numbers": {"min": [{"kind": "run_length", "field": "minimum", "fixed": {}, "advisory": true}], "max": [{"kind": "max_consecutive_days", "field": "maximum", "fixed": {}, "advisory": false}, {"kind": "run_length", "field": "maximum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 6, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} a different run of working days.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"run_length": [], "max_consecutive_days": ["include_overtime", "overtime_extension_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "days_in_a_row"}, {"id": "days_off_together", "family": "pattern", "name": "Days off together", "description": "How many days off a person has together.", "unit": "days", "numbers": {"min": [{"kind": "days_off_run", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 2, "level": "medium"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} more days off together.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"days_off_run": []}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "days_off_together"}, {"id": "weekends_in_a_row", "family": "pattern", "name": "Weekends in a row", "description": "How many weekends in a row a person works.", "unit": "weekends", "numbers": {"max": [{"kind": "max_consecutive_weekends", "field": "maximum", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} fewer consecutive weekends.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"max_consecutive_weekends": ["weekend_start", "weekend_days", "overtime_only"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "weekends_in_a_row"}, {"id": "weekend_shape", "family": "pattern", "name": "Weekend shape", "description": "Whole weekends, or the same duties on each weekend day.", "unit": null, "numbers": {"apply": [{"kind": "weekend_shape", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} a different weekend pattern.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"weekend_shape": ["shape", "weekend_start", "weekend_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "weekend_shape"}, {"id": "shift_order", "family": "pattern", "name": "Shift order", "description": "The next day\u2019s duty is not earlier (early \u2192 late \u2192 night).", "unit": null, "numbers": {"apply": [{"kind": "shift_succession", "field": null, "fixed": {"mode": "forward"}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"shift_succession": ["type_order"]}, "fix_template": {"sentence": "{people_subject} {need} a different order of duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "shift_order"}, {"id": "rest_between_duties", "family": "gaps", "name": "Rest between duties", "description": "How many hours of rest a person has between duties.", "unit": "hours", "numbers": {"min": [{"kind": "min_rest", "field": "hours", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 11, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} more rest between duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"min_rest": []}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "duty_spacing"}, {"id": "not_after", "family": "gaps", "name": "Not after", "description": "A duty type is not followed by another (next day, or within days).", "unit": null, "numbers": {"apply": [{"kind": "forbidden_transition", "field": null, "fixed": {}, "advisory": false}, {"kind": "shift_succession", "field": null, "fixed": {"mode": "avoid"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "mandatory"}}}, "default_settings": {}, "needs": {"forbidden_transition": ["from_type_ids", "to_type_ids"]}, "fix_template": {"sentence": "{people_subject} {need} a different next duty.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"forbidden_transition": ["overtime_only", "from_type_ids", "to_type_ids", "protected_side"], "shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "duty_spacing"}, {"id": "rest_after_series", "family": "gaps", "name": "Rest after a series", "description": "Days off after a run of night (or other) duties.", "unit": null, "numbers": {"apply": [{"kind": "shift_succession", "field": null, "fixed": {"mode": "rest_after_series"}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"shift_succession": ["from_type_ids"]}, "fix_template": {"sentence": "{people_subject} {need} more rest after a run of duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "rest_after_series"}, {"id": "travel_between_places", "family": "gaps", "name": "Travel between places", "description": "Minutes between duties at two places.", "unit": "minutes", "numbers": {"min": [{"kind": "travel_buffer", "field": "minutes", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 30, "level": "mandatory"}}}, "default_settings": {}, "needs": {"travel_buffer": ["from_location_id", "to_location_id"]}, "fix_template": {"sentence": "{people_subject} {need} more time to travel between duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"travel_buffer": ["from_location_id", "to_location_id"]}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "travel_between_places"}, {"id": "together_apart", "family": "together", "name": "Together or apart", "description": "Named people work the same days (or sessions), or not.", "unit": null, "numbers": {"apply": [{"kind": "together_apart", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"together_apart": ["mode", "person_ids"]}, "fix_template": {"sentence": "{people_subject} {need} different working partners.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"together_apart": ["mode", "person_ids", "level"]}, "count_sides": ["who", "where"], "catalogue_version": 1, "authorable": false, "replacement_id": "together_apart"}, {"id": "companion_cover", "family": "together", "name": "Companion cover", "description": "Require companions when selected people are on duty.", "unit": "people", "numbers": {"min": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": false}], "target": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{coverage_sentence}", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"minimum_cover": ["aggregation", "when_person_ids", "when_conditions", "companion_count", "credit_conditions", "credit_minimum_others", "selection_order", "selection_period"]}, "setting_labels": {"when_conditions": "Who triggers cover", "companion_count": "Count companions"}, "setting_option_labels": {"companion_count": {"session": "Once per session", "supervisor": "For each selected supervisor"}}, "count_sides": ["who", "where"], "catalogue_version": 1, "authorable": false, "replacement_id": "companion_cover"}, {"id": "protected_time", "family": "protected", "name": "Protected time", "description": "Academic and protected time: no duties.", "unit": null, "numbers": {"apply": [{"kind": "restriction", "field": null, "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {have} duties during protected time.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"restriction": ["leave_buffer_days", "weekdays", "start_time", "end_time"]}, "count_sides": [], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "keep_off", "family": "protected", "name": "Keep off", "description": "No duties for these people at these times or places.", "unit": null, "numbers": {"apply": [{"kind": "restriction", "field": null, "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {have} duties at a time they should be off.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"restriction": ["leave_buffer_days", "weekdays", "start_time", "end_time"]}, "count_sides": [], "catalogue_version": 1, "authorable": false, "replacement_id": "workload_limit"}, {"id": "allocation_order", "family": "preferences", "name": "Allocation order", "description": "Which sessions are filled first.", "unit": "priority", "numbers": {"priority": [{"kind": "allocation_preference", "field": "priority", "fixed": {}, "advisory": true}], "session_priority": [{"kind": "allocation_preference", "field": "session_priority", "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"session_priority": {"value": 1, "level": "medium"}}}, "default_settings": {"allocation_preference": {"priority": 0}}, "needs": {}, "fix_template": {"sentence": "Some sessions could be filled in a better order.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"allocation_preference": ["overtime_priority", "supervisor_relationship", "supervisor_ids", "supervisor_conditions", "balance_by", "balance_weight", "balance_window", "balance_window_days", "balance_target_mode", "balance_target_share"]}, "count_sides": [], "catalogue_version": 1, "authorable": false, "replacement_id": "allocation_order"}, {"id": "preferences", "family": "preferences", "name": "Preferred people", "description": "Who is preferred for which sessions or supervisors.", "unit": "priority", "numbers": {"priority": [{"kind": "allocation_preference", "field": "priority", "fixed": {}, "advisory": true}], "session_priority": [{"kind": "allocation_preference", "field": "session_priority", "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"priority": {"value": 1, "level": "medium"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "Some duties could better match people\u2019s preferences.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"allocation_preference": ["overtime_priority", "supervisor_relationship", "supervisor_ids", "supervisor_conditions", "balance_by", "balance_weight", "balance_window", "balance_window_days", "balance_target_mode", "balance_target_share"]}, "count_sides": [], "catalogue_version": 1, "authorable": false, "replacement_id": "preferences"}, {"id": "overtime_offers", "family": "preferences", "name": "Overtime offers", "description": "Who is offered overtime, and under which limits.", "unit": null, "numbers": {"apply": [{"kind": "allocation_overtime", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}, "settings": {"allocation_overtime": {"volunteer_required": true}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "Some overtime duties need a different placement.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"allocation_overtime": ["required_policy_ids", "volunteer_required"]}, "count_sides": [], "catalogue_version": 1, "authorable": false, "replacement_id": null}, {"id": "fair_share", "family": "preferences", "name": "Fair share", "description": "Share eligible workload, duties, hours, lead turns, supervision, overtime, weekends or pairings fairly; adjust shares and tolerance per line.", "unit": null, "numbers": {"target": [{"kind": "balance_goal", "field": "amount", "fixed": {}, "advisory": true}], "apply": [{"kind": "balance_goal", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low", "off"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "duties"}}, "needs": {}, "fix_template": {"sentence": "Work could be shared more evenly.", "meta": "{dates} \u00b7 {rules}"}, "suggested_lines": {"overtime_duties": {"default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "overtime_duties", "period": "quarter", "share_by": "offered"}}}, "overtime_hours": {"default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "overtime_hours", "period": "quarter", "share_by": "offered"}}}}, "safety": false, "line_settings": {"balance_goal": ["comparison", "distribution", "weight", "optimize_greedy", "within", "target_share", "distribution_period", "metric", "assignment_type_ids", "service_ids", "partners", "pairing", "weekend_start", "weekend_days", "period", "period_days", "period_months", "starts_on", "ends_on", "aim", "person_amounts", "share_by", "share_adjustment", "tolerance_percent", "tolerance_units"]}, "setting_labels": {"metric": "What to count", "comparison": "Groups"}, "setting_option_labels": {"comparison": {"within_group": "Each group on its own", "pooled": "Pool these groups together"}}, "count_sides": ["where"], "catalogue_version": 1, "authorable": false, "replacement_id": "fair_share"}];
+export const RULE_CATALOGUE_V2: readonly RuleCatalogueEntry[] = [{"id": "team_leads", "family": "staffing", "name": "Team leads", "description": "Qualified named leaders for a duty.", "unit": "people", "numbers": {"min": [{"kind": "team_lead_requirement", "field": "minimum", "fixed": {}, "advisory": false}], "max": [{"kind": "team_lead_requirement", "field": "maximum", "fixed": {}, "advisory": false}]}, "levels": ["mandatory"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}, "max": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{sessions_subject} need qualified team leads.", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"team_lead_requirement": ["continuity", "count_scope"]}, "setting_labels": {"continuity": "Continuity", "count_scope": "Count leaders"}, "setting_help": {"count_scope": "Count leaders per duty, or across these concurrent duties together."}, "setting_option_labels": {"count_scope": {"duty": "Per duty", "concurrent_duties": "Across these concurrent duties together"}}, "count_sides": [], "question_group": "B Staffing in each session", "catalogue_version": 2, "authorable": true, "replaces": ["team_leads"], "mixed_safety": false}, {"id": "people_per_session", "family": "staffing", "name": "People per session", "description": "How many people a session needs and holds.", "unit": "people", "numbers": {"min": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": false}], "max": [{"kind": "maximum_participants", "field": "maximum", "fixed": {}, "advisory": false}], "target": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{coverage_sentence}", "meta": "{dates} \u00b7 {rules}", "missing": "{where} need {missing}", "eligibility": "No {who_label} is set up for {where}"}, "safety": true, "line_settings": {"minimum_cover": ["aggregation", "when_person_ids", "credit_conditions", "credit_minimum_others", "selection_order", "selection_period"], "maximum_participants": ["aggregation", "overflow_maximum", "overflow_category_ids"]}, "count_sides": ["who", "where"], "question_group": "B Staffing in each session", "catalogue_version": 2, "authorable": true, "replaces": ["people_per_session", "kind_per_session"], "mixed_safety": false}, {"id": "supervision", "family": "staffing", "name": "Supervision", "description": "Which trainees a supervisor may take, and how many.", "unit": "trainees", "numbers": {"max": [{"kind": "supervision_limit", "field": "maximum", "fixed": {"mode": "capacity"}, "advisory": false}], "apply": [{"kind": "supervision_limit", "field": null, "fixed": {"mode": "allowed_ranks"}, "advisory": false}]}, "levels": ["mandatory"], "default_line": {"numbers": {"max": {"value": 2, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} suitable supervision.", "meta": "{dates} \u00b7 {rules}", "supervision": "{person} has no supervisor in {where}"}, "safety": true, "line_settings": {"supervision_limit": ["trainee_category_ids", "overflow_maximum", "overflow_category_ids"]}, "count_sides": ["who", "where"], "question_group": "C Supervision", "catalogue_version": 2, "authorable": true, "replaces": ["supervision"], "mixed_safety": false}, {"id": "spread_evenly", "family": "staffing", "name": "Spread evenly", "description": "Distribute selected members evenly across supported holders within a bounded period.", "unit": null, "numbers": {"max": [{"kind": "spread_evenly", "field": "maximum_gap", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 1, "level": "medium"}}}, "default_settings": {"spread_evenly": {"holder": "supervisors", "within": "session", "mode": "levelled"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} a more even distribution.", "meta": "{dates} \u00b7 {rules}"}, "setting_labels": {"holder": "Across", "within": "Within", "mode": "How even", "maximum_gap": "Maximum gap"}, "setting_help": {"maximum_gap": "Levelled means a maximum gap of one; a supervision adjustment may only tighten the configured gap."}, "setting_option_labels": {"holder": {"supervisors": "Supervisors in each session"}, "within": {"session": "Each session", "calendar_week": "Each session and calendar week"}, "mode": {"levelled": "Levelled", "maximum_gap": "Maximum gap"}}, "question_group": "C Supervision", "catalogue_version": 2, "authorable": true, "replaces": [], "safety": true, "mixed_safety": false, "line_settings": {"spread_evenly": ["holder", "within", "mode"]}, "count_sides": ["who", "where"]}, {"id": "workload_limit", "family": "workload", "name": "Workload limit", "description": "Counts over time, or no duties at the selected times and places.", "unit": null, "numbers": {"min": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "minimum"}, "advisory": false}], "max": [{"kind": "max_duties", "field": "maximum", "fixed": {}, "advisory": false}, {"kind": "max_hours", "field": "hours", "fixed": {}, "advisory": false}, {"kind": "block_quota", "field": "amount", "fixed": {"comparison": "maximum"}, "advisory": false}], "target": [{"kind": "block_quota", "field": "amount", "fixed": {"comparison": "target"}, "advisory": true}], "apply": [{"kind": "restriction", "field": null, "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 5, "level": "mandatory"}}}, "default_settings": {"max_duties": {"window": "week"}}, "needs": {}, "fix_template": {"sentence": "{people_subject} {quota_phrase}.", "meta": "{dates} \u00b7 {rules}", "workload": "{person} has {actual:g} duties; most {group} have {typical:g}"}, "measures": ["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"], "periods": ["day", "calendar_week", "calendar_month", "rolling", "fixed", "block"], "modes": ["count", "no_duties"], "question_group": "D Workload per person", "question_group_aliases": {"protected_time": "A Who may work where", "keep_off": "A Who may work where"}, "question_group_by_slot": {"restriction": "A Who may work where"}, "question_group_by_slot_level": {"block_quota": {"advisory": "F Fairness and preferences"}}, "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["duties_per_week", "duties_per_month", "duties_per_period", "hours_per_week", "hours_per_period", "session_units_per_week", "other_counts_per_period", "protected_time", "keep_off"], "safety": true, "mixed_safety": true, "line_settings": {"block_quota": ["starts_on", "ends_on", "repeat", "metric", "maximum_amount", "target_amount", "target_strength", "assignment_type_ids", "participation", "overtime", "window_days", "window_alignment", "window_anchor_on", "prorate_partial_windows", "prorate_department_days", "proration_basis", "reference_days", "rounding", "weekend_start", "weekend_days"], "max_duties": ["window", "window_days", "include_overtime", "group_by"], "max_hours": ["window", "window_days", "include_overtime"], "restriction": ["leave_buffer_days", "weekdays", "start_time", "end_time"]}, "count_sides": ["where"]}, {"id": "days_in_a_row", "family": "pattern", "name": "Days in a row", "description": "How many days in a row a person works.", "unit": "days", "numbers": {"min": [{"kind": "run_length", "field": "minimum", "fixed": {}, "advisory": true}], "max": [{"kind": "max_consecutive_days", "field": "maximum", "fixed": {}, "advisory": false}, {"kind": "run_length", "field": "maximum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 6, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} a different run of working days.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"run_length": [], "max_consecutive_days": ["include_overtime", "overtime_extension_days"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["days_in_a_row"], "mixed_safety": false}, {"id": "days_off_together", "family": "pattern", "name": "Days off together", "description": "How many days off a person has together.", "unit": "days", "numbers": {"min": [{"kind": "days_off_run", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 2, "level": "medium"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} more days off together.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"days_off_run": []}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["days_off_together"], "mixed_safety": false}, {"id": "weekends_in_a_row", "family": "pattern", "name": "Weekends in a row", "description": "How many weekends in a row a person works.", "unit": "weekends", "numbers": {"max": [{"kind": "max_consecutive_weekends", "field": "maximum", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"max": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} fewer consecutive weekends.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"max_consecutive_weekends": ["weekend_start", "weekend_days", "overtime_only"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["weekends_in_a_row"], "mixed_safety": false}, {"id": "weekend_shape", "family": "pattern", "name": "Weekend shape", "description": "Whole weekends, or the same duties on each weekend day.", "unit": null, "numbers": {"apply": [{"kind": "weekend_shape", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} a different weekend pattern.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"weekend_shape": ["shape", "weekend_start", "weekend_days"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["weekend_shape"], "mixed_safety": false}, {"id": "shift_order", "family": "pattern", "name": "Shift order", "description": "The next day\u2019s duty is not earlier (early \u2192 late \u2192 night).", "unit": null, "numbers": {"apply": [{"kind": "shift_succession", "field": null, "fixed": {"mode": "forward"}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"shift_succession": ["type_order"]}, "fix_template": {"sentence": "{people_subject} {need} a different order of duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["shift_order"], "mixed_safety": false}, {"id": "duty_spacing", "family": "gaps", "name": "Rest between duties", "description": "Elapsed rest, next-day combinations, or preferred duty spacing.", "unit": null, "numbers": {"min": [{"kind": "min_rest", "field": "hours", "fixed": {}, "advisory": false}], "apply": [{"kind": "forbidden_transition", "field": null, "fixed": {}, "advisory": false}, {"kind": "shift_succession", "field": null, "fixed": {"mode": "avoid"}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 11, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{people_subject} {need} more space between duties.", "meta": "{dates} \u00b7 {rules}"}, "modes": ["elapsed_rest", "next_day_combination", "avoid_within_days"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["rest_between_duties", "not_after"], "safety": true, "mixed_safety": true, "line_settings": {"min_rest": [], "forbidden_transition": ["overtime_only", "from_type_ids", "to_type_ids", "protected_side"], "shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"]}, {"id": "rest_after_series", "family": "gaps", "name": "Rest after a series", "description": "Days off after a run of night (or other) duties.", "unit": null, "numbers": {"apply": [{"kind": "shift_succession", "field": null, "fixed": {"mode": "rest_after_series"}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"shift_succession": ["from_type_ids"]}, "fix_template": {"sentence": "{people_subject} {need} more rest after a run of duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"shift_succession": ["type_order", "from_type_ids", "to_type_ids", "within_days", "series_length", "rest_days"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["rest_after_series"], "mixed_safety": false}, {"id": "travel_between_places", "family": "gaps", "name": "Travel between places", "description": "Minutes between duties at two places.", "unit": "minutes", "numbers": {"min": [{"kind": "travel_buffer", "field": "minutes", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 30, "level": "mandatory"}}}, "default_settings": {}, "needs": {"travel_buffer": ["from_location_id", "to_location_id"]}, "fix_template": {"sentence": "{people_subject} {need} more time to travel between duties.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"travel_buffer": ["from_location_id", "to_location_id"]}, "count_sides": ["where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["travel_between_places"], "mixed_safety": false}, {"id": "together_apart", "family": "together", "name": "Together or apart", "description": "Named people work the same days (or sessions), or not.", "unit": null, "numbers": {"apply": [{"kind": "together_apart", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {}, "needs": {"together_apart": ["mode", "person_ids"]}, "fix_template": {"sentence": "{people_subject} {need} different working partners.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"together_apart": ["mode", "person_ids", "level"]}, "count_sides": ["who", "where"], "question_group": "D Workload per person", "question_group_by_scope": {"person": "D Workload per person", "group": "E Workload limits for ranks/groups"}, "catalogue_version": 2, "authorable": true, "replaces": ["together_apart"], "mixed_safety": false}, {"id": "companion_cover", "family": "together", "name": "Companion cover", "description": "Require companions when selected people are on duty.", "unit": "people", "numbers": {"min": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": false}], "target": [{"kind": "minimum_cover", "field": "minimum", "fixed": {}, "advisory": true}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"min": {"value": 1, "level": "mandatory"}}}, "default_settings": {}, "needs": {}, "fix_template": {"sentence": "{coverage_sentence}", "meta": "{dates} \u00b7 {rules}"}, "safety": true, "line_settings": {"minimum_cover": ["aggregation", "when_person_ids", "when_conditions", "companion_count", "credit_conditions", "credit_minimum_others", "selection_order", "selection_period"]}, "setting_labels": {"when_conditions": "Who triggers cover", "companion_count": "Count companions"}, "setting_option_labels": {"companion_count": {"session": "Once per session", "supervisor": "For each selected supervisor"}}, "count_sides": ["who", "where"], "question_group": "B Staffing in each session", "catalogue_version": 2, "authorable": true, "replaces": ["companion_cover"], "mixed_safety": false}, {"id": "allocation_order", "family": "preferences", "name": "Allocation order", "description": "Which sessions are filled first. Mandatory places are filled in order within each week and place.", "unit": "priority", "numbers": {"priority": [{"kind": "allocation_preference", "field": "priority", "fixed": {}, "advisory": true}], "session_priority": [{"kind": "allocation_preference", "field": "session_priority", "fixed": {}, "advisory": false}]}, "levels": ["mandatory", "critical", "high", "medium", "low"], "default_line": {"numbers": {"session_priority": {"value": 1, "level": "medium"}}}, "default_settings": {"allocation_preference": {"priority": 0}}, "needs": {}, "fix_template": {"sentence": "Some sessions could be filled in a better order.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"allocation_preference": ["first_trainee_places", "overtime_priority", "supervisor_relationship", "supervisor_ids", "supervisor_conditions", "balance_by", "balance_weight", "balance_window", "balance_window_days", "balance_target_mode", "balance_target_share", "priority", "session_priority"]}, "count_sides": [], "setting_labels": {"first_trainee_places": "Fill first trainee places"}, "setting_help": {"first_trainee_places": "At the same session rank, fill the first trainee place per supervisor before filling a second."}, "question_group": "F Fairness and preferences", "catalogue_version": 2, "authorable": true, "replaces": ["allocation_order"], "mixed_safety": false}, {"id": "preferences", "family": "preferences", "name": "Preferred people", "description": "Who is preferred for which sessions or supervisors.", "unit": "priority", "numbers": {"priority": [{"kind": "allocation_preference", "field": "priority", "fixed": {}, "advisory": true}], "session_priority": [{"kind": "allocation_preference", "field": "session_priority", "fixed": {}, "advisory": true}], "lead_priority": [{"kind": "allocation_preference", "field": "lead_priority", "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low"], "default_line": {"numbers": {"priority": {"value": 1, "level": "medium"}}}, "default_settings": {"allocation_preference": {"priority": 0}}, "needs": {}, "fix_template": {"sentence": "Some duties could better match people\u2019s preferences.", "meta": "{dates} \u00b7 {rules}"}, "safety": false, "line_settings": {"allocation_preference": ["overtime_priority", "supervisor_relationship", "supervisor_ids", "supervisor_conditions", "balance_by", "balance_weight", "balance_window", "balance_window_days", "balance_target_mode", "balance_target_share", "priority", "session_priority"]}, "count_sides": [], "question_group": "F Fairness and preferences", "question_group_aliases": {"overtime_offers": "F Fairness and preferences"}, "catalogue_version": 2, "authorable": true, "replaces": ["preferences"], "mixed_safety": false}, {"id": "fair_share", "family": "preferences", "name": "Fair share", "description": "Share eligible workload, duties, hours, lead turns, supervision, overtime, weekends or pairings fairly; adjust shares and tolerance per line.", "unit": null, "numbers": {"target": [{"kind": "balance_goal", "field": "amount", "fixed": {}, "advisory": true}], "apply": [{"kind": "balance_goal", "field": null, "fixed": {}, "advisory": true}]}, "levels": ["critical", "high", "medium", "low", "off"], "default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "duties"}}, "needs": {}, "fix_template": {"sentence": "Work could be shared more evenly.", "meta": "{dates} \u00b7 {rules}"}, "suggested_lines": {"overtime_duties": {"default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "overtime_duties", "period": "quarter", "share_by": "offered"}}}, "overtime_hours": {"default_line": {"numbers": {"apply": {"value": null, "level": "medium"}}}, "default_settings": {"balance_goal": {"metric": "overtime_hours", "period": "quarter", "share_by": "offered"}}}}, "safety": false, "line_settings": {"balance_goal": ["comparison", "distribution", "weight", "optimize_greedy", "within", "target_share", "distribution_period", "metric", "assignment_type_ids", "service_ids", "partners", "pairing", "weekend_start", "weekend_days", "period", "period_days", "period_months", "starts_on", "ends_on", "aim", "person_amounts", "share_by", "share_adjustment", "tolerance_percent", "tolerance_units"]}, "setting_labels": {"metric": "What to count", "comparison": "Groups"}, "setting_option_labels": {"comparison": {"within_group": "Each group on its own", "pooled": "Pool these groups together"}}, "count_sides": ["where"], "question_group": "F Fairness and preferences", "catalogue_version": 2, "authorable": true, "replaces": ["fair_share"], "mixed_safety": false}];
 export const CATALOGUE_VERSION = 2 as const;
 export const CATALOGUE_MAPPING: Readonly<Record<string, string | null>> = {"team_leads": "team_leads", "people_per_session": "people_per_session", "kind_per_session": "people_per_session", "supervision": "supervision", "duties_per_week": "workload_limit", "duties_per_month": "workload_limit", "duties_per_period": "workload_limit", "hours_per_week": "workload_limit", "hours_per_period": "workload_limit", "session_units_per_week": "workload_limit", "other_counts_per_period": "workload_limit", "days_in_a_row": "days_in_a_row", "days_off_together": "days_off_together", "weekends_in_a_row": "weekends_in_a_row", "weekend_shape": "weekend_shape", "shift_order": "shift_order", "rest_between_duties": "duty_spacing", "not_after": "duty_spacing", "rest_after_series": "rest_after_series", "travel_between_places": "travel_between_places", "together_apart": "together_apart", "companion_cover": "companion_cover", "protected_time": "workload_limit", "keep_off": "workload_limit", "allocation_order": "allocation_order", "preferences": "preferences", "overtime_offers": null, "fair_share": "fair_share"};
 export const QUESTION_GROUP_ORDER: readonly string[] = ["A Who may work where", "B Staffing in each session", "C Supervision", "D Workload per person", "E Workload limits for ranks/groups", "F Fairness and preferences"];

@@ -20,7 +20,7 @@ import {swapActions,swapNext,swapOptions,offerFields} from './governance.js';
 import {addDays} from './planner_logic.js';
 import {personLink,personName,fullNameOf} from './person_label.js';
 import {REQUEST_STAGES,REQUEST_TYPES,TERMS,UNLINKED_STAFF,unlinkedStaff,type RequestStage,type RequestType} from './terms.js';
-import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,ABSENCE_REPORT_LABEL,type REQUEST_KINDS,type RuleLine} from './generated.js';
+import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,ABSENCE_REPORT_LABEL,type REQUEST_KINDS,type RuleLine,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
 import {ruleReview} from './rule_review.js';
 import {levelWords} from './rule_view.js';
 import {leaveTypeName} from './findings.js';
@@ -32,8 +32,6 @@ import {moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge} from './do
 
 /** What the page needs from the shell: the address query, a way to change it, and the published rota at a day. */
 export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void}
-type WishPoints={budget_points:number;period:string;start?:string;end?:string;used?:number;multiplier?:number};
-type Page={items:Row[];total:number;offset:number;limit:number;has_more:boolean;counts:{to_decide:number;stages?:Record<string,number>};wishes:WishPoints|null};
 type Kind='leave'|'record'|'weekly'|'wish'|'swap'|'other'|'overtime';
 
 const TABLE='requests',SIZE=100;
@@ -731,8 +729,13 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks):{buttons:HTMLElement[];me
     buttons.push(button('Change request',()=>formDialog('Change request','',form=>availabilityFields(ctx,form,true,{edit:r}),'Save changes'),'ghost small'));
   if(isAbsenceReport(r)&&r.stage==='waiting'&&mine(ctx,r))buttons.push(withdrawReport(r,()=>void ctx.refresh()));
   else if(r.source==='request'&&(r.stage==='waiting'||r.stage==='approved'&&(isOvertime(r)||r.can_withdraw_approved_leave===true))
-      &&(r.created_by===ctx.me.identity_id||ownRequest(ctx,r)))menu.push({label:isOvertime(r)?'Withdraw offer':'Withdraw request',icon:'close',danger:true,run:()=>confirmAction(isOvertime(r)?'Withdraw offer':'Withdraw request',`${title(r)} · ${when(r,ctx.me.organisation.timezone)}. ${isOvertime(r)?`${r.person_id===ctx.me.person_id?'You':r.person_name||'They'} will no longer be offered overtime on these days.`:r.stage==='approved'?'The approved leave is withdrawn.':'It will no longer wait for a decision.'}`,
-    async reason=>{await command('request.decide',{decision:'withdraw',reason},r.id,r.revision);notify(isOvertime(r)?'Offer withdrawn.':'Request withdrawn.');await ctx.refresh();},isOvertime(r)?'Withdraw offer':'Withdraw request',undefined,true)});
+      &&(r.created_by===ctx.me.identity_id||ownRequest(ctx,r))){
+    const overtime=isOvertime(r),label=overtime?'Withdraw offer':'Withdraw request';
+    const explanation=`${title(r)} · ${when(r,ctx.me.organisation.timezone)}. ${overtime?`${r.person_id===ctx.me.person_id?'You':r.person_name||'They'} will no longer be offered overtime on these days.`:r.stage==='approved'?'The approved leave is withdrawn.':'It will no longer wait for a decision.'}`;
+    menu.push({label,icon:'close',danger:true,run:()=>formDialog(label,explanation,()=>async()=>{
+      await withdrawRequest(r);notify(overtime?'Offer withdrawn.':'Request withdrawn.');await ctx.refresh();
+    },label)});
+  }
   if(r.source==='request'&&r.stage==='approved'&&coordinator&&!isOvertime(r))menu.push({label:r.workspace_id?'Change rota link':'Link rota',icon:'calendar',run:()=>linkRota(ctx,r)});
   // A rare correction: in the menu, not a button on every row.
   const record=r.source==='availability'?(r.stage==='approved'?{id:r.id,revision:r.revision}:null):r.record_id&&!r.record_retracted?{id:r.record_id,revision:r.record_revision}:null;
@@ -831,11 +834,12 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
   const self={id,close:d.close};panel=self;
   setQuery(q=>q.set('open',id));
   const fill=async()=>{
-    let data:{item:Row;history:Row[]};
+    let data:RequestListDetail;
     try{data=await get(`/api/requests/all?id=${encodeURIComponent(id)}`);}
     catch(e){if(panel===self)d.body.replaceChildren(readFailed('the request',e,fill));return;}
     if(panel!==self)return;
-    const r=data.item,{buttons,menu}=actions(ctx,r,hooks),own=ownRequest(ctx,r);
+    const r:Row=data.item;
+    const {buttons,menu}=actions(ctx,r,hooks),own=ownRequest(ctx,r);
     d.setHead(title(r),panelSub(r,own));
     // Your own request does not name you again; a reviewer sees whose it is.
     const facts:[string,Node|string][]=[...(own?[]:[[r.source==='swap'?'People':'Person',requestPeople(ctx,r)] as [string,Node]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(detail(r,zone,ctx)?[['Details',detail(r,zone,ctx)] as [string,string]]:[]),
