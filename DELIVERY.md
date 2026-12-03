@@ -361,12 +361,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   is that pull request owner's to resolve before merge.
 - Code-scanning dismissals: record one independent review verdict on the reason, then dismiss with the reason
   recorded on the alert. The project's GitHub App performs the dismissal once it holds security-events write; until
-  then it is done under the owner's login on the Portfolio Lead's recorded line.
+  then the Delivery Lead runs it under the owner's existing login, within the Master Lead's standing approval, and
+  reads the alert back.
 - The privacy check's inputs are pinned by digest: one changes only through a coordinated pin move by the Delivery
   Lead, never in place, because any change stops all publishing.
 - A ruleset change is an approved packet: the change, the body saved before and the readback after, applied only on
-  the Portfolio Lead's recorded approve-settings line; a change that grants admin or bypass access needs the owner's
-  yes.
+  the Master Lead's recorded approval; a change that grants admin or bypass access needs the owner's yes.
 - Every free GitHub security feature is on and stays on; nothing paid is enabled without the owner's yes.
 - Secrets never enter the repository, its variables or its environments.
 - Every main and version-tag build scans one image archive before loading, tagging or pushing it. The scan uses
