@@ -69,7 +69,7 @@ def test_admin_adds_and_ends_a_permission_and_approvers_can_see_it(browser, live
         form.get_by_label('Applies to', exact=True).select_option('role')
         form.get_by_label('Role', exact=True).select_option('auditor')
         expect(form.get_by_label('Activate a rule they proposed', exact=True)).to_be_hidden()
-        form.get_by_label('Approve a rota they built or changed', exact=True).check()
+        form.get_by_label('Approve a rota they built, changed or submitted', exact=True).check()
         dates = form.get_by_role('group', name='Dates', exact=True)
         dates.get_by_label('Until (included)', exact=True).fill('2026-12-31')
         form.get_by_label('Reason', exact=True).fill('Year-end cover')
