@@ -263,6 +263,21 @@ def test_model_invalid_is_not_retried(clock):
     assert len(solver.calls) == 1
 
 
+@pytest.mark.parametrize('presolve, expected', [
+    (True, cp_model.UNKNOWN), (False, cp_model.INFEASIBLE),
+])
+def test_completion_infeasibility_at_the_stop_deadline(clock, presolve, expected):
+    solver = ScriptedSolver(clock, [cp_model.INFEASIBLE])
+    solver.parameters.cp_model_presolve = presolve
+    control = SolverControl()
+    control.stopped = True
+    control.stop_deadline = clock[0] + 2
+    control.phase('validation')
+    assert control.solve(solver, None, None) == expected
+    assert len(solver.calls) == 1
+    assert control.completion_spent == 2
+
+
 def test_assumption_diagnostics_do_not_publish_a_false_conflict(monkeypatch):
     model = cp_model.CpModel()
     x = model.new_bool_var('x')

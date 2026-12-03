@@ -255,7 +255,7 @@ class SolverControl:
         return timings
 
     def solve(self, solver, model, tier):
-        """Confirm every native infeasibility result without presolve, within the same budget."""
+        """Confirm a presolve infeasibility within the original budget."""
         self.last_solve_deterministic_time = 0.0
         parameters = getattr(solver, 'parameters', None)
         if tier == 'diagnostics' and self.diagnostic_deadline is not None:
@@ -269,7 +269,7 @@ class SolverControl:
         initial_budget = self.search_budget
         started = self.search_spent if strict_probe_end is not None else time.monotonic()
         status = self._solve_once(solver, model, tier)
-        if status != cp_model.INFEASIBLE:
+        if status != cp_model.INFEASIBLE or not parameters.cp_model_presolve:
             return status
         # OR-Tools 9.15 may falsely reject even an assumption model with default probing.
         # Deterministic confirmation uses work units; wall-clock calls retain their slice and 10-second cap.
@@ -486,7 +486,9 @@ class SolverControl:
                 self._solve_started = None
             elif completion_seconds is not None:
                 self.completion_spent += time.monotonic() - solve_started
-        if status == cp_model.MODEL_INVALID:
+        # A definitive completion error needs no candidate validation reserve.
+        if status == cp_model.MODEL_INVALID or (
+                tier is None and status == cp_model.INFEASIBLE and not solver.parameters.cp_model_presolve):
             if self.cancelled():
                 raise Cancelled()
             return status

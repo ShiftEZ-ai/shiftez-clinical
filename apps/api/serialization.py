@@ -497,9 +497,9 @@ def effective_input_fingerprint(row, *, input_snapshot=..., projection=..., defe
             return None
         if 'input_fingerprint' in metadata:
             return metadata['input_fingerprint']
-        # A populated retained input projection is known to predate the deferred marker;
-        # its row column remains the frozen fingerprint.  An empty projection is unknown.
-        return loaded('input_fingerprint') if snapshot else None
+        # A legacy retained input projection can use the row's frozen fingerprint.
+        # The missing-context placeholder alone is not retained input.
+        return loaded('input_fingerprint') if snapshot and snapshot != {'run_context': None} else None
     snapshot = loaded('input_snapshot') if input_snapshot is ... else input_snapshot
     if isinstance(snapshot, dict) and snapshot.get('_deferred_generation'):
         return None

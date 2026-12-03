@@ -207,27 +207,30 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
                              cancelled=lambda: update.get('cancel', False))
     expected = {
         'completed': ('candidate_feasible', 'FEASIBLE', True),
-        'capped': ('candidate_feasible', 'FEASIBLE', True),
+        'capped': ('needs_more_time', 'UNKNOWN', False),
         'no_incumbent': ('needs_more_time', 'UNKNOWN', False),
         'cancelled': ('cancelled', 'UNKNOWN', False),
     }
     assert (result['status'], result['solver_status'], result['score_completed']) == expected[case]
     control = controls[0]
     if case in {'completed', 'capped'}:
-        assert result['validation']['valid'] and result['additions']
-        assert progress[-1]['stage'] == 'ready' and progress[-1]['shared_validation_passed']
-        assert not result['optimality_proven']
         assert completions == [None]
         assert 0 < control.completion_spent <= control.completion_budget == 1
+    else:
+        assert not completions and control.completion_spent == 0
+    assert not result['optimality_proven']
+    if case == 'completed':
+        assert result['validation']['valid'] and result['additions']
+        assert progress[-1]['stage'] == 'ready' and progress[-1]['shared_validation_passed']
         assert result['compiled_component_values'] and result['score'] is not None
         after = deepcopy(data)
         for addition in result['additions']:
             next(s for s in after['shifts'] if s['id'] == addition['shift_id'])['participants'].append(addition['participant'])
         assert result['score'] == score.schedule_score(after, evaluate(after))['score']
     else:
-        assert not completions and control.completion_spent == 0
         assert result['additions'] == result['removals'] == []
         assert result['score'] is None and 'validation' not in result
+        assert result['generation_outcome']['candidate'] == 'none'
     assert data == before
 
 
@@ -235,7 +238,7 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
     (cp_model.INFEASIBLE, 'translation_error'), (cp_model.MODEL_INVALID, 'model_invalid'),
     (None, 'candidate_feasible'),
 ])
-def test_stopped_restore_respects_native_completion_response(h, monkeypatch, native_status, expected):
+def test_stopped_restore_respects_native_completion_response(h, clock, monkeypatch, native_status, expected):
     from packages.domain import solver_resume
     from .test_solver_search_budget import store_checkpoints
 
@@ -244,18 +247,21 @@ def test_stopped_restore_respects_native_completion_response(h, monkeypatch, nat
     assert cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved))['validation']['valid']
     assert saved[0]['provisional'] is False
     control = SolverControl(search_control=lambda: {'stop': True})
+    original = control.solve
     completions = []
 
     def solve(solver, model, tier):
         assert tier is None
         completions.append(tier)
+        if native_status is None:
+            return cp_model.UNKNOWN
         if native_status == cp_model.INFEASIBLE:
             model.add_bool_or([])
-        elif native_status == cp_model.MODEL_INVALID:
+        else:
             model.proto.variables[0].domain.clear()
-        if native_status is not None:
-            assert solver.solve(model) == native_status
-        return cp_model.UNKNOWN
+        status = original(solver, model, tier)
+        assert status == native_status
+        return status
 
     monkeypatch.setattr(control, 'solve', solve)
     result = cp_sat.generate(data, 3, resume_state=solver_resume.compress_state(saved[0]), _control=control)

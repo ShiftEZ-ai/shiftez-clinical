@@ -738,7 +738,7 @@ def test_translation_fallback_tries_populated_provisional_after_empty_confirmed(
         solver = cp_sat.cp_model.CpSolver()
         solver.parameters.num_workers = 1
         assert solver.solve(model) in (cp_sat.cp_model.OPTIMAL, cp_sat.cp_model.FEASIBLE)
-        hint = list(solver.response_proto.solution[:prepared['score_variable_start']])
+        hint = list(solver.response_proto.solution)[:prepared['score_variable_start']]
         assignments = cp_sat.checkpoint_assignments(prepared, hint)
         return {'has_solution': True, 'hint': hint, 'provisional': provisional,
                 'checkpoint_assignments': assignments,
@@ -773,7 +773,7 @@ def test_translation_fallback_tries_populated_provisional_after_empty_confirmed(
     ('stop_retry', 'valid', cp_sat.cp_model.INFEASIBLE),
     ('exhausted', 'valid', cp_sat.cp_model.INFEASIBLE),
 ])
-def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, monkeypatch, ending, raw, native_error):
+def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, monkeypatch, ending, raw, native_error, stop_clock):
     from packages.domain.solver_control import SolverControl
     from tests.test_generation_population import apply, create
     from tests.test_solver_diagnostic_continuation import generation_views
@@ -828,23 +828,29 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
             if ending == 'stop_retry' and terminal:
                 assert control.stopped
                 return cp_sat.cp_model.UNKNOWN
-            # The actual solve wrapper sees a native failure exactly as Stop grace runs out.
             control.stopped = True
-            control.stop_deadline = control.started + control.stop_grace_seconds
+            control.stop_deadline = stop_clock[0] + control.stop_grace_seconds
             native_solve = solver.solve
+            presolve = []
+            if native_error == cp_sat.cp_model.INFEASIBLE:
+                model.add_bool_or([])
+            else:
+                model.proto.variables[0].domain.clear()
 
             def at_cutoff(model, callback):
-                if native_error == cp_sat.cp_model.INFEASIBLE:
-                    model.add_bool_or([])
-                else:
-                    model.proto.variables[0].domain.clear()
+                presolve.append(solver.parameters.cp_model_presolve)
                 status = native_solve(model, callback)
                 assert status == native_error
-                control.stop_deadline = control.started
+                # Infeasibility is definitive only after the confirmation.
+                if status == cp_sat.cp_model.MODEL_INVALID or not presolve[-1]:
+                    stop_clock[0] = control.stop_deadline
                 return status
 
             monkeypatch.setattr(solver, 'solve', at_cutoff)
-            return solve(control, solver, model, tier)
+            status = solve(control, solver, model, tier)
+            assert presolve == ([True, False] if native_error == cp_sat.cp_model.INFEASIBLE else [True])
+            assert status == native_error
+            return status
         return solve(control, solver, model, tier)
 
     def interrupt_finish(db, claim, result, error, **kwargs):
@@ -927,6 +933,7 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
             assert view['error_code'] == 'RuntimeError'
         assert view['solver_status'] == view['result']['solver_status'] == terminal[0]['solver_status'] == 'UNKNOWN'
         assert view['result']['status'] == expected and 'checkpoint_assignments' not in view['result']
+        assert view['result']['search_stop']['reason'] == 'failed'
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.result['optimality_proven'] is False and row.result['score_completed'] is False
