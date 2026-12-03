@@ -385,8 +385,8 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
 
 
 def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, line_id=None, explain=None,
-                    contribution_cache=None, person_shifts=None):
-    """Report source policy IDs; internal consumers can match rows to exact evaluation copies."""
+                    contribution_cache=None, person_shifts=None, include_evaluation_policy=False):
+    """Report quotas, optionally carrying the exact policy for internal solver compilation."""
     policies = [policy for policy in (data['_quota_policies'] if '_quota_policies' in data else applicable_policies(data))
                 if (policy_ids is None or policy['id'] in policy_ids)
                 and (line_id is None or (policy.get('template_line') or {}).get('id') == line_id)]
@@ -598,6 +598,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                    "line": (policy.get("template_line") or {}).get("line"), "line_id": (policy.get("template_line") or {}).get("id"),
                    "slot": (policy.get("template_line") or {}).get("slot"),
                    **({'count_bucket': policy['count_bucket']} if 'count_bucket' in policy else {})}
+            if include_evaluation_policy:
+                row['_evaluation_policy'] = policy
             report["rows"].append(row)
             row['display'] = f"{row['actual']:g} of {amount:g}" + (
                 f" (prorated: {proration['working_days']} of {proration['full_working_days']} days)" if proration else '')

@@ -1431,8 +1431,9 @@ function writeRoute(){
   if(viewRange&&!plannerViewId)q.set('range',viewRange);if(layerMode!=='edit'&&workspaceId)q.set('mode',layerMode);if(layerMode==='side'&&compareId)q.set('compare',compareId);if(sourcePublication)q.set('source',sourcePublication);if(onePerson())q.set('person',onePerson());
   const query=q.toString(),route='#schedule/'+(plannerViewId?'v.'+encodeURIComponent(plannerViewId):schedView)+'/'+planDay+(query?'?'+query:'');
   // Never over a navigation already asked for (the hash changed, its event not yet handled): a late redraw finishing in
-  // between would otherwise put the old view back, whichever page or view was asked for.
-  if(view!=='schedule'||location.hash!==routeSeen||location.hash===route)return;
+  // between would otherwise put the old view back, whichever page or view was asked for. Nor over a Schedule sub-page
+  // (the Fix list, All checks, Score check): a planner draw still reading when one opened would put its week back.
+  if(view!=='schedule'||schedSubPage()||location.hash!==routeSeen||location.hash===route)return;
   history.replaceState(null,'',route);routeSeen=route;
 }
 // A refresh asked for while one runs (e.g. Undo right after a save) runs once more afterwards, so the newest server
@@ -2157,6 +2158,9 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     // grid and the panel never wait on it (QA cycle 3 maintenance).
     // ME-21: focus left on the Auto-schedule panel (its Apply) is not work in progress: the panel survives a redraw (its
     // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
+    // The check landed: replies kept for opening pages predate it, so the next opening (the Fix list) reads them again
+    // (api.ts keptEpoch). Its pulse never says so: it is skipped as this page's own and moves no revision.
+    if(job)forgetReads(new Set());
     if(checkBusy()){setTimeout(()=>settle(job),1500);return;}
     // A complete-check delta replaces the held validation in place. This is the
     // same authority boundary as an edit delta; missing/stale/partial deltas
@@ -8549,7 +8553,7 @@ function selfApprovedPanel(){
     void load();}});
 }
 
-let polling=false;
+let polling=false,reconnectQueued=false,connectionInterrupted=false;
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
   if(me&&!signingOutNow())void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',code==='ACCESS_REVOKED'?'':accountKey(me));});
@@ -8590,9 +8594,9 @@ function newVersion(later=()=>{}){
   const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':''),reload,dismiss);
   document.body.append(bar);
 }
-window.addEventListener('online',()=>{if(me)void onPulse();});
+window.addEventListener('online',()=>{if(me){reconnectQueued=true;void onPulse();}});
 // Offline: the live stream stops too (a late message must not say Connected); the 10-second check reopens it.
-window.addEventListener('offline',()=>{stream?.close();stream=null;showConnection(false);});
+window.addEventListener('offline',()=>{connectionInterrupted=true;reconnectQueued=false;stream?.close();stream=null;showConnection(false);});
 // Draft edits save straight away; their toast offers Undo (see the undo registry in api.ts). "Undo last edit" does the same.
 // The draft on screen names the revision (a stale one is refused: the conflict message says to reload).
 const draftOnScreen=async()=>scheduleCache.drafts.get(workspaceId)?.workspace||(await rotaMeta(workspaceId)).workspace;
@@ -8723,8 +8727,12 @@ function liveNeeds(c:LiveChange){
 }
 async function onPulse(given?:Row){
   if(!me||polling)return;polling=true;
+  const reconnecting=reconnectQueued&&connectionInterrupted;reconnectQueued=false;
+  if(reconnecting)connectionInterrupted=false;
   if(given&&given===deferredPulse)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
   try{const pulse:Row=given||await background<Row>('/api/pulse');if(!given)noteDriftInputs(pulse.changes,pulse.input_revision);
+    // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw.
+    if(reconnecting)redrawOwed=true;
     if(seenActivity!==null&&pulse.activity<seenActivity)return;
     noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread);const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
     // Someone else moved a rota, swap or request: refresh once (the first poll only records the starting point).
@@ -8814,7 +8822,7 @@ async function onPulse(given?:Row){
     // Do not consume a changed pulse while a form is open: refresh after it closes.
     showConnection(true);
   }catch(e){if(sessionChanged(e))return;showConnection(false,e);}
-  finally{polling=false;if(burst&&!burstTimer)flushPulse();}
+  finally{polling=false;if(reconnectQueued)void onPulse();else if(burst&&!burstTimer)flushPulse();}
 }
 // Installable app: the worker keeps only the app's own files for starting offline and shows push alerts. An alert's tap
 // hands its address here: an in-app address goes through the same unsaved-changes guard as any link.

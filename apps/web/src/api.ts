@@ -97,6 +97,8 @@ async function sent<T>(path:string, options:RequestInit, renewed:boolean, answer
     // A write with no response may have committed: navigator.onLine read after the failure cannot prove it was not sent.
     throw lost('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.');
   }
+  // A read asked while this write was on its way may answer from before it: once the write settles, reads start anew.
+  finally{if(!reading)inflight.clear();}
   requireSession(generation);recordRequest(response.headers.get('X-Correlation-ID'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;

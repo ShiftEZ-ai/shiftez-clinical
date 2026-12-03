@@ -13,7 +13,7 @@ from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, _id
 
 
-def solve(data, seed):
+def solve(data, seed, *, feasibility_only=False):
     """Vary both input order and the actual CP-SAT seed, with one worker."""
     data = copy.deepcopy(data)
     rng = Random(seed)
@@ -31,7 +31,7 @@ def solve(data, seed):
 
     # Test-only injection: the production API does not expose a random-seed setting.
     with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
-        return generate(data, 5, workers=1)
+        return generate(data, 5, workers=1, feasibility_only=feasibility_only)
 
 
 def shift(data, id_):
@@ -239,6 +239,7 @@ def check_interaction(data, ids, spec):
 
 def check_published_eligibility(data, ids, spec):
     from packages.domain.rota_summary import rota_summary
+    from tests.test_resources_calendars import calendar, update
 
     h, expected = spec['_harness'], spec['expect']['publication']
     draft, person = data['workspace'], ids['trainee']
@@ -262,6 +263,11 @@ def check_published_eligibility(data, ids, spec):
     qualification = {'person_id': person, 'starts_on': expected['qualification_starts_on']}
     h.command('admin', 'membership.create', {**qualification, 'category_id': ids['rank']})
     h.command('credentialer', 'eligibility.create', {**qualification, 'service_id': ids['clinic']})
+    opening = calendar(h, week=[], overrides=[expected['ancestor_opening']])
+    parent = data['locations'][ids['parent']]
+    ancestor = h.configure('locations', {'name': 'Publication scenario ancestor', 'location_type_id': ids['room_type'],
+        'starts_on': parent['starts_on'], 'calendar_id': opening['id']})['record']
+    update(h, 'locations', parent, parent_id=ancestor['id'], name='Renamed publication scenario parent', capacity=1)
     submitted = h.lifecycle(h.detail(draft)['workspace'], 'submit')['workspace']
     approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
     approval_check = h.detail(approved)['workspace']['validation']
@@ -271,12 +277,49 @@ def check_published_eligibility(data, ids, spec):
     window = h.get('coordinator', f"/api/schedule/sessions?start={draft['starts_on']}&end={draft['ends_on']}")
     operational = h.get('coordinator', path + '/coverage')['evaluation']
     assert publication['snapshot']['shifts'][0]['id'] == window['shifts'][0]['id'] == duty['id']
+    locations = publication['snapshot']['locations']
+    assert locations[parent['id']]['name'] == parent['name']
+    assert locations[parent['id']]['parent_id'] == ancestor['id']
+    assert locations[parent['id']]['capacity'] == 1 < parent['capacity']
+    assert locations[ancestor['id']]['calendar_id'] == opening['id']
+    assert publication['snapshot']['operating_calendars'][opening['id']]['definition'] == opening['definition']
     assert window['summary']['must'] == 0
     for check in (approval_check, publication['original_validation'], window, operational):
         summary = rota_summary(check, compact=True)
         assert summary['issues']['blocking'] == 0
         assert summary['places_filled'] == summary['places_needed'] == expected['filled_places']
     return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
+
+
+def check_split_monthly_quota(data, ids, spec):
+    expected = spec['expect']
+    rule, unadjusted, adjusted = (ids[key] for key in ('quota', 'unadjusted', 'adjusted'))
+    cap = expected['boundary']
+    report = evaluate(data)['quota_report']
+    assert report['complete'], report
+    limits = sorted((row['person_id'], row['amount'], row['comparison'], row['severity']) for row in report['rows']
+                    if row['policy_id'] == rule and row['person_id'] in {unadjusted, adjusted})
+    assert limits == sorted([(unadjusted, cap['base'], 'maximum', 'mandatory'),
+                             (adjusted, cap['adjusted'], 'maximum', 'mandatory')])
+    counterfactual = expected['counterfactual']
+    off_data = disabled(data, rule)
+    bound = set()
+    for seed in expected['seed_robustness']['seeds']:
+        off = solve(off_data, seed, feasibility_only=True)
+        assert off['status'] == counterfactual['rule_off'], off
+        witness = feasible(off_data, off)
+        for name in counterfactual['sessions']:
+            assert [p['person_id'] for p in shift(witness, ids[name])['participants']] == [unadjusted]
+        witness['policies'] = data['policies']
+        findings = [f for f in finding_observations(evaluate(witness)) if f.get('rule_id') == rule]
+        assert [(f['code'], f['severity'], f['person_id']) for f in findings] == [
+            (expected['validator']['code'], 'error', unadjusted)]
+        bound.update(f['person_id'] for f in findings)
+        on = solve(data, seed, feasibility_only=True)
+        assert on['status'] == counterfactual['rule_on'], on
+        assert not on['additions'], on
+    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness'},
+            'bindings': {'quota': len(bound)}}
 
 
 def check_scenario(data, ids, spec):
@@ -289,4 +332,5 @@ def check_scenario(data, ids, spec):
     return {'A-REST-01': check_rest, 'A-COVER-01': check_cover,
             'A-POOLED-COVER-LINE-01': check_pooled_cover_line,
             'I-LOCK-REST-COVER-01': check_interaction,
-            'I-PUBLISHED-ELIGIBILITY-01': check_published_eligibility}[spec['id']](data, ids, spec)
+            'I-PUBLISHED-ELIGIBILITY-01': check_published_eligibility,
+            'I-SPLIT-MONTHLY-QUOTA-01': check_split_monthly_quota}[spec['id']](data, ids, spec)
