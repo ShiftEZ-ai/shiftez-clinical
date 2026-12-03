@@ -15,7 +15,8 @@ import known_skips
 import canary_evidence
 import node_census
 import hardening
-from trusted_ci import (PR_SMOKE, affected_files, census_files, pr_changed_files, pr_scope,
+from impact_coverage import merge_observations
+from trusted_ci import (affected_files, census_files, pr_changed_files, pr_required_files, pr_scope,
                         quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
@@ -54,14 +55,14 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         suite = "browser" if name.rsplit("/", 1)[-1].startswith("test_browser") else "unit"
         selected[suite].append(name)
     partial = "selection" in plan
-    no_browser = partial and not plan["suites"]["browser"]["shards"]
+    empty_suite = partial and any(not row["shards"] for row in plan["suites"].values())
     selected_files = set()
     for suite, expected in selected.items():
         shards = plan["suites"][suite]["shards"]
         actual = [path for row in shards for path in row["files"]]
         count_ok = 1 <= len(shards) <= counts[suite] if partial else len(shards) == counts[suite]
         files_ok = set(actual) <= set(expected) if partial else set(actual) == set(expected)
-        if no_browser and suite == "browser":
+        if partial and not shards:
             count_ok = exact_base
         if not count_ok or not files_ok or len(actual) != len(set(actual)) or not all(row["files"] for row in shards):
             raise ValueError("Candidate plan omits, duplicates or misclassifies committed test files")
@@ -70,11 +71,11 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         if scope is None:
             raise ValueError("Partial selection requires an ordinary pull request targeting a working branch")
         inventory = set(selected["unit"]) | set(selected["browser"])
-        if no_browser:
+        if empty_suite:
             required = affected_files(scope, inventory, exact_base=exact_base)
             covered = required is not None and required == selected_files
         else:
-            required = PR_SMOKE | (scope & inventory)
+            required = pr_required_files(scope, inventory, exact_base=exact_base)
             covered = required <= selected_files
         if plan["selection"] != {"reason": "affected"} or not covered:
             raise ValueError("Partial selection disagrees with the PR scope or omits required test files")
@@ -84,9 +85,10 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
 def required_producers(raw, plan=None):
     needs = policy.decode(raw)
     expected = dict.fromkeys(("checks", "static", "unit", "browser"), "success")
-    if (os.getenv("GITHUB_EVENT_NAME") == "pull_request" and plan is not None
-            and "selection" in plan and not plan["suites"]["browser"]["shards"]):
-        expected["browser"] = "skipped"
+    if os.getenv("GITHUB_EVENT_NAME") == "pull_request" and plan is not None and "selection" in plan:
+        for suite in ("unit", "browser"):
+            if not plan["suites"][suite]["shards"]:
+                expected[suite] = "skipped"
     if {job: row.get("result") for job, row in needs.items()} != expected:
         raise ValueError("Every selected producer must run and succeed")
 
@@ -193,7 +195,7 @@ def main():
     config = settings(plan=plan)
     selected_files = assert_inventory(plan, git("ls-tree", "-r", "-z", candidate, "--", "tests"),
                                       {suite: config[suite + "_shards"] for suite in ("unit", "browser")}, scope,
-                                      exact_base=trusted_sha == base)
+                                      exact_base=branch == default and trusted_sha == base)
     if policy.bootstrap(data, kind, base):
         if partial:
             raise ValueError("Bootstrap requires the full plan")
@@ -315,6 +317,12 @@ def main():
                 print("Listed nodes outside the PR selection (not observed): " + str(len(verdict["not_observed"])))
             if verdict.get("passed") is not True:
                 raise ValueError("Trusted known-failure comparison refused the evidence")
+            if kind in {"push", "schedule"} and branch == default and os.environ["GITHUB_RUN_ATTEMPT"] == "1":
+                try:
+                    impact = merge_observations(plan, reports, os.environ["GITHUB_RUN_ID"])
+                    (output / "test-impact.json").write_text(json.dumps(impact, indent=2) + "\n", encoding="utf-8")
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    print("::warning::Test impact map unavailable (" + type(error).__name__ + ")")
         finally:
             try:
                 maker.write_summary()
