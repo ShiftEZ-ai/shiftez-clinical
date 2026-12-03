@@ -1385,6 +1385,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             present = present_at(shift, a, b)
             available = present_at(shift, a, b, True)
             total = sum(choices[sid, pid] for pid in present)
+            # Availability filters the ordered present list, so equal length means the same terms.
             cover = total if len(available) == len(present) else sum(choices[sid, pid] for pid in available)
             capability_by_person = None
             for policy in staffing:

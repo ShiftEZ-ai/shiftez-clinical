@@ -152,6 +152,13 @@ def test_coverage_build_reads_grants_only_for_skill_floors(h, monkeypatch, skill
     result = cp_sat.generate(data, 5, feasibility_only=True, _on_model=models.append)
     assert result['status'] == 'model_ready', result
     [model] = models
-    candidates = [var.name.removeprefix(f'{sid}:') for var in model.proto.variables if var.name.startswith(f'{sid}:')]
+    candidates = {index: var.name.removeprefix(f'{sid}:') for index, var in enumerate(model.proto.variables)
+                  if var.name.startswith(f'{sid}:')}
     assert candidates
-    assert checked == (candidates if skill_floor else [])
+    assert checked == (list(candidates.values()) if skill_floor else [])
+
+    # The synthetic candidates hold both grants, so the headcount and each skill use these same terms.
+    minimum_rows = [constraint for constraint in model.proto.constraints
+                    if constraint.name == f'duty:{sid}' and constraint.has_linear()
+                    and constraint.linear.domain[0] == 1 and set(constraint.linear.vars) == candidates.keys()]
+    assert len(minimum_rows) == 1 + len(capabilities)
