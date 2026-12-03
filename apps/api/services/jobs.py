@@ -18,7 +18,7 @@ from .common import scoped, expected
 from .planning import draft, changed, chunks, assignment_source
 from .generation_resume import (clear_generation_resume, generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
-                                generation_resume_days, generation_search_receipt)
+                                generation_resume_days, generation_search_receipt, requeue_conflicted_generation)
 from packages.domain.generation import assignment_fixed, keep_assignment
 from packages.domain.generation_outcome import bound_strict_conflict, provisional_checkpoint
 from packages.domain.generation_scope import population_allows, selected_session_ids
@@ -594,7 +594,9 @@ def continue_generation(db, actor, command, settings):
     has_strict_result = result.get('status') == 'requirements_conflict'
     strict = (has_strict_result and result.get('input_fingerprint') == previous.input_fingerprint
               and bound_strict_conflict(result.get('conflict'), previous.input_fingerprint))
-    if strict and checkpoint_candidate and (prepared or {}).get('key') == key and (checkpoint or {}).get('key') == key:
+    conflict_with_checkpoint = (strict and checkpoint_candidate
+                                and (prepared or {}).get('key') == key and (checkpoint or {}).get('key') == key)
+    if conflict_with_checkpoint:
         # This is the explicit "Continue anyway" transition: retain the
         # prepared model and tell the worker to enter least-breaks mode.
         snapshot['diagnostic_proposal'] = True
@@ -614,17 +616,23 @@ def continue_generation(db, actor, command, settings):
                                 'total_search_seconds': previous_spent}
     guard_frozen_generation(db, actor, workspace, snapshot)
     if checkpoint:
-        # Continue inherits native hints. The new run must stage its own recoverable receipt.
+        # Continue inherits native hints but must stage a fresh recoverable receipt.
         discard = {'result'}
         if (prepared or {}).get('key') != key or not checkpoint_strict_conflict(checkpoint, key, previous.input_fingerprint):
             discard.add('strict_conflict')
         if has_strict_result and not strict and options.on_conflict == 'report' and checkpoint.get('diagnostic_proposal'):
             discard.update({'diagnostic_proposal', 'hint', 'has_solution', 'score_verified'})
         checkpoint = {name: item for name, item in checkpoint.items() if name not in discard}
+    search_control = {'minutes': minutes, 'stop': False, 'spent_seconds': 0}
+    if conflict_with_checkpoint and previous.status == 'succeeded' and options.on_conflict == 'report':
+        requeue_conflicted_generation(previous, actor.identity_id, snapshot, search_control,
+                                      prepared=prepared, checkpoint=checkpoint)
+        db.flush()
+        return {'job': job_record(previous), 'preparation_expired': expired}
+
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
         kind='generation', input_fingerprint=previous.input_fingerprint, input_snapshot=snapshot,
-        resume_state=prepared, resume_checkpoint=checkpoint,
-        search_control={'minutes': minutes, 'stop': False, 'spent_seconds': 0},
+        resume_state=prepared, resume_checkpoint=checkpoint, search_control=search_control,
         created_at=generation_created_at(db, workspace.id), supersedes=[])
     clear_generation_resume(db, workspace_id=workspace.id)
     db.add(job)
