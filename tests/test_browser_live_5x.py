@@ -139,11 +139,16 @@ def redraw_home(page, add):
 
 def foreground_refresh(page, view):
     # Unlike a background pulse, the foreground recheck also runs with a menu open or a save awaiting confirmation.
-    page.evaluate("""view => {
-        window.beforeRefresh = performance.getEntriesByName('render:' + view).length;
+    # Its redraw replaces #main (app.ts shell) and marks the new one loaded once drawn. The render's performance measure
+    # cannot show it: the context's installed clock (new_context) fakes `performance`, whose entry lists stay empty.
+    page.evaluate("""() => {
+        window.mainBeforeRefresh = document.querySelector('#main');
         dispatchEvent(new Event('rota-recheck'));
-    }""", view)
-    page.wait_for_function("view => performance.getEntriesByName('render:' + view).length > window.beforeRefresh", arg=view)
+    }""")
+    page.wait_for_function("""view => {
+        const main = document.querySelector('#main');
+        return main !== window.mainBeforeRefresh && main?.getAttribute('data-loaded-view') === view;
+    }""", arg=view)
 
 
 def feed_rows(h):
