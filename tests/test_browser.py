@@ -170,7 +170,9 @@ def live_server(h,monkeypatch,tmp_path,request):
                 if request.url.path.startswith("/api/"):
                     await asyncio.sleep(random.random()*delay)
                 return await call_next(request)
-        instance=uvicorn.Server(uvicorn.Config(app,log_level="warning",access_log=False,timeout_graceful_shutdown=1))
+        # Tell clients to discard each socket before it can race Uvicorn's idle close.
+        instance=uvicorn.Server(uvicorn.Config(app,log_level="warning",access_log=False,timeout_graceful_shutdown=1,
+                                               headers=[("connection","close")]))
         _live_server_event(log_path,"server_start",backend=backend,pid=os.getpid())
         logging.getLogger("uvicorn").addHandler(handler)
         logging.getLogger("rota.test_server").info("api_server_start",extra={"pid":os.getpid()})
