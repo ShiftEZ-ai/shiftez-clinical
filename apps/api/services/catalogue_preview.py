@@ -13,6 +13,7 @@ from apps.api.serialization import json_value, record
 from apps.api.snapshots import domain_snapshot, prepared_event_currency_matches, snapshot_hash, snapshot_inputs, tag_data
 from apps.api.workspace_baselines import baseline_rows, verified_baseline_keys
 from packages.contracts.schemas import CATALOGUE_SCHEMAS, PersonInput
+from packages.domain.feasibility import matching_supervision_sources
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate
 from packages.domain.finding_identity import finding_key, finding_index, recited_findings
@@ -292,7 +293,8 @@ def rank_cover_impact(workspaces, at):
         hours = {}
         old = finding_index(evaluate(before, explain_findings=False, workload_hours_cache=hours))
         new = finding_index(evaluate(after, explain_findings=False, workload_hours_cache=hours))
-        invalidated = {new[key].get('shift_id') for key in new.keys() - old.keys()
+        introduced = new.keys() - old.keys() - matching_supervision_sources(old, new).keys()
+        invalidated = {new[key].get('shift_id') for key in introduced
                        if new[key]['severity'] == 'error'} & set(after['focus_ids'])
         target = published if workspace['status'] == 'published' else drafts
         for duty in after['shifts']:
@@ -316,7 +318,9 @@ def evaluate_preview(prepared):
         previous = evaluate(w["before"], explain_findings=False, workload_hours_cache=hours)
         proposed = evaluate(w["after"], explain_findings=False, workload_hours_cache=hours)
         old, new = finding_index(previous), finding_index(proposed)
-        introduced, resolved = new.keys() - old.keys(), old.keys() - new.keys()
+        equivalent = matching_supervision_sources(old, new)
+        introduced = new.keys() - old.keys() - equivalent.keys()
+        resolved = old.keys() - new.keys() - matching_supervision_sources(new, old).keys()
         # Decorate only changed observations; re-citations need no extra evaluation.
         new_findings = finding_index(evaluate(w["after"], workload_hours_cache=hours)) if introduced else {}
         old_findings = finding_index(evaluate(w["before"], workload_hours_cache=hours)) if resolved else {}
@@ -325,6 +329,6 @@ def evaluate_preview(prepared):
             "before_warning_count": previous["warning_count"], "after_warning_count": proposed["warning_count"],
             "introduced": [f for key, f in new_findings.items() if key in introduced],
             "resolved": [f for key, f in old_findings.items() if key in resolved],
-            "recited": recited_findings(old, new),
+            "recited": [*recited_findings(old, new), *recited_findings(equivalent, new)],
             "saved_draft_validation": evaluate(w["saved"], workload_hours_cache=hours) if w["saved"] is not None else None})
     return json_value({**prepared["response"], "impacts": impacts})
