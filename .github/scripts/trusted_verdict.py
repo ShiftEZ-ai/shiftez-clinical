@@ -270,7 +270,7 @@ def main():
             runs = maker.collect_reports(plan, reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
                                          output, listed=failure_nodes | quarantine.keys(),
                                          evidence=evidence, quarantine_nodes=quarantine_registry.keys())
-            if any(nightly_nodes.intersection(run) for run in runs.values()):
+            if any(nightly_nodes.intersection(run) for run in runs):
                 raise ValueError("Reported tests include nodes deferred to nightly")
             if flags['node_census']:
                 raw_files=policy.paths(git("ls-tree","-r","--name-only","-z",census_base,"--","tests"))

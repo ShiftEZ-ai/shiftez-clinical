@@ -314,6 +314,7 @@ class TwoObservationGateTests(unittest.TestCase):
         candidate_settings = self.folder / settings_path.relative_to(ROOT)
         candidate_settings.parent.mkdir()
         candidate_settings.write_text(json.dumps(settings), encoding="utf-8")
+        candidate_settings.with_name("nightly-selection.json").write_text("{}\n", encoding="utf-8")
         sources = dict.fromkeys(files, "def test_a(): pass\n")
         sources.update(dict.fromkeys(browser_owners, "from apps.api.models import value\n"))
         sources.update({owner: "from apps.api.quick_fixture import value\n# docs/linked.md\n",

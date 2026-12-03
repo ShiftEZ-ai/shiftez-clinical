@@ -165,6 +165,9 @@ class PublicV32Cases(unittest.TestCase):
     def check_event_replicas(self, event, replicas):
         accepted={'schema':3,'fails':[],'unstable':[]}
         planner=importer.trusted_ci
+        nightly_config = self.folder / "ci/nightly-selection.json"
+        nightly_config.parent.mkdir()
+        nightly_config.write_text("{}\n", encoding="utf-8")
         def git(*args):
             return self.root['tree'] if args[-1]=='HEAD^{tree}' else 'tests/test_policy_importer_v32.py\ntests/test_browser_recurring_sessions.py' if args[0]=='ls-files' else self.root['sha']
         durations={'suites':{'unit':{'files':{'tests/test_policy_importer_v32.py':1.0}},'browser':{'files':{'tests/test_browser_recurring_sessions.py':1.0}}}}
@@ -180,7 +183,8 @@ class PublicV32Cases(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(maker,'at_revision',return_value=accepted):
             context=maker.context(self.root['base_sha'])
             self.assertEqual(context['replicas'],replicas)
-            with patch.object(planner,'settings',return_value={'unit_shards':1,'browser_shards':1}), \
+            with patch.object(planner,'TRUSTED',self.folder), \
+                 patch.object(planner,'settings',return_value={'unit_shards':1,'browser_shards':1}), \
                  patch.object(hosted,'git',side_effect=git),patch.object(hosted,'load_durations',return_value=durations), \
                  patch.object(planner.canaries,'sha',return_value='f'*64), \
                  patch.object(policy, 'event', return_value=payload), \

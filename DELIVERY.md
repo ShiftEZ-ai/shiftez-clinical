@@ -66,7 +66,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   without the static or browser jobs. Merge groups collect both full suites and defer the measured extended cases in
   [the nightly selection](ci/nightly-selection.json). Release-branch pushes and the scheduled Unit and Browser jobs
   run both full suites, including every deferred case. The nightly selection lists exact nodes and the remaining
-  per-file execution weight used to balance merge groups.
+  per-file execution weight used to balance merge groups. Remove a node from the selection on main before renaming
+  or removing that test.
   A queue push to `main` reuses the successful merge-group reports only after verifying the exact commit, tree, base,
   committed test inventory, reviewed nightly selection and protected CI controls. Checks seals one UTC allowance
   date into the shard plan. Reuse requires the merge-group gate to have started on that date and its plan to carry
@@ -76,7 +77,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
-  defers the suites, the gate records the deferral.
+  denies the run or cannot read capacity, the gate fails and reports the reason.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies, and
   `image.yml` publishes deployable images; the published build contains public code only. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
@@ -214,6 +215,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Start release-candidate preparation as soon as the milestone's work and candidate criteria are met.
   Track any blocker and its resolution on the affected milestone item.
 - Versions are `vX.Y.Z`. Candidate tags use `vX.Y.Z-rc.N`. Both build, scan and publish an image for the exact commit.
+- Candidate tags require full-suite CI at the exact commit. Use a protected branch push or dispatch CI there before tagging.
 - Before every candidate or final tag, qualify the exact tree with the full checks and require zero failed or
   skipped tests. The release tag tool runs `python scripts/check_release_version.py TAG COMMIT` from the target
   commit before creating the tag. Any authorized manual tag creation must pass the same check first.

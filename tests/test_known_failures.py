@@ -495,6 +495,9 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
         output = folder / "verdict"
         plan_path = folder / "plan.json"
         plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        nightly_config = folder / "ci/nightly-selection.json"
+        nightly_config.parent.mkdir()
+        nightly_config.write_text("{}\n", encoding="utf-8")
 
         root_evidence = json.loads(sources["ci/root-run-evidence.json"])
         root_evidence["counts"]["cleanup"] = 1  # The synthetic cleanup fixture has one measured failure.
@@ -603,6 +606,7 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
                 patch.setattr(reader, "datetime", PolicyClock)
             patch.setattr(ratchet, "utc_today", lambda: TODAY)
             patch.setattr(trusted_ci, "utc_today", lambda: date(2026, 11, 19))
+            patch.setattr(trusted_ci, "TRUSTED", folder)
             patch.setattr(target, "git", git)
             patch.setattr(target.policy, "git", git)
             patch.setattr(target.policy, "event", lambda: data)
@@ -616,10 +620,8 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
                 patch.setattr(target, "settings", lambda **_: settings)
             else:
                 config = folder / "ci/bootstrap-settings.json"
-                config.parent.mkdir()
                 config.write_text(json.dumps({"schema": 1, **settings, "merge_group_shards": merge_group_shards}),
                                   encoding="utf-8")
-                patch.setattr(trusted_ci, "TRUSTED", folder)
             patch.setattr(sys, "argv", ["trusted_verdict", "--plan", str(plan_path), "--reports", str(folder / "reports"),
                                        "--output", str(output)])
             patch.delenv("GH_TOKEN", raising=False)

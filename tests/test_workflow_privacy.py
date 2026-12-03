@@ -306,11 +306,14 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2",
         "DEFAULT_BRANCH": "main", "DIGEST": digest, "IMAGE_REPOSITORY": image, "RUNNER_TEMP": str(tmp_path),
     }
-    ci = {"id": 51, "run_attempt": 3, "head_sha": commit, "head_branch": "release/v1.2.3",
+    ci = {"id": 51, "event": "push", "run_attempt": 3, "head_sha": commit, "head_branch": "release/v1.2.3",
           "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
           "status": "completed", "conclusion": "success"}
     gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": commit,
-            "status": "completed", "conclusion": "success"}
+            "status": "completed", "conclusion": "success", "steps": [
+                {"name": "Verify reused merge-group reports", "conclusion": "skipped"},
+                {"name": "Trusted source/node/canary/allowance verdict", "conclusion": "success"},
+            ]}
 
     def run_handoff(*, current_gate=gate, previous=None, prior_status="success", draft=False,
                     ci_runs=(ci,), build_attempt="2", tag_name=tag, view_error="release not found"):
@@ -329,7 +332,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
                 return json.dumps({
                     f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
                     f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}},
-                    f"actions/workflows/ci.yml/runs?event=push&head_sha={commit}&per_page=100": [
+                    f"actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100": [
                         {"workflow_runs": ci_runs}],
                     "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
                     "actions/runs/21/attempts/1": {"status": "completed", "conclusion": prior_status},
@@ -361,7 +364,8 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     assert "ci-gate did not complete successfully" in result
     assert writes == [] and views == 0 and not asset.exists()
 
-    for excluded in ({"head_branch": "feature"}, {"head_repository": {"full_name": "fork/repo"}}):
+    for excluded in ({"head_branch": "feature"}, {"head_repository": {"full_name": "fork/repo"}},
+                     {"event": "pull_request"}):
         assert run_handoff(ci_runs=({**ci, **excluded},)) == (
             "No protected branch CI run for the peeled tag commit", [], 0,
         )
@@ -369,6 +373,16 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     for status, conclusion in (("completed", "failure"), ("in_progress", None)):
         newer = {**ci, "id": 52, "created_at": "2026-01-01T00:01:00Z", "status": status, "conclusion": conclusion}
         assert run_handoff(ci_runs=(ci, newer)) == ("CI run 52 did not complete successfully", [], 0)
+
+    main_push = {**ci, "head_branch": "main"}
+    reused = {**gate, "steps": [
+        {"name": "Verify reused merge-group reports", "conclusion": "success"},
+        {"name": "Trusted source/node/canary/allowance verdict", "conclusion": "skipped"},
+    ]}
+    for incomplete_gate in (reused, {**gate, "steps": []}):
+        result, writes, views = run_handoff(ci_runs=(main_push,), current_gate=incomplete_gate)
+        assert "full-suite CI run at the exact tag commit" in result
+        assert writes == [] and views == 0 and not asset.exists()
 
     assert run_handoff(build_attempt="1") == (
         "The image was attested in an earlier attempt. Rerun all jobs.", [], 0,
@@ -386,6 +400,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         ("release", "upload", tag, str(asset)),
         ("release", "edit", tag, "--draft=false", "--prerelease"),
     ]
+    assert run_handoff(ci_runs=({**main_push, "event": "workflow_dispatch"},), draft=True)[0] == 0
     record = json.loads(asset.read_text())
     assert record["created_at"].endswith("+00:00")
     assert {key: value for key, value in record.items() if key != "created_at"} == {

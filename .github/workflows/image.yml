@@ -188,9 +188,10 @@ jobs:
             raise SystemExit("The peeled tag commit differs from the image build commit")
 
         branches = {env["DEFAULT_BRANCH"], f"release/v{candidate[1]}"}
-        pages = api(f"actions/workflows/ci.yml/runs?event=push&head_sha={commit}&per_page=100", "--paginate", "--slurp")
+        pages = api(f"actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100", "--paginate", "--slurp")
         runs = [run for page in pages for run in page["workflow_runs"]
-                if run["head_sha"] == commit and run["head_branch"] in branches
+                if run["event"] in {"push", "workflow_dispatch"}
+                and run["head_sha"] == commit and run["head_branch"] in branches
                 and run["head_repository"]["full_name"] == repository]
         if not runs:
             raise SystemExit("No protected branch CI run for the peeled tag commit")
@@ -204,6 +205,11 @@ jobs:
         if len(gates) != 1 or tuple(gates[0][key] for key in
                 ("head_sha", "run_id", "run_attempt", "status", "conclusion")) != expected:
             raise SystemExit(f"ci-gate did not complete successfully in CI run {ci_id} attempt {ci_attempt}")
+        steps = {step["name"]: step["conclusion"] for step in gates[0].get("steps", [])}
+        if (steps.get("Trusted source/node/canary/allowance verdict") != "success"
+                or steps.get("Verify reused merge-group reports") != "skipped"):
+            raise SystemExit("The candidate needs a full-suite CI run at the exact tag commit. "
+                             "Run CI on its protected branch before tagging.")
 
         identity = {
             "schema_version": 1,

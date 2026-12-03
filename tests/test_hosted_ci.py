@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import xml.etree.ElementTree as ET
+from fnmatch import fnmatchcase
 
 import pytest
 
@@ -325,13 +326,39 @@ def test_scoped_shard_accepts_only_verified_deselection(tmp_path, monkeypatch):
         trusted_ci.canaries.verify_directory(tmp_path)
 
 
-def test_nightly_selection_is_bound_to_merge_groups_and_contains_no_documented_checks(monkeypatch):
+def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
 
     selection = trusted_ci.nightly_selection()
     protected = set(re.findall(r"tests/[\w/-]+\.py", (trusted_ci.TRUSTED / "AGENTS.md").read_text(encoding="utf-8")))
-    assert not (protected & selection.keys())
+    protected.update({
+        "tests/test_approval_completeness.py",
+        "tests/test_self_approval.py",
+        "tests/test_scheduling_fact_approvals.py",
+        "tests/test_scheduling_fact_self_approval.py",
+        "tests/test_policy_transition_approvals.py",
+        "tests/test_review_routes.py",
+        "tests/test_review_input_lock.py",
+        "tests/test_policy_approval_withdraw.py",
+        "tests/test_accounts.py",
+        "tests/test_security.py",
+        "tests/test_browser_operator_role_coverage.py",
+        "tests/test_client_role_action.py",
+        "tests/test_org_settings_authority_parity.py",
+        "tests/test_directory_endpoint.py",
+        "tests/test_person_record.py",
+        "tests/test_person_accounts.py",
+        "tests/test_client_contacts.py",
+        "tests/test_contact_configuration.py",
+        "tests/test_audience_calendar_reads.py",
+        "tests/test_publication_audience.py",
+        "tests/test_rotation_attachment_access.py",
+    })
+    guarded = ("*independence*", "*permission*", "*privacy*", "*calendar_feed*", "*read_authority*")
+    misplaced = {path for path in selection if path in protected
+                 or any(fnmatchcase(Path(path).name, pattern) for pattern in guarded)}
+    assert not misplaced, f"Protected tests must run in the merge queue: {sorted(misplaced)}"
     nodes = sorted(node for row in selection.values() for node in row["nodes"])
     assert nodes
     monkeypatch.chdir(trusted_ci.TRUSTED)

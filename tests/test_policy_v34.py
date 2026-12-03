@@ -84,6 +84,20 @@ class ImporterV34Tests(unittest.TestCase):
             with self.subTest(running=running):
                 self.assertEqual(nightly_budget.can_start(running), admitted)
 
+    def test_nightly_admission_records_a_reason_for_capacity_and_read_failures(self):
+        for options, reason in (
+            ({"return_value": 462}, "Nightly skipped: 462 running jobs, 19 free slots required."),
+            ({"side_effect": OSError}, "Nightly skipped: could not read the current job budget."),
+        ):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+                output, summary = (Path(directory) / name for name in ("output", "summary"))
+                with patch.object(nightly_budget, "running_jobs", **options), patch.dict(os.environ, {
+                    "GITHUB_REPOSITORY": "owner/repo", "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+                }):
+                    nightly_budget.main()
+                self.assertEqual(output.read_text().splitlines(), ["admitted=false", "reason=" + reason])
+                self.assertEqual(summary.read_text().strip(), reason)
+
     def test_affected_unit_pilot_accepts_only_the_pinned_fixture_expression(self):
         source = (b"def test_rolling():\n"
                   b"    assert len(windows(rule, '2026-10-11', '2026-10-12')) == 7\n")
@@ -352,7 +366,8 @@ class ImporterV34Tests(unittest.TestCase):
                 if declared_scope:
                     needs['checks'].setdefault('outputs', {}).update(
                         quota_scope=declared_scope, trusted_sha=trusted[0] if trusted else pr_base)
-                budget_outputs = {} if admitted is None else {'admitted': admitted}
+                budget_reason = 'Nightly skipped: could not read the current job budget.'
+                budget_outputs = {} if admitted is None else {'admitted': admitted, 'reason': budget_reason}
                 all_needs = dict(needs, **{'nightly-budget': {'result': budget, 'outputs': budget_outputs}})
                 env, output, summary = (Path(directory) / name for name in ('env', 'output', 'summary'))
                 result = subprocess.run(
@@ -362,7 +377,7 @@ class ImporterV34Tests(unittest.TestCase):
                          'GITHUB_ENV': str(env), 'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': str(summary)},
                     capture_output=True, text=True, timeout=10,
                 )
-                self.assertEqual(result.returncode == 0, verdict or deferred or pilot_runs, result.stderr)
+                self.assertEqual(result.returncode == 0, verdict or pilot_runs, result.stderr)
                 self.assertEqual(env.exists(), verdict)
                 self.assertEqual(output.exists(), verdict or pilot_runs)
                 self.assertEqual(summary.exists(), deferred)
@@ -372,7 +387,8 @@ class ImporterV34Tests(unittest.TestCase):
                 if pilot_runs:
                     self.assertEqual(output.read_text().splitlines(), ['run_affected_unit=true'])
                 if deferred:
-                    self.assertIn('Nightly suites deferred', summary.read_text())
+                    self.assertIn(budget_reason, summary.read_text())
+                    self.assertIn(budget_reason, result.stderr)
 
     def test_checks_allowance_date_reaches_the_plan_shards_and_verdict(self):
         workflows = HELPERS.parent / 'workflows'

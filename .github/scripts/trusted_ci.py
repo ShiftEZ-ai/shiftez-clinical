@@ -231,7 +231,8 @@ def plan(base, measurement):
     nightly = nightly_selection() if os.getenv("GITHUB_EVENT_NAME") == "merge_group" and not measurement else {}
     if nightly:
         if nightly.keys() - set(files):
-            raise ValueError("Nightly selection references files outside the candidate inventory")
+            raise ValueError("Nightly selection references files outside the candidate inventory. "
+                             "Remove the selection entries from main before renaming or removing the tests.")
         result["nightly_nodes"] = sorted(node for row in nightly.values() for node in row["nodes"])
     config = settings(plan=None if measurement else result)
     for suite in ("unit", "browser"):
@@ -294,7 +295,8 @@ def nightly_deselections(collected, nodes, sentinels):
     product = [node for node in collected if not any(token in node for token in sentinels)]
     deferred = {node for node in product if canonical_node(node) in nodes}
     if {canonical_node(node) for node in deferred} != nodes:
-        raise ValueError("Nightly selection references nodes absent from the candidate collection")
+        raise ValueError("Nightly selection references nodes absent from the candidate collection. "
+                         "Remove the selection entries from main before renaming or removing the tests.")
     if not set(product) - deferred:
         raise ValueError("Nightly selection emptied a merge-group shard")
     return deferred
