@@ -208,9 +208,10 @@ export const knownRevision=(workspaceId:unknown)=>typeof workspaceId==='string'?
 // Plain words for refusals about rotas overlapping each other; their details carry the rotas and the ways out
 // (GET /api/schedule/overlaps answers the same before creating or publishing).
 /** C3-F5: a read that failed changed nothing: its words never suggest a save may be lost (the server's
- *  DATABASE_UNAVAILABLE is worded for a write; a gateway's HTML page parses as UNEXPECTED_RESPONSE). Callers say what
- *  could not load and offer Retry. */
+ *  DATABASE_UNAVAILABLE and COMMAND_WRITE_TIMEOUT are worded for a write; a gateway's HTML page parses as
+ *  UNEXPECTED_RESPONSE). Callers say what could not load and offer Retry. */
 const READ_PLAIN:Record<string,string>={DATABASE_UNAVAILABLE:'The system is unavailable right now. Try again in a moment.',
+  COMMAND_WRITE_TIMEOUT:'The system is busy; try again in a moment.',
   UNEXPECTED_RESPONSE:'The server is not answering properly right now. Try again in a moment.'};
 const PLAIN:Record<string,string>={
   WITHDRAWAL_ALREADY_STARTED:'This record has started; end it instead.',
