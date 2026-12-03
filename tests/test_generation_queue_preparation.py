@@ -254,8 +254,6 @@ def test_generation_scope_fields_refuse_outside_and_accept_owned_population(h):
 
     own, outside = h.seed['people'][:2]
     identity(h, 'generation_scope_outside', ['operator'], person=outside)
-    workspace, _, _ = integrated(h, people=[])
-    settings(h, group_lookahead='none')
     starts_on, ends_on = date(2020, 1, 1), date(2026, 10, 7)
     with transaction(h.app.state.engine, write=True) as db:
         department_id = h.seed['department_id']
@@ -321,6 +319,8 @@ def test_generation_scope_fields_refuse_outside_and_accept_owned_population(h):
                         starts_on=starts_on, ends_on=ends_on),
         ])
 
+    workspace, _, _ = integrated(h, people=[])
+    settings(h, group_lookahead='none')
     values = {
         'category_ids': (own_category.id, outside_category.id),
         'capability_ids': (own_capability.id, outside_capability.id),

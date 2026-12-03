@@ -308,7 +308,9 @@ _COMMAND_KIND = re.compile(r"[a-z][a-z_]*(?:\.[a-z][a-z_]*){1,3}")
 
 
 def _dispatcher_registry():
-    source = textwrap.dedent(inspect.getsource(commands.dispatch))
+    # Preview commands may return from the read transaction before write dispatch.
+    source = "\n".join(textwrap.dedent(inspect.getsource(entry))
+                       for entry in (commands.dispatch, commands.execute))
     tree = ast.parse(source)
     literals = {
         node.value for node in ast.walk(tree)
