@@ -33,7 +33,6 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     assert download["if"] == "steps.affected-scope.outputs.scope == ''"
     assert download["env"]["BROWSER_COUNT"] == "${{ steps.plan.outputs.browser_count }}"
     assert download["run"].index('if [ "$BROWSER_COUNT" = 0 ]') < download["run"].index("apt_work=")
-    assert steps["Archive the shared downloads"]["if"] == "steps.affected-scope.outputs.scope == ''"
     assert "apt_retry install --download-only -y --no-install-recommends" in script
     assert "mirror+file:" in script and script.count("https://") >= 3
     assert "arch=amd64" in script and 'Acquire::Languages "none"' in script

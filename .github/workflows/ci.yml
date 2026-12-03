@@ -375,19 +375,9 @@ jobs:
         shopt -s nullglob
         debs=("$apt_work/archives/"*.deb)
         if [ "${#debs[@]}" -gt 0 ]; then cp -- "${debs[@]}" "$apt_bundle/"; fi
-    - name: Archive the shared downloads
-      if: steps.affected-scope.outputs.scope == ''
-      run: tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ci-dependencies.tar" runtime-archives public-ci-wheels public-ci-npm/_cacache
     - name: Archive the browser downloads
       if: steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
       run: tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ci-browser.tar" public-ci-playwright public-ci-apt
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: steps.affected-scope.outputs.scope == ''
-      with:
-        name: ci-dependencies-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/ci-dependencies.tar
-        if-no-files-found: error
-        retention-days: 1
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
       with:
@@ -405,6 +395,9 @@ jobs:
   unit:
     name: Unit (${{ matrix.shard }}/${{ needs.checks.outputs.unit_count }}, run ${{ matrix.replica }})
     needs: checks
+    permissions:
+      actions: read
+      contents: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.checks.outputs.queue_run == ''
@@ -435,6 +428,9 @@ jobs:
   browser:
     name: Browser (${{ matrix.shard }}/${{ needs.checks.outputs.browser_count }}, run ${{ matrix.replica }})
     needs: checks
+    permissions:
+      actions: read
+      contents: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.checks.outputs.queue_run == ''
@@ -633,11 +629,25 @@ jobs:
         include-hidden-files: true
         if-no-files-found: warn
         retention-days: 7
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+    - name: Load artifact transport from the workflow commit
       if: steps.producers.outputs.run_verdict == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        name: ci-plan-${{ needs.checks.outputs.artifact_attempt }}
-        path: .candidate-evidence/plan
+        ref: ${{ github.workflow_sha }}
+        path: .artifact-transport
+        sparse-checkout: .github/scripts/ci_artifacts.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Download the exact Checks plan
+      if: steps.producers.outputs.run_verdict == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ATTEMPT: ${{ needs.checks.outputs.artifact_attempt }}
+      run: |
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-verdict \
+          --artifact "ci-plan-$ARTIFACT_ATTEMPT" .candidate-evidence/plan
     - name: Verify the Checks plan seal
       if: steps.producers.outputs.run_verdict == 'true'
       run: python3 -I -c 'import hashlib,json,os,pathlib; plan=json.loads(pathlib.Path(".candidate-evidence/plan/shard-plan.json").read_bytes()); seal=hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(",",":")).encode()).hexdigest(); assert seal==json.loads(os.environ["NEEDS_JSON"])["checks"]["outputs"]["plan_sha256"], "Plan seal differs from Checks"; print("Plan",seal,"tree="+plan["tree"])'
@@ -647,43 +657,14 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         QUEUE_RUN: ${{ needs.checks.outputs.queue_run }}
       run: python3 -I .trusted-verdict/.github/scripts/queue_reuse.py .candidate-evidence/plan/shard-plan.json --require-run "$QUEUE_RUN" --reports .run/ratchet
-    - name: Identify test artifacts for the protected verdict
+    - name: Download test artifacts for the protected verdict
       id: reports
       if: steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run == ''
       env:
         GH_TOKEN: ${{ github.token }}
-      shell: python
       run: |
-        import json, os, re, subprocess
-        from pathlib import Path
-
-        mixed = Path(".trusted-verdict/.github/scripts/latest_reports.py").is_file()
-        prefix = "ci-test-" if mixed else f"ci-test-{os.environ['GITHUB_RUN_ATTEMPT']}-"
-        endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts?per_page=100"
-        pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", endpoint]))
-        artifacts = [a for page in pages for a in page["artifacts"] if a["name"].startswith(prefix)]
-        if not artifacts:
-            raise SystemExit("No test artifacts found for the protected verdict")
-        for a in artifacts:
-            if (not re.fullmatch(r"ci-test-[0-9]+-[a-z]+-[0-9]+-[0-9]+", a["name"])
-                    or type(a["id"]) is not int or a["id"] < 1 or a["expired"]):
-                raise SystemExit("Invalid test artifact metadata")
-        if len({a["name"] for a in artifacts}) != len(artifacts) or len({a["id"] for a in artifacts}) != len(artifacts):
-            raise SystemExit("Duplicate test artifact metadata")
-        # The download action omits the artifact directory when exactly one ID matches.
-        destination = Path(".candidate-evidence/test-results")
-        if len(artifacts) == 1:
-            destination /= artifacts[0]["name"]
-        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            print("ids=" + ",".join(str(a["id"]) for a in artifacts), file=output)
-            print("path=" + destination.as_posix(), file=output)
-            print("names=" + ",".join(a["name"] for a in artifacts), file=output)
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      if: steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run == ''
-      with:
-        artifact-ids: ${{ steps.reports.outputs.ids }}
-        path: ${{ steps.reports.outputs.path }}
-        merge-multiple: false
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-verdict \
+          --reports .candidate-evidence/test-results
     - name: Verify the downloaded test artifact directories
       if: steps.producers.outputs.run_verdict == 'true' && needs.checks.outputs.queue_run == ''
       env:
@@ -816,17 +797,6 @@ jobs:
           set -- "$GROUP_BASE" "$GROUP_HEAD"
         fi
         python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py" "$@"
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        name: ci-dependencies-${{ needs.checks.outputs.artifact_attempt }}
-        path: ${{ runner.temp }}/hosted-shared
-    - name: Use the shared hash-locked package downloads
-      run: |
-        tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-shared/ci-dependencies.tar"
-        {
-          printf 'PIP_NO_INDEX=1\nPIP_FIND_LINKS=%s/public-ci-wheels\n' "$RUNNER_TEMP"
-          printf 'npm_config_offline=true\nnpm_config_cache=%s/public-ci-npm\n' "$RUNNER_TEMP"
-        } >> "$GITHUB_ENV"
     - name: Install the committed runtime pins
       run: |
         python3 .github/scripts/hosted_ci.py runtime --tool python
