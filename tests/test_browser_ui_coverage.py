@@ -270,7 +270,10 @@ def test_recorder_follows_new_controls_and_page_transitions(monkeypatch, tmp_pat
             document.querySelector('[data-loaded-view=first]') !== null)''')
         page.get_by_role('button', name='Next screen').click()
         page.get_by_role('combobox', name='Choice').select_option('second')
-        page.get_by_role('searchbox', name='Entry').fill('Synthetic value')
+        entry = page.get_by_role('searchbox', name='Entry')
+        entry.fill('Synthetic value')
+        # Leaving the field fires change, so finish the phone edit before resizing.
+        entry.blur()
         page.set_viewport_size(viewport(1024))
         page.get_by_role('button', name='Keyboard').press('Tab')
         page.evaluate('window.__uiCoverage.flush()')
