@@ -125,15 +125,17 @@ def check_leadership(data, ids, spec):
             line['who']['conditions'][0]['values'] = [leader]
             assert any(f['shift_id'] in members for f in lead_errors(current))
             result = solve(current, seed, resume_state=checkpoints[-1])
-            assert result['preparation_reused'] is False and result['validation']['valid']
+            assert result['preparation_reused'] is False
             candidate = feasible(current, result)
+            assert result['validation']['valid'], result['validation']['findings']
             actual = {(shift_id, row['person_id']) for shift_id in members
                       for row in shift(candidate, shift_id)['participants']}
             if case == 'retained':
                 assert actual == saved
             else:
                 assert actual != saved and (duty, leader) in actual
-            assert [row['person_id'] for row in shift(candidate, duty)['participants'] if row.get('team_lead')] == [leader]
+            assert [(shift_id, row['person_id']) for shift_id in members
+                    for row in shift(candidate, shift_id)['participants'] if row.get('team_lead')] == [(duty, leader)]
             assert shift(candidate, sid)['participants'] == [{**fixed, 'team_lead': True}]
     assert len(probes) == 2 and probes[0] in (cp_model.OPTIMAL, cp_model.FEASIBLE)
     assert probes[1] == cp_model.INFEASIBLE

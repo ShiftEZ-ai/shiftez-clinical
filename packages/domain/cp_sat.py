@@ -1114,6 +1114,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 model.add_hint(var, int(was_lead))
             else:
                 lead_terms[sid, pid] = 0
+                p['team_lead'] = False  # No lead variable will overwrite this flag in the proposal.
 
     for shift in shifts:
         lead = leadership.summary(data, shift)
