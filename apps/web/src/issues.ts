@@ -46,7 +46,8 @@ type Preview={plan:Row[];plan_hash:string;replaceable:number;open:number;keys:Se
 export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesHooks){
   if(!workspaceId){target.append(note('Open a draft rota first: the issues belong to one draft.','warning'));return;}
   target.setAttribute('data-issues',workspaceId);  // the page shown for this rota, found again by reload
-  const data=await rotaWhole(workspaceId);
+  // A worker can replace a pending check without changing the draft revision.
+  const data=await rotaWhole(workspaceId,path=>get<WorkspaceData>(path,{fresh:true}));
   let w=data.workspace;const zone=h.zone(),canEdit=h.editable(w);
   let fresh=!!w.validation&&w.validation.fingerprint===data.current_fingerprint;
   const checkNotice=note(w.validation?'The rota inputs changed. Check the rota again before resolving its issues.':'Check the rota to list its issues.','warning');

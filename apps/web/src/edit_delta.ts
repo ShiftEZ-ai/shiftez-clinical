@@ -54,9 +54,11 @@ export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|unde
   if(!held||held.partial||!d||d.kind!=='complete_check'||d.stale||d.partial||!d.validation
     ||String(d.workspace_id)!==String(held.workspace.id)||Number(d.revision)!==Number(held.workspace.revision)
     ||!Array.isArray(d.validation.findings)||!Array.isArray(d.validation.coverage))return null;
+  const previous=held.workspace.validation,fingerprint=d.current_fingerprint??d.validation.fingerprint;
+  if(!fingerprint||fingerprint!==held.current_fingerprint||d.validation.fingerprint!==fingerprint
+    ||previous?.evaluated_at&&(!d.validation.evaluated_at||d.validation.evaluated_at<previous.evaluated_at))return null;
   const validation={...withoutDetail(d.validation,SCHEDULE_DETAIL_FIELDS.check),coverage:scheduleCoverage(d.validation.coverage)};
-  return {...held,workspace:{...held.workspace,validation},
-    current_fingerprint:d.current_fingerprint||d.validation.fingerprint||held.current_fingerprint};
+  return {...held,workspace:{...held.workspace,validation}};
 }
 
 /** The draft as the server now has it, from the copy held and the reply's delta; null when it cannot be applied exactly

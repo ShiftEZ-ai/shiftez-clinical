@@ -701,6 +701,10 @@ type RotaMeta={workspace:Row;current_fingerprint:string;health:Record<string,any
 const rotaPath=(id:string,view:Exclude<WorkspaceDetailView,'full'>)=>'/api/workspaces/'+encodeURIComponent(id)+'?view='+view;
 export const rotaMeta=(id:string,reader:typeof get=get)=>reader<RotaMeta>(rotaPath(id,'compact'));
 export const rotaWhole=(id:string,reader:(path:string)=>Promise<WorkspaceData>=get<WorkspaceData>)=>reader(rotaPath(id,'schedule'));
+/** A complete check landed: a new detail reader must not join a request that started before it. */
+export function forgetRotaRead(id:string){
+  const path=rotaPath(id,'schedule');inflight.delete('page|'+path);inflight.delete('app|'+path);
+}
 const jobWatches=new Map<string,number>();
 export const watchedJobs=()=>[...jobWatches.keys()];
 export function watchJob(id:string){

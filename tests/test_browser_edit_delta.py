@@ -42,13 +42,19 @@ def check_reply(*, stale=False, partial=False):
 def test_complete_check_delta_patches_the_held_validation_and_falls_back_on_uncertain_input(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        checked = page.evaluate(APPLY_CHECK, [held(), check_reply()])
+        draft = {**held(), 'current_fingerprint': 'checked'}
+        checked = page.evaluate(APPLY_CHECK, [draft, check_reply()])
         assert checked['workspace']['validation']['findings'] == [{'code': 'NEW'}]
         assert checked['current_fingerprint'] == 'checked'
-        for case in ([held(), {'delta': None}], [held(), check_reply(stale=True)],
-                     [held(), check_reply(partial=True)], [{**held(), 'partial': True}, check_reply()],
-                     [held(revision=3), check_reply()], [None, check_reply()]):
+        for case in ([draft, {'delta': None}], [draft, check_reply(stale=True)],
+                     [draft, check_reply(partial=True)], [{**draft, 'partial': True}, check_reply()],
+                     [{**draft, 'workspace': {**draft['workspace'], 'revision': 3}}, check_reply()],
+                     [held(), check_reply()], [None, check_reply()]):
             assert page.evaluate(APPLY_CHECK, case) is None
+        checked['workspace']['validation']['evaluated_at'] = '2026-10-04T08:00:02+00:00'
+        late = check_reply()
+        late['delta']['validation']['evaluated_at'] = '2026-10-04T08:00:01+00:00'
+        assert page.evaluate(APPLY_CHECK, [checked, late]) is None
     finally:
         context.close()
 
