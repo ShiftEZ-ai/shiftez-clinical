@@ -516,9 +516,10 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
           for(const li of items){li.hidden=!!s&&!li.textContent!.toLocaleLowerCase().includes(s);if(!li.hidden)n++;}none.hidden=n>0;},'fx-find'):null;
         body.append(...(find?[find]:[]),el('ul',{class:'fx-list'},...items),none);}}),'ghost small'):null;
       return el('article',{class:'fx-goal'},
-        el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':title(goal)},title(goal)),(()=>{const said=`${byAudience(goal,goals)?goalName(goal):measureLabel(goal.metric)} · ${levelWords(goal.strength||'medium')}`;return el('small',{class:'muted truncate',title:said},said);})()),
+        el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':title(goal)},title(goal)),(()=>{const said=`${byAudience(goal,goals)?goalName(goal):measureLabel(goal.metric)} · ${levelWords(goal.strength||'medium')}`;return el('small',{class:'muted truncate'},said);})()),
           goal.score!=null&&!nobody?el('strong',{class:'fx-goal-score'},num(goal.score,0)):''),
-        trend.length?sparkline(trend,`${title(goal)} score by publication: ${trend.map((v:number)=>num(v,0)).join(', ')}`):planner?el('small',{class:'muted'},'No trend yet'):'',
+        // A chart starts at two points (DESIGN.md): one publication is no trend yet.
+        trend.length>1?sparkline(trend,`${title(goal)} score by publication: ${trend.map((v:number)=>num(v,0)).join(', ')}`):planner?el('small',{class:'muted'},'No trend yet'):'',
         out.length?el('div',{},el('span',{class:'fx-out'},icon('alert'),(goal.pairs?.length?plural(out.length,'pair'):plural(out.length,'person','people'))+' outside the band'),el('ul',{class:'fx-list'},...out.slice(0,3).map(person)),all)
           // An empty audience scores 100 on the server: a warning, never a perfect score.
           :nobody?el('span',{class:'fx-out'},icon('alert'),g.workspace?'Applies to nobody in this rota':'Applies to nobody in this period')

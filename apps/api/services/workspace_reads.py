@@ -9,7 +9,7 @@ from apps.api.snapshots import DRAFT_POLICY_BASIS, context_draft_hint, draft_pol
 from packages.domain.input_manifest import digest
 from .planning import health
 from .conditional_reads import revision_etag
-from .read_projections import cached, source_identity, CANONICAL_AUDIENCE
+from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
 
 
 def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_state=False):
@@ -191,43 +191,44 @@ def check_projection(workspace, check, *, retained=None):
         'health': check_health}
 
 
-def _stored_check_stamps(db, workspace_ids):
-    if not workspace_ids:
-        return {}
-    projection = m.WorkspaceReadProjection
-    return dict(db.execute(select(projection.workspace_id, projection.stamp).where(
-        projection.workspace_id.in_(workspace_ids), projection.audience == CANONICAL_AUDIENCE,
-        projection.kind == 'stored_check')).all())
-
-
-def check_stamp(db, workspace, *, stored_stamps=None, validation=...):
-    # Deferred collection reads must reuse the compact projection without hydrating
-    # the full validation JSON; write listeners still include the changed value.
-    if validation is ... and 'validation' not in workspace.__dict__:
-        if stored_stamps is None:
-            stored_stamps = _stored_check_stamps(db, [workspace.id])
-        stamp = stored_stamps.get(workspace.id)
-        if stamp is not None:
-            return stamp
+def check_stamp(db, workspace, *, validation=...):
     return digest([source_identity(db), workspace.revision, workspace.accepted_issues,
                    workspace.validation if validation is ... else validation])
 
 
 def stored_checks(db, workspaces):
     workspaces = {w.id: w for w in workspaces}
-    stamps = _stored_check_stamps(db, [wid for wid, w in workspaces.items() if 'validation' not in w.__dict__])
-    def acquire(ids):
-        result = {wid: check_projection(workspaces[wid], workspaces[wid].validation) for wid in ids
-                  if 'validation' in workspaces[wid].__dict__}
-        missing = set(ids) - result.keys()
-        if missing:
-            rows = db.execute(select(m.Workspace.id, m.Workspace.validation).where(
-                m.Workspace.id.in_(missing)).execution_options(yield_per=1))
-            for wid, check in rows:
-                result[wid] = check_projection(workspaces[wid], check)
-        return result
-    return cached(db, workspaces, 'stored_check',
-                  {wid: check_stamp(db, w, stored_stamps=stamps) for wid, w in workspaces.items()}, build_many=acquire)
+    if not workspaces:
+        return {}
+    writing = db.connection().info.get('rota_write') or db.new or db.dirty
+    projection = m.WorkspaceReadProjection
+    # A check can commit without moving the workspace revision. Read the stamp and value together so a list
+    # straddling that commit cannot put the old ETag back onto the new check.
+    stored = {} if writing else {wid: (stamp, value) for wid, stamp, value in db.execute(
+        select(projection.workspace_id, projection.stamp, projection.value).where(
+            projection.workspace_id.in_(workspaces), projection.audience == CANONICAL_AUDIENCE,
+            projection.kind == 'stored_check'))}
+    checks = {wid: value for wid, (_, value) in stored.items()}
+    backfill = {}
+    for wid, workspace in workspaces.items():
+        if 'validation' in workspace.__dict__:
+            stamp = check_stamp(db, workspace)
+            if wid not in stored or stored[wid][0] != stamp:
+                checks[wid] = check_projection(workspace, workspace.validation)
+                if wid not in stored:
+                    backfill[wid] = stamp
+    if missing := workspaces.keys() - checks.keys():
+        rows = db.execute(select(m.Workspace.id, m.Workspace.validation).where(
+            m.Workspace.id.in_(missing)).execution_options(yield_per=1))
+        for wid, validation in rows:
+            workspace = workspaces[wid]
+            checks[wid] = check_projection(workspace, validation)
+            backfill[wid] = check_stamp(db, workspace, validation=validation)
+    # ORM writers own existing rows. A writer that fills a missing row while a reader streams its legacy
+    # validation keeps its projection.
+    if backfill and not writing and not db.info.get('_activation_read'):
+        _store(db, CANONICAL_AUDIENCE, 'stored_check', {wid: checks[wid] for wid in backfill}, backfill, seen=None)
+    return checks
 
 
 def store_check(_mapper, connection, workspace):
