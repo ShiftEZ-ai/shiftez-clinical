@@ -2000,26 +2000,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_client_search.py::test_partial_is_the_default_and_exact_compares_one_whole_field",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 705,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_client_search.py::test_record_matcher_compares_each_name_on_its_own_and_picked_records_by_id",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 705,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_clock_guard.py::test_everything_reads_the_one_clock",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
@@ -3187,16 +3167,6 @@
     "expires": "2026-12-16",
     "issue": 703,
     "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_score_check_parser.py::test_fuzzy_matching_normalizes_aliases_but_never_confidently_accepts_typoes",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-03",
-    "issue": 705,
-    "milestone": "v0.2.0",
     "blocker": false
   },
   {
