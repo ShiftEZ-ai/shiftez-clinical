@@ -84,10 +84,9 @@ def generation_created_at(db, workspace_id):
     return max(now, aware(previous) + timedelta(microseconds=1)) if previous else now
 
 
-def requeue_conflicted_generation(job, requester_id, snapshot, search_control, *, prepared, checkpoint):
+def requeue_conflicted_generation(job, snapshot, search_control, *, prepared, checkpoint):
     """Continue the same run with a fresh phase, keeping the worker lease sequence monotonic."""
     job.status = 'queued'
-    job.requested_by = requester_id
     job.input_snapshot = snapshot
     job.resume_state, job.resume_checkpoint = prepared, checkpoint
     job.search_control = {**search_control, 'attempts_before_requeue': job.attempts,
