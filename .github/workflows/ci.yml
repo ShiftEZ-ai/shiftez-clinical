@@ -757,17 +757,6 @@ jobs:
           set -- "$GROUP_BASE" "$GROUP_HEAD"
         fi
         python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py" "$@"
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        name: ci-dependencies-${{ needs.checks.outputs.artifact_attempt }}
-        path: ${{ runner.temp }}/hosted-shared
-    - name: Use the shared hash-locked package downloads
-      run: |
-        tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-shared/ci-dependencies.tar"
-        {
-          printf 'PIP_NO_INDEX=1\nPIP_FIND_LINKS=%s/public-ci-wheels\n' "$RUNNER_TEMP"
-          printf 'npm_config_offline=true\nnpm_config_cache=%s/public-ci-npm\n' "$RUNNER_TEMP"
-        } >> "$GITHUB_ENV"
     - name: Install the committed runtime pins
       run: |
         python3 .github/scripts/hosted_ci.py runtime --tool python

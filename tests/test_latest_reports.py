@@ -333,6 +333,10 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
                             names.add(prefix)
                             assert name == prefix + attempt
     assert names == {"ci-plan-", "ci-dependencies-", "ci-browser-", "ci-web-"}
+    assert not any(
+        step.get("uses", "").startswith("actions/download-artifact@")
+        for step in ci["static"]["steps"]
+    )
     steps = ci["ci-gate"]["steps"]
     downloads = {step["with"]["pattern"]: step for step in steps if "pattern" in step.get("with", {})}
     assert downloads["ci-test-*"]["with"]["merge-multiple"] == "false"
