@@ -52,8 +52,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 ## Review
 - [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent review of
   the full diff, merge base to exact head. Record the verdict on the pull request against its exact head before
-  arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict. For
-  other pushes, record the new head and the diff covered by the existing verdict before arming again.
+  arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict; a later
+  push that leaves every critical file as reviewed keeps it.
 - Post every independent review result on its PR as one comment line, `VERDICT: GO <40-char head sha>` or
   `VERDICT: NO_GO <40-char head sha>`, alongside the public verdict text so review time can be counted.
 - A re-cut that only merges `main` keeps the earlier verdict when the publisher confirms a clean merge (same tree
@@ -62,19 +62,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   and option (#743).
 - All other changes use auto-merge on green required CI, with no independent review or lead sign-off. Required CI and
   branch protection apply to every change.
-- Review evidence is the verdict line on the pull request at its exact head commit. No receipts, ledgers or digests
-  are kept beyond the deploy-gate audit and build provenance.
+- Review evidence is the verdict line on the pull request at the head it reviewed. A later head it still covers (a
+  re-cut that only merges `main`, or a push that leaves every critical file as reviewed) gets a carried verdict line
+  naming that head before arming. No receipts, ledgers or digests are kept beyond the deploy-gate audit and build
+  provenance.
 
 ## Release branches
-- Releases are cut from `main`: candidate and final tags name a `main` commit. After a cut, the release's scope is
-  frozen; only safety, privacy and data-loss fixes may still land for it. A release branch is cut from a release tag
-  only for an urgent fix to a released version: land the fix on `main` first, then cherry-pick it through a pull
-  request targeting that branch.
-- v0.1.1 is finished on its existing release branch, not rebuilt, and its scope is frozen to safety, privacy and
-  data-loss fixes. Its earlier rule: cut `release/vX.Y.Z` from a release-candidate tag whose commit includes the release-branch workflow. First land
-  each fix on `main`, then cherry-pick it through a pull request targeting the release branch. Write a fix directly
-  against the release branch only when `main` has moved too far for a cherry-pick. Cut later candidate and final
-  tags from the release branch.
+- Releases, release branches and the scope freeze after a cut follow the engineering standard's release rules.
+- v0.1.1 is finished on its existing release branch: see the Releases cut from `main` row in § Deviations.
 
 ## Checks
 - A pull request runs static checks plus the tests its diff against the target base can reach, proven by hiding a
@@ -348,11 +343,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 | Non-production data | The two dedicated installs may each hold a pseudonymised department copy (owner decision, 30 Nov 2026; § Environments). It is personal data: before a destructive migration on an install holding it, take a verified backup (§ Deploys) or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | Backup and drill tools exist. Production scheduling and a completed quarterly production drill await evidence. | 2026-12-01 |
 | Nightly full suite | The hosted schedule starts suites only when capacity allows. Separate nightly quarantine reporting is tracked in issue 1003. | 2026-12-01 |
+| Releases cut from `main` | v0.1.1 is close to finished and its fixes are already on `release/v0.1.1`, so it is finished there and its candidate and final tags are cut from that branch. Each fix lands on `main` first and is cherry-picked through a pull request targeting the branch; a fix is written against the branch directly only when `main` has moved too far for a cherry-pick. Its scope is frozen to safety, privacy and data-loss fixes. | When v0.1.1 ships |
 | Review verdict after the required checks | Independent reviews read the change before it is pushed, and the publisher arms auto-merge with that verdict, while GitHub still blocks the merge until every required check passes. The review does not yet confirm the check and code-scanning results at the reviewed head; issue 2354 moves it after them once v0.1.1 ships. | 2026-12-09 |
 | Zero failed or skipped tests before a v0.1.1 tag | v0.1.1 candidate and final tags may be cut while the release tree passes its checks only with the visible quarantine, on three conditions. No test of a hard limit (mandatory safety rules, CP-SAT generation, golden scenarios, organisation isolation, data safety) is quarantined, skipped or a known failure on the release tree. The count of quarantined tests failing now stays at or below 258, the v0.1.1-rc.12 gate count. Every quarantined test has an open issue with an owner and a due date. Before the first production deploy, no test in the safety, tenancy, privacy and data-safety areas stays quarantined and the rest are halved; the QA Lead owns the burn-down to at most 129 by v0.1.2. | Ends at the first production deploy; review 2026-12-09 |
 | First-attempt CI | The exception in Test policy remains until issue 1473 removes it. | 2026-12-01 |
 | CI job limits | Browser and ci-gate keep their limits while artifact download stalls in issue 856 and the install budget in issue 1458 remain open. The image job keeps its limit pending more runs of the new scanner, including a tag push. Include release-branch pushes once they run. | 2026-12-01 |
-| PR feedback and merge-queue duration | Pull requests run only their affected tests and the merge group runs the full suite. The hosted sample on 3 Dec 2026 measured PR feedback p50 19.4 min and merge groups p50 19.4 min, against under 1 min and under 10 min; the selection and suite-split changes are landing. | 2026-12-10 |
+| PR feedback and merge-queue duration | Pull requests run only their affected tests and the merge group runs the full suite. The hosted sample on 3 Dec 2026 measured PR feedback p50 19.6 min and merge groups p50 19.1 min, against under 1 min and under 10 min; the selection and suite-split changes are landing. | 2026-12-10 |
 | Formatter coverage | Hosted checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks are pending. | 2026-12-23 |
 | Required checks and independent verdict | The ruleset also requires the working-policy workflow. The publisher enforces the critical review before auto-merge. | 2026-12-23 |
 
