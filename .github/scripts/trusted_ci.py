@@ -106,6 +106,31 @@ def quarantine_revision(branch, default, base, candidate):
     return base if branch == "main" and default != "main" else candidate
 
 
+def direct_ownership_unchanged(git, base, trusted_sha):
+    if base == trusted_sha:
+        return True
+    try:
+        git("merge-base", "--is-ancestor", base, trusted_sha)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        return False
+    delta = policy.paths(git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z",
+                             base, trusted_sha, "--"))
+    for status, path in zip(delta[::2], delta[1::2], strict=True):
+        name = path.rsplit(b"/", 1)[-1]
+        if (status not in {b"A", b"D", b"M", b"T"}
+                or policy.protected(path)
+                or path.startswith((b"tests/", b"test_support/", b"scripts/", b"tools/", b"requirements/"))
+                or name in {b".gitattributes", b"conftest.py", b"package.json", b"pyproject.toml",
+                            b"setup.cfg", b"tox.ini", b"pytest.ini", b"pytest.toml"}
+                or name.endswith((b".lock", b"-lock.json", b".pth"))
+                or (status != b"M" and name.endswith(b".py"))):
+            return False
+    # Direct ownership reads test contents and resolves imports against Python module paths.
+    return True
+
+
 def pr_scope(data, git, trusted_sha, base, candidate):
     pr = data["pull_request"]
     branch = pr["base"]["ref"]
@@ -114,7 +139,7 @@ def pr_scope(data, git, trusted_sha, base, candidate):
             or any(label["name"] == "full-ci" for label in pr["labels"])):
         print("PR test selection: FULL (event target or explicit full selection)")
         return None
-    if branch == default and trusted_sha != base:
+    if branch == default and not direct_ownership_unchanged(git, base, trusted_sha):
         print("PR test selection: FULL (protected ownership differs from the verified PR base)")
         return None
     changed = pr_changed_files(base, candidate, git)
@@ -129,7 +154,7 @@ def pr_scope(data, git, trusted_sha, base, candidate):
     if branch != default and any(path.startswith(("migrations/", "packages/contracts/")) for path in changed):
         print("PR test selection: FULL (release ownership for migration or contract inputs is unresolved)")
         return None
-    inventory = policy.control_inventory(base if policy.release_branch(branch) else trusted_sha)
+    inventory = policy.control_inventory(base)
     for path in sorted(changed):
         before, after = policy.read_file(base, path), policy.read_file(candidate, path)
         tier, reason = policy.tier(path, before, after, inventory)
@@ -238,7 +263,7 @@ def plan(base, measurement):
             print(f"::warning::PR test selection: FULL (scope reader error: {type(error).__name__})")
             changed = None
         if changed is not None:
-            selected_files = affected_files(changed, set(files), exact_base=trusted_sha == base)
+            selected_files = affected_files(changed, set(files), exact_base=branch == policy.default_branch(event))
         if selected_files is not None:
             print(f"PR test selection: {len(selected_files)} of {len(files)} test files")
     if selected_files is not None:
