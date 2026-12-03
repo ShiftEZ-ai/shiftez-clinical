@@ -49,6 +49,43 @@ def row(page, text):
     return rows(page).filter(has_text=text).first
 
 
+def confirm_withdrawal(page, h, record, action, explanation, feedback):
+    path = '/api/requests/all?id=' + record['id']
+    trigger = page.get_by_role('region').get_by_role('button', name=action, exact=True)
+    trigger.click()
+    dialog = page.get_by_role('dialog', name=action, exact=True)
+    expect(dialog).to_contain_text(explanation)
+    expect(dialog.get_by_role('textbox')).to_have_count(0)
+    expect(dialog).not_to_contain_text(re.compile('history', re.I))
+    dialog.get_by_role('button', name='Cancel', exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert h.get('staff', path)['item']['revision'] == record['revision']
+    trigger.click()
+    with page.expect_request(lambda req: req.method == 'POST' and req.url.endswith('/api/commands')
+                             and req.post_data_json['kind'] == 'request.decide') as sent:
+        dialog.get_by_role('button', name=action, exact=True).click()
+    assert sent.value.post_data_json['payload'] == {'decision': 'withdraw', 'reason': 'Withdrawn'}
+    toast = page.locator('#toast-tray .toast', has_text=feedback)
+    expect(toast).to_be_visible()
+    expect(dialog).to_have_count(0)
+    assert h.get('staff', path)['item']['stage'] == 'withdrawn'
+    return toast.get_by_role('button', name='Undo', exact=True)
+
+
+def test_staff_withdraw_and_undo_a_waiting_request(browser, live_server, h):
+    request = leave(h)
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests?open=' + request['id'])
+        undo = confirm_withdrawal(page, h, request, 'Withdraw request', 'It will no longer wait for a decision.',
+                                  'Request withdrawn.')
+        undo.click()
+        expect(page.locator('#toast-tray').get_by_text('Undone.', exact=False)).to_be_visible()
+        assert h.get('staff', '/api/requests/all?id=' + request['id'])['item']['stage'] == 'waiting'
+    finally:
+        context.close()
+
+
 def new_request(page, kind):
     page.get_by_role('button', name='New request', exact=True).click()
     dialog = page.get_by_role('dialog', name='New request')
