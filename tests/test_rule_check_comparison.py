@@ -1,5 +1,6 @@
 """Activation compares source-linked problems, not overall rota feasibility."""
 import copy
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -55,7 +56,7 @@ def test_equivalent_supervision_caps_match_with_both_citations(protect_intervals
     ({}, {'scheduled': 4}),
     ({'shift_id': 'other-duty'}, {}),
     ({'person_id': 'other-supervisor'}, {}),
-    ({'start': '2026-10-04T09:00:00+03:00'}, {}),
+    ({'start': (datetime.fromisoformat(START) + timedelta(hours=1)).isoformat()}, {}),
     ({'supervision_population': digest(['trainee-a', 'trainee-b', 'trainee-d'])}, {}),
     ({'supervision_population': None}, {}),
     ({}, {'count_bucket': [['rank', 'synthetic-rank']]}),
