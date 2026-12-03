@@ -3245,6 +3245,8 @@ class AllocationPreference(Schema):
     overtime_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     supervisor_relationship: Literal['any', 'mentor'] = 'any'
     supervisor_ids: list[ID] = Field(default_factory=list, max_length=100)
+    supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-condition-fields': sorted(LEAD_FIELDS)})
     balance_by: Literal['none', 'duties', 'supervisor', 'supervisor_group', 'service_mode'] = 'none'
     balance_weight: float = Field(default=1, gt=0, le=MAX_SCORE_INPUT, allow_inf_nan=False)
     balance_window: Literal['week', 'rolling', 'rota'] = 'week'
@@ -3256,7 +3258,10 @@ class AllocationPreference(Schema):
     def selected_supervisor_group(self):
         if self.first_trainee_places and not self.session_priority:
             raise ValueError('First trainee places require a session rank')
-        if self.balance_by == 'supervisor_group' and not self.supervisor_ids:
+        only_fields(self.supervisor_conditions, LEAD_FIELDS, 'Supervisor conditions')
+        if self.supervisor_conditions is not None and self.supervisor_ids:
+            raise ValueError('Choose either supervisor conditions or named supervisors')
+        if self.balance_by == 'supervisor_group' and not (self.supervisor_ids or self.supervisor_conditions):
             raise ValueError('Select supervisors for grouped exposure balancing')
         return self
 
@@ -3933,7 +3938,7 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 # Settings a line may set for itself (a rule for its lines only): a staffing level's line may apply only when named
 # people are on duty; an allocation order's line may prefer sessions those supervisors lead; a supervision limit's line
 # says which trainee ranks, and how.
-LINE_SETTINGS = {'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids'],
+LINE_SETTINGS = {'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
                  'spread_evenly': ['holder', 'within', 'mode'],
                  'block_quota': ['maximum_amount', 'target_amount']}
@@ -3944,7 +3949,13 @@ ANY_LINE_SETTINGS = frozenset({'block_quota'})
 def line_rule(rule, row, field):
     """The rule one line checks: the rule's settings, then the line's own settings and number, and a quota line's
     block. The one reading for the rule's validation and for every check (`active_rules`)."""
-    out = {**rule, **{k: v for k, v in (row.get('settings') or {}).items() if v is not None}}
+    own = {k: v for k, v in (row.get('settings') or {}).items() if v is not None}
+    out = {**rule, **own}
+    if out['kind'] == 'allocation_preference':
+        if 'supervisor_conditions' in own and 'supervisor_ids' not in own:
+            out.pop('supervisor_ids', None)
+        if 'supervisor_ids' in own and 'supervisor_conditions' not in own:
+            out.pop('supervisor_conditions', None)
     amount = row.get('amount')
     if field and amount is not None:  # whole-number settings stay whole numbers
         out[field] = int(amount) if float(amount).is_integer() and not isinstance(rule.get(field), float) else amount
@@ -4010,6 +4021,7 @@ class LineSettings(Schema):
     """A line's own settings (LINE_SETTINGS says which a rule's lines may set); empty: the rule's."""
     when_person_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_ids: list[ID] | None = Field(default=None, max_length=100)
+    supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None)
     mode: Literal['allowed_ranks', 'capacity'] | None = None
     trainee_category_ids: list[ID] | None = Field(default=None, max_length=100)
     overflow_maximum: int | None = Field(default=None, ge=0, le=100, strict=True)
@@ -4206,7 +4218,8 @@ class PolicyDefinition(Schema):
                             and context.get('resolved_catalogue_line') and self.rule.session_priority != 0)
             if self.exception_allowed or self.severity == 'mandatory' and not ordered_line:
                 raise ValueError('Only a ranked Allocation order line may be mandatory')
-            if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_relationship == 'mentor'):
+            if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_conditions is not None
+                                                 or self.rule.supervisor_relationship == 'mentor'):
                 raise ValueError('A mandatory Allocation order line ranks sessions independently of the supervisor')
         if (isinstance(self.rule, AllocationPreference) and self.rule.first_trainee_places
                 and not context.get('resolved_catalogue_line')):
@@ -5150,6 +5163,19 @@ class HomeRotaList(Schema):
     limit: int
     offset: int
     has_more: bool
+
+
+class HomeExpiringCredentialGroup(Schema):
+    kind: Literal['clinic', 'skill']
+    item_id: ID
+    last_day: date
+    count: int
+    person_id: ID | None
+
+
+class HomeExpiringCredentials(Schema):
+    count: int
+    groups: list[HomeExpiringCredentialGroup]
 
 
 class WorkspaceForkInput(Schema):
