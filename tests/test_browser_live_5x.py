@@ -127,13 +127,13 @@ def hold_calendar_reply(page, path, click):
         };
     }""", path)
     click()
-    page.wait_for_function("typeof window.releaseHomeFeed === 'function'")
+    page.wait_for_function("() => typeof window.releaseHomeFeed === 'function'")
 
 
 def redraw_home(page, add):
     add.evaluate("button => { window.previousCalendarButton = button; }")
     reconnect(page)
-    page.wait_for_function("!window.previousCalendarButton.isConnected")
+    page.wait_for_function("() => !window.previousCalendarButton.isConnected")
     expect(add).to_be_visible()
 
 
@@ -183,7 +183,7 @@ def test_home_calendar_survives_refresh_before_and_after_the_read(private_feed_b
         assert h.get('staff', '/api/calendar-feed')['active'] is False
         create.click()
         # Only a boolean leaves the page. Locator diagnostics can serialize an input's value.
-        page.wait_for_function("!!document.querySelector('#main .subscription input[data-private]')?.value")
+        page.wait_for_function("() => !!document.querySelector('#main .subscription input[data-private]')?.value")
         assert len(creates) == 1
         saved = h.get('staff', '/api/calendar-feed')
         assert saved['active'] is True and feed_rows(h) == {saved['feed_id']: False}
@@ -246,7 +246,7 @@ def test_home_calendar_does_not_show_a_previous_visits_create_reply(private_feed
             });
             window.releaseHomeFeed();
         }""")
-        page.wait_for_function('window.feedSaved === true')
+        page.wait_for_function('() => window.feedSaved === true')
         add.click()
         add.click()
         expect(more).to_be_visible()
@@ -278,7 +278,7 @@ def test_home_calendar_refresh_observes_another_clients_create(private_feed_brow
         page.evaluate("async () => { window.releaseHomeFeed(); await new Promise(requestAnimationFrame); }")
         expect(create).to_have_count(0)
         page.evaluate("window.oldSubscribe.click()")
-        page.wait_for_function("!window.oldSubscribe.disabled")
+        page.wait_for_function("() => !window.oldSubscribe.disabled")
         assert page.evaluate("window.feedWrites") == 0
         assert page.evaluate("!document.querySelector('#main .subscription input[data-private]')")
         assert feed_rows(h) == {saved['feed_id']: False}
@@ -321,7 +321,7 @@ def test_exports_discards_a_create_reply_across_unlink_and_relink(private_feed_b
             });
             window.releaseHomeFeed();
         }""")
-        page.wait_for_function('window.feedSaved === true')
+        page.wait_for_function('() => window.feedSaved === true')
         foreground_refresh(page, 'insights')
         expect(panel.get_by_role('button', name='More link actions')).to_be_visible()
         assert page.evaluate('window.sawPrivateField') is False
@@ -370,7 +370,7 @@ def test_home_calendar_ends_the_visit_when_its_own_read_sees_an_unlink(private_f
         panel = page.locator('#main .subscription')
         add.click()
         panel.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
-        page.wait_for_function("!!document.querySelector('#main .subscription input[data-private]')?.value")
+        page.wait_for_function("() => !!document.querySelector('#main .subscription input[data-private]')?.value")
         # Every account read answers with the snapshot from before the unlink: only the calendar read can see it.
         account = page.evaluate("fetch('/api/me', {cache:'no-store'}).then(r => r.json())")
         page.route('**/api/me', lambda route: route.fulfill(json=account))
