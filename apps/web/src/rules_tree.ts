@@ -436,8 +436,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         ids.length?button('Open both',()=>setOpen(ids,true),'secondary small'):''));
   }
   // The live read's applied strengths describe the rule in force: a changed draft reads as before until it is checked.
-  const applied=(e:Entry)=>captured||changesOf(e)?undefined:e.applied_strengths;
-  const levels=(e:Entry,lines:RuleLine[])=>captured?capturedRuleLevels(lines):ruleLevels(e,lines,applied(e));
+  const appliedOf=(e:Entry)=>captured||changesOf(e)?undefined:e.applied_strengths;
+  const levels=(e:Entry,lines:RuleLine[])=>captured?capturedRuleLevels(lines):ruleLevels(e,lines,appliedOf(e));
   /** One rule: its catalogue name with what changes what happens (safety, strength, Off, waiting, changes,
    *  attention), over one count line; its lines only when it is opened. Never a sentence about one of its lines. */
   function ruleItem(x:Shown,rows:Shown[]):HTMLElement{
@@ -514,7 +514,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // An Applies number reads as its mode alone ("next day combination", "no duties"), never "applies · …".
     const mode=l.numbers.apply&&e.modes&&!e.measures?unitText(e,l,settingsOf(e)):'';
     const noDuties='apply' in (l.numbers||{})&&appliesWord(e)==='no duties';
-    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':appliesWord(e)),undefined,applied(e)?.[l.id]);
+    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':appliesWord(e)),undefined,appliedOf(e)?.[l.id]);
     // 11: the number and its measure are one unbroken phrase; a strength follows the measure words, and only when the
     // rule's lines differ in strength (an inherited strength the live read does not resolve says nothing).
     const levels=[...num.querySelectorAll<HTMLElement>('.rc-level')];for(const b of levels){if(b.previousSibling?.textContent===' ')b.previousSibling.remove();b.remove();}
