@@ -4,7 +4,7 @@
 import {command,get,request} from './api.js';
 import {fillOptions} from './candidates.js';
 import type {Row} from './types.js';
-import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,type AbsenceReportInput} from './generated.js';
+import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,type AbsenceReportInput,type PublicationChangeReach} from './generated.js';
 
 export type ChangeKind='replace'|'swap'|'absence'|'cancel'|'move'|'add';
 export type ChangeStatus='draft'|'submitted'|'approved'|'published'|'withdrawn';
@@ -21,7 +21,8 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   urgency?:Urgency|null;submitted_at?:string|null;
   /** SW-06 (maintenance): a sent change an approver returned — who, when and why. Still `submitted` until the coordinator takes
    *  the set back (withdraw), which makes it editable and undoable again. */
-  returned?:{by_name?:string|null;at:string;reason:string}|null}
+  returned?:{by_name?:string|null;at:string;reason:string}|null;
+  reach?:PublicationChangeReach}
 /** Whether an urgent approval route is configured (D5): Urgent is offered only when `active`. */
 export interface UrgentRoute{active:boolean;approver_count:number}
 /** The publication's hidden change list: its draft workspace (null before the first change) and its changes. */
