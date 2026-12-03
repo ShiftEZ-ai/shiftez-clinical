@@ -471,8 +471,8 @@ class ImporterV34Tests(unittest.TestCase):
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
                 self.assertIn('.trusted-controls/.github/scripts/trusted_ci.py" plan', plan['run'])
                 limits = {
-                    'unit': "${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 10 }}",
-                    'browser': "${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 8 }}",
+                    'unit': "${{ github.event_name == 'pull_request' && 2 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
+                    'browser': "${{ github.event_name == 'pull_request' && 1 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')
