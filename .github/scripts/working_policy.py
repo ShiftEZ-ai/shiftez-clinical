@@ -154,7 +154,7 @@ def moved_failure_classes(before, after):
 
 def quarantine_change(before_raw, after_raw, known_before_raw, known_after_raw, *,
                       retired=frozenset(), repository=None, check_history=True):
-    """Keep or remove existing rows, or add verified flakes and classified known-failure moves."""
+    """Validate registry changes and return newly added unstable flakes."""
     def encoded(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
     before = decode(before_raw) if before_raw is not None else []
@@ -165,6 +165,7 @@ def quarantine_change(before_raw, after_raw, known_before_raw, known_after_raw, 
     known_after = known_failure_classes(known_after_raw)
     moved = moved_failure_classes(known_before_raw, known_after)
     source_expiry = known_failure_expiries(known_before_raw)
+    recovered = set()
     seen = set()
     for entry in after:
         node = entry.get("nodeid") if isinstance(entry, dict) else None
@@ -223,6 +224,9 @@ def quarantine_change(before_raw, after_raw, known_before_raw, known_after_raw, 
                     raise ValueError(QUARANTINE + " CI repository is required to verify run evidence")
                 from quarantine_evidence import require_recovery
                 require_recovery(repository, node, runs)
+        if cls == "unstable" and not moved_same_class:
+            recovered.add(node)
+    return recovered
 
 
 def quarantine_retired_change(before_raw, after_raw, registry_before, registry_after):

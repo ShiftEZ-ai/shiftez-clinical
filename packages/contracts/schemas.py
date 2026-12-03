@@ -17,6 +17,8 @@ from packages.domain.worker_contract import OUTBOX_STATES
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160)]
+# A short code for dense grids and print (people, ranks, duty types, services, locations): A-Z and 0-9, up to 6; '' = none.
+ShortCode = Annotated[str, StringConstraints(max_length=6, pattern=r'^[A-Z0-9]{0,6}$')]
 Email = Annotated[str, StringConstraints(pattern=r"^[^@\s\"]+@[^@\s\"]+\.[^@\s\"]+$", max_length=254)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 # A tag's length, and how many one person carries: the person form checks them under its field (generated.ts).
@@ -26,7 +28,7 @@ Clock = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0
 # The one list of roles: the server, the database check and the generated frontend types all read it.
 RoleName = Literal["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator",
                    "installation_admin"]
-ROLE_NAMES: tuple[str, ...] = get_args(RoleName)
+ROLE_NAMES: tuple[RoleName, ...] = get_args(RoleName)
 TEAM_READER_ROLES: tuple[RoleName, ...] = ("admin", "coordinator", "approver", "programme_lead", "auditor")
 SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
@@ -205,7 +207,7 @@ for _family in ('membership', 'eligibility', 'programme_membership'):
 # intentionally backed by the same map the server uses for command enforcement. Keep the command permission
 # registry unchanged: `/api/me.permissions` is an action list, while this UI map also carries role-shaped gates.
 PERMISSION_NAMES: tuple[str, ...] = tuple(PERMISSIONS)
-ROLE_GRANT_PERMISSIONS = {
+ROLE_GRANT_PERMISSIONS: dict[RoleName, str] = {
     role: ("access.installation_admin" if role == INSTALLATION_ADMIN_ROLE else
            "access.system_roles" if role in EXPLICIT_ROLES else "role.grant")
     for role in ROLE_NAMES
@@ -243,6 +245,7 @@ REQUEST_SORT_FIELDS: tuple[str, ...] = get_args(RequestSortField)
 MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
+SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
 # The one list of decisions a self-approval permission may cover (see apps/api/services/independence.py).
 IndependentAction = Literal["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"]
@@ -1161,12 +1164,13 @@ class ServiceInput(NamedInput):
     mode: Literal['unspecified', 'physical', 'virtual'] = Field(default='unspecified', json_schema_extra={"bulk": True})
     calendar_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     colour: Colour = Field(default='', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 class CategoryInput(NamedInput):
     sort_order: int = Field(default=1000, ge=0, le=100000, strict=True, json_schema_extra={"bulk": True})
     colour: Colour = Field(default='', json_schema_extra={"bulk": True})
-    short_code: str = Field(default='', max_length=6, pattern=r'^[A-Z0-9]{0,6}$', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 # What a tag can label (a catalogue name each).
@@ -1713,6 +1717,9 @@ class EmailSettings(Schema):
     batch_size: int = Field(default=50, ge=1)
     oauth_flow_minutes: int = Field(default=10, ge=1)
 
+    def sender_enabled(self, mode: str | None) -> bool:
+        return (mode == 'smtp' and self.smtp_enabled) or (mode == 'microsoft' and self.m365_enabled)
+
     @property
     def m365_authority_url(self):
         return M365_CLOUDS[self.m365_cloud][0]
@@ -1973,7 +1980,7 @@ class PersonInput(Schema):
     pager: str = Field(default="", max_length=40, json_schema_extra={"bulk": True})
     directory_section: str = Field(default="", max_length=160, json_schema_extra={"bulk": True, "property": True})
     directory_order: int = Field(default=1000, ge=0, le=100000, json_schema_extra={"bulk": True})
-    short_code: str = Field(default="", max_length=6, pattern=r"^[A-Z0-9]{0,6}$", json_schema_extra={"bulk": True, "property": True})
+    short_code: ShortCode = Field(default="", json_schema_extra={"bulk": True, "property": True})
     rota_name: str = Field(default='', max_length=160)
     rota_aliases: list[Name] = Field(default_factory=list, max_length=30)
     tags: list[Tag] = Field(default_factory=list, max_length=TAG_LIMITS["per_person"], json_schema_extra={"bulk": True})
@@ -2552,6 +2559,7 @@ class LocationInput(EffectiveInput):
     parent_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     calendar_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     capacity: int = Field(default=1, ge=1, le=1000, json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 class MembershipBulkInput(Schema):
@@ -2837,7 +2845,7 @@ class TypeDefinition(Schema):
 
 
 class AssignmentTypeInput(NamedInput):
-    short_code: str = Field(default='', max_length=6, pattern=r'^[A-Z0-9]{0,6}$', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
     definition: TypeDefinition = Field(json_schema_extra={"bulk": True})
 
 
@@ -3050,6 +3058,7 @@ def quota_target_amount(metric, amount):
 
 
 QUOTA_AMOUNT_MAX = 100_000
+BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
@@ -3073,7 +3082,7 @@ class BlockQuota(Schema):
     assignment_type_ids: list[ID] = Field(default_factory=list, max_length=32)
     participation: list[Literal["staff", "trainee", "supervisor"]] = Field(default_factory=list, max_length=3)
     overtime: Literal["include", "exclude", "only"] = "include"
-    window_days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
     window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month"] = "rolling"
@@ -3090,8 +3099,8 @@ class BlockQuota(Schema):
     @model_validator(mode="after")
     def bounded_meaning(self):
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
-        if not self.repeat and (length is None or not 0 < length <= 366):
-            raise ValueError("A quota block must be an explicit 1–366-day interval")
+        if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
+            raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
         if self.repeat and (length is not None and length <= 0 or self.prorate_department_days or not (
                 self.window_alignment in ('fixed', 'calendar_week', 'calendar_month') or self.window_days)):
             raise ValueError('Repeating quotas need a counting window and valid dates, without department-day proration')
@@ -3588,7 +3597,7 @@ PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0]
 
 class WorkloadPeriod(Schema):
     kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block']
-    days: int | None = Field(default=None, ge=1, le=366, strict=True)
+    days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     starts_on: date | None = None
     ends_on: date | None = None
     anchor_on: date | None = None
@@ -5577,16 +5586,27 @@ class WorkspaceUndoInput(Decision):
     undo_of: ID | None = None
 
 
-class ApprovalNote(Schema):
-    """An independent approval needs no invented reason; retain the legacy reason input."""
+class ApprovalText(Schema):
     note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
     reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ''
 
     @model_validator(mode='after')
+    def one_approval_text(self):
+        if self.note is not None and self.reason and self.reason != self.note:
+            raise ValueError('Supply one approval note')
+        return self
+
+    @property
+    def recorded_reason(self) -> str:
+        return self.reason or self.note or ''
+
+
+class ApprovalNote(ApprovalText):
+    """An independent approval needs no invented reason; retain the legacy reason input."""
+
+    @model_validator(mode='after')
     def approval_note(self):
         if self.note is not None:
-            if self.reason and self.reason != self.note:
-                raise ValueError('Supply one approval note')
             self.reason = self.note
         self.note = self.reason or None
         return self
@@ -5609,6 +5629,13 @@ class PublicationChangeUndo(Decision):
 class PublicationChangesSubmit(Decision):
     change_ids: list[ID] | None = Field(default=None, min_length=1, max_length=500)
     urgency: Literal['routine', 'urgent'] = 'routine'
+
+
+class PublicationChangeReach(Schema):
+    """An estimate of channel setup for a change's audience based in part on provider acceptance."""
+    outside: int = Field(ge=0)
+    inbox_only: int = Field(ge=0)
+    unknown: int = Field(ge=0)
 
 
 # One vocabulary for reading every absence; who may CHOOSE what differs (DL-035): the coordinator's "Mark absent"
@@ -6098,14 +6125,18 @@ class FactDecisionInput(PolicyActivationDecision):
         description='Exact active predecessor revision when restoring an approved replacement.')
 
 
+SchedulingFactStage = Literal['waiting', 'approved', 'declined', 'withdrawn']
+SchedulingFactState = Literal['proposed', 'active', 'declined', 'retired']
+
+
 class SchedulingFactApproval(Schema):
     """Pending scheduling facts in the shared Requests list and Home attention sample."""
     id: ID
     revision: int
     source: Literal['scheduling_fact'] = 'scheduling_fact'
     type: Literal['other'] = 'other'
-    stage: Literal['waiting', 'approved', 'declined', 'withdrawn'] = 'waiting'
-    status: Literal['proposed', 'active', 'declined', 'retired'] = 'proposed'
+    stage: SchedulingFactStage = 'waiting'
+    status: SchedulingFactState = 'proposed'
     kind: SchedulingFactKind
     title: str
     catalogue_id: Annotated[str, StringConstraints(pattern=r'^[a-z_]{1,40}$')]
@@ -6713,6 +6744,12 @@ class IdentityInput(Schema):
     issuer: str = Field(min_length=3, max_length=500)
     subject: str = Field(min_length=1, max_length=255)
     display_name: Name
+    person_id: ID | None = None
+    reason: Reason
+
+
+class IdentityPersonLink(Schema):
+    """Link an existing sign-in to a person of the organisation, change the link, or remove it (no person)."""
     person_id: ID | None = None
     reason: Reason
 
@@ -9472,7 +9509,7 @@ class RotaItemDecision(Schema):
         return self
 
 
-class ReviewDecisionInput(ApprovalNote):
+class ReviewDecisionInput(ApprovalText):
     delegation_id: ID | None = None
     decisions: list[RotaItemDecision] = Field(default_factory=list)
     rejected_review_item_ids: list[str] = Field(default_factory=list)
@@ -9858,6 +9895,22 @@ class TimelineViewSettings(Schema):
 PRINT_IMAGE_DPI = {96: "Screen", 150: "Medium", 200: "High", 300: "Print"}
 PRINT_IMAGE_DPI_DEFAULT = 200
 PRINT_WRAP_DEFAULT = True
+# Sets (view × date range × group) in one export download; a group bundle's groups and Everyone else stay within it.
+PRINT_SETS_LIMIT = 24
+
+
+class PrintGroups(Schema):
+    """People images by group: saved Schedule view ids in filing order, and one more set of everyone in none of them."""
+    view_ids: list[ID] = Field(default_factory=list, max_length=PRINT_SETS_LIMIT)
+    everyone_else: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def valid_print_groups(self):
+        if len(self.view_ids) != len(set(self.view_ids)):
+            raise ValueError("Each group view once")
+        if len(self.view_ids) + int(self.everyone_else) > PRINT_SETS_LIMIT:
+            raise ValueError(f"At most {PRINT_SETS_LIMIT} groups, Everyone else included")
+        return self
 
 
 class PrintSettings(Schema):
@@ -9879,6 +9932,7 @@ class PrintSettings(Schema):
     # Optional additions keep legacy preset JSON unchanged; renderers apply the generated defaults.
     image_dpi: Literal[tuple(PRINT_IMAGE_DPI)] | None = Field(default=None, exclude_if=lambda value: value is None)
     wrap: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
+    groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -9886,6 +9940,8 @@ class PrintSettings(Schema):
             raise ValueError("A scale percentage is required only for custom scale")
         if len(self.include) != len(set(self.include)):
             raise ValueError("Each print inclusion once")
+        if self.groups is not None and self.format != "png":
+            raise ValueError("Groups are only for the image format")
         return self
 
 
@@ -9996,6 +10052,8 @@ class TableViewInput(Schema):
 class TableViewDefaultInput(Schema):
     table_key: ViewTableKey
     scope: ViewScope = "personal"
+    # A person keeps one default per screen size; the department's is the same on every screen.
+    screen: Literal["desktop", "phone"] = "desktop"
     view_id: ID | None = None
     clear: bool = False
 
@@ -10003,6 +10061,8 @@ class TableViewDefaultInput(Schema):
     def valid_choice(self):
         if self.clear and self.view_id is not None:
             raise ValueError("Clearing a default cannot select a view")
+        if self.scope == "department" and self.screen == "phone":
+            raise ValueError("The department default is the same on every screen")
         if not self.clear and "view_id" not in self.model_fields_set:
             raise ValueError("Select a saved view or null for the built-in default")
         return self
@@ -10013,6 +10073,9 @@ class TableViewDefaults(Schema):
     department_set: bool = False
     personal_view_id: ID | None = None
     personal_set: bool = False
+    # The viewer's own default on a phone (personal_* is the desktop one).
+    phone_view_id: ID | None = None
+    phone_set: bool = False
 
 
 class PlannerViewInput(Schema):
@@ -11271,3 +11334,564 @@ class PersonPropertiesInput(Schema):
 
 
 DisplaySettingsInput.model_rebuild()
+
+# Read projections describe the JSON already sent by the API. Preserve stored text and timestamp spellings.
+class ReadProjection(Schema):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+
+class ReadRecord(ReadProjection):
+    id: str
+    revision: int
+    created_at: str
+
+
+class DepartmentReadRecord(ReadRecord):
+    department_id: str
+
+
+class CalendarPerson(ReadProjection):
+    id: str
+    display_name: str
+
+
+class CalendarService(ReadProjection):
+    id: str
+    name: str
+    mode: str
+
+
+class ScheduleReadLeave(WhyLeave):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+
+class ScheduleReadOverlap(SeriesOverlapConflict):
+    model_config = ConfigDict(str_strip_whitespace=False)
+    start: str
+    end: str
+    leave: ScheduleReadLeave | None = None
+
+
+class CalendarSession(ReadProjection):
+    shift_id: str
+    source_id: str
+    state: str
+    label: str
+    start: str
+    end: str
+    location_id: str
+    location_name: str
+    services: list[CalendarService]
+    assigned_people: int
+    cancelled: bool
+    cancellation_reason: str | None
+    closed: bool | None
+    closure_reason: str | None
+    double_booking_conflicts: list[ScheduleReadOverlap] = Field(default_factory=list)
+
+
+class CalendarEvent(ReadProjection):
+    id: str
+    person_id: str
+    label: str
+    start: str
+    end: str
+    state: str
+
+
+class CalendarDuty(CalendarEvent):
+    kind: Literal['duty']
+    colour: str
+    source_id: str
+    shift_id: str
+    service_ids: list[str]
+    location_id: str
+    location_name: str
+    services: list[CalendarService]
+    participation: str
+    supervisor_person_id: str | None
+    rank: str
+    trainee_ids: list[str]
+    supervisor_not_on_session: bool
+    pair_ranks: dict[str, str]
+    team_lead: bool
+    overtime: bool
+
+
+class CalendarRotation(CalendarEvent):
+    kind: Literal['rotation']
+
+
+class CalendarAvailability(CalendarEvent):
+    kind: Literal['availability']
+    counts_as_unavailable: bool
+    leave_type_id: str | None = None
+    leave_type_name: str | None = None
+    absence_reason: str | None = None
+    note: str | None = None
+    document_reference: str | None = None
+    leave: ScheduleReadLeave | None = None
+
+
+class CalendarProgrammeEntry(DepartmentReadRecord):
+    programme_id: str
+    programme_name: str
+    name: str
+    description: str
+    kind: str
+    starts_on: str
+    ends_on: str
+    confirmed_members: int | None = None
+
+
+CalendarReadEvent = Annotated[CalendarDuty | CalendarRotation | CalendarAvailability, Field(discriminator='kind')]
+
+
+class CalendarResponse(ReadProjection):
+    starts_on: str
+    ends_on: str
+    timezone: str
+    people: list[CalendarPerson]
+    pair_names: dict[str, str]
+    events: list[CalendarReadEvent]
+    sessions: list[CalendarSession]
+    date_set_markers: dict[str, list[DateSetMarker]]
+    programme_calendar: list[CalendarProgrammeEntry]
+    team_view: bool
+    input_revision: int
+    availability_revision: int
+
+
+class PublishedScheduleSource(ReadProjection):
+    id: str
+    kind: Literal['published']
+    workspace_id: str
+    name: str
+    status: Literal['published']
+    starts_on: str
+    ends_on: str
+    in_force_until: str
+    sequence: int
+    checked: bool
+    base_publication_id: str | None
+    replaces_publication_id: str | None
+    operational: PublishedOperationalSummary
+
+
+class ScheduleContactLabel(CalendarPerson):
+    short_code: str
+    pager: str | None = None
+
+
+class SchedulePlace(ReadProjection):
+    id: str
+    name: str
+
+
+class ScheduleReadSegment(ReadProjection):
+    start: str
+    end: str
+
+
+class PublishedScheduleParticipant(ReadRecord):
+    shift_id: str
+    person_id: str
+    start: str
+    end: str
+    participation: Literal['staff', 'trainee', 'supervisor']
+    overtime: bool
+    fixed: bool
+    source: str | None
+    source_run_id: str | None
+    source_actor_id: str | None
+    source_at: str | None
+    override_reason: str | None = None
+    supervisor_person_id: str | None
+    team_lead: bool
+    segments: list[ScheduleReadSegment]
+    rank: str
+
+
+class PublishedScheduleStaffing(ReadProjection):
+    on_duty: int
+    places_open: int
+
+
+class PublishedScheduleColleague(ReadProjection):
+    id: str
+    person_id: str
+    start: str
+    end: str
+    segments: list[ScheduleReadSegment]
+    participation: Literal['staff', 'trainee', 'supervisor']
+    team_lead: bool
+    overtime: bool
+    rank: str
+
+
+class PublishedScheduleShift(ReadRecord):
+    workspace_id: str
+    publication_id: str
+    lineage_id: str | None
+    assignment_type_id: str
+    type_revision: int
+    type_snapshot: dict[str, Any]
+    location_id: str
+    start: str
+    end: str
+    cancelled: bool
+    cancellation_reason: str | None
+    locked: bool
+    attributes: dict[str, Any]
+    series_id: str | None
+    series_revision: int | None
+    series_snapshot: dict[str, Any] | None = None
+    occurrence_on: str | None
+    series_modified: bool
+    template_skipped: list[dict[str, Any]] | None = None
+    service_ids: list[str]
+    participants: list[PublishedScheduleParticipant]
+    colleagues: list[PublishedScheduleColleague] = Field(default_factory=list)
+    closed: bool | None = None
+    closure_reason: str | None = None
+    series_state_frozen: bool = False
+    usual_assignee_unavailability: list[dict[str, Any]] | None = None
+    double_booking_conflicts: list[ScheduleReadOverlap] = Field(default_factory=list)
+    absence_reports: list[PublishedAbsenceReport]
+    staffing: PublishedScheduleStaffing | None = None
+
+
+class PublishedCoverageInterval(CoverageInterval):
+    model_config = ConfigDict(extra='forbid')
+    # Older issued checks can omit interval evidence that current checks include.
+    start: str | None = None
+    end: str | None = None
+    scheduled: int | None = None
+    available_eligible: int | None = None
+    required: int | None = None
+    availability_basis: str | None = None
+
+
+class ScheduleWindow(ReadProjection):
+    starts_on: str
+    ends_on: str
+    timezone: str
+    sources: list[PublishedScheduleSource]
+    shifts: list[PublishedScheduleShift]
+    coverage: list[PublishedCoverageInterval]
+    # Issued findings retain the rule-specific evidence saved at publication.
+    findings: list[dict[str, Any]]
+    events: list[ScheduleEventRow]
+    summary: PublishedScheduleSummary | None = None
+    people: dict[str, ScheduleContactLabel]
+    colleague_people: dict[str, ScheduleContactLabel] = Field(default_factory=dict)
+    locations: dict[str, SchedulePlace]
+    services: dict[str, SchedulePlace]
+    date_set_markers: dict[str, list[DateSetMarker]]
+
+
+class DepartmentContentReceipt(ReadRecord):
+    content_id: str | None
+    event_occurrence_id: str | None
+    identity_id: str
+    person_id: str | None
+    delivered_at: str | None
+    read_at: str | None
+    acknowledged_at: str | None
+    response: str | None
+    responded_at: str | None
+
+
+class DepartmentContentCounts(ReadProjection):
+    audience: int
+    delivered: int
+    read: int
+    acknowledged: int
+
+
+class DepartmentContentItem(DepartmentReadRecord):
+    name: str
+    description: str
+    kind: Literal['announcement', 'link']
+    url: str
+    starts_on: str
+    ends_on: str | None
+    active: bool
+    audience: dict[str, Any]
+    importance: Literal['normal', 'important', 'must_acknowledge']
+    sent_outbox_id: str | None
+    receipts_checked_on: str | None
+    last_reminded_at: str | None
+    reminder_empty_checked_on: str | None
+    also_email: bool | None
+    email_sender: str | None
+    email_sender_identity_id: str | None
+    receipt: DepartmentContentReceipt | None
+    acknowledgement_required: bool
+    receipts: DepartmentContentCounts | None = None
+
+
+class DepartmentContentPage(ReadProjection):
+    items: list[DepartmentContentItem]
+    page: int
+    page_size: int
+    total: int
+
+
+class DirectoryContact(VisibleContact):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+
+class DirectoryPerson(CalendarPerson):
+    given_name: str
+    family_name: str
+    title: str
+    directory_section: str
+    directory_order: int
+    contacts: list[DirectoryContact] | None = None
+    work_phone: str | None = None
+    work_extension: str | None = None
+    work_email: str | None = None
+    pager: str | None = None
+
+
+class DirectoryResponse(ReadProjection):
+    people: list[DirectoryPerson]
+
+
+class RequestImpact(ReadProjection):
+    day: str
+    type: str
+    publication_id: str
+
+
+class RequestImpactDuty(ReadProjection):
+    assignment_id: str
+    day: str
+    start: str
+    end: str
+    type: str
+    status: str
+    publication_id: str | None = None
+    workspace_id: str | None = None
+    rota_name: str | None = None
+
+
+class RequestScheduleImpact(ReadProjection):
+    count: int
+    published_count: int
+    draft_count: int
+    duties: list[RequestImpactDuty]
+
+
+RequestListStage = Literal['waiting', 'reply', 'accepted', 'open', 'approved', 'declined', 'withdrawn', 'expired']
+REQUEST_LIST_STAGES = get_args(RequestListStage)
+
+
+class RequestListItem(ReadRecord):
+    department_id: str
+    person_id: str
+    person_name: str
+    stage: RequestListStage
+    decided_at: str | None
+    self_approved: bool = False
+
+
+class RequestWithImpact(RequestListItem):
+    impact: list[RequestImpact] = Field(default_factory=list)
+    impact_count: int = 0
+    schedule_impact: RequestScheduleImpact | None = None
+
+
+class PersonRequestItem(RequestWithImpact):
+    source: Literal['request']
+    type: Literal['leave', 'other']
+    status: str
+    kind: str
+    leave_type_id: str | None
+    leave_type_name: str
+    counts_as_unavailable: bool
+    overtime: dict[str, Any] | None
+    start: str
+    end: str
+    private_reason: str | None = None
+    created_by: str
+    decided_by: str | None
+    decision_reason: str | None
+    workspace_id: str | None = None
+    rotation_id: str | None
+    details: dict[str, Any] | None
+    rota_status: str | None
+    can_decide: bool
+    record_id: str | None = None
+    record_revision: int | None = None
+    record_retracted: bool | None = None
+    can_withdraw_approved_leave: bool | None = None
+    summary: str | None = None
+    absence_progress: str | None = None
+    assignment_id: str | None = None
+    absence_category: str | None = None
+    note: str | None = None
+
+
+class RecordedAvailabilityItem(RequestWithImpact):
+    source: Literal['availability']
+    type: Literal['leave', 'weekly']
+    kind: str
+    start: str
+    end: str
+    leave_type: str
+    leave_type_id: str | None
+    leave_type_name: str
+    manual_type_override: bool
+    counts_as_unavailable: bool
+    private_reason: str | None = None
+    recorded_by: str
+    created_by: str
+    request_id: str | None
+    retracted: bool
+
+
+class WeeklyRequestItem(RequestWithImpact):
+    source: Literal['pattern']
+    type: Literal['weekly']
+    status: str
+    weekdays: list[int]
+    start_time: str
+    end_time: str
+    starts_on: str
+    ends_on: str | None
+    note: str
+    created_by: str
+    decided_by: str | None
+    can_decide: bool
+
+
+class WishRequestItem(RequestListItem):
+    source: Literal['wish']
+    type: Literal['wish']
+    status: str
+    kind: str
+    first_day: str
+    last_day: str
+    assignment_type_id: str | None
+    duty_type: str
+    limit: int | None
+    weekend_start: int | None
+    weekend_days: int | None
+    points: int
+    repeat: dict[str, Any] | None
+    note: str
+    outcome: str | None
+    outcome_reasons: list[dict[str, Any]] | None
+    publication_id: str | None
+    created_by: str
+    locked: bool | None = None
+
+
+class SwapRequestDuty(ReadProjection):
+    assignment_id: str
+    person_id: str
+    start: str
+    end: str
+    type: str
+    location: str
+    publication_id: str
+    person: str | None = None
+    participation: str | None = None
+    overtime: bool | None = None
+    segments: list[ScheduleReadSegment] = Field(default_factory=list)
+    publication_sequence: int | None = None
+
+
+class SwapRequestItem(RequestListItem):
+    source: Literal['swap']
+    type: Literal['swap']
+    status: str
+    department_id: str | None = None
+    kind: str
+    open_offer: bool
+    publication_id: str
+    proposer_id: str | None = None
+    proposer_person_id: str
+    recipient_person_id: str | None
+    recipient_id: str | None = None
+    first_assignment_id: str | None = None
+    second_assignment_id: str | None
+    expires_at: str
+    reason: str | None = None
+    counteroffered_at: str | None = None
+    confirmed_at: str | None = None
+    workspace_id: str | None = None
+    result_publication_id: str | None = None
+    reopened_from_id: str | None = None
+    effective_status: str
+    proposer_name: str
+    recipient_name: str | None
+    offered_assignment: SwapRequestDuty | None
+    counteroffered_assignment: SwapRequestDuty | None
+    audience_pending: bool
+    audience_failed: bool | None = None
+    audience_count: int | None = None
+    no_eligible_recipients: bool | None = None
+    no_eligible_recipients_reason: str | None = None
+    delivery_status: str | None = None
+
+
+class SchedulingFactRequestItem(SchedulingFactApproval):
+    source: Literal['scheduling_fact'] = Field()
+    type: Literal['other'] = Field()
+    stage: SchedulingFactStage = Field()
+    status: SchedulingFactState = Field()
+    decided_at: str | None = Field()
+    overtime_duty_cap: OvertimeDutyCap | None = Field()
+    measure: WorkloadMeasure | None = Field()
+    period: WorkloadPeriod | None = Field()
+    goal_measure: BalanceGoalMeasure | None = Field()
+    goal_period: BalanceGoalPeriod | None = Field()
+    self_approved: bool = False
+
+
+class RequestWishPoints(ReadProjection):
+    budget_points: int
+    period: str
+    start: str = ''
+    end: str = ''
+    used: int = 0
+    multiplier: float = 1
+
+
+class RequestListCounts(ReadProjection):
+    to_decide: int
+    stages: dict[str, int]
+
+
+RequestReadItem = Annotated[
+    PersonRequestItem | RecordedAvailabilityItem | WeeklyRequestItem | WishRequestItem | SwapRequestItem | SchedulingFactRequestItem,
+    Field(discriminator='source'),
+]
+
+
+class RequestListPage(ReadProjection):
+    items: list[RequestReadItem]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+    counts: RequestListCounts
+    wishes: RequestWishPoints | None
+
+
+class RequestHistoryItem(ReadProjection):
+    action: str
+    at: str
+    actor: str
+    reason: str
+    self_approved: bool = False
+    leave_balance_overdrawn: bool = False
+
+
+class RequestListDetail(ReadProjection):
+    item: RequestReadItem
+    history: list[RequestHistoryItem]
+    fact: dict[str, Any] | None = None
