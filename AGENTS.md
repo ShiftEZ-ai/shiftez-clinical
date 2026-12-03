@@ -55,7 +55,7 @@ Product:
 - Data exposure: `apps/api/` (sign-in, permissions, encryption, personal-data read filtering, people and contact reads, calendar feeds, notifications); API shapes or queries changing what personal data a role sees; exports, prints, messages with personal data; new dependencies or install scripts; publishing anything; network or access control.
 - Approval separation: `apps/api/services/independence.py`, `apps/api/services/reviews.py`.
 - Clinical safety: `packages/domain/`, `packages/contracts/rule_catalogue.py`, `packages/contracts/schemas.py` (`SAFETY_*`, `safety_rule()`, `PERMISSIONS`).
-- Merge gates: `.github/`, `ci/`, `tests/quarantine.json`, test-runner and build configuration, `package.json` scripts, deleting, skipping or weakening a test.
+- Merge gates: `.github/`, `.githooks/`, `ci/`, `scripts/privacy_check.py`, `tests/quarantine.json`, test-runner and build configuration, `package.json` scripts, deleting, skipping or weakening a test.
 - Production: `infra/`, `apps/api/settings.py`, production deploys.
 
 ## Data safety
