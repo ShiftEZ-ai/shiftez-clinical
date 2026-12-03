@@ -98,27 +98,34 @@ def _store(db, audience, kind, values, stamps, seen):
         return
     from sqlalchemy.dialects.postgresql import insert
     key = (C.audience == audience, C.kind == kind)
+    readonly = engine.get_execution_options().get('postgresql_readonly')
     try:
-        with engine.begin() as connection:
-            # Bound the only possible wait (a concurrent insert of the same new row) like a command lock wait.
-            settings = engine.get_execution_options().get('rota_write_settings') or Settings()
-            connection.execute(text("SELECT set_config('lock_timeout', :value, true)"),
-                               {'value': f'{settings.command_lock_timeout_ms}ms'})
-            # A row held by another transaction keeps its value; this one is only a cache refresh.
-            lockable = set()
-            if seen is not None:
-                lockable.update(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(values), *key)
-                    .with_for_update(skip_locked=True)))
-                for wid in lockable:
-                    # This connection is outside the reader's snapshot: a writer may have committed newer work since.
-                    connection.execute(C.__table__.update().where(C.workspace_id == wid, *key,
-                                       C.stamp.is_not_distinct_from(seen.get(wid)))
-                                       .values(value=values[wid], stamp=stamps[wid]))
-            if new := [wid for wid in values if wid not in lockable]:
-                # DO NOTHING never waits on an existing row's lock, only on a concurrent uncommitted insert.
-                connection.execute(insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
-                    'value': values[wid], 'stamp': stamps[wid]} for wid in new]).on_conflict_do_nothing(
-                    index_elements=['workspace_id', 'audience', 'kind']))
+        with engine.connect() as connection:
+            if readonly:
+                # The reader engine's connect hook makes every new connection read-only (a derived engine runs it
+                # too); options set on the connection apply after it, before the store's transaction begins.
+                connection.execution_options(postgresql_readonly=False,
+                                             isolation_level=engine.dialect.default_isolation_level)
+            with connection.begin():
+                # Bound the only possible wait (a concurrent insert of the same new row) like a command lock wait.
+                settings = engine.get_execution_options().get('rota_write_settings') or Settings()
+                connection.execute(text("SELECT set_config('lock_timeout', :value, true)"),
+                                   {'value': f'{settings.command_lock_timeout_ms}ms'})
+                # A row held by another transaction keeps its value; this one is only a cache refresh.
+                lockable = set()
+                if seen is not None:
+                    lockable.update(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(values), *key)
+                        .with_for_update(skip_locked=True)))
+                    for wid in lockable:
+                        # This connection is outside the reader's snapshot: a writer may have committed newer work since.
+                        connection.execute(C.__table__.update().where(C.workspace_id == wid, *key,
+                                           C.stamp.is_not_distinct_from(seen.get(wid)))
+                                           .values(value=values[wid], stamp=stamps[wid]))
+                if new := [wid for wid in values if wid not in lockable]:
+                    # DO NOTHING never waits on an existing row's lock, only on a concurrent uncommitted insert.
+                    connection.execute(insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
+                        'value': values[wid], 'stamp': stamps[wid]} for wid in new]).on_conflict_do_nothing(
+                        index_elements=['workspace_id', 'audience', 'kind']))
     except (OperationalError, PoolTimeout) as exc:
         # Disposable: the next read recomputes. Never fail or delay the response for a cache write.
         log.warning('read_projection_store_skipped', extra={'error_code': type(exc).__name__})

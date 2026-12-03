@@ -3,6 +3,7 @@ from datetime import date
 import json
 
 from .conditions import active_rules, change_points, scope_matches_throughout, scope_segments
+from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from .participation import presence_intervals
 
@@ -22,7 +23,7 @@ def source(requirement):
     return requirement['origin']
 
 
-def _requirement_key(requirement):
+def requirement_key(requirement):
     """Stable source identity for one catalogue line across matching duties."""
     policy = requirement.get('policy')
     if policy:
@@ -55,7 +56,7 @@ def concurrent_groups(data, shift, a=None, b=None):
     rows = []
     seen = set()
     for requirement in base:
-        key = _requirement_key(requirement)
+        key = requirement_key(requirement)
         matches = []
         for other in all_shifts:
             oa, ob = aware(other['start']), aware(other['end'])
@@ -63,7 +64,7 @@ def concurrent_groups(data, shift, a=None, b=None):
             if lo >= hi:
                 continue
             other_req = next((r for r in requirements(data, other, lo, hi)
-                              if _concurrent(r) and _requirement_key(r) == key), None)
+                              if _concurrent(r) and requirement_key(r) == key), None)
             if other_req is not None:
                 matches.append((other, other_req, max(lo, other_req['start']), min(hi, other_req['end'])))
         if not matches:
@@ -89,11 +90,11 @@ def concurrent_groups(data, shift, a=None, b=None):
 
 def is_group_anchor(data, shift, requirement, a, b):
     """Only the first duty reports a shared finding for a group interval."""
-    key = _requirement_key(requirement)
+    key = requirement_key(requirement)
     peers = []
     for candidate in data.get('shifts', ()):
         lo, hi = max(aware(a), aware(candidate['start'])), min(aware(b), aware(candidate['end']))
-        if lo < hi and any(_requirement_key(r) == key and _concurrent(r)
+        if lo < hi and any(requirement_key(r) == key and _concurrent(r)
                            for r in requirements(data, candidate, lo, hi)):
             peers.append(candidate)
     return not peers or shift['id'] == min(s['id'] for s in peers)
@@ -361,6 +362,81 @@ def covers_required(data, participant, shift):
                if r['continuity'] == 'whole_duty')
 
 
+def _candidate_groups(data, shift, requirement, candidates, a, b):
+    """Partition qualified candidates by their first matching group, in rule order."""
+    order = requirement.get('selection_order', ())
+    if not order:
+        return []
+    windows = [(a, b)]
+    if requirement['continuity'] == 'whole_duty':
+        from .validation import coverage_eligible, effective_type_definition
+        key = requirement_key(requirement)
+        windows = [(r['start'], r['end']) for r in requirements(data, shift, shift['start'], shift['end'])
+                   if requirement_key(r) == key]
+        if not windows:
+            return [set() for _ in order]
+        definition = effective_type_definition(data, shift)
+        candidates = [pid for pid in candidates if all(
+            coverage_eligible(data, shift, definition, pid, lo, hi) for lo, hi in windows)]
+    scopes = [{'conditions': conditions} for conditions in order]
+    groups = [set() for _ in scopes]
+    for pid in candidates:
+        index = first_tier(scopes, lambda scope: all(
+            scope_matches_throughout(data, scope, pid, shift, lo, hi) for lo, hi in windows))
+        if index >= 0:
+            groups[index].add(pid)
+    return groups
+
+
+def first_eligible_group(groups):
+    """Named and unnamed attendees both determine the first eligible group."""
+    return next(filter(None, groups), set())
+
+
+def _eligible_leads(data, shift, available, a, b, *, whole):
+    return {p['person_id'] for p in available
+            if coverage_qualified(data, p['person_id'], shift, a, b)
+            and (not whole or covers_required(data, p, shift))}
+
+
+def lead_order(data, shift, a, b, available, lead):
+    """Use the duty's combined continuity to group eligible attendees for every ordered line."""
+    ordered = [r for r in (lead or {}).get('_requirements', ()) if r.get('selection_order')]
+    if not ordered:
+        return set(), []
+    pool = _eligible_leads(data, shift, available, a, b, whole=lead['continuity'] == 'whole_duty')
+    return pool, [(r, _candidate_groups(data, shift, r, pool, a, b)) for r in ordered]
+
+
+def _duty_lead_order(data, shift, boundary_inputs):
+    if not any(r.get('selection_order') for r in requirements(data, shift, shift['start'], shift['end'])):
+        return
+    from .validation import coverage_boundaries, rule_coverage_people
+    points = sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=boundary_inputs))
+    for a, b in zip(points, points[1:]):
+        lead = summary(data, shift, a, b)
+        pool, orders = lead_order(data, shift, a, b, rule_coverage_people(data, shift, a, b), lead)
+        for requirement, groups in orders:
+            yield a, b, requirement, pool, first_eligible_group(groups)
+
+
+def outside_selected_group(data, shift, *, boundary_inputs):
+    """Eligible people whose lead flag would violate an ordered line on at least one interval."""
+    return {pid for _, _, _, pool, selected in _duty_lead_order(data, shift, boundary_inputs)
+            for pid in pool - selected}
+
+
+def proposed_order_failures(data, shift, *, boundary_inputs=None):
+    """Ordered lines each attendee could not lead under the proposed participation."""
+    failures = {}
+    for a, b, requirement, _, selected in _duty_lead_order(data, shift, boundary_inputs):
+        for participant in shift['participants']:
+            pid = participant['person_id']
+            if pid not in selected and any(lo <= a and b <= hi for lo, hi in presence_intervals(participant)):
+                failures.setdefault(pid, []).append((a, b, requirement))
+    return failures
+
+
 def counts(data, shift, a, b, *, available=None, scheduled=None):
     """The shared numeric population: qualified available minima, all factual flags for maxima."""
     from .validation import rule_coverage_people
@@ -372,9 +448,14 @@ def counts(data, shift, a, b, *, available=None, scheduled=None):
     scheduled = [p for p in shift['participants'] if any(lo <= a and b <= hi for lo, hi in presence_intervals(p))] if scheduled is None else scheduled
     start, end = aware(shift['start']), aware(shift['end'])
     whole = lead['continuity'] == 'whole_duty'
-    count = sum(coverage_qualified(data, p['person_id'], shift, a, b)
-                and (not whole or covers_required(data, p, shift))
-                for p in available if p.get('team_lead'))
+    pool, orders = lead_order(data, shift, a, b, available, lead)
+    flagged_available = [p for p in available if p.get('team_lead')]
+    named = (pool & {p['person_id'] for p in flagged_available} if orders else
+             _eligible_leads(data, shift, flagged_available, a, b, whole=whole))
+    outside = [(r, named - first_eligible_group(groups)) for r, groups in orders]
+    count = len(named.difference(*(people for _, people in outside)))
+    if outside:
+        lead['_outside_selected_group'] = outside
     flagged = [p for p in shift['participants'] if p.get('team_lead') and any(
         lo < r['end'] and r['start'] < hi for lo, hi in presence_intervals(p)
         for r in requirements(data, shift, start, end))] if whole else [p for p in scheduled if p.get('team_lead')]
@@ -386,13 +467,22 @@ def counts(data, shift, a, b, *, available=None, scheduled=None):
         for group in groups:
             req = group['requirement']
             qualified_named, named_people = set(), set()
+            lo, hi = group['start'], group['end']
             for duty, duty_req in group['duties']:
+                eligible = None
+                if duty_req.get('selection_order'):
+                    duty_lead = summary(data, duty, lo, hi)
+                    _, orders = lead_order(data, duty, lo, hi, rule_coverage_people(data, duty, lo, hi), duty_lead)
+                    eligible = next((first_eligible_group(tiers) for r, tiers in orders
+                                     if requirement_key(r) == group['key']), set())
                 for person in duty.get('participants', ()):
                     pid = person['person_id']
                     present = any(x <= group['start'] and group['end'] <= y for x, y in presence_intervals(person))
                     if not present or not person.get('team_lead'):
                         continue
                     named_people.add(pid)
+                    if eligible is not None and pid not in eligible:
+                        continue
                     if matches(data, pid, duty, duty_req, group['start'], group['end']) \
                             and (req['continuity'] != 'whole_duty' or covers_required(data, person, duty)):
                         qualified_named.add(pid)
