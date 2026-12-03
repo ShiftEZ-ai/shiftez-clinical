@@ -184,6 +184,7 @@ class PublicV32Cases(unittest.TestCase):
             context=maker.context(self.root['base_sha'])
             self.assertEqual(context['replicas'],replicas)
             with patch.object(planner,'TRUSTED',self.folder), \
+                 patch.object(planner.subprocess, 'check_output', return_value=base + '\n'), \
                  patch.object(planner,'settings',return_value={'unit_shards':1,'browser_shards':1}), \
                  patch.object(hosted,'git',side_effect=git),patch.object(hosted,'load_durations',return_value=durations), \
                  patch.object(planner.canaries,'sha',return_value='f'*64), \
