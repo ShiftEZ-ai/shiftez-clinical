@@ -770,9 +770,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // all M in Fix list" (a draft's Fix list; a published or read-only grid has none, so it says how many more).
   const fixList=hooks.editable&&!hooks.open&&w.status!=='published'?()=>{if(!hooks.fixList?.())ctx.navigate(routeHash('schedule',['issues'],{draft:w.id}).slice(1));}:undefined;
   function rollUp(shifts:readonly Row[],title:string,where:(s:Row)=>string):HTMLElement|null{
-    const xs:MarkIssue[]=[];
-    for(const s of shifts)for(const f of byKey.get(s.id)||[])if(f.severity==='error'||showAdvisory()&&f.severity==='warning')
-      xs.push(findingIssue(f,[where(s),f.person_id?fullNameOf(people.get(f.person_id)):''].filter(Boolean).join(' · ')));
+    // The view's setting once per roll-up and a session's place words once per session, not once per finding (issue 846).
+    const xs:MarkIssue[]=[],advisory=showAdvisory();
+    for(const s of shifts){let at:string|undefined;for(const f of byKey.get(s.id)||[])if(f.severity==='error'||advisory&&f.severity==='warning')
+      xs.push(findingIssue(f,[at??=where(s),f.person_id?fullNameOf(people.get(f.person_id)):''].filter(Boolean).join(' · ')));}
     xs.sort((a,b)=>Number(b.severity==='error')-Number(a.severity==='error'));
     return issueMarker(xs,{title,act:fixList,all:fixList,key});
   }
