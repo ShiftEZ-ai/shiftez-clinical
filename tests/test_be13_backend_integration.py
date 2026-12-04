@@ -18,19 +18,23 @@ def test_scoped_summary_cache_tracks_base_publication_window(backend, monkeypatc
     h = backend
     freeze_clock(monkeypatch)
     publication_id, shifts = issued(h)
-    workspace = change(h, publication_id, shifts[0])['workspace']
-    with transaction(h.app.state.engine) as db:
-        stored = copy.deepcopy(db.get(m.Workspace, workspace['id']).validation)
     checks, revalidate = [], planning.revalidate
 
     def counted(*args, **kwargs):
         checked = revalidate(*args, **kwargs)
-        checks.append(copy.deepcopy(checked))
+        if kwargs.get('store') is False:
+            checks.append(copy.deepcopy(checked))
         return checked
 
     monkeypatch.setattr(planning, 'revalidate', counted)
+    # The harness reads workspace detail to hydrate the compact command reply.
+    workspace = change(h, publication_id, shifts[0])['workspace']
+    assert len(checks) == 1
+    with transaction(h.app.state.engine) as db:
+        stored = copy.deepcopy(db.get(m.Workspace, workspace['id']).validation)
     path = f"/api/workspaces/{workspace['id']}/summary"
     first = h.get('coordinator', path)
+    assert len(checks) == 1
     assert first == h.get('coordinator', path)
     assert len(checks) == 1
     assert checks[0]['scope'] == 'published_changes'
