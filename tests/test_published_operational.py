@@ -101,7 +101,7 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
     view = h.get(role, url + ('/review' if submitted else ''))
     validation = view['workspace']['validation']
     assert view['change_diff']['sessions'] == []
-    assert view['workspace']['validation_current']
+    assert not view['workspace']['validation_current']
     assert validation['scope'] == 'published_changes' and not validation['valid']
     assert view['health']['fresh'] and not view['health']['valid']
     assert view['health']['summary']['places_open'] == 1
@@ -112,7 +112,8 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
         assert 'COVERAGE_GAP' in {f['code'] for f in findings}
     assert [(row['places_filled'], row['places_needed']) for row in window['coverage']] == [(1, 2)]
     compact = h.get(role, url + '?view=compact')
-    assert compact['workspace']['validation_current'] and not compact['workspace']['validation']['valid']
+    assert not compact['workspace']['validation_current']
+    assert compact['health']['fresh'] and not compact['workspace']['validation']['valid']
     fix = h.get(role, url + '/fix-list')
     assert fix['summary']['places_filled'] == 1 and fix['summary']['places_total'] == 2
     must = [cause for cause in fix['causes'] if cause['level'] == 'must']

@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 
 from .browser_acceptance_support import shot
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded  # noqa: F401
-from .test_browser import fix_pill
+from .test_browser import draft_chip, fix_pill
 from .test_browser_fairness_dashboard import october, section
 from .test_published_operational import absence, attention, frozen, two_person_duty_amendment
 
@@ -234,7 +234,7 @@ def test_amendment_names_approved_leave_and_open_cover_on_the_unchanged_duty(bro
         navigate(page, f"schedule/week/2026-10-04?edit={amendment['id']}")
         expect_loaded(page, 'schedule')
         expect(page.get_by_role('columnheader', name=re.compile(r'1 of 2 places filled'))).to_be_visible()
-        page.locator(f".pchip[data-person='{person}'][data-shift='{duty['id']}']").hover()
+        page.locator(f"{draft_chip(person)}[data-shift='{duty['id']}']").hover()
         card = page.get_by_role('tooltip')
         expect(card).to_contain_text('1 broken rule')
         expect(card).not_to_contain_text('Rules: all pass')
@@ -253,7 +253,7 @@ def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, liv
         expect_loaded(page, 'schedule')
         page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid').click()
         expect(page.get_by_role('columnheader', name=re.compile(r'1 of 2 places filled'))).to_be_in_viewport()
-        page.locator(f".pchip[data-person='{person}'][data-shift='{duty['id']}']").hover()
+        page.locator(f"{draft_chip(person)}[data-shift='{duty['id']}']").hover()
         card = page.get_by_role('tooltip').filter(has_text='1 broken rule')
         expect(card).to_be_in_viewport()
         expect(card).not_to_contain_text('Rules: all pass')

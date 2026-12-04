@@ -27,29 +27,30 @@ def test_scoped_summary_cache_tracks_base_publication_window(backend, monkeypatc
         return checked
 
     monkeypatch.setattr(planning, 'revalidate', counted)
-    # The harness reads workspace detail to hydrate the compact command reply.
+    # Both detail (used to hydrate the command reply) and summary reuse the current saved check.
     workspace = change(h, publication_id, shifts[0])['workspace']
-    assert len(checks) == 1
+    assert checks == []
     with transaction(h.app.state.engine) as db:
         stored = copy.deepcopy(db.get(m.Workspace, workspace['id']).validation)
     path = f"/api/workspaces/{workspace['id']}/summary"
     first = h.get('coordinator', path)
-    assert len(checks) == 1
     assert first == h.get('coordinator', path)
-    assert len(checks) == 1
-    assert checks[0]['scope'] == 'published_changes'
-    assert checks[0]['fix_list_state'] == stored['fix_list_state']
-    assert checks[0]['fix_list_delta'] == stored['fix_list_delta']
+    assert checks == []
+    assert first['scope'] == stored['scope'] == 'published_changes'
+    detail = h.detail(workspace)['workspace']['validation']
+    assert detail['fix_list_state'] == stored['fix_list_state']
+    assert detail['fix_list_delta'] == stored['fix_list_delta']
+    assert checks == []
     with transaction(h.app.state.engine, write=True) as db:
         # Only the base's in-force window changes; its immutable evidence and the draft stay intact.
         db.get(m.Publication, publication_id).effective_until = date(2026, 10, 5)
     second = h.get('coordinator', path)
     assert second['fingerprint'] == first['fingerprint']
-    assert len(checks) == 2
-    assert checks[0]['retained_checks']['session_count'] == 1
-    assert checks[1]['retained_checks']['session_count'] == 0
+    assert len(checks) == 1
+    assert stored['retained_checks']['session_count'] == 1
+    assert checks[0]['retained_checks']['session_count'] == 0
     assert second == h.get('coordinator', path)
-    assert len(checks) == 2
+    assert len(checks) == 1
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, workspace['id'])
         captured = []

@@ -84,7 +84,6 @@ def reusable_check(check, current_fingerprint, options):
 def current_check(db, workspace, current_fingerprint=None):
     """Stored evidence must match both current inputs and the evaluator contract."""
     check = workspace.validation
-    department = db.get(m.Department, workspace.department_id)
     current = current_fingerprint or fingerprints(db, [workspace])[workspace.id]
     if workspace.base_publication_id:
         from packages.domain.validation import ENGINE_VERSION, check_contracts
@@ -92,7 +91,8 @@ def current_check(db, workspace, current_fingerprint=None):
         from .published_changes import PUBLISHED_CHECK_VERSION
         input_manifest = (check or {}).get('input_manifest') or {}
         components = input_manifest.get('components') or {}
-        base_until = db.get(m.Publication, workspace.base_publication_id).effective_until
+        base_until = db.scalar(select(m.Publication.effective_until).where(
+            m.Publication.id == workspace.base_publication_id))
         reuse = bool(check and check.get('scope') == 'published_changes'
             and check.get('published_check_version') == PUBLISHED_CHECK_VERSION
             and check.get('base_publication_id') == workspace.base_publication_id
@@ -100,6 +100,7 @@ def current_check(db, workspace, current_fingerprint=None):
             and check['base_effective_until'] == (base_until.isoformat() if base_until else None)
             and check.get('fingerprint') == current and check.get('engine_version') == ENGINE_VERSION
             and check.get('contracts') == check_contracts() and check.get('evaluated_at')
+            and isinstance(check.get('findings'), list) and isinstance(check.get('coverage'), list)
             and input_manifest.get('format') == MANIFEST_FORMAT
             and input_manifest.get('token') == current
             and all(isinstance(components.get(key), str)
@@ -107,6 +108,7 @@ def current_check(db, workspace, current_fingerprint=None):
             and (check.get('quota_report') or {}).get('context_complete',
                 (check.get('quota_report') or {}).get('complete', True)))
     else:
+        department = db.get(m.Department, workspace.department_id)
         reuse = reusable_check(check, current, workspace_generation_defaults(db, workspace, department))
     return bool(reuse and {r['shift_id'] for r in check.get('coverage', [])} == set(db.scalars(
         select(m.Shift.id).where(m.Shift.workspace_id == workspace.id))))
@@ -117,21 +119,24 @@ def live_amendment(workspace):
     return bool(workspace.base_publication_id and workspace.archived_at is None and workspace.status in LIVE)
 
 
-def summary_check(db, workspace, *, include_shifts=True):
+def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=None):
     # Hold the parent rows for the fingerprint and snapshot reads in this session.
     department, organisation, defaults = workspace_generation_context(db, workspace)
-    current_fingerprint = cheap_fingerprints(db, [workspace], checks={workspace.id: workspace.validation}).get(workspace.id)
+    if current_fingerprint is None:
+        current_fingerprint = cheap_fingerprints(db, [workspace], checks={workspace.id: workspace.validation}).get(workspace.id)
     if current_fingerprint is None:
         current_fingerprint = fingerprints(db, [workspace])[workspace.id]
     validation = workspace.validation
     check_job = checking_workspaces(db, [workspace.id]).get(workspace.id)
     checking = bool(check_job and check_job['checking'])
-    reuse = not workspace.base_publication_id and reusable_check(validation, current_fingerprint, defaults)
+    amendment = live_amendment(workspace)
+    reuse = (current_check(db, workspace, current_fingerprint) if amendment else
+             not workspace.base_publication_id and reusable_check(validation, current_fingerprint, defaults))
     shifts = workspace_shifts(db, workspace.id) if reuse and include_shifts else None
     # A complete full check covers even cancelled/closed focus sessions. Missing rows are not a fresh summary.
     reuse = reuse and (not include_shifts or
                        {r['shift_id'] for r in validation['coverage']} == {s['id'] for s in shifts})
-    retain = (not live_amendment(workspace)
+    retain = (not amendment
               and (checking or (validation or {}).get('scope') == 'command_changes')
               and (not workspace.base_publication_id or (validation or {}).get('scope') == 'published_changes')
               and isinstance((validation or {}).get('coverage'), list)
@@ -195,7 +200,7 @@ def _score_fingerprint(data):
     return manifest({**data, '_live_safety_staleness': None})['token']
 
 
-def workspace_validation(db, workspace):
+def workspace_validation(db, workspace, current_fingerprint=None):
     """Read the current amendment check or the stored draft check and its current score."""
     from copy import deepcopy
     from apps.api.settings import quota_policy_limit
@@ -203,7 +208,7 @@ def workspace_validation(db, workspace):
     from packages.domain.rota_summary import normalized_check
     from .read_projections import cached, CANONICAL_AUDIENCE
     if live_amendment(workspace):
-        _, validation, _, _ = summary_check(db, workspace, include_shifts=False)
+        _, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current_fingerprint)
         return normalized_check(validation)
     validation = normalized_check(workspace.validation) or {}
     score = validation.get('score')

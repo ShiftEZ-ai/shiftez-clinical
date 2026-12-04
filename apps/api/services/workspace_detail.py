@@ -48,8 +48,7 @@ def compact(db, actor, workspace):
             'source_revision': fork.source_revision, 'source_content_revision': fork.source_content_revision,
             'parent_changed_since': max(0, (parent_revision or fork.source_revision) - fork.source_revision)}
     health = {**check['health'], 'fresh': bool(check['checked'] and check['fingerprint'] == current)}
-    # Live amendments already carry the shared read-only check; other rotas verify complete stored evidence.
-    metadata['validation_current'] = health['fresh'] and (amendment or current_check(db, workspace, current))
+    metadata['validation_current'] = health['fresh'] and current_check(db, workspace, current)
     review_items, extra = check['review_items'], {}
     if metadata.get('purpose') == 'integrated':
         from .rota_summary import workspace_summary
