@@ -719,6 +719,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
     full fingerprint reader. Other mismatches stay unconfirmed.
     """
     from packages.domain.input_manifest import digest, feasibility_token, toolchain
+    from .services.published_changes import PUBLISHED_CHECK_VERSION
 
     current_toolchain = digest(toolchain(quota_policy_limit()))
     departments = {}
@@ -740,6 +741,9 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
         if workspace.id in result:
             continue
         check = (checks or {}).get(workspace.id) or {}
+        scope = check.get('scope') or (check.get('validation') or {}).get('scope')
+        if not feasibility and scope == 'published_changes' and check.get('published_check_version') != PUBLISHED_CHECK_VERSION:
+            continue
         manifest = check.get('input_manifest') or {}
         if feasibility and ('format' not in manifest or not {'content', 'mandatory_inputs', 'toolchain'} <=
                             (manifest.get('components') or {}).keys()):

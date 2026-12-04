@@ -70,7 +70,7 @@ import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession} from './types.js';
 import {fillOptions} from './candidates.js';
-import {applyEditDelta,applyCheckDelta,withoutOwnCheck,remoteEdit} from './edit_delta.js';
+import {applyEditDelta,applyCheckDelta,withoutOwnCheck,ownSavePulse,remoteEdit} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
@@ -2877,13 +2877,14 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const windowDraft=partial(draftData)&&w!.status==='draft',reading=partial(draftData)&&!windowDraft,hold=<T extends HTMLElement>(n:T):T=>reading?notYet(n,WHOLE_LOADING):n;
   let wholeBusy:HTMLElement|null=null;  // the footer's busy pill while reading: gone if the whole read fails
   // A shared sandbox someone else owns is view only (D18): copy it to change it.
-  // A window's freshness is the whole read's (validation_current), which its compact detail carries.
+  // Live amendments can display current findings before a new check is saved.
   const draftAccess=!!w&&w.status==='draft'&&permits(CAPABILITY.COORDINATOR)&&editableDraft(w,me!.identity_id);
-  const draft=draftAccess&&!w!.archived_at,fresh=!!draftData&&w!.validation_current===true;
+  const draft=draftAccess&&!w!.archived_at,checkCurrent=!!draftData&&w!.validation_current===true;
+  const fresh=checkCurrent||!!w?.base_publication_id&&draftData?.health?.fresh===true;
   if(w)requestBaselineDrift(w);
   // The server says a check job exists (a provisional check): join it, so the status shown is that job's own. A window
   // is checked too: a check needs the rota's revision and inputs (runCheck), never its sessions.
-  if(draft&&draftData&&(!fresh||serverChecking(w!.validation)))autoCheck(draftData);
+  if(draft&&draftData&&(!checkCurrent||serverChecking(w!.validation)))autoCheck(draftData);
   plannerRota=w;
   const period=periodNow(planDay,ws) as Period&ReturnType<typeof calendarPeriod>;
   // Add session starts on the first day in view that is in the rota, not the rota's first day (LIVE-37).
@@ -9576,7 +9577,7 @@ async function onPulse(given?:Row){
     // changes are drawn already, so it reads and redraws nothing (a redraw under the person rebuilt open menus and moved
     // focus, once the stream opened at boot). A worker's completion (job_id) is still read. Each save's pulse once.
     // shortcut: matched by value and order, not by command; an echoed command id on the change (backend) would be exact.
-    const ownPulse=!moved&&!pulse.merged&&ownSaves.n>0&&pulse.activity===ownSaves.activity;if(ownPulse)ownSaves.n--;
+    const ownPulse=ownSavePulse(pulse,ownSaves,moved);if(ownPulse)ownSaves.n--;
     const needed=changes?.filter(c=>!(ownPulse&&!c.job_id)&&liveNeeds(c));
     const loadedKey=JSON.stringify([me.organisation.input_revision,me.organisation.availability_revision,[...me.roles].sort()]);
     const editing=editingNow();

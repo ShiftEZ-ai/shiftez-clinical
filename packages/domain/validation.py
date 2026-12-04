@@ -856,6 +856,13 @@ def rotation_blocks(data, pid, a, b):
     return bool(rotation_block_rows(data, pid, a, b))
 
 
+def unavailability_overlaps(data, pid, a, b):
+    for row in person_rows(data, 'availability', pid):
+        start, end = aware(row['start']), aware(row['end'])
+        if overlaps(a, b, start, end):
+            yield row, max(a, start), min(b, end)
+
+
 def available_for_coverage(data, pid, a, b):
     cache = data.get('_coverage_availability_cache')
     key = pid, a, b
@@ -865,10 +872,9 @@ def available_for_coverage(data, pid, a, b):
     for row in rotation_block_rows(data, pid, a, b):
         facts.append((('code', 'EXTERNAL_ROTATION'), ('record_id', row.get('id')),
                       ('starts_on', row['starts_on']), ('ends_on', row.get('ends_on'))))
-    for row in person_rows(data, 'availability', pid):
-        if overlaps(a, b, aware(row['start']), aware(row['end'])):
-            facts.append((('code', 'UNAVAILABLE'), ('record_id', row['id']),
-                          ('start', row['start']), ('end', row['end'])))
+    for row, _, _ in unavailability_overlaps(data, pid, a, b):
+        facts.append((('code', 'UNAVAILABLE'), ('record_id', row['id']),
+                      ('start', row['start']), ('end', row['end'])))
     facts = tuple(facts)
     if cache is not None:
         cache[key] = facts
@@ -1026,8 +1032,8 @@ def applicable_restriction_intervals(data, policy, pid, shift, a, b):
     yield from found
 
 
-def blocking_restrictions(data, pid, shift, a, b):
-    policies = data['policies']
+def blocking_restrictions(data, pid, shift, a, b, *, policies=None):
+    policies = data['policies'] if policies is None else policies
     cache = data.get('_restriction_index_cache')
     if cache is None and data.get('_line_index_cache') is not None:
         cache = data['_line_index_cache'].setdefault('blocking_restrictions', {})
@@ -2401,10 +2407,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 add("NOT_ELIGIBLE", "Active membership, allowed category and service eligibility must cover the full participation interval", sid, pid, a, b)
             if rotation_blocks(data, pid, a, b):
                 add("EXTERNAL_ROTATION", "An away rotation makes this person unavailable to the department", sid, pid, a, b)
-            for absence in person_rows(data, "availability", pid):
-                if overlaps(a, b, aware(absence["start"]), aware(absence["end"])):
-                    lo, hi = max(a, aware(absence["start"])), min(b, aware(absence["end"]))
-                    add("UNAVAILABLE", "Known unavailability overlaps the scheduled participation; no private reason is disclosed", sid, pid, lo, hi)
+            for _, lo, hi in unavailability_overlaps(data, pid, a, b):
+                add("UNAVAILABLE", "Known unavailability overlaps the scheduled participation; no private reason is disclosed", sid, pid, lo, hi)
             for policy, named in restrictions:
                 if named is None or pid in named:
                     for x, y in applicable_restriction_intervals(data, policy, pid, shift, a, b):

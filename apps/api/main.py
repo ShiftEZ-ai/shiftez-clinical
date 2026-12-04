@@ -2677,7 +2677,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.common import visible_rota_name
             from .services.planning_groups import unrestricted
             from .services.workspace_access import access_record
-            from .services.rota_summary import workspace_validation, current_check
+            from .services.rota_summary import current_check, live_amendment, workspace_validation
             from .workspace_baselines import attach as attach_baseline
             undo, can_redo = edit_availability(db, actor, workspace)
             data = {"workspace": {**attach_baseline(db, workspace, record(workspace)),
@@ -2699,8 +2699,12 @@ def create_app(settings: Settings | None = None, engine=None):
                     "approvals": [record(a) for a in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]}
             from .services.people import with_adjustment_names
             data['workspace'] = with_adjustment_names(db, actor, data['workspace'])
-            data['workspace']['validation'] = workspace_validation(db, workspace)
+            validation = data['workspace']['validation'] = workspace_validation(db, workspace, current_fingerprint)
             data['workspace']['validation_current'] = current_check(db, workspace, current_fingerprint)
+            if live_amendment(workspace):
+                from .services.planning import health
+                fresh = validation.get('fingerprint') == current_fingerprint
+                data['health'] = {**health(workspace, validation=validation), 'fresh': fresh}
             fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == workspace.id))
             if fork is not None:
                 parent = db.get(m.Workspace, fork.source_workspace_id)
