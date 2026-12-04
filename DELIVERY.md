@@ -183,10 +183,17 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - **ci** runs on each change with synthetic data.
 - **dev** is intended to deploy every green `main` build through the dev admission gate. Test accounts have
   names ending "(test)". See § Deploys and the automatic deploy deviation.
-- **staging: none**. The staging configuration is retained. Run release-candidate checks on dev in this mode
-  (see § Deviations for the candidate receiver and rehearsal). The tag workflow still publishes a candidate handoff.
+- **staging: none**. The staging configuration is retained. There is no standing release-candidate install: each
+  candidate runs on a temporary install with its own synthetic organisation and database, separate from dev, and
+  is removed after its checks. The tag workflow still publishes a candidate handoff.
 - **production** starts as a restricted alpha. The owner approves each deploy and tests the first installation
   before staff access opens. Use real accounts only. The owner creates the production administrator account.
+- Dev and production use the same [Compose definition](infra/compose.yml). Shared Resources publishes it with
+  per-environment inputs for image digests, credentials, storage, resource limits and private ingress. The deploy
+  wrapper pulls the pinned images and waits for the services to be healthy when starting them. Migration checks
+  use the operations profile. Schema changes run through the approved migration entry. Provision the per-install
+  identity volume with the managed users file before starting the API. Run account setup through the API service
+  so it uses the same identity store as sign-in. Preserve the existing users file when moving an installed service.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's data (database, backups, exports, files) into another, and never copy test
@@ -217,7 +224,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   commit before creating the tag. Any authorized manual tag creation must pass the same check first.
 - Release tags are immutable. The Delivery Lead names the exact commit and the actor allowed by the
   tag-creation ruleset creates the tag on the Master Lead's recorded decision.
-- Qualify the tagged candidate digest on dev while staging is off. Exercise the critical user journeys and
+- Qualify the tagged candidate digest on its temporary candidate install while staging is off. Exercise the critical user journeys and
   speed gates. Rehearse rollback to the previous digest, check readiness and redeploy the candidate. Record
   the result with its deploy before requesting production approval (see the rehearsal deviation).
 - Before every final release tag, the QA Lead sweeps every page for every role (`ROLE_NAMES`),
