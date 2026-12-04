@@ -68,10 +68,20 @@ def test_absence_report_follows_only_the_issued_assignment_and_its_amendments(h)
     window = '/api/schedule/sessions?start=2026-10-06&end=2026-10-07'
     reader = h.client('staff')
     before = reader.get(window)
+    expanded = window + '&include_colleagues=true'
+    before_expanded = reader.get(expanded)
     report = report_duty(h, pub, original_assignment)['record']
     after = reader.get(window, headers={'If-None-Match': before.headers['ETag']})
     assert after.status_code == 200
-    assert after.json()['shifts'][0]['absence_reports'][0]['assignment_id'] == original_assignment
+    own_reports = after.json()['shifts'][0]['absence_reports']
+    assert own_reports[0]['assignment_id'] == original_assignment
+    after_expanded = reader.get(expanded, headers={'If-None-Match': before_expanded.headers['ETag']})
+    assert after_expanded.status_code == 200
+    assert after_expanded.json()['shifts'][0]['absence_reports'] == own_reports
+    identity(h, 'colleague_schedule_reader', ['staff'], h.seed['people'][1])
+    colleague_duty, = h.get('colleague_schedule_reader', expanded)['shifts']
+    assert colleague_duty['id'] == reported_id
+    assert colleague_duty['absence_reports'] == []
     edited = change(h, pub, original[other_id])
     submitted = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review other duty'},
                           target=pub, revision=edited['workspace']['revision'])
