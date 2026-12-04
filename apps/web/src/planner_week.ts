@@ -1307,7 +1307,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Wishes this assignment grants or goes against (the server's per-day evaluator; "against" wins when both).
       const wishFx=(p.wish_effects||[]) as Row[],wish:''|'grants'|'against'=wishFx.some(x=>x.effect==='against')?'against':wishFx.length?'grants':'';
       const chip=el('button',{type:'button','data-person':p.person_id,'data-shift':s.id,'data-assignment':p.id,
-        'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>MARKS[t][1].toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${issue?', breaks a rule: '+errs[0].message:away?', absent':''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
+        'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>MARKS[t][1].toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${away?', absent':''}${issue?', breaks a rule: '+errs[0].message:''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
       chip.className=`duty-${seenChip(s,p.person_id,chip)}${away?' absent':''}${removed.has(p.id)?' proposed-remove':''}${fresh?' is-new':''}`;
       // The one person pill (person_pill.ts): this chip's own name and listeners, the pill's look and issue marker.
       // My duties (a read-only grid with only you on it): the chip says when and where, not your own name (S-12).
