@@ -93,6 +93,7 @@ def expect_contact_values(container, person, shown, *, links=False):
 def open_contact_details(panel):
     """The card's contacts are always shown reviewed: wait for the card itself."""
     expect(panel.locator('.pc')).to_be_visible()
+    expect(panel.locator('.pc .view-legend')).to_be_attached()
     expect(panel.locator('.pc .loading')).to_have_count(0)
 
 
