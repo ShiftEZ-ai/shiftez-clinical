@@ -5171,6 +5171,19 @@ class HomeRotaList(Schema):
     has_more: bool
 
 
+class HomeExpiringCredentialGroup(Schema):
+    kind: Literal['clinic', 'skill']
+    item_id: ID
+    last_day: date
+    count: int
+    person_id: ID | None
+
+
+class HomeExpiringCredentials(Schema):
+    count: int
+    groups: list[HomeExpiringCredentialGroup]
+
+
 class WorkspaceForkInput(Schema):
     workspace_id: ID
     revision: int = Field(ge=1)
