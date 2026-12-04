@@ -16,7 +16,8 @@ import canary_evidence
 import node_census
 import hardening
 from impact_coverage import merge_observations
-from trusted_ci import (affected_files, census_files, pr_changed_files, pr_required_files, pr_scope,
+from trusted_ci import (PR_UNIT_ONLY, affected_files, census_files, default_branch_pr, pr_changed_files,
+                        pr_required_files, pr_scope, pr_unit_files,
                         quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
@@ -41,7 +42,7 @@ def policy_context(data, kind, candidate):
     return branch, policy.push_base(data, branch, candidate) if kind == "push" else candidate
 
 
-def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=False):
+def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=False, pr_unit_only=False):
     if plan.get("smoke") is not False or set(plan.get("suites", {})) != {"unit", "browser"}:
         raise ValueError("Public verdict requires both functional suites")
     selected = {"unit": [], "browser": []}
@@ -62,12 +63,19 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         actual = [path for row in shards for path in row["files"]]
         count_ok = 1 <= len(shards) <= counts[suite] if partial else len(shards) == counts[suite]
         files_ok = set(actual) <= set(expected) if partial else set(actual) == set(expected)
-        if partial and not shards:
+        if pr_unit_only:
+            count_ok = len(shards) == (1 if suite == "unit" else 0)
+        elif partial and not shards:
             count_ok = exact_base
         if not count_ok or not files_ok or len(actual) != len(set(actual)) or not all(row["files"] for row in shards):
             raise ValueError("Candidate plan omits, duplicates or misclassifies committed test files")
         selected_files.update(actual)
-    if partial:
+    if pr_unit_only:
+        inventory = set(selected["unit"]) | set(selected["browser"])
+        if (plan.get("selection") != PR_UNIT_ONLY or plan["replicas"] != [1]
+                or scope is None or selected_files != pr_unit_files(scope, inventory, exact_base=exact_base)):
+            raise ValueError("Single-unit plan differs from the verified pull request selection")
+    elif partial:
         if scope is None:
             raise ValueError("Partial selection requires an ordinary pull request targeting a working branch")
         inventory = set(selected["unit"]) | set(selected["browser"])
@@ -191,11 +199,18 @@ def main():
         raise ValueError("Evidence is not bound to the independently resolved candidate/target")
     partial = "selection" in plan
     trusted_sha = policy.commit(git("rev-parse", "HEAD").decode().strip())
-    scope = pr_scope(data, git, trusted_sha, base, candidate) if partial and kind == "pull_request" else None
+    pr_unit_only = plan.get("selection") == PR_UNIT_ONLY
+    scope = None
+    if pr_unit_only:
+        if not default_branch_pr(data, kind):
+            raise ValueError("Single-unit plan requires a default-branch pull request")
+        scope = pr_changed_files(base, candidate, git)
+    elif partial and kind == "pull_request":
+        scope = pr_scope(data, git, trusted_sha, base, candidate)
     config = settings(plan=plan)
     selected_files = assert_inventory(plan, git("ls-tree", "-r", "-z", candidate, "--", "tests"),
                                       {suite: config[suite + "_shards"] for suite in ("unit", "browser")}, scope,
-                                      exact_base=trusted_sha == base)
+                                      exact_base=trusted_sha == base, pr_unit_only=pr_unit_only)
     if policy.bootstrap(data, kind, base):
         if partial:
             raise ValueError("Bootstrap requires the full plan")

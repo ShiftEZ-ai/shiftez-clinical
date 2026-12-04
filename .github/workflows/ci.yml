@@ -55,6 +55,7 @@ jobs:
       allowance_date: ${{ steps.allowances.outputs.date }}
       queue_run: ${{ steps.queue.outputs.run }}
       quota_scope: ${{ steps.affected-scope.outputs.scope }}
+      pr_unit_only: ${{ steps.select.outputs.pr_unit_only }}
       artifact_attempt: ${{ github.run_attempt }}
       plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
       unit_matrix: ${{ steps.plan.outputs.unit_matrix }}
@@ -161,6 +162,7 @@ jobs:
       id: affected-scope
       if: >-
         github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'false'
+        && steps.select.outputs.pr_unit_only != 'true'
         && steps.select.outputs.trusted_sha == github.event.pull_request.base.sha
       run: |
         if test -f "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/affected_unit_pilot.py"; then
@@ -185,6 +187,7 @@ jobs:
       env:
         BASE_SHA: ${{ steps.context.outputs.base_sha }}
         MEASUREMENT: ${{ steps.select.outputs.measurement }}
+        CI_PR_UNIT_ONLY: ${{ steps.select.outputs.pr_unit_only }}
         CI_ALLOWANCE_DATE: ${{ steps.allowances.outputs.date }}
       run: python3 -I -S "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" plan --base-sha "$BASE_SHA" --measurement "$MEASUREMENT"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -402,6 +405,7 @@ jobs:
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.checks.outputs.queue_run == ''
       && needs.checks.outputs.quota_scope == ''
+      && needs.checks.outputs.pr_unit_only != 'true'
       && needs.checks.outputs.unit_count != '0'
     strategy:
       fail-fast: false
@@ -426,6 +430,36 @@ jobs:
       measurement: ${{ needs.checks.outputs.measurement }}
       trusted_sha: ${{ needs.checks.outputs.trusted_sha }}
       bootstrap: ${{ needs.checks.outputs.bootstrap }}
+  pr-unit:
+    name: Pull request unit tests
+    needs: checks
+    permissions:
+      actions: read
+      contents: read
+    if: >-
+      always() && !cancelled() && needs.checks.result == 'success'
+      && needs.checks.outputs.queue_run == ''
+      && needs.checks.outputs.quota_scope == ''
+      && needs.checks.outputs.pr_unit_only == 'true'
+      && needs.checks.outputs.unit_count == '1'
+      && needs.checks.outputs.browser_count == '0'
+    uses: ./.github/workflows/ci-tests.yml
+    with:
+      suite: unit
+      shard: 1
+      replica: 1
+      pr_unit_only: true
+      unit_count: ${{ needs.checks.outputs.unit_count }}
+      browser_count: ${{ needs.checks.outputs.browser_count }}
+      plan_sha256: ${{ needs.checks.outputs.plan_sha256 }}
+      allowance_date: ${{ needs.checks.outputs.allowance_date }}
+      artifact_attempt: ${{ needs.checks.outputs.artifact_attempt }}
+      base_sha: ${{ needs.checks.outputs.base_sha }}
+      census_base_sha: ${{ needs.checks.outputs.census_base_sha }}
+      candidate_sha: ${{ needs.checks.outputs.candidate_sha }}
+      measurement: ${{ needs.checks.outputs.measurement }}
+      trusted_sha: ${{ needs.checks.outputs.trusted_sha }}
+      bootstrap: ${{ needs.checks.outputs.bootstrap }}
   browser:
     name: Browser (${{ matrix.shard }}/${{ needs.checks.outputs.browser_count }}, run ${{ matrix.replica }})
     needs: checks
@@ -436,6 +470,7 @@ jobs:
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.checks.outputs.queue_run == ''
       && needs.checks.outputs.quota_scope == ''
+      && needs.checks.outputs.pr_unit_only != 'true'
       && needs.checks.outputs.browser_count != '0'
     strategy:
       fail-fast: false
@@ -471,6 +506,7 @@ jobs:
     - checks
     - static
     - unit
+    - pr-unit
     - browser
     if: always()
     runs-on: ubuntu-24.04
@@ -490,19 +526,32 @@ jobs:
       env:
         NEEDS_JSON: ${{ toJSON(needs) }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_TARGET: ${{ github.event.pull_request.base.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         import json
         import os
         from pathlib import Path
 
         needs = json.loads(os.environ["NEEDS_JSON"])
-        if set(needs) != {"nightly-budget", "checks", "static", "unit", "browser"}:
+        if set(needs) != {"nightly-budget", "checks", "static", "unit", "pr-unit", "browser"}:
             raise SystemExit("CI producer inventory changed")
         budget = needs.pop("nightly-budget")
-        results = {job: row["result"] for job, row in needs.items()}
+        pr_unit = needs.pop("pr-unit")
         checks = needs["checks"].get("outputs", {})
         queue_run = checks.get("queue_run", "")
         scope = checks.get("quota_scope", "")
+        pr_unit_only = checks.get("pr_unit_only") == "true"
+        if pr_unit_only:
+            if (os.environ["GITHUB_EVENT_NAME"] != "pull_request" or not os.environ["PR_TARGET"]
+                    or os.environ["PR_TARGET"] != os.environ["DEFAULT_BRANCH"]
+                    or queue_run or scope or checks.get("unit_count") != "1" or checks.get("browser_count") != "0"
+                    or needs["unit"]["result"] != "skipped" or pr_unit["result"] != "success"):
+                raise SystemExit("Single-unit producer results or plan counts differ from the default-branch PR")
+            needs["unit"] = pr_unit
+        elif pr_unit["result"] != "skipped":
+            raise SystemExit("Single-unit producer ran outside its protected PR plan")
+        results = {job: row["result"] for job, row in needs.items()}
         if queue_run and scope:
             raise SystemExit("Queue reuse and affected unit scope are mutually exclusive")
 

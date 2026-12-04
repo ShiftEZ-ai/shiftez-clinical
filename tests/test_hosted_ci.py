@@ -64,7 +64,7 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
 
     monkeypatch.setattr(trusted_ci.policy, "pr_test_base", resolve_parent)
     rebuilt = object()
-    monkeypatch.setattr(trusted_ci, "plan", lambda base, measurement: rebuilt)
+    monkeypatch.setattr(trusted_ci, "plan", lambda base, measurement, *, pr_unit_only=False: rebuilt)
 
     seal = hosted_ci.digest(candidate)
     run = trusted_ci.runner_plan
@@ -110,6 +110,64 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
         assert run(base, False, "browser", 1, seal) is rebuilt
     monkeypatch.delenv("CI_CHECKS_PLAN")
     assert run(base, False, "browser", 1, seal) is rebuilt
+
+
+def test_default_branch_pr_plan_and_verdict_bind_one_affected_unit_shard(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+    import trusted_verdict
+
+    base, candidate, tree = "a" * 40, "b" * 40, "c" * 40
+    product = "apps/api/services/test_owner.py"
+    workflow = ".github/workflows/ci.yml"
+    unit = "tests/test_owned_api.py"
+    changed = {product, workflow}
+    required = {"tests/test_domain.py", "tests/test_migration_ids.py", "tests/test_organisation_isolation.py", unit}
+    browser = trusted_ci.PR_BROWSER_SMOKE
+    files = sorted(required | {browser, "tests/test_unrelated.py"})
+    event = {"repository": {"default_branch": "main"}, "pull_request": {"base": {"ref": "main"}}}
+
+    def owners(paths, inventory, *, direct_only, optional_unowned):
+        assert set(paths) == changed and inventory == set(files)
+        assert direct_only and optional_unowned == {workflow}
+        return {unit, browser}
+
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
+    monkeypatch.delenv("CI_ALLOWANCE_DATE", raising=False)
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: {"HEAD": candidate, "HEAD^{tree}": tree}[args[-1]])
+    monkeypatch.setattr(trusted_ci.policy, "event", lambda: event)
+    monkeypatch.setattr(trusted_ci.policy, "pr_test_base", lambda *args: base)
+    monkeypatch.setattr(trusted_ci.maker, "context", lambda revision: {"bootstrap": False, "replicas": [1]})
+    monkeypatch.setattr(trusted_ci, "test_inventory", lambda: files)
+    monkeypatch.setattr(trusted_ci, "pr_changed_files", lambda *args: changed)
+    monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
+
+    plan = trusted_ci.plan(base, False, pr_unit_only=True)
+    assert plan["selection"] == trusted_ci.PR_UNIT_ONLY
+    assert plan["replicas"] == [1]
+    assert plan["suites"]["browser"]["shards"] == []
+    (shard,) = plan["suites"]["unit"]["shards"]
+    assert set(shard["files"]) == required
+
+    inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
+    counts = {"unit": 25, "browser": 28}
+    verify = trusted_verdict.assert_inventory
+    assert verify(plan, inventory, counts, changed, exact_base=True, pr_unit_only=True) == required
+    with pytest.raises(ValueError, match="Single-unit plan differs"):
+        verify(dict(plan, replicas=[1, 2]), inventory, counts, changed, exact_base=True, pr_unit_only=True)
+    shard["files"].remove(unit)
+    with pytest.raises(ValueError, match="Single-unit plan differs"):
+        verify(plan, inventory, counts, changed, exact_base=True, pr_unit_only=True)
+
+    event["pull_request"]["base"]["ref"] = "release/v0.1.1"
+    with pytest.raises(ValueError, match="default-branch pull request"):
+        trusted_ci.plan(base, False, pr_unit_only=True)
+    event["pull_request"]["base"]["ref"] = "main"
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: None})
+    with pytest.raises(ValueError, match="Could not verify affected test ownership"):
+        trusted_ci.plan(base, False, pr_unit_only=True)
 
 
 @pytest.mark.parametrize("state", ["failure", "cancelled", "skipped", "", "unknown"])

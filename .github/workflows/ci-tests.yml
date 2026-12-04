@@ -238,6 +238,7 @@ jobs:
       env:
         CI_ALLOWANCE_DATE: ${{ inputs.allowance_date }}
         CI_CHECKS_PLAN: ${{ steps.shard-inputs.outputs.plan }}
+        CI_PR_UNIT_ONLY: ${{ inputs.pr_unit_only }}
         CI_RECORD_TEST_IMPACT: >-
           ${{ github.run_attempt == 1 && inputs.measurement == 'false'
           && (github.event_name == 'push' || github.event_name == 'schedule')
@@ -287,6 +288,9 @@ jobs:
       suite:
         type: string
         required: true
+      pr_unit_only:
+        type: boolean
+        default: false
       shard:
         type: number
         required: true

@@ -68,17 +68,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Finish v0.1.1 on its existing release branch (see § Deviations).
 
 ## Checks
-- An ordinary default-branch pull request runs static checks and directly owned tests against the verified base. Static
-  checks include lint, typechecking, privacy, generated contracts and the migration head. The fixed unit and
-  browser smoke sets are omitted from directly owned plans. The clinical safety, organisation isolation and
-  data safety tests run when their areas change. A changed helper loaded through shared test fixtures runs the
-  full affected suite. The gate proves any empty suite against the diff and committed test inventory and Checks
-  skips browser setup for an empty browser suite.
-- Both full suites run when the diff, protected base, ownership, required inventory or selector is unresolved,
-  and for CI and test controls, locks, generated client contracts, deleted or renamed test modules, or an
-  explicit full selection. The protected affected-unit pilot separately verifies a qualifying unit fixture
-  change, its node coverage and text and workflow privacy. Release pull requests use their protected target
-  selection. Merge groups and release-branch pushes run the full unit and browser suites.
+- Once the protected planner supports the transition, a default-branch pull request runs all Static checks and a
+  single Unit job. The job runs the protected smoke tests, affected hard-limit tests and unit tests selected from
+  the verified diff. The gate fails if the diff, selection or evidence cannot be verified. Static includes lint,
+  typechecking, privacy, generated contracts, the migration head and the protected pipeline tests.
+- Browser shards and the Unit shard and replica matrix move out of the default-branch PR gate. The scheduled full
+  suite retains them. During the transition the existing merge queue and main pushes retain both full suites until
+  the main fast guard and scheduled full suite are verified. Release pull requests retain their protected target
+  plans, including the affected-unit pilot where it qualifies. Release-branch pushes still run both full suites.
   A queue push to `main` reuses the successful merge-group reports only after verifying the exact commit, tree, base,
   full test coverage and protected CI controls. Checks seals one UTC allowance date into the shard plan. Reuse
   requires the merge-group gate to have started on that date and its plan to carry the same date. A push without
