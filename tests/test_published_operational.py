@@ -647,6 +647,28 @@ def test_amendment_compares_the_skill_definition_used_at_issue(h):
     _assert_role_service_scope(h, amendment, 'CAPABILITY_GAP')
 
 
+def test_amendment_rechecks_unchanged_rule_with_changed_current_rank(h):
+    from .test_resources_calendars import update
+    from .test_rule_catalogue_api import approve, line, propose
+
+    person = h.seed['people'][0]
+    rank = h.configure('categories', {'name': 'Dated minimum cover rank', 'starts_on': '2026-10-05'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': person,
+        'category_id': rank['id'], 'starts_on': '2026-10-04'})
+    approve(h, propose(h, 'people_per_session', [line(starts_on='2026-10-06',
+        who={'conditions': [{'field': 'category_ids', 'values': [rank['id']]}]},
+        numbers={'min': {'value': 1, 'level': 'mandatory'}})])['record'])
+    draft = h.shift(h.workspace())['workspace']
+    rank = update(h, 'categories', rank, starts_on='2026-10-04')
+    draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+                    people=[person])['workspace']
+    pub = h.publish(draft)['publication_id']
+    amendment = h.workspace(base=pub)
+    update(h, 'categories', rank, starts_on='2026-10-07')
+
+    _assert_role_service_scope(h, amendment, 'SCOPED_COVERAGE_GAP')
+
+
 @pytest.mark.parametrize('role,expected', [('seat', 2), ('supervisor', 1), ('lead', 1)])
 def test_old_publication_rechecks_role_duties_without_frozen_qualifications(h, role, expected, monkeypatch):
     from apps.api.services import planning, published_changes

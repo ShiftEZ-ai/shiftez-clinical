@@ -14,7 +14,7 @@ from .solver_rules import COMPILER_VERSION
 PREPARATION_FORMAT = 18
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
-    '_advisory_catalogue_slot', '_allocation_strengths', '_catalogue_v2_materialized', '_catalogue_sources',
+    '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
     '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',

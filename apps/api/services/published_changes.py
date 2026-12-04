@@ -168,11 +168,16 @@ def _changed_cover_lines(data, previous, department_id, *, shifts=None):
     result = []
     for context, lines, other in ((previous, issued, current), (data, current, issued)):
         for key, policies in lines.items():
-            for policy in policies[len(other.get(key, ())):]:
+            matched = len(other.get(key, ()))
+            for index, policy in enumerate(policies):
                 definition = policy['definition']
+                scope = definition.get('scope') or {}
+                # A live safety selector can bind differently even when the published rule has the same settings.
+                if index < matched and not (context is data and scope.get('_current_safety_scope')):
+                    continue
                 if definition['rule']['kind'] != 'restriction':
                     # Who selects who counts. Where still selects duties with nobody from Who or its trigger.
-                    policy = {**policy, 'definition': {**definition, 'scope': session_scope(definition.get('scope') or {})}}
+                    policy = {**policy, 'definition': {**definition, 'scope': session_scope(scope)}}
                 result.append((context, policy))
     return result
 
