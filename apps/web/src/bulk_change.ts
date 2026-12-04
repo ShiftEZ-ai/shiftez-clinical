@@ -406,7 +406,7 @@ function openFlow(run:BulkRun,s:State){
           {key:'why',label:'Why',text:r=>r.out==='refused'||r.out==='skipped'?r.issues?.[0]?.message||'':'',cell:r=>r.out==='refused'||r.out==='skipped'?r.issues?.[0]?.message||'Kept to resolve':''},
         ]});
       const undo=reply.undo?.payload&&(reply.undo.payload.items as unknown[]|undefined)?.length?button('Undo the whole change',async()=>{
-        const r=await command('bulk.apply',reply.undo!.payload);await applyUndone([{kind:'bulk.apply',result:r}]).catch(()=>undefined);notify('Undone. The previous values are back.');if(d.body.isConnected)d.close();},'secondary'):null;
+        const r=await command('bulk.apply',reply.undo!.payload);await applyUndone([{kind:'bulk.apply',result:r}]);notify('Undone. The previous values are back.');if(d.body.isConnected)d.close();},'secondary'):null;
       return [el('h3',{tabindex:-1},run.governed?'Proposed · waiting for approval':'Results'),
         el('div',{class:'bulk-tiles',role:'group','aria-label':'What happened'},...(Object.keys(RESULT) as Result[]).map(filter)),
         ...(resolve?[el('div',{class:'bulk-staged-note'},icon('alert'),el('span',{},`${plural(reply.staged_count,'row')} kept to resolve.`),resolve)]:[]),

@@ -256,6 +256,36 @@ def test_a_first_try_refused_stale_reads_no_receipt(client_modules):
     assert got['r'] == 'STALE_REVISION' and len(got['keys']) == 1 and got['receipts'] == []
 
 
+@pytest.mark.parametrize('refresh', ['reloaded', 'unavailable', 'left'])
+def test_confirmed_redo_keeps_its_receipt_when_the_page_cannot_apply_it(client_modules, refresh):
+    got = run(client_modules, "()=>'ok'", f"const refresh={json.dumps(refresh)};" + """
+        const stages=[];
+        window.addEventListener('undo-refresh-failed', e=>stages.push(e.detail.message));
+        m.undoInPlace(async done=>{
+            stages.push(['patch', done[0].result.workspace.revision]);
+            if(refresh==='left')m.leavePage();
+            throw new Error('Patch failed');
+        });
+        m.onUndone(async done=>{
+            stages.push(['reload', done[0].result.workspace.revision]);
+            if(refresh==='unavailable')throw new Error('Refresh failed');
+        });
+        const done=await m.redoDraft({id:'ws-1',revision:1});
+        console.log(JSON.stringify({done, stages, sends:keys.length, events}));
+    """)
+    assert got['done'] == [{'kind': 'workspace.redo', 'result': {
+        'workspace': {'id': 'ws-1', 'revision': 2, 'content_revision': 1},
+    }}]
+    assert got['sends'] == 1
+    assert got['events'] == [{'t': 'rota-saved', 'replayed': False}]
+    expected = [['patch', 2]]
+    if refresh != 'left':
+        expected.append(['reload', 2])
+    if refresh == 'unavailable':
+        expected.append('Refresh failed')
+    assert got['stages'] == expected
+
+
 def test_a_reload_sends_nothing_by_itself(client_modules):
     """D-139: the tab keeps only a body digest → key map (sessionStorage), never a command: loading the page with keys kept
     from an unconfirmed save (an older build's or another rota's) sends nothing; only the same command, pressed again,

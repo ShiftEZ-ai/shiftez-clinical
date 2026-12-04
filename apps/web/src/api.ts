@@ -639,8 +639,23 @@ let afterUndo:(done:Undone)=>Promise<void>=async()=>{};
 export const onUndone=(run:(done:Undone)=>Promise<void>)=>{afterUndo=run;};
 let pageUndo:((done:Undone)=>boolean|Promise<boolean>)|null=null;
 export const undoInPlace=(apply:(done:Undone)=>boolean|Promise<boolean>)=>{pageUndo=apply;};
-/** Shows what an Undo did (also one sent directly, as Undo last edit does). */
-export async function applyUndone(done:Undone){if(!await pageUndo?.(done))await afterUndo(done);}
+/** Reconcile a confirmed Undo or Redo without changing the outcome of the write. */
+export async function applyUndone(done:Undone,update?:()=>unknown){
+  const generation=sessionGeneration,signal=pageReadSignal();
+  const current=()=>generation===sessionGeneration&&!signal.aborted;
+  try{
+    let applied=false;
+    try{applied=await pageUndo?.(done)===true;}
+    catch(error){if(sessionChanged(error))return;}
+    if(!current())return;
+    if(!applied){readAfresh();await afterUndo(done);}
+    if(current())await update?.();
+  }catch(error){
+    if(!current()||sessionChanged(error))return;
+    readAfresh();
+    window.dispatchEvent(new CustomEvent('undo-refresh-failed',{detail:error}));
+  }
+}
 /** Redo (SW3-A-06): a draft's Undo can be redone by the same person until the rota changes again. The rota the Undo left,
  *  or null when what was undone is not a draft edit. */
 export const redoable=(done:Undone):Row|null=>{const w=done.length===1&&done[0].kind==='workspace.undo'?done[0].result?.workspace:null;return w?.id?w:null;};
@@ -711,7 +726,7 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
       for(const row of [r?.record,r?.workspace,r?.department,r?.view,...(r?.records||[])])if(row?.id)seen.set(row.id,row.revision);}}
     catch(e){if(sessionChanged(e))throw e;const why=undoRefused(e) as Error;throw done.length?new Error(`${done.length} of ${steps.length} undone. Stopped: ${why.message}`):why;}
     // The page shows what was undone before Undo reports done, so nobody acts on a page that is about to change.
-    finally{if(generation===sessionGeneration){undoing=false;if(done.length)await applyUndone(done).catch(()=>undefined);}}
+    finally{if(generation===sessionGeneration){undoing=false;if(done.length)await applyUndone(done);}}
     if(kept&&generation===sessionGeneration)throw new Error(`Not everything was undone: ${kept}`);
     return done;
   }};
