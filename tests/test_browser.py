@@ -242,7 +242,7 @@ def browser(chromium,request):
     request.addfinalizer(lambda:(gc.collect(),gc_was_enabled and gc.enable()))
     clocked=Clocked(raw)
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
-                  close_browser=chromium.close)
+                  close_browser=getattr(chromium, "close", None))
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
     yield traced
     for context in list(traced.open):
@@ -363,7 +363,7 @@ class Traced:
             print(message)
         # Runs even after an artifact timeout: closing aborts in-flight route.fetch calls, so ignore those handlers'
         # errors first or Playwright forwards "Request context disposed" to the next test's first command.
-        for owner in (*context.pages, context):
+        for owner in (*getattr(context, "pages", ()), context):
             if isinstance(owner, SyncBase) and (owner._impl_obj._routes or owner._impl_obj._har_routers):
                 try:
                     browser_cleanup_call(owner.unroute_all, behavior="ignoreErrors")
