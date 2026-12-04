@@ -25,7 +25,8 @@ from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, decode_registry,
 
 TRUSTED = Path(__file__).resolve().parents[2]
 PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
-PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE}
+PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE,
+            "tests/test_legacy_prefix_guard.py"}
 PR_HARD_LIMIT_TESTS = (
     ("clinical safety",
      ("packages/domain/", "packages/contracts/rule_catalogue.py", "packages/contracts/schemas.py",
