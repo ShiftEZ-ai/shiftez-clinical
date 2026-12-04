@@ -7,7 +7,7 @@ from playwright.sync_api import expect
 from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result
 from apps.api.main import create_app
 from apps.worker.main import process_one
-from packages.contracts.schemas import GENERATION_WEIGHT_PRESETS
+from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
 from .test_browser_rule_catalogue import shot as _shot
 from .test_browser_rule_checks import adds_label, no_new_label
 
@@ -845,8 +845,7 @@ def _joins(page):
 
 
 def _check_after_apply(page, h, workspace_id, joined):
-    """The worker's part after Apply: when a complete check is queued, wait until the page has joined it (so it sees it
-    finish, instead of later queueing a second one nobody runs here), then let the worker take every queued job."""
+    """After Apply or Undo queues a complete check, let the page join it before the worker finishes the queued work."""
     check = next((j for j in h.get('coordinator', '/api/jobs?workspace_id=' + workspace_id)['jobs']
                   if j['kind'] == 'validation' and j['status'] == 'queued'), None)
     if check:
@@ -937,13 +936,11 @@ def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_s
         open_scheduling(page)
         open_rota(page, w['id'])
         review = _review(page, h, w)
-        labels = {'autoschedule_scoped': 'Auto-schedule these', 'clash': 'See the clash', 'open_line': 'Change the rule…',
-                  'review_targets': 'Review targets', 'rebalance': 'Rebalance', 'choose_cover': 'Choose cover',
-                  'adjust_rota': 'Allow for this rota…', 'add_sessions': 'Add sessions', 'open_eligibility': 'Who can work it'}
         must = [c for c in _job(h, w)['result']['fix_list_after']['causes'] if c['level'] == 'must']
         assert must
         _expect_still(review, must)  # D76: the top cause is the one next step, with its one action
-        expect(_still(review).get_by_role('button', name=labels[must[0]['action']['kind']], exact=True)).to_be_visible()
+        action_label = FIX_ACTION_LABELS[must[0]['action']['kind']]
+        expect(_still(review).get_by_role('button', name=action_label, exact=True)).to_be_visible()
         assert not h.detail(w)['workspace'].get('rule_adjustments')  # reading the result changed no rule
         panel = page.locator('#auto-panel')
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
@@ -1084,8 +1081,10 @@ def test_capped_proposal_shows_footer_score_and_legacy_delta_through_apply_and_u
         expect(footer.get_by_role('button', name=re.compile(rf'^{must()} must fix'))).to_be_visible()
         # Owner, 7 Nov 2026: the score shows while anything must be fixed too, capped (the must-fix pill gives the count).
         expect(footer.locator('.score-pill .score-blocking')).to_have_text('· capped')
+        joined = _joins(page)
         toast.get_by_role('button', name='Undo', exact=True).click()
         expect(page.get_by_text('Undone.', exact=False)).to_be_visible()
+        _check_after_apply(page, h, w['id'], joined)
         assert h.get('coordinator', '/api/workspaces/' + w['id'] + '/summary')['score']['uncapped_score'] == before
         expect(footer.get_by_role('button', name=re.compile(rf'^{must()} must fix'))).to_be_visible()
     finally:
