@@ -35,7 +35,7 @@ export function withoutOwnCheck(changes:LiveChange[]|null,own:(c:LiveChange)=>bo
  *  this page's saves still wait for theirs): at that value, nothing since, not merged with another's, and carrying the
  *  save's changes. The minute's poll reads the same value with no changes: it spends nothing, or the stream's pulse for
  *  that save, arriving after it, would be taken for someone else's change and read the rota and its list again. */
-export function ownSavePulse(pulse:{activity?:unknown;merged?:unknown;changes?:unknown},own:{activity:number;n:number},moved:boolean):boolean{
+export function ownSavePulse(pulse:Row,own:{activity:number;n:number},moved:boolean):boolean{
   return !moved&&!pulse.merged&&Array.isArray(pulse.changes)&&own.n>0&&pulse.activity===own.activity;
 }
 
