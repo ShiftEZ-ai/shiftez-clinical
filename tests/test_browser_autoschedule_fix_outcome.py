@@ -7,6 +7,7 @@ job read as their contracts describe them, so the rendering is checked before th
 import json
 import re
 import uuid
+from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
 from apps.api import live
@@ -264,8 +265,9 @@ def test_a_finished_runs_message_is_skipped_while_its_rotas_panel_is_open(browse
         expect(panel).to_be_visible()
         toasts = page.locator('#toast-tray .toast')
         for workspace, title, said in ((w, same_rota_title, 0), (other, other_rota_title, 1)):
-            # Wait for the rise's full notification read before testing for an absent toast.
-            with page.expect_request_finished(f'{live_server}/api/notifications') as read:
+            # Wait for the rise's full notification read (the badge's reads carry a query) before testing for an absent toast.
+            with page.expect_request_finished(
+                    lambda r: urlsplit(r.url).path == '/api/notifications' and not urlsplit(r.url).query) as read:
                 with transaction(h.app.state.engine, write=True) as db:
                     event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()), kind='generation_finished',
                                      payload={'job_id': str(uuid.uuid4()), 'workspace_id': workspace['id'], 'outcome': 'infeasible'},
