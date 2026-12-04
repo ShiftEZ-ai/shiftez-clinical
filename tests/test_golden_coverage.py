@@ -1,16 +1,14 @@
-"""Executed golden assertions, their binding counts, and the remaining atlas gaps."""
+"""The declared golden coverage map and the remaining atlas gaps."""
 from copy import deepcopy
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
 import subprocess
-from typing import get_args
 
 import pytest
 
-from packages.contracts import schemas as s
-from packages.domain.solver_rules import SUPPORTED_RULES
+from tests.golden_checks import coverage_inventory, coverage_rows, scenario_coverage
 
 ROOT = Path(__file__).resolve().parents[1]
 GAPS_PATH = Path('tests/scenarios/golden/v1/known-gaps.json')
@@ -27,39 +25,10 @@ ORIGINAL_UNRECORDED_GAPS = (
 )
 
 
-def coverage_inventory():
-    models = get_args(get_args(s.RulePrimitive)[0])
-    kinds = {get_args(model.model_fields['kind'].annotation)[0]: model for model in models}
-    inventory = {'kind.' + kind for kind in set(kinds) | SUPPORTED_RULES}
-    inventory.update('kind.' + kind + '.' + field
-                     for kind, model in kinds.items() for field in model.model_fields if field != 'kind')
-    inventory.update('dimension.' + field
-                     for field in s.SCOPE_FIELDS | (s.Scope.model_fields.keys() - {'conditions'}))
-    inventory.update('condition.' + field for field in get_args(s.ConditionField))
-    return inventory
-
-
-def coverage_report(scenarios, receipts):
-    inventory, rows, bindings = coverage_inventory(), [], []
-    for spec in scenarios:
-        sid = spec['id']
-        receipt = receipts[sid]
-        assert spec['covers'], (sid, 'scenario has no coverage assertions')
-        for item, assertions in spec['covers'].items():
-            assert item in inventory, (sid, 'unknown coverage item', item)
-            assert assertions and not isinstance(assertions, str), (sid, item, 'name assertion IDs as a list')
-            for assertion in assertions:
-                assert assertion in spec['expect'], (sid, item, 'missing hand-written expectation', assertion)
-                assert assertion in receipt['assertions'], (sid, item, 'assertion did not execute', assertion)
-                rows.append({'item': item, 'scenario': sid, 'assertion': assertion})
-        assert spec['expect']['binding_rules'], (sid, 'scenario has no focal rule')
-        for rule in spec['expect']['binding_rules']:
-            count = receipt['bindings'].get(rule, 0)
-            assert isinstance(count, int) and not isinstance(count, bool) and count > 0, (
-                sid, rule, 'scenario not sensitive: binding count must be above 0')
-            bindings.append({'scenario': sid, 'rule': rule, 'count': count})
-    covered = {row['item'] for row in rows}
-    return {'coverage': rows, 'bindings': bindings, 'gaps': sorted(inventory - covered)}
+def coverage_report(scenarios):
+    inventory = coverage_inventory()
+    covered = {row['item'] for spec in scenarios for row in coverage_rows(spec, inventory)}
+    return {'gaps': sorted(inventory - covered)}
 
 
 def _git(root, *args):
@@ -104,20 +73,14 @@ def enforce_gap_ratchet(report, known, baseline):
                                      sorted(set(known) ^ set(report['gaps'])))
 
 
-def test_golden_coverage(golden_receipts, record_property):
+def test_golden_coverage(record_property):
     from scripts.golden_scenarios import load_pack
 
-    report = coverage_report(load_pack(), golden_receipts)
+    report = coverage_report(load_pack())
     known = json.loads((ROOT / GAPS_PATH).read_text(encoding='utf-8'))['gaps']
     baseline = baseline_known_gaps()
     enforce_gap_ratchet(report, known, baseline)
-    record_property('golden_coverage', json.dumps(report, sort_keys=True))
-    print('\nGolden coverage: kind/field/dimension -> scenario -> executed assertion')
-    for row in report['coverage']:
-        print(f"{row['item']} -> {row['scenario']} -> {row['assertion']}")
-    print('Binding counts (observed counterfactual differences):')
-    for row in report['bindings']:
-        print(f"{row['scenario']}/{row['rule']}: {row['count']}")
+    record_property('golden_coverage_gaps', json.dumps(report['gaps']))
     print(f"Remaining known gaps ({len(report['gaps'])}, ratcheted against known-gaps.json):")
     for gap in report['gaps']:
         print(gap)
@@ -126,7 +89,7 @@ def test_golden_coverage(golden_receipts, record_property):
     # TODO: enforce an empty gap set once the full atlas and interaction pack are reviewed.
 
 
-def test_golden_registry_preserves_manifest_pack(golden_receipts):
+def test_golden_registry_preserves_manifest_pack(golden_case):
     from scripts.golden_scenarios import PACK, load_pack
 
     base = _git(ROOT, 'merge-base', 'HEAD', _default_remote_ref(ROOT))
@@ -142,18 +105,21 @@ def test_golden_registry_preserves_manifest_pack(golden_receipts):
     assert {tuple(spec['expect']['seed_robustness']['seeds']) for spec in after} == {tuple(manifest['seeds'])}
     metadata = {'assignment', 'binding_rules', 'people', 'score_only_note'}
     for spec in before:
-        assert golden_receipts[spec['id']]['assertions'] == spec['expect'].keys() - metadata, spec['id']
+        assert golden_case(spec['id'])['assertions'] == spec['expect'].keys() - metadata, spec['id']
 
 
 def test_coverage_rejects_unexecuted_assertions_and_zero_bindings():
     spec = {'id': 'example', 'covers': {'kind.min_rest.hours': ['boundary']},
             'expect': {'boundary': {'limit': 11}, 'binding_rules': ['rest']}}
     receipt = {'assertions': {'boundary'}, 'bindings': {'rest': 1}}
-    assert coverage_report([spec], {'example': receipt})['bindings'][0]['count'] == 1
+    assert scenario_coverage(spec, receipt) == {
+        'coverage': [{'item': 'kind.min_rest.hours', 'scenario': 'example', 'assertion': 'boundary'}],
+        'bindings': [{'scenario': 'example', 'rule': 'rest', 'count': 1}],
+    }
     with pytest.raises(AssertionError, match='assertion did not execute'):
-        coverage_report([spec], {'example': {**receipt, 'assertions': set()}})
+        scenario_coverage(spec, {**receipt, 'assertions': set()})
     with pytest.raises(AssertionError, match='scenario not sensitive'):
-        coverage_report([spec], {'example': {**receipt, 'bindings': {'rest': 0}}})
+        scenario_coverage(spec, {**receipt, 'bindings': {'rest': 0}})
 
 
 def test_allocation_cover_rejects_a_counterfactual_with_no_effect(golden_case, monkeypatch):
@@ -172,14 +138,14 @@ def test_allocation_cover_rejects_a_counterfactual_with_no_effect(golden_case, m
     spec, receipt = golden_case.__wrapped__('A-ALLOCATION-COVER-01')
     assert receipt['bindings'] == {'balance': 0}
     with pytest.raises(AssertionError, match='scenario not sensitive'):
-        coverage_report([spec], {spec['id']: receipt})
+        scenario_coverage(spec, receipt)
 
 
 @pytest.mark.parametrize('new_item', ['kind.new_rule', 'kind.min_rest.new_field'])
 def test_gap_ratchet_rejects_new_uncovered_contract_items(monkeypatch, new_item):
     known = sorted(coverage_inventory())
     monkeypatch.setattr(__name__ + '.coverage_inventory', lambda: set(known) | {new_item})
-    report = coverage_report([], {})
+    report = coverage_report([])
     with pytest.raises(AssertionError, match='Known golden gaps must equal current gaps'):
         enforce_gap_ratchet(report, known, known)
 
