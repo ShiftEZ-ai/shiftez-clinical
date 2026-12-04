@@ -56,8 +56,9 @@ def read(db, actor, person_id, upcoming=3, *, person=None):
         entry[field + 's'] = [{'id': r.id, 'name': r.name} for r in db.scalars(select(cls).where(
             cls.department_id == actor.department_id, cls.id.in_(ids)))] if ids else []
     planner = actor.permits(*s.PERMISSIONS['schedule.read_team'])
+    can_read_duties = schedule_view.can_read_duties(actor, team=planner)
     pubs = []
-    if schedule_view.can_read_duties(actor, team=planner):
+    if can_read_duties:
         pubs = schedule.current_publications(db, [actor.department_id], day - timedelta(days=1), end, light=True)
     duties = schedule_view.published_shifts(db, pubs, zone, lo, local_midnight(end, zone), person_id=person_id)
     states = {p.workspace_id: 'published' for p in pubs}
@@ -126,6 +127,6 @@ def read(db, actor, person_id, upcoming=3, *, person=None):
         result['permitted_sections'].append('access')
     if actor.permits(*s.TEAM_READER_ROLES) or own and actor.permits('staff'):
         result['permitted_sections'] += ['requests', 'quotas']
-    result['actions'] = ['schedule.open'] + [kind for kind in ('availability.record', 'shift.update')
+    result['actions'] = (['schedule.open'] if can_read_duties else []) + [kind for kind in ('availability.record', 'shift.update')
         if actor.permits(*s.PERMISSIONS[kind])]
     return result

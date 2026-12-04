@@ -37,7 +37,7 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
     const mine=++serial;box.replaceChildren(skeleton('lines','Loading…'));
     try{
       const own=ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
-      const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card?upcoming=1`),
+      const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card`),
         admin||own?get<{contact_types:ContactType[]}>('/api/contact-types').then(r=>r.contact_types):Promise.resolve([] as ContactType[])]);
       if(mine!==serial||generation!==sessionKey()||!box.isConnected)return;
       box.replaceChildren(...draw(ctx,p,card,types,hooks));
@@ -84,7 +84,8 @@ function team(ctx:Context,p:Row,d:PersonCardDuty,key:Legend):HTMLElement|null{
 function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):HTMLElement|null{
   const zone=ctx.me.organisation.timezone,today=toLocal(new Date().toISOString(),zone).slice(0,10),facts:[string,Child][]=[];
   const next=card.coming_up[0];
-  if(next)facts.push(['Next',`${formatDate(next.start,zone)} · ${formatTime(next.start,zone)} ${next.duty_type}`]);
+  if(next)facts.push(['Next',el('span',{class:'pc-lines'},...card.coming_up.map(duty=>el('span',{},
+    `${formatDate(duty.start,zone)} · ${formatTime(duty.start,zone)} ${duty.duty_type}`)))]);
   const period=card.workload?.periods.find(x=>x.key==='this_rota')||card.workload?.periods.find(x=>x.key==='this_month');
   if(period){const cap=period.limits.filter(l=>l.kind==='max_hours').sort((a,b)=>b.actual-b.maximum-(a.actual-a.maximum))[0];
     facts.push(['Hours',cap?`${num(period.totals.hours)} of ${num(cap.maximum)}`:`${num(period.totals.hours)} h`]);}

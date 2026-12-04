@@ -16,6 +16,9 @@ def test_named_supervision_requires_present_qualified_person_and_survives_amendm
     next(p for p in data['shifts'][0]['participants'] if p['person_id'] == trainee)['supervisor_person_id'] = h.seed['people'][2]
     assert 'SUPERVISION_PAIRING' in {f['code'] for f in evaluate(data)['findings']}
     published = h.publish(result['workspace'])
+    browse = '/api/schedule/sessions?start=2026-10-04&end=2026-10-05&include_colleagues=true'
+    [duty] = h.get('staff', browse)['shifts']
+    assert next(p for p in duty['participants'] if p['person_id'] == trainee)['supervisor_person_id'] == supervisor
     # All export formats use the issued relationship; staff see only their own pair (their supervisor), no other colleague.
     import csv
     import io

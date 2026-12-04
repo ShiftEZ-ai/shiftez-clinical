@@ -235,7 +235,7 @@ in `app.css` and `phoneQuery` in `dom.ts` (scripts never write their own query);
 and a desktop window narrowed below it gets the same rule at once.
 
 - **On a phone:** Home (the employee Home: next duties, my requests, and only the requests waiting for your decision under
-  Needs you), the Schedule (your published duties; no drafts or planning), Requests (ask, view, withdraw; Approve /
+  Needs you), the Schedule (your own and colleagues’ published duties; no drafts or planning), Requests (ask, view, withdraw; Approve /
   Decline with the schedule impact for coordinators and approvers) and the Inbox, plus the account menu. People with
   other roles get exactly these too, with or without a person link: every role gets
   Requests, the Schedule (read-only), the Inbox, approvals (Access & approvals › Review routes: Activate / Retire, each
@@ -256,11 +256,11 @@ and a desktop window narrowed below it gets the same rule at once.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.
-- **Your own duties:** a Schedule view that holds only the reader's duties (staff, or My duties on)
-  says "You have no duties this week" when it is empty, never "Nothing published" (the rota may be published without
-  them), with **Show everyone** where the reader may read the team's duties, else **Next duty: <day>** when there is
-  one. Staff have no My duties control: their Schedule is always their own duties (`scheduleEmptyWords` in
-  `schedule.ts`).
+- **My duties** is the staff Schedule default. **View settings › Layers › Everyone** shows the department’s
+  published duties. An empty own-duty view offers **Show everyone** and **Next duty** when a personal duty is ahead.
+  A colleague’s card shows today’s duties and up to three upcoming duties, using the existing contact visibility rules.
+  **Open in Schedule** shows that colleague’s
+  published duties, and Back returns to the previous view.
 - **Approver review on a phone:** Home's **Rota to review** opens the
   approval review at once (`#schedule?approve=<rota>`, the one `phone` exception for approvers and programme leads):
   the combined rota in one section per scheduling group, each adjustment and acknowledged gap quoted with its author,
@@ -958,7 +958,7 @@ and a desktop window narrowed below it gets the same rule at once.
 - Submit for review… / Publish… is the one way to staff (one dialog, named after the step it takes): a summary (period, sessions, people notified, rule
   check, open places), then what changed since you started (overlaps, other drafts with
   Compare and an unticked "Discard … after publishing"), then Submit for review or Publish
-  (press twice). Staff see the same page, published only, their own duties.
+  (press twice). Staff see the same page, with published duties only.
 - **People, teams and issues**. Four rules:
   - **One person pill** (`personPill` in `person_pill.ts`) for every person on every surface: Week, Month, Day bar,
     List, session panel, agenda, Home, My duties, the person card and published views. It is sized by the pill tokens
