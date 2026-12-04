@@ -370,7 +370,7 @@ def download_steps(tmp_path, monkeypatch):
     verify = next(step["run"] for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
     monkeypatch.chdir(tmp_path)
 
-    def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None):
+    def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None, api_error=None):
         payloads, artifacts = {}, []
         for artifact_id, name in enumerate(names, 1):
             data = BytesIO()
@@ -387,6 +387,8 @@ def download_steps(tmp_path, monkeypatch):
         def list_artifacts(command, *, timeout, stderr):
             assert timeout == ci_artifacts.LIST_SECONDS and stderr == subprocess.PIPE
             assert command[-1] == "repos/example/project/actions/runs/10/artifacts?per_page=100"
+            if api_error and api_error[0] == "list":
+                raise api_error[1]
             return json.dumps([{"artifacts": artifacts[:1]}, {"artifacts": artifacts[1:]}])
 
         def get_archive(command, *, stdout, stderr, timeout, check):
@@ -394,8 +396,8 @@ def download_steps(tmp_path, monkeypatch):
             assert command[-1].startswith("repos/example/project/actions/artifacts/")
             artifact_id = int(command[-1].split("/")[-2])
             assert artifacts[artifact_id - 1]["name"] in names
-            if fault == "timeout":
-                raise subprocess.TimeoutExpired(command, timeout)
+            if api_error and api_error[0] == "archive":
+                raise api_error[1]
             stdout.write(payloads[artifact_id])
 
         monkeypatch.setattr(subprocess, "check_output", list_artifacts)
@@ -456,7 +458,6 @@ def test_download_inventory_refuses_invalid_provider_metadata(download_steps, na
 
 
 @pytest.mark.parametrize("fault, error, match", [
-    ("timeout", SystemExit, "limit 60s"),
     ("missing_digest", SystemExit, "Invalid run artifact metadata"),
     ("digest", ValueError, "digest differs"),
     ("empty", SystemExit, "Empty run artifact"),
@@ -467,6 +468,26 @@ def test_failed_or_invalid_archives_refuse_the_transport(download_steps, fault, 
     files = {name: {}} if fault == "empty" else None
     with pytest.raises(error, match=match):
         fetch([name], files, fault=fault)
+
+
+@pytest.mark.parametrize(("stage", "action", "seconds"), [
+    ("list", "GitHub run artifact listing", 30),
+    ("archive", "Run artifact 1 download", 60),
+])
+@pytest.mark.parametrize(("error", "message"), [
+    (subprocess.TimeoutExpired(["gh"], 0, stderr=b"private diagnostic"), "timed out after {seconds}s"),
+    (subprocess.CalledProcessError(1, ["gh"], stderr=b"gh: HTTP 502\nprivate diagnostic"),
+     "failed (GitHub CLI exit status 1, HTTP 502)"),
+    (subprocess.CalledProcessError(1, ["gh"], stderr=b"gh: private diagnostic (HTTP 403)\r\n"),
+     "failed (GitHub CLI exit status 1, HTTP 403)"),
+    (subprocess.CalledProcessError(2, ["gh"], stderr=b"gh: private diagnostic"),
+     "failed (GitHub CLI exit status 2)"),
+])
+def test_artifact_api_failures_report_only_safe_categories(download_steps, stage, action, seconds, error, message):
+    fetch, _ = download_steps
+    with pytest.raises(SystemExit) as failure:
+        fetch(["ci-test-1-unit-1-1"], api_error=(stage, error))
+    assert str(failure.value) == f"{action} {message.format(seconds=seconds)}"
 
 
 def test_named_inputs_bind_exact_attempt_and_keep_each_destination(download_steps, tmp_path):
