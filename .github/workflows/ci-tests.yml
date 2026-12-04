@@ -51,7 +51,7 @@ jobs:
         POSTGRES_PASSWORD: ephemeral-ci-only-password
       run: |
         # Manage teardown here so a stalled runner service hook cannot cancel a finished shard.
-        if ! timeout --kill-after=2s 90s bash -euo pipefail -c '
+        if ! timeout --kill-after=2s 90s bash -eu <<'POSTGRES'
           container=$(docker run --detach --name "$CI_POSTGRES_NAME" \
             --env POSTGRES_DB --env POSTGRES_USER --env POSTGRES_PASSWORD \
             --tmpfs /var/lib/postgresql/data --publish 127.0.0.1::5432/tcp \
@@ -65,7 +65,8 @@ jobs:
           done
           printf "CI_POSTGRES_CONTAINER=%s\nTEST_POSTGRES_URL=postgresql+psycopg://%s:%s@127.0.0.1:%s/%s\n" \
             "$container" "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$port" "$POSTGRES_DB" >> "$GITHUB_ENV"
-        '; then
+        POSTGRES
+        then
           echo '::error::Disposable shard PostgreSQL failed to become ready'
           exit 1
         fi
