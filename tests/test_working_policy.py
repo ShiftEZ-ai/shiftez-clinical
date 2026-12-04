@@ -576,6 +576,35 @@ def pytest_runtest_makereport(item, call):
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
 
+    def test_generated_contract_recovery_only_uploads_the_two_files_on_pr_failure(self):
+        import yaml
+        workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        workflow = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+        static = workflow["jobs"]["static"]
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(static.get("permissions", workflow["permissions"]), {"contents": "read"})
+
+        steps = static["steps"]
+        index = next(i for i, step in enumerate(steps) if step.get("id") == "contracts")
+        check, regenerate, upload = steps[index:index + 3]
+        self.assertEqual(check, {
+            "name": "Generated contracts", "id": "contracts", "run": "python scripts/generate_contracts.py --check",
+        })
+        self.assertEqual(regenerate, {
+            "name": "Regenerate contracts for the author", "id": "regenerate-contracts",
+            "if": "failure() && github.event_name == 'pull_request' && steps.contracts.outcome == 'failure'",
+            "run": "python scripts/generate_contracts.py",
+        })
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual({key: value for key, value in upload.items() if key != "uses"}, {
+            "if": "failure() && steps.regenerate-contracts.outcome == 'success'",
+            "with": {
+                "name": "generated-contracts-${{ github.run_attempt }}",
+                "path": "candidate/apps/web/src/generated.ts\ncandidate/packages/contracts/public-schemas.json\n",
+                "if-no-files-found": "error",
+            },
+        })
+
     def run_checks_guard_step(self, guard_source, branch="dev", tier1_path=".github/workflows/ci.yml"):
         import yaml
         workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
