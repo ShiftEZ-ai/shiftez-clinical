@@ -455,6 +455,40 @@ def test_home_calendar_ends_the_visit_when_its_own_read_sees_an_unlink(private_f
         context.close()
 
 
+def test_calendar_unsure_subscribe_never_reaches_the_next_account(private_feed_browser, live_server, h):
+    published(h)
+    # The next account has its own working link, never fetched yet: its panel must say so.
+    link_person(h, h.seed['identities']['coordinator'], h.seed['people'][1])
+    h.command('coordinator', 'calendar_feed.create', {})
+    context, page = sign_in(private_feed_browser, live_server, 'staff', PHONE, phone_notice=True)
+    try:
+        page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True).click()
+        # Staff's Subscribe is saved, but its reply fails only after the account changed on this page.
+        page.evaluate("""() => {
+            const fetchNow = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await fetchNow(...args);
+                if (args[0] === '/api/commands' && JSON.parse(args[1].body).kind === 'calendar_feed.create') {
+                    window.fetch = fetchNow;
+                    await new Promise(resolve => { window.releaseHomeFeed = resolve; });
+                    return new Response(JSON.stringify({error: {code: 'INTERNAL_ERROR', message: 'Reply lost'}}),
+                        {status: 500, headers: {'content-type': 'application/json'}});
+                }
+                return response;
+            };
+        }""")
+        page.get_by_role('button', name='Subscribe in my calendar').click()
+        page.wait_for_function("() => typeof window.releaseHomeFeed === 'function'")
+        page.evaluate("() => { window.releaseLostReply = window.releaseHomeFeed; }")
+        sign_out_and_in(page, 'coordinator')
+        page.evaluate("async () => { window.releaseLostReply(); await new Promise(requestAnimationFrame); }")
+        page.locator('#main').get_by_role('button', name='Add to calendar', exact=True).click()
+        expect(page.get_by_text('Ready to add · No calendar request yet.', exact=True)).to_be_visible()
+        expect(page.get_by_text(LATE_LINK, exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_live_53_coming_up_lists_more_duties_with_whole_names(browser, live_server, h):
     w = h.workspace('Coming up rota', day(), day(7))
     for n in range(6):

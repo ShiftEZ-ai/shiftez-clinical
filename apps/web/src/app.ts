@@ -1575,9 +1575,10 @@ type FeedVisit=HomeSubscription&{page:AbortSignal;shown:ShownFeed;draw?:(focus?:
 let feedVisit:FeedVisit|null=null;
 /** A link made after its visit ended: nobody saw it, so whichever visit shows that subscription says so (issue 2772). */
 let lateFeed:string|null=null;
-/** A Subscribe whose outcome is unknown (no confirmed answer, or a server fault) and the subscription it would replace: the
- *  next read that shows a different one finds a link nobody saw (issue 2775). */
-let unsureFeed:{before:string|null}|null=null;
+/** A Subscribe whose outcome is unknown (no confirmed answer, or a server fault), whose it is and the subscription it
+ *  would replace: that reader's next read that shows a different one finds a link nobody saw (issue 2775). Another
+ *  account signed in meanwhile (a sign-out need not reload) never inherits it. */
+let unsureFeed:{identity:string;person:string;before:string|null}|null=null;
 onSessionReset(()=>{lateFeed=null;unsureFeed=null;});
 /** A feed read saw a person binding newer than the account (`me`): no calendar visit opens until the account is read again. */
 let feedReaderStale=false;
@@ -7327,7 +7328,10 @@ function subscriptionPanel(visit:FeedVisit){
     }
     if(!current())return;
     if(state.linked!==true||state.person_id!==me!.person_id){feedReaderChanged();return;}
-    if(unsureFeed){if(state.active&&state.feed_id!==unsureFeed.before)lateFeed=state.feed_id;unsureFeed=null;}
+    if(unsureFeed){
+      if(unsureFeed.identity===me!.identity_id&&unsureFeed.person===state.person_id&&state.active&&state.feed_id!==unsureFeed.before)lateFeed=state.feed_id;
+      unsureFeed=null;
+    }
     if(!state.active||visit.shown?.id!==state.feed_id)visit.shown=state.active&&state.feed_id===lateFeed?{id:state.feed_id,recovered:true,late:true}:null;
     const path=visit.shown?.path,recovered=!!visit.shown?.recovered;
     // The server refuses the change if the subscription or the linked person differs from what this read showed.
@@ -7348,6 +7352,7 @@ function subscriptionPanel(visit:FeedVisit){
     // One change at a time per visit: a different action stays visibly held until it settles, never merged into it.
     const change=(kind:'create'|'revoke')=>{
       if(!usable()||visit.changing)return;
+      const reader={identity:me!.identity_id,person:state.person_id as string};
       const run:Promise<Row>=visit.changing=command<Row>('calendar_feed.'+kind,condition,undefined,state.revision??undefined)
         .finally(()=>{if(visit.changing===run)delete visit.changing;});
       hold();
@@ -7362,7 +7367,7 @@ function subscriptionPanel(visit:FeedVisit){
         settle();if(kind==='revoke'&&visit.current())notify('Calendar link stopped.');
       }).catch(async error=>{
         // Only a refusal (4xx) says nothing was saved; any other failure may have saved a link nobody saw.
-        if(kind==='create'&&!(error instanceof ApiError&&error.status>=400&&error.status<500))unsureFeed={before:condition.expected_feed_id};
+        if(kind==='create'&&!(error instanceof ApiError&&error.status>=400&&error.status<500)&&!sessionChanged(error))unsureFeed={...reader,before:condition.expected_feed_id};
         if(visit.current()){await visit.draw?.();throw error;}
         if(unsureFeed&&feedVisit?.current())void feedVisit.draw?.();
       });
