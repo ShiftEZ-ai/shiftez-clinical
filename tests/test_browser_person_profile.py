@@ -241,7 +241,7 @@ def test_published_credential_impact_is_a_warning_with_undo(browser, live_server
         panel = open_person(page, person(h))
         section(panel, label).get_by_role('button', name=f'{verb} {name}', exact=True).click()
         dialog = page.get_by_role('dialog', name=f'{verb} {name}')
-        dialog.get_by_label('Last day').fill('2026-10-05')
+        dialog.get_by_label('Last day').fill('2026-10-03' if credential == 'eligibility' else '2026-10-05')
         dialog.get_by_label('Reason').fill('End synthetic credential before the published duty')
         dialog.get_by_role('button', name=verb, exact=True).click()
         warning = page.locator('.toast.warning').filter(has_text='The coordinators are told.')
