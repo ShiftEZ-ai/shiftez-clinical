@@ -79,13 +79,14 @@ def test_completed_check_keeps_its_revision_after_a_newer_edit(h, queued_check):
     assert delta['kind'] == 'complete_check' and delta['revision'] == workspace['revision']
     assert delta['stale'] is False and not delta['partial']
     assert delta['current_fingerprint'] == delta['validation']['fingerprint']
-    summary_path = f"/api/workspaces/{workspace['id']}/fix-list"
-    assert delta['fix_summary']['must'] == h.get('coordinator', summary_path)['summary']['must']
-    assert datetime.fromisoformat(delta['fix_summary']['checked_at']) == datetime.fromisoformat(delta['validation']['evaluated_at'])
+    fix_list = h.get('coordinator', f"/api/workspaces/{workspace['id']}/fix-list")
+    summary = delta['health']['summary']['fix_list']['summary']
+    assert summary['must'] == fix_list['summary']['must']
+    assert datetime.fromisoformat(summary['checked_at']) == datetime.fromisoformat(delta['validation']['evaluated_at'])
 
     newer = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
     late = h.get('coordinator', path)['job']['delta']
-    assert late == {**delta, 'stale': True, 'fix_summary': None}
+    assert late == {**delta, 'stale': True, 'health': None}
     detail = h.detail(newer)['workspace']
     assert detail['revision'] == newer['revision'] > delta['revision']
     assert detail['validation']['fingerprint'] != delta['current_fingerprint']
@@ -101,7 +102,7 @@ def test_completed_check_is_stale_when_inputs_change_without_a_draft_edit(h, que
     h.policy({'kind': 'min_rest', 'hours': 24})
     delta = h.get('coordinator', f"/api/jobs/{job['id']}/status")['job']['delta']
     assert delta['revision'] == workspace['revision'] and delta['stale'] is True
-    assert delta['fix_summary'] is None
+    assert delta['health'] is None
     for endpoint in ('/api/workspaces', '/api/home/rotas?start=2026-10-04&end=2026-10-11'):
         row = next(row for row in h.get('coordinator', endpoint)['workspaces'] if row['id'] == workspace['id'])
         assert row['health']['fresh'] is False

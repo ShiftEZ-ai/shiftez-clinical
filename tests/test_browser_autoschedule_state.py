@@ -685,8 +685,8 @@ def test_failed_auto_check_is_said_once(browser, cp_server, h):
     """SR-19: a refused automatic rota check says so once, instead of leaving a silent "Needs a check". B7 (FE-B): it is
     one line under the toolbar naming why, with Check again, never a toast that goes away; the footer reads Check stopped · Check again (DL-018: the pill follows the line)."""
     w = h.shift(h.workspace('Check refused'), people=[])['workspace']
-    # Edits keep a draft checked; a rule change leaves it needing one (activated over this rota with its check receipt).
-    h.policy({'kind': 'restriction', 'weekdays': [6]}, checked=[w])
+    # A Monday restriction leaves the Sunday session feasible and makes the draft's check stale.
+    h.policy({'kind': 'restriction', 'weekdays': [0]}, checked=[w])
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
 
     def refuse(route):

@@ -97,14 +97,15 @@ def complete_validation_delta(db, job, workspace):
     partial = bool(validation.get('scope') or validation.get('checking'))
     summary = None
     if current and not partial:
-        from .rota_summary import current_check
-        saved = workspace.validation or {}
-        current = saved.get('evaluated_at') == validation.get('evaluated_at') and current_check(db, workspace, watermark)
-        if current:
-            summary = (saved.get('fix_list_delta') or {}).get('summary')
+        from .planning import health
+        # Fix list grouping needs the stored check's context, which the job projection omits.
+        stored = workspace.validation or {}
+        if (stored.get('fingerprint') == watermark and stored.get('evaluated_at') == validation.get('evaluated_at')
+                and not (stored.get('scope') or stored.get('checking'))):
+            summary = {**health(workspace, validation=stored), 'fresh': True}
     return {'kind': 'complete_check', 'workspace_id': workspace.id, 'revision': checked_revision,
             'current_fingerprint': watermark, 'partial': partial, 'stale': not current,
-            'fix_summary': summary, 'validation': validation}
+            'validation': validation, 'health': summary}
 
 
 def result_stale(job, projection, current_fingerprint, source_digest, *, input_fingerprint=...):

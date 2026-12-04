@@ -19,7 +19,7 @@ Current goal: one ~150-person department, fast on desktop and phone: admins mana
 2. No record reaches another organisation. Why: it exposes personal data. Instead: follow `packages/contracts/tenancy.py`. Check: `tests/test_organisation_isolation.py`.
 3. Migrations only add (never edit, rename or delete a landed one); a release never erases production data. Why: data must survive every deploy. Instead: a new migration; deleting or rewriting real data needs the owner's separate, explicit yes. Check: `migrations/safety.py`, `.github/scripts/working_policy.py` (CI), `tests/test_data_safety.py`.
 4. Public text (repository, GitHub) holds nothing private or derived from it (digests, prefixes, re-encodings): personal names, institutions, departments, hosts, addresses, ports, providers, host-shaped names, internal paths, private repo names, secrets, real data; no README, product description, screenshots, roadmap, user guides or marketing; nothing shows where it runs. Why: the repository is public (proprietary, source-visible) and every write is permanent. Instead: people by role (samples: role labels, names already in tests); synthetic data, never from a real roster; private facts in the private brief. Check: `scripts/privacy_check.py` (CI), `tests/test_readme_empty.py`.
-5. A critical-path change (below) lands only after one independent review (DELIVERY.md § Review); others merge on green required checks. Why: its failure is irreversible, silent or public. Check: the publisher's verdict gate until issue 2261 adds CI.
+5. A critical-path change (below) gets one independent review before landing (DELIVERY.md § Review); every other change gets no review and merges on green required checks. Why: its failure is irreversible, silent or public. Check: the publisher's verdict gate until issue 2261 adds CI.
 
 ## Commands
 - Set up: `npm ci`; `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock`
@@ -31,6 +31,7 @@ Current goal: one ~150-person department, fast on desktop and phone: admins mana
 - `packages/contracts/schemas.py` generates `apps/web/src/generated.ts`; never copy kinds, fields, limits or `ROLE_NAMES` into the frontend. Brand strings only in `BRANDING_DEFAULTS`.
 
 ## Must-follow rules
+- Every open PR is watched by its lane; a red PR gets action within 1 h; a lane finishes or closes its open PRs before opening new ones; a PR whose issue is Done is closed.
 - PR, commit, test and finding rules: DELIVERY.md § Branching and merging, § Test policy. UI: DESIGN.md (CSP: no inline styles).
 - Only real blockers block (stopped core job, lost or exposed data, broken safety rule); record the rest. Parallelise independent work; clear file owners.
 - Follow the checkout's rules; ask only on a real scope conflict; cite official docs; challenge instructions, this file too, for user, developer and agent experience.
