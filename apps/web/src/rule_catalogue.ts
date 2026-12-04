@@ -89,7 +89,7 @@ const clone=<T>(x:T):T=>JSON.parse(JSON.stringify(x));
 const movedDrafts=new Map<string,Draft>();
 /** A draft's base is checked against the server, never against a reply kept by this tab (api.ts keptReads): the
  *  redraw that would correct a kept reply waits while there are unsent edits, so it would never come. */
-const ask=<T>(path:string)=>drafts.size?background<T>(path):get<T>(path);
+const ask=<T>(path:string,fresh=false)=>drafts.size?background<T>(path):get<T>(path,{fresh});
 /** A draft made on another version of this rule (replaced or proposed meanwhile) stops being its draft. */
 function settle(e:Entry){const d=drafts.get(e.id);if(!d||sameBase(e,d)&&(!e.proposed||withdrawn.has(String(e.proposed.id))))return;discardDraft(e.id);movedDrafts.set(e.id,d);}
 /** Proposals this tab withdrew by Undo: a read begun before the Undo still carries one, and must not set aside the draft
@@ -469,7 +469,8 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     // This week of the rota that holds today, as the rule page counts it (one light read of the rotas first).
     const today=departmentToday(),week=readsReach(ctx)?await thisWeek(today):null;
     const q=`&day=${today}`+(o.parts[1]?`&line_id=${encodeURIComponent(o.parts[1])}`:'')+(week?`&workspace_id=${week.id}&starts_on=${week.from}&ends_on=${week.to}`:'');
-    const detail=(query:string)=>ask<{entry:Entry;check:Check|null;reach:Row|null;day:string}>(`/api/rules/catalogue/${encodeURIComponent(o.parts[0])}/detail?version=2${query}`);
+    // A rule can be activated in another tab before its live update reaches this one.
+    const detail=(query:string)=>ask<{entry:Entry;check:Check|null;reach:Row|null;day:string}>(`/api/rules/catalogue/${encodeURIComponent(o.parts[0])}/detail?version=2${query}`,true);
     const plain=`&day=${today}`+(o.parts[1]?`&line_id=${encodeURIComponent(o.parts[1])}`:'');
     // A rule switched on after this week's rota was published is not in that rota's rules (404): read it for today
     // (as rule_line_reach.ts does) before the whole catalogue, which also says why when it really is not there.
