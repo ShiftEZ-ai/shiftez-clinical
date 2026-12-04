@@ -100,6 +100,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.
   Suite shards follow measured times. Caches hold dependencies keyed by lock hash.
+- The CI toolchain build runs on runtime or dependency lock changes. It verifies the locked Python, Node and
+  Chromium image before publishing an attested digest from the default branch. The published digest is the input
+  to wiring Checks and selected test jobs to that image.
 - Workflows use only GitHub-owned and `docker/*` actions pinned by full commit SHA, with a read-only default token.
   A pull-request job has no secret and no write token; never run pull-request code with either, and never use
   `pull_request_target` on untrusted code. Workflows from forks get no secrets and need approval to run.
