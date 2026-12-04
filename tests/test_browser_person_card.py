@@ -20,7 +20,7 @@ from .test_browser_w3_setup_today import no_page_overflow
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
 TRAINEE = 'Fictional Card Trainee'
-MOBILE, PAGER, EMAIL = '+966 11 000 0177', '4417', 'fictional.card.trainee@example.test'
+MOBILE, PAGER, EMAIL = '+1 555 0177', '4417', 'fictional.card.trainee@example.test'
 VERBS = {'call': ('Call', 'tel:'), 'email': ('Email', 'mailto:')}  # the card's words for each CONTACT_KIND_ACTIONS action
 
 
@@ -150,7 +150,7 @@ def test_card_shows_exactly_what_each_role_may_see(browser, live_server, h, role
             # Every visible contact is a row: its type's label, then the number in full; Call only where the type dials.
             expect(contacts(panel).get_by_role('listitem')).to_have_count(len(card['contacts']))
             expect_actions(panel, card)
-            expect(contact_row(panel, 'Mobile').get_by_role('link', name=f'Call {TRAINEE}, Mobile {MOBILE}')).to_have_attribute('href', 'tel:+966110000177')
+            expect(contact_row(panel, 'Mobile').get_by_role('link', name=f'Call {TRAINEE}, Mobile {MOBILE}')).to_have_attribute('href', 'tel:+15550177')
             # The work email is for the roles its type names; where shown, Email opens mail to it.
             if any(c['kind'] == 'email' for c in card['contacts']):
                 expect(contacts(panel).get_by_role('link', name=re.compile(f'^Email {TRAINEE}, '))).to_have_attribute('href', 'mailto:' + EMAIL)
@@ -211,7 +211,7 @@ def test_contact_rows_on_a_phone_copy_and_call_where_configured(browser, live_se
             panel = page.get_by_role('region', name=TRAINEE, exact=True)
             expect_actions(panel, h.get('staff', f'/api/people/{trainee}/card'))
             mobile, pagers = contact_row(panel, 'Mobile'), contact_row(panel, pager['name'])
-            expect(mobile.get_by_role('link', name=f'Call {TRAINEE}, Mobile {MOBILE}')).to_have_attribute('href', 'tel:+966110000177')
+            expect(mobile.get_by_role('link', name=f'Call {TRAINEE}, Mobile {MOBILE}')).to_have_attribute('href', 'tel:+15550177')
             expect(pagers.get_by_role('link', name=f'Call {TRAINEE}, {pager["name"]} {PAGER}')).to_have_attribute('href', 'tel:+15550100;4417')
             for target in [*contacts(panel).get_by_role('link').all(), *contacts(panel).get_by_role('button').all()]:
                 box = target.bounding_box()

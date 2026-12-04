@@ -4360,16 +4360,20 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .side-head-actions{display:flex;gap:2px;flex:none}
 @media(max-width:1180px){.side-panel{width:auto}.panel-grip{display:none}}
 /* Phones reviewed: a side panel is a full-width sheet with no grip, for one hand. The Schedule's
-   own panels (Auto-schedule, Rules in context, a session, help) rise from the status footer and may grow up to the top
-   bar, never under it; a session or help stops at 60% so the ringed session stays in sight. A list's item panel covers
+   own panels (Auto-schedule, Rules in context, a session, help) rise above the footer and Schedule key and may grow up
+   to the top bar; a session or help stops at 60% so the ringed session stays in sight. A list's item panel covers
    the screen (below). Panel controls and the wish calendar are 44px tall; steps share one row. */
 @media(max-width:720px){
   .page-planner .side-panel{position:fixed;top:auto;left:0;right:0;bottom:calc(var(--status-footer-height,0px) + var(--sticky-key-height,0px));z-index:40;width:auto;margin:0;
     max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--status-footer-height,0px) - var(--sticky-key-height,0px));border-width:1px 0 0;border-radius:16px 16px 0 0;box-shadow:var(--sh-lg);overscroll-behavior:contain}
   .page-planner .wk-panel{max-height:calc(60dvh - var(--sticky-key-height,0px))}  /* its top stays where it was: resting on the key costs the sheet, not the page */
   .rk-spot{bottom:calc(var(--status-footer-height,0px) + 8px)}
-  /* The sheet rests on the Schedule's pinned key (bottom = footer + key, both measured in dom.ts trackStatusFooter), so the
-     key stays in sight and its control is never under the sheet (legend always visible; WCAG 2.4.11). */
+  /* A short view's sticky key can sit higher than the footer, behind the sheet. Dock it below the sheet and
+     keep its space in the view so opening or closing the sheet does not shorten the page. */
+  .planner-body:has(.side-panel:not([hidden],.slot-covered)) #schedule-view{padding-bottom:var(--sticky-key-height,0px)}
+  .planner-body:has(.side-panel:not([hidden],.slot-covered)) #schedule-view .view-legend:not(.side-panel *){
+    position:fixed;inset-inline:var(--px);bottom:var(--status-footer-height,0px)
+  }
   .planner-body:has(.side-panel:not([hidden],.slot-covered)) .rk-spot{display:none}
   /* ...and the page's day heads stop sticking: the sheet holds the lower part of the screen, so a head pinned above it
      would sit under the sheet's title; they scroll with their days instead. */
@@ -4568,12 +4572,13 @@ tr.is-explained>td{background:var(--accent-soft)}
 .rt-exc-who{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px}
 /* A rule's lines fit at 1440 with nothing scrolling sideways: the words-and-pills cells wrap (the numbers stay one
    phrase each); its own selector beats the shared table's nowrap cells, and only on this table. */
-[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=days],[data-col=valid],[data-col=note],[data-col=check]){white-space:normal}
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=valid],[data-col=note],[data-col=check]){white-space:normal}
 [data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]) .pill-list{flex-wrap:wrap}
 [data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=check]) :is(.rp,.badge,button.rc-overlap){white-space:normal;height:auto}
 [data-table=rule-line-db] .dt-table td[data-col=valid] .rule-valid{flex-wrap:wrap}
-/* Their plain text too (Measure, Days, Note): the shared one-line clip would hold each at 32ch and widen the table. */
-[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=days],[data-col=valid],[data-col=note],[data-col=check]) .dt-clip{white-space:normal;overflow:visible;overflow-wrap:break-word}
+/* Their plain text too (Measure, Note): the shared one-line clip would hold each at 32ch and widen the table. Days stays
+   on one line ("Sun–Sat" never breaks after its dash). */
+[data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=valid],[data-col=note],[data-col=check]) .dt-clip{white-space:normal;overflow:visible;overflow-wrap:break-word}
 /* Its 13 columns fit beside the pinned navigation (1134px at 1440): denser cell sides, headings and Reach words wrap at
    their spaces (the numbers stay one phrase each). */
 [data-table=rule-line-db] .dt-table td:not(.dt-check){padding-inline:8px}
@@ -6010,7 +6015,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .pc-route{border:0;margin:0;padding:0;min-width:0}
 .pc-route>legend{padding:0;margin-bottom:8px}
 .pc-route .sd-option-body strong .icon{width:14px;height:14px}
-.pc-why,.pc-told{margin:0;font-size:12.5px}
+.pc-why,.pc-told,.pc-reach{margin:0;font-size:12.5px}
 .pc-state{display:flex;flex-direction:column;gap:10px;padding-bottom:14px}
 .pc-state-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px}
 .pc-foot{align-items:center;margin-top:16px}

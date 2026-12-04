@@ -567,3 +567,24 @@ def test_all_export_buttons_download_selected_publication_contents(browser, live
                 assert other not in content and people[other] not in content
     finally:
         context.close()
+
+
+def test_an_admin_who_cannot_open_sign_in_settings_is_told_who_sets_up_institutional_sign_in(browser, live_server, h):
+    """No dead end (#2378): with no provider set up, an administrator who cannot open sign-in settings is told who sets
+    it up."""
+    context, page = sign_in(browser, live_server, 'admin')
+
+    def no_provider(route):
+        answer = route_fetch(route)
+        body = answer.json()
+        body['institutional_provider'] = None
+        route.fulfill(response=answer, json=body)
+    try:
+        page.route(re.compile(r'/api/access(\?|$)'), no_provider)
+        navigate(page, 'access/people')
+        page.locator('.topbar .page-actions').get_by_role('button', name='Add institutional sign-in', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Institutional sign-in is not set up')
+        expect(dialog).to_contain_text('An installation administrator sets this up.')
+        expect(dialog.get_by_role('button', name='Open sign-in settings')).to_have_count(0)
+    finally:
+        context.close()

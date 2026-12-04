@@ -4,8 +4,8 @@
  *  with its reason; History restores any earlier version (a new version too) and every save has Undo. The Rota
  *  Coordinators (who change session definitions and schedule people in no group) and the private-draft limits are the
  *  department's planning settings, versioned the same way. Admins change them (`planning.configure`); planners read. */
-import {el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,disabledWhy,holders} from './dom.js';
-import {dateRange,lastDayIncluded} from './date_picker.js';
+import {el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleAction,holders} from './dom.js';
+import {dateRange,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {get,command} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
 import {dataTable} from './table_view.js';
@@ -31,7 +31,6 @@ export interface GroupDeps{me:Me;zone:string;today:string;
 
 /** Group membership takes the fields a scheduling population takes (the contract's GENERATION_SCOPE_CAPABILITY). */
 export const groupFields=(fields:ConditionField[])=>fields.filter(f=>(GENERATION_SCOPE_CAPABILITY.fields as readonly string[]).includes(f.key));
-const lastIncluded=(end:string)=>new Date(Date.parse(end.slice(0,10)+'T12:00:00Z')-86400000).toISOString().slice(0,10);
 export const groupStatus=(d:GroupDefinition,today:string)=>d.active===false?'Inactive':d.starts_on>today?'Upcoming':d.ends_on&&d.ends_on<=today?'Ended':'Active';
 
 /** The one words for a department without Rota Coordinators (the group form here, a private draft's Merge in app.ts). */
@@ -67,7 +66,7 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
   target.append(sectionHead(kindLabel('scheduling_groups'),'',groups.length?create():null));
   if(!groups.length){target.append(empty('No scheduling groups yet',purposeOf('scheduling_groups'),create(),'people'),settingsBox);return;}
   const status=(g:GroupVersion)=>groupStatus(g.definition,deps.today);
-  const dates=(d:GroupDefinition)=>`From ${formatDate(d.starts_on,deps.zone)}${d.ends_on?' until '+formatDate(lastIncluded(d.ends_on),deps.zone):''}`;
+  const dates=(d:GroupDefinition)=>`From ${formatDate(d.starts_on,deps.zone)}${d.ends_on?' until '+formatDate(lastIncludedDate(d.ends_on),deps.zone):''}`;
   const owners=(d:GroupDefinition,g?:GroupVersion)=>g?.owner_names?.length&&!names.size?g.owner_names.join(', '):people(d.owner_identity_ids);
   // Session editors: their own property, column and filter beside Responsible (names, never ids).
   const editors=(d:GroupDefinition)=>people(d.co_editor_identity_ids??[])||'—';
@@ -84,9 +83,9 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
       {key:'status',label:'Status',text:status,facet:status,cell:g=>el('span',{class:'ct-status '+(status(g)==='Active'?'on':'off')},status(g))}],
     defaults:{sort:['priority','asc']},
     // D-191 (DL-007): an owner or session editor sees Edit, unavailable with the reason (the server refuses: planning.configure).
-    rowButtons:g=>{if(!admin&&![...(g.definition.owner_identity_ids??[]),...(g.definition.co_editor_identity_ids??[])].includes(deps.me.identity_id))return [];
-      const edit=button('Edit',()=>groupForm(g),'secondary small',{'aria-label':'Edit '+g.definition.name});
-      return [admin?edit:disabledWhy(edit,`Only ${holders('planning.configure')} change scheduling groups.`)];},
+    rowButtons:g=>{const edit=roleAction(button('Edit',()=>groupForm(g),'secondary small',{'aria-label':'Edit '+g.definition.name}),admin,
+      [...(g.definition.owner_identity_ids??[]),...(g.definition.co_editor_identity_ids??[])].includes(deps.me.identity_id),`Only ${holders('planning.configure')} change scheduling groups.`);
+      return edit?[edit]:[];},
     rowActions:g=>[{label:'History',icon:'history',run:()=>groupHistory(g)},
       ...(admin?[{label:g.definition.active===false?'Switch on':'Switch off',icon:(g.definition.active===false?'check':'close') as 'check'|'close',
         run:()=>switchGroup(g)}]:[])]});

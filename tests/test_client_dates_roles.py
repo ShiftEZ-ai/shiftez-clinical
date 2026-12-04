@@ -22,6 +22,16 @@ def test_next_month_keeps_the_day_or_clamps_to_the_month_end(client_modules, day
     assert run(client_modules, 'date_picker.js', 'm.shiftMonth(input,1)', day) == expected
 
 
+@pytest.mark.parametrize('exclusive,expected', [
+    ('2026-03-01', '2026-02-28'),
+    ('2028-03-01', '2028-02-29'),
+    ('2026-05-01', '2026-04-30'),
+    ('2027-01-01', '2026-12-31'),
+])
+def test_last_included_date_at_calendar_boundaries(client_modules, exclusive, expected):
+    assert run(client_modules, 'date_picker.js', 'm.lastIncludedDate(input)', exclusive) == expected
+
+
 GRANTS = [
     {'starts_on': '2026-01-01', 'ends_on': '2026-03-01'},  # finite: ends (exclusive) before the later periods
     {'starts_on': '2026-06-01', 'ends_on': None, 'revoked': True},  # revoked: never counts

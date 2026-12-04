@@ -16,6 +16,8 @@ export type DateOptions={disabled?:(day:string)=>boolean;maxDays?:number;
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 const utc=(d:string)=>new Date(d+'T12:00:00Z'),iso=(x:Date)=>x.toISOString().slice(0,10);
 export const shiftDay=(d:string,n:number)=>{const x=utc(d);x.setUTCDate(x.getUTCDate()+n);return iso(x);};
+/** Last included day of an exclusive, date-only end. */
+export const lastIncludedDate=(exclusive:string)=>shiftDay(exclusive.slice(0,10),-1);
 const monthStart=(d:string)=>d.slice(0,8)+'01';
 /** Same day n months on, or the month's last day when shorter (31 Jan + 1 month = 28 Feb). */
 export const shiftMonth=(d:string,n:number)=>{const x=utc(d),y=x.getUTCFullYear(),m=x.getUTCMonth()+n,last=new Date(Date.UTC(y,m+1,0)).getUTCDate();return iso(new Date(Date.UTC(y,m,Math.min(x.getUTCDate(),last),12)));};
@@ -52,7 +54,7 @@ const setDayOf=(input:HTMLInputElement,v:string)=>{const s=shown.get(input);if(s
 export function lastDayIncluded(input:HTMLInputElement):HTMLInputElement{
   const s=shown.get(input)!,stored=input.value;
   Object.defineProperty(input,'value',{configurable:true,get:()=>{const d=s.get();return d?shiftDay(d,1):'';},
-    set:(v:unknown)=>{const d=parseDay(String(v??''));s.set(d?shiftDay(d,-1):v);}});
+    set:(v:unknown)=>{const d=parseDay(String(v??''));s.set(d?lastIncludedDate(d):v);}});
   input.value=stored;
   return input;
 }

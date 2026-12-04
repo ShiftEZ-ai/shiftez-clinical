@@ -9,10 +9,17 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the release branches. Changes to either land through pull requests.
 - A change lands only as a pull request through the merge queue with auto-merge, once its required check is green on
   the exact head; the queue's run on the combined tree squash-merges it. No human approval click, no merge train or
-  batch gate. There are no admission caps, drain flags or per-PR holds, except the one fair-share admission rule and
-  release holds, and no bypasses.
-- Fetch the target branch before cutting a change. Follow-up commits on an open pull request end with a merge
-  of the current target tip.
+  batch gate. Workflow job limits and the merge queue control concurrency.
+- Use the lane publisher for App pushes and pull requests. It runs the protected copy of the hook on every
+  App push through that path and returns refusals directly to the caller. Owner-login pushes follow the
+  protected release procedure. API commands use an environment with the GitHub credential helper disabled.
+- For an early local warning, set `git config --local core.hooksPath .githooks` once per clone and set
+  `shiftez.privateChecker` to the configured absolute path. This setting runs the current worktree's hook
+  wherever that checkout includes it.
+- The publisher ends a successful push with `WATCH <url> head=<sha>`. The pushing thread starts its PR watch
+  from that line so check results and merges wake it.
+- Fetch the target before cutting or updating a change. The pushed head must contain the current target tip.
+  For a critical change, pass the independent GO file for the exact pushed head to the App publisher.
 - One pull request per piece of work: its fixes, tests and docs stay on the same branch. Draft until the piece is
   done, then ready once. Batch findings that share a root cause; do not hold an independent fix for a whole audit.
   Every revision keeps working. About 500 changed lines is a review heuristic, not a limit. An unfinished feature
@@ -34,6 +41,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Every pull request has one owner until it is merged or closed. The owner watches its run and fixes any failure or
   conflict. A pull request dropped from the queue is fixed at its root cause and queued again; never retry an
   unchanged deterministic failure. A cancelled or skipped check is not a pass.
+- Every open PR is watched by its lane; a red PR gets action within 1 h; a lane finishes or closes its open PRs before opening new ones; a PR whose issue is Done is closed.
+- For the board check, run `python scripts/pr_hygiene.py <owner/repo>` under the repository App helper locally or with
+  `GITHUB_TOKEN` in CI. It lists open PRs with a red result on the current head for over 1 h and no later push.
 - Issues and pull requests are used normally and are public. Outside issues are answered by role, never with private
   facts. Outside pull requests are closed with: "Thank you. We close outside pull requests: the licence is
   proprietary and there is no contributor agreement."
@@ -42,25 +52,37 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 ## Review
 - [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent review of
   the full diff, merge base to exact head. Record the verdict on the pull request against its exact head before
-  arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict. For
-  other pushes, record the new head and the diff covered by the existing verdict before arming again.
+  arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict; a later
+  push that leaves every critical file as reviewed keeps it.
+- Post every independent review result on its PR as one comment line, `VERDICT: GO <40-char head sha>` or
+  `VERDICT: NO_GO <40-char head sha>`, alongside the public verdict text so review time can be counted.
 - A re-cut that only merges `main` keeps the earlier verdict when the publisher confirms a clean merge (same tree
   replay, same patch). No review for a same-tree re-cut, a rebase, or a test-only change that keeps every assertion.
 - The clinical safety paths leave the critical list, CI-only, once the golden scenarios cover every safety rule kind
   and option (#743).
 - All other changes use auto-merge on green required CI, with no independent review or lead sign-off. Required CI and
   branch protection apply to every change.
+- Review evidence is the verdict line on the pull request at the head it reviewed. A later head it still covers (a
+  re-cut that only merges `main`, or a push that leaves every critical file as reviewed) gets a carried verdict line
+  naming that head before arming. No receipts, ledgers or digests are kept beyond the deploy-gate audit and build
+  provenance.
 
 ## Release branches
-- Cut `release/vX.Y.Z` from a release-candidate tag whose commit includes the release-branch workflow. First land
-  each fix on `main`, then cherry-pick it through a pull request targeting the release branch. Write a fix directly
-  against the release branch only when `main` has moved too far for a cherry-pick. Cut later candidate and final
-  tags from the release branch.
+- Releases, release branches and the scope freeze after a cut follow the engineering standard's release rules.
+- v0.1.1 is finished on its existing release branch: see the Releases cut from `main` row in § Deviations.
 
 ## Checks
-- A pull request runs static checks plus the tests its diff against the target base can reach, proven by hiding a
-  change on purpose. The protected affected-unit pilot verifies a qualifying unit fixture change and its node coverage
-  without the static or browser jobs. Merge groups and release-branch pushes run the full unit and browser suites.
+- An ordinary default-branch pull request runs static checks and directly owned tests against the verified base. Static
+  checks include lint, typechecking, privacy, generated contracts and the migration head. The fixed unit and
+  browser smoke sets are omitted from directly owned plans. The clinical safety, organisation isolation and
+  data safety tests run when their areas change. A changed helper loaded through shared test fixtures runs the
+  full affected suite. The gate proves any empty suite against the diff and committed test inventory and Checks
+  skips browser setup for an empty browser suite.
+- Both full suites run when the diff, protected base, ownership, required inventory or selector is unresolved,
+  and for CI and test controls, locks, generated client contracts, deleted or renamed test modules, or an
+  explicit full selection. The protected affected-unit pilot separately verifies a qualifying unit fixture
+  change, its node coverage and text and workflow privacy. Release pull requests use their protected target
+  selection. Merge groups and release-branch pushes run the full unit and browser suites.
   A queue push to `main` reuses the successful merge-group reports only after verifying the exact commit, tree, base,
   full test coverage and protected CI controls. Checks seals one UTC allowance date into the shard plan. Reuse
   requires the merge-group gate to have started on that date and its plan to carry the same date. A push without
@@ -83,9 +105,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Workflows use only GitHub-owned and `docker/*` actions pinned by full commit SHA, with a read-only default token.
   A pull-request job has no secret and no write token; never run pull-request code with either, and never use
   `pull_request_target` on untrusted code. Workflows from forks get no secrets and need approval to run.
-- One fast privacy check of secrets, names and hosts runs as a pre-push hook and as a required check. Issue and
-  pull-request text gets the same screen before posting. A failed check means nothing is sent; never work around it.
-  On pull requests, the trusted checker also requires a bot opener listed in `.github/privacy-pr-openers.json`.
+- The pre-push hook runs the public commit scan, the configured private text and privacy check, critical review
+  verification and target freshness. Tests run in CI. The public privacy check also scans branch and tag
+  pushes and merge-group commits. Required CI checks the pull request opener against `.github/privacy-pr-openers.json`.
 - The policy guard and trusted verdict run from `main`'s copy. They read policy data from the event's target base
   for pull requests and merge groups, and from the previous commit on a branch push. A newly created release
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
@@ -97,6 +119,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
+- Full first-attempt default-branch push and nightly shards can record per-test-file Python and browser coverage in their
+  receipts. After the normal verdict, the gate retains a combined test-impact artifact when the entire shard
+  inventory has verified coverage receipts. Browser coverage follows assets requested by the test and their TypeScript
+  dependencies. The artifact records unattributed source and incomplete test observations.
+  Pull requests still use the existing protected selector. Main pushes that reuse merge-group proof use its retained reports.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
 - `python scripts/generate_contracts.py` must leave no diff.
 - The standard-client agent check runs on every pull request whose diff can affect it and in the full merge-group
@@ -172,20 +199,26 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - **dev**: deploys every green build of `main` automatically through the dev admission gate. Test accounts have
   names ending "(test)". Migrations follow the non-production migration rule in § Deploys. A pseudonymised
   department copy may sit in a dedicated install (below).
-- **staging**: deploys every release-candidate tag automatically once its CI gate and image build are green, with
-  no per-candidate approval. The owner's testing and the speed gates run there with separate identities and keys.
-  Migrations follow the non-production migration rule in § Deploys. A pseudonymised department copy may sit in a
-  dedicated install (below).
-- **Pseudonymised department copy**: two dedicated installs, one for dev and one for staging, each its own
-  organisation, built by the Servers Lead. The copy never goes into the shared dev or staging organisation.
-- **production**: only with the owner's yes, after he has tested the release candidate on staging; real accounts
-  only. The production administrator account is created by the owner.
+- **staging** is switched off. Its configuration stays in place so one change can switch it back on.
+- The **release-candidate install** deploys each candidate tag automatically through its gate in § Deploys.
+  It holds a pseudonymised department copy and uses its own identities and keys.
+- **Pseudonymised department copy**: the dedicated dev install and the release-candidate install, each its own
+  organisation, built by the Shared Resources Lead. The copy never goes into the shared dev or staging organisation.
+- **production** starts as a small alpha with no public address. Agents may operate the alpha production host.
+  Each deploy requires the owner's explicit yes after the owner tests the candidate on the release-candidate install.
+  Use real accounts only. The owner creates the production administrator account.
+- Dev and production use the same [Compose definition](infra/compose.yml). Shared Resources publishes it with
+  per-environment inputs for image digests, credentials, storage, resource limits and private ingress. The deploy
+  wrapper pulls the pinned images and waits for the services to be healthy when starting them. Migration checks
+  use the operations profile. Schema changes run through the approved migration entry. Provision the per-install
+  identity volume with the managed users file before starting the API. Run account setup through the API service
+  so it uses the same identity store as sign-in. Preserve the existing users file when moving an installed service.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's data (database, backups, exports, files) into another, and never copy test
   identities or rotas into production.
-- Pseudonymised department copy (owner decision, 30 Nov 2026): dev and staging may each hold one in a dedicated
-  install (its own organisation), built outside the repository from the department's own source records (never from
+- Pseudonymised department copy (owner decision, 30 Nov 2026): each dedicated install may hold one in its own
+  organisation, built outside the repository from the department's own source records (never from
   another environment), with names, identifiers, contact details and numbers replaced and free text (notes, leave
   reasons) cleared. It is loaded only through the app's import and commands, never as a database copy. It is still
   personal data: the source and any re-identification key stay in approved custody, never on an environment, in the
@@ -212,24 +245,24 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   commit before creating the tag. Any authorized manual tag creation must pass the same check first.
 - Release tags are immutable. The Delivery Lead names the exact commit and the actor allowed by the
   tag-creation ruleset creates the tag on the Master Lead's recorded decision.
-- Run a release-candidate session on staging for the tagged digest. Exercise the critical user journeys and
-  speed gates and retain the results. Rehearse the rollback, check readiness on the previous version, then
-  redeploy the candidate. Record both with the staging deployment before requesting production approval.
+- Run a release-candidate session on the release-candidate install for the tagged digest. Exercise the critical
+  user journeys and speed gates and retain the results. Rehearse the rollback, check readiness on the previous
+  version, then redeploy the candidate. Record both with the deploy before requesting production approval.
 - Before every final release tag, the QA Lead sweeps every page for every role (`ROLE_NAMES`),
   desktop 1440 and phone 390, light and dark, the states in § Test policy and the critical journeys, looking at the
   screenshots. Fix the real blockers it finds first.
 - Engine/compiler, validator, greedy, score and fairness version constants are bumped once per release, in release
   preparation, never per pull request.
-- Run the standard-client agent check on staging for every release candidate before creating the final release tag.
-  Keep the deployment switch off in production until the owner approves enabling it.
+- Run the agent check with the standard client on the release-candidate install for every candidate before
+  creating the final release tag. Keep the deployment switch off in production until the owner approves enabling it.
 - Release notes are compiled from the pull requests' `Changelog:` lines. They carry a Known issues section built from
   the open issues on the release milestone (blockers and test or CI issues excluded) and a Limitations section; an
   open blocker that ships in a candidate by ruling is added by hand.
 - Only the tag build creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
 - The final GitHub Release is published from the tag with the release notes above and links back to its milestone.
   The milestone then gets its Release line and is closed.
-- Release evidence is cited by sha256 and is append-only. Add a dated correction and disclose any change after
-  approval the same day.
+- Release evidence is the tag, its build provenance and the verdict lines of its pull requests at their exact heads.
+  Add a dated correction and disclose any change after approval the same day.
 
 ## Deploys
 
@@ -244,24 +277,24 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   current schema revision is missing from the reviewed-destructive list (the non-production migration rule
   below). A failed health check rolls back to the last good digest. The operator record holds the commit, digest,
   time and health result.
-- **Staging deploy gate.** After the candidate image is published and attested and its commit passes the required
+- **Release-candidate install deploy gate.** Once the attested image is published and its commit passes the required
   CI gate, the tag build publishes a prerelease with `handoff.json`, reusing an empty draft for the same tag
-  on a full rerun. The staging receiver polls Releases. It uses the record for discovery and waits until the
+  on a full rerun. The receiver polls Releases. It uses the handoff for discovery and waits until the
   named tag build attempt and CI gate both read completed with success. It verifies the exact public image
   digest and its provenance against the signer workflow and tag ref.
-  It applies the non-production migration rule below. It holds one lock across deployment, health and smoke
-  checks, and any rollback. A failed check triggers automatic rollback to the last good digest. Candidates deploy
-  with no per-candidate approval. The staging deploy record captures the commit, digest, verdict, health and smoke
-  results. Booked windows apply only to production deploys.
+  It applies the non-production migration rule below and requires a verified backup before a destructive migration.
+  It holds one lock across deployment, health and smoke checks, and any rollback. A failed check triggers
+  automatic rollback to the last good digest. The deploy record captures the commit, digest, verdict, health and
+  smoke results. Booked windows apply only to production deploys.
 - Establish each non-production gate once. A critical gate requires an independent review and the Master Lead's
   recorded decision. Thereafter, each passing deploy records an audit row.
-- **Production deploy gate.** Use exactly the digest staging qualified for the same commit. The Delivery Lead
-  puts the production deploy item in Waiting on owner with the staging session report, verified backup evidence
-  and rollback instructions. The owner's explicit yes is required for each production deploy.
+- **Production deploy gate.** Use exactly the digest the release-candidate install qualified for the same commit.
+  The Delivery Lead puts the production deploy item in Waiting on owner with the release-candidate session report
+  and rollback instructions. The deploy takes the pre-release snapshot first (§ Backup and restore). The owner's explicit yes is required for each production deploy.
 - **One department per organisation (v0.1.1).** The staff directory reads the whole organisation until issue 1392
   ships. Before each production deploy, the operator confirms that every organisation holding real data has exactly
   one department and records it in the deploy item. Department creation stays operator-only.
-- Before production, verify a fresh backup and retain the previous image by digest until the new release is
+- Before production, retain the previous image by digest until the new release is
   healthy. Check `/health/ready` after deployment. On failure, run the approved deploy command from the private
   runbook with the recorded previous digest. Check readiness again and append the outcome to the deploy record.
 - Each deploy record captures its decision, commit, digest and health result. Publish the digest with the
@@ -272,23 +305,28 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   owner confirms on production.
   A new entry needs the Master Lead's decision. Approval for a production deploy and approval for destructive
   real-data work are separate decisions under the project rules.
-- **Non-production migration rule.** Dev and staging deploys are gated on image provenance and the
-  reviewed-destructive list only, with no per-deploy approval and no backup. The list check covers only the
-  destructive migrations above the environment's current schema revision; revisions it has already applied never
-  hold a deploy. A dedicated install holding the pseudonymised department copy follows the Non-production data row in
-  § Deviations before a destructive migration.
+- **Non-production migration rule.** Dev and the release-candidate install require image provenance and the
+  reviewed-destructive list. The list check covers only destructive migrations above the install's current schema
+  revision. Revisions it has already applied never hold a deploy. A dedicated install holding the pseudonymised
+  department copy follows the Non-production data row in § Deviations before a destructive migration.
 - Before redeploying during a diagnosis, save the API and worker logs. Redeployment replaces the containers.
 
 ## Backup and restore
 
+- Production alpha (owner decision, 1 Dec 2026): no scheduled backup. The deploy step takes a full database snapshot
+  before each release and stops the deploy if the snapshot fails. It writes the snapshot to a second host and keeps
+  the last 3. On the first alpha release only, restore it once into a scratch database on the production host to
+  prove it works. A snapshot never goes to dev or the release-candidate install. The backup schedules, their targets
+  and alerts, and the restore tests below apply outside the alpha.
 - Production targets: recovery point 5 minutes (continuous log archiving off the host, a log switch at least every
   60 s), recovery time 1 hour from the decision to restore until health checks answer on the restored data.
 - Physical backups: a full backup weekly and a differential daily, kept by time so point-in-time recovery reaches at
   least 14 days back.
 - Use `scripts/backup_job.py` for scheduled logical backups. It validates the archive inventory and checksum before
   rotating archives and their manifests. Keep its settings (7 daily, 4 weekly, every archive of the last 7 days).
-  Verify a fresh backup before each production deploy and keep it for 30 days after that release goes live. An
-  archive that can hold production data follows this retention.
+  For production deploys outside the alpha, verify a fresh backup before each deploy and include the evidence in
+  the deploy item. Keep the backup for 30 days after that release goes live. An archive that can hold production
+  data follows this retention.
 - Off-host copies: a deleted or overwritten backup stays recoverable for 7 days, write-once where it costs nothing
   extra; backups are encrypted at rest. Deploy evidence without personal data is kept 400 days, append-only.
 - Alert the operator route on a failed backup job, log archiving over 5 minutes behind, no differential in 26 hours,
@@ -310,35 +348,36 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 
 | Rule | Reason | Review date |
 | --- | --- | --- |
-| One attested artifact across environments | Version tags build and attest a scanned image separately from main. Staging and production use the same candidate digest. Promoting the candidate digest at the final tag is tracked in issue 1917. | 2026-12-23 |
-| Automatic dev and staging deploys | The receivers are being switched on: dev in issue 1279, then staging. The deploy audit holds each deploy. | 2026-12-01 |
-| GitHub deployment rows and staging rollback rehearsal | The deploy audit holds dev and staging evidence. Matching GitHub deployment rows and a recorded staging rollback rehearsal follow and do not gate deploys. | 2026-12-23 |
-| Non-production data | Dev and staging may hold the pseudonymised department copy, each in its own install (owner decision, 30 Nov 2026; § Environments). It is personal data: before a destructive migration on an install holding it, take a verified backup (§ Deploys) or replace the copy. | 2027-03-01 |
+| One attested artifact across environments | Version tags build and attest a scanned image separately from main. The release-candidate install and production use the same candidate digest. Promoting the candidate digest at the final tag is tracked in issue 1917. | 2026-12-23 |
+| Automatic dev and candidate deploys | The receivers are being switched on: dev in issue 1279, then the release-candidate install. The deploy audit holds each deploy. | 2026-12-01 |
+| GitHub deployment rows and candidate rollback rehearsal | The deploy audit holds dev and candidate deploy evidence. Matching GitHub deployment rows and a recorded candidate rollback rehearsal follow and do not gate deploys. | 2026-12-23 |
+| Non-production data | The two dedicated installs may each hold a pseudonymised department copy (owner decision, 30 Nov 2026; § Environments). It is personal data: before a destructive migration on an install holding it, take a verified backup (§ Deploys) or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | Backup and drill tools exist. Production scheduling and a completed quarterly production drill await evidence. | 2026-12-01 |
 | Nightly full suite | The hosted schedule starts suites only when capacity allows. Separate nightly quarantine reporting is tracked in issue 1003. | 2026-12-01 |
+| Releases cut from `main` | v0.1.1 is close to finished and its fixes are already on `release/v0.1.1`, so it is finished there and its candidate and final tags are cut from that branch. Each fix lands on `main` first and is cherry-picked through a pull request targeting the branch; a fix is written against the branch directly only when `main` has moved too far for a cherry-pick. Its scope is frozen to safety, privacy and data-loss fixes. | When v0.1.1 ships |
 | Review verdict after the required checks | Independent reviews read the change before it is pushed, and the publisher arms auto-merge with that verdict, while GitHub still blocks the merge until every required check passes. The review does not yet confirm the check and code-scanning results at the reviewed head; issue 2354 moves it after them once v0.1.1 ships. | 2026-12-09 |
 | Zero failed or skipped tests before a v0.1.1 tag | v0.1.1 candidate and final tags may be cut while the release tree passes its checks only with the visible quarantine, on three conditions. No test of a hard limit (mandatory safety rules, CP-SAT generation, golden scenarios, organisation isolation, data safety) is quarantined, skipped or a known failure on the release tree. The count of quarantined tests failing now stays at or below 258, the v0.1.1-rc.12 gate count. Every quarantined test has an open issue with an owner and a due date. Before the first production deploy, no test in the safety, tenancy, privacy and data-safety areas stays quarantined and the rest are halved; the QA Lead owns the burn-down to at most 129 by v0.1.2. | Ends at the first production deploy; review 2026-12-09 |
 | First-attempt CI | The exception in Test policy remains until issue 1473 removes it. | 2026-12-01 |
 | CI job limits | Browser and ci-gate keep their limits while artifact download stalls in issue 856 and the install budget in issue 1458 remain open. The image job keeps its limit pending more runs of the new scanner, including a tag push. Include release-branch pushes once they run. | 2026-12-01 |
-| PR feedback and merge-queue duration | The hosted timing sample exceeds the feedback and full-suite targets. | 2026-12-01 |
+| PR feedback and merge-queue duration | Pull requests run only their affected tests and the merge group runs the full suite. The hosted sample on 3 Dec 2026 measured PR feedback p50 19.6 min and merge groups p50 19.1 min, against under 1 min and under 10 min; the selection and suite-split changes are landing. | 2026-12-10 |
 | Formatter coverage | Hosted checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks are pending. | 2026-12-23 |
 | Required checks and independent verdict | The ruleset also requires the working-policy workflow. The publisher enforces the critical review before auto-merge. | 2026-12-23 |
 
 ## Hotfixes
-- A hotfix is its own board item. Use the release-branch flow for the patch release, test the new candidate on
-  staging, and get the owner's yes before deploying to production.
+- A hotfix is its own board item. Use the release-branch flow for the patch release. Test the new candidate on
+  the release-candidate install and get the owner's yes before deploying to production.
 
 ## Security
 - Dependabot, code scanning and secret scanning alerts belong to the Delivery Lead. An alert raised by a pull request
   is that pull request owner's to resolve before merge.
 - Code-scanning dismissals: record one independent review verdict on the reason, then dismiss with the reason
   recorded on the alert. The project's GitHub App performs the dismissal once it holds security-events write; until
-  then it is done under the owner's login on the Portfolio Lead's recorded line.
+  then the Delivery Lead runs it under the owner's existing login, within the Master Lead's standing approval, and
+  reads the alert back.
 - The privacy check's inputs are pinned by digest: one changes only through a coordinated pin move by the Delivery
   Lead, never in place, because any change stops all publishing.
 - A ruleset change is an approved packet: the change, the body saved before and the readback after, applied only on
-  the Portfolio Lead's recorded approve-settings line; a change that grants admin or bypass access needs the owner's
-  yes.
+  the Master Lead's recorded approval; a change that grants admin or bypass access needs the owner's yes.
 - Every free GitHub security feature is on and stays on; nothing paid is enabled without the owner's yes.
 - Secrets never enter the repository, its variables or its environments.
 - Every main and version-tag build scans one image archive before loading, tagging or pushing it. The scan uses
@@ -380,10 +419,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Measure before setting any limit (timeout, deadline, budget, cap). Raising a limit needs a new measurement and
   is never part of a fix PR. Security, data-protection, resource and fail-closed bounds stay in force. Diagnose
   timeouts at their source.
-- Speed is measured in the browser, on production-class hardware, to a written definition of "usable". Every gate
-  number comes with an agreed tolerance, recorded with the gate.
+- Measure speed in the browser on the release-candidate install, on production-class hardware with the same resource
+  limits as production. Hold a host lock through the run to prevent any other deploy on that host during measurement.
+  Use a written definition of "usable" and record the agreed tolerance with each gate number.
 - Before tuning a slow action, get its waterfall (every request, with server and client time).
-- **Go-live gate (v0.1.1), on the production server:** pages ≤ 3 s at 150 people; a 150-person publish succeeds; a
+- **Go-live gate (v0.1.1):** pages ≤ 3 s at 150 people; a 150-person publish succeeds; a
   hand-edit save ≤ 5 s in the browser until the screen is editable again (v0.1.2 target: 3 s). The save number counts
   only when "Saving…" shows at once and the page stays usable, the next edit is possible during the background check,
   the save reply carries the edit's own findings (safety included), and the release notes carry a known-limitation
@@ -393,10 +433,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   resources.
 - Compare PR feedback and merge-queue wall time with the engineering standard's targets using the timing
   sample linked under Checks.
-- **The one admission rule (fair share):** hosted runners have a shared concurrency ceiling (its measured number is
-  in the private project brief). Every launch path (pull-request runs and merge-queue enqueues, which start merge groups) goes
-  through one serialised admission decision that counts this repository's in-flight test jobs of all events and
-  keeps room for the next merge group. The cap is set from measured numbers plus a margin, after duplicate runs and
-  missing cancel-in-progress are fixed, so that this repository's job pickup p95 stays within 30 s and the other users
-  of the shared ceiling keep their agreed share. Re-measure and reset it when the shared ceiling, the jobs per run or the pickup p95
-  changes, and at least once per release.
+- **The one admission rule (fair share):** the CI workflow groups runs by pull request to cancel superseded
+  runs. Other events have individual run groups. Matrix limits cap the test jobs within a run, and GitHub
+  queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least once
+  per release. Track the job-pickup p95 against 30 s.
