@@ -70,16 +70,17 @@ def test_a_phone_month_of_my_duties_fits_with_codes_and_the_day_grid_says_each_f
         expect(day.locator('.pchip-name')).to_have_text(['13:00–16:00 · North consulting room'])
         # Exercise the shared builder: extra entries must remain usable through +N on one line below the content.
         key = page.locator('.view-legend:visible').last
-        with legend_entries(page, key):
+        with legend_entries(page, '.view-legend', index=-1):
             pass
         key.evaluate("""async k => {
             const {legend} = await window.importBundle('dom.js'), long = legend('Long key');
             for (let i = 0; i < 4; i++) long.mark(document.createElement('span'), 'long-' + i, 'lg-weekend', 'A long key entry ' + i);
             k.after(long.root);
         }""")
+        long_selector = '.view-legend[aria-label="Long key"]'
         long_key = page.get_by_role('list', name='Long key', exact=True)
         expect(long_key.locator('.lg-more > button')).to_be_visible()
-        with legend_entries(page, long_key) as entries:
+        with legend_entries(page, long_selector) as entries:
             expect(entries.locator('.lg-words')).to_have_text([f'A long key entry {i}' for i in range(4)])
             expect(entries.locator('.lg-swatch.lg-weekend')).to_have_count(4)
         assert long_key.evaluate("k => document.querySelector('#schedule-view .wk-grid').compareDocumentPosition(k) & Node.DOCUMENT_POSITION_FOLLOWING")
