@@ -1088,16 +1088,16 @@ def create_app(settings: Settings | None = None, engine=None):
                     'suggested_name': suggested_rota_name(target.starts_on, target.ends_on)}
 
     @app.get("/api/schedule/days")
-    def schedule_days(request: Request, response: Response, start: s.date, end: s.date,
+    def schedule_days(request: Request, response: Response, start: s.date, end: s.date, include_colleagues: bool = False,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
-        """One summary per source per day (sessions, open places, errors) for the Year and Month views; staff: own duties."""
+        """One summary per source per day. Staff may opt into department published duties."""
         from .services import schedule_view
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= 400, "VALUE_INVALID", "Ask for 1 to 400 days (end is the day after the last)")
             tag, body = schedule_view.days(db, actor, start, end, request.headers.get("if-none-match"),
-                                           collection_filter=collection_filter)
+                                           collection_filter=collection_filter, include_colleagues=include_colleagues)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         response.headers["ETag"] = tag
@@ -1105,8 +1105,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/schedule/sessions")
     def schedule_sessions(request: Request, response: Response, start: s.date, end: s.date, exclude: str | None = None,
+                          include_colleagues: bool = False,
                           collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
-        """Published sessions in force in a window (the layer under a draft, or the published schedule); staff: own duties.
+        """Published sessions in force in a window. Staff may opt into department published duties.
         `exclude`: publication or rota ids to leave out (the rota a draft amends)."""
         from .services import schedule_view
         with published_read() as db:
@@ -1114,7 +1115,8 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= 92, "VALUE_INVALID", "Ask for 1 to 92 days (end is the day after the last)")
             tag, body = schedule_view.sessions(db, actor, start, end, {i for i in (exclude or "").split(",") if i},
-                                               request.headers.get("if-none-match"), collection_filter=collection_filter)
+                                               request.headers.get("if-none-match"), collection_filter=collection_filter,
+                                               include_colleagues=include_colleagues)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         response.headers["ETag"] = tag
