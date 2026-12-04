@@ -77,8 +77,12 @@ def held_for_check(page, words=WAITS, press=False):
     tip = re.compile('^' + reason + '$')
     expect(submit).to_have_attribute('data-tip', tip, timeout=20000)
     expect(submit).to_have_accessible_description(re.compile(reason))
-    # The planner redraws the bar and assigns the description a new ID.
-    why = submit.locator('xpath=following-sibling::*[1]').and_(page.locator('.why-unavailable'))
+    # Match the visible reason and its current ID reference together, since a redraw can replace both.
+    why = submit.locator(
+        'xpath=following-sibling::*[1][@id and contains('
+        'concat(" ", normalize-space(preceding-sibling::*[1]/@aria-describedby), " "), '
+        'concat(" ", @id, " "))]'
+    ).and_(page.locator('.why-unavailable'))
     expect(why).to_be_visible()
     expect(why).to_have_text(tip)
     if press:
