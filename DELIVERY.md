@@ -98,6 +98,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.
   Suite shards follow measured times. Caches hold dependencies keyed by lock hash.
+  Browser archive downloads allow one second per 2 MB of the listed size, rounded up and bounded to 60–120 seconds.
+  The first-attempt merge-group sample in issue 2684 transferred a 211 MB archive in at most 48 seconds on
+  completed shards, with three downloads cut off at the old limit. Each browser archive request logs elapsed time
+  and received bytes. Other archive requests have a 60-second limit.
 - The CI toolchain build runs when its recipe, workflow, build script, runtime installer or dependency inputs change.
   The image label fingerprints those inputs and the scan policy. The build checks the signed Debian snapshot
   indexes and the locked Chromium and FFmpeg archive hashes, then verifies Python, Node and Chromium offline.
@@ -129,7 +133,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   dependencies. The artifact records unattributed source and incomplete test observations.
   Pull requests still use the existing protected selector. Main pushes that reuse merge-group proof use its retained reports.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
-- `python scripts/generate_contracts.py` must leave no diff.
+- The Static checks job typechecks the web project, including `generated.ts`, with the locked TypeScript compiler.
+  `python scripts/generate_contracts.py` must leave no diff.
 - The standard-client agent check runs on every pull request whose diff can affect it and in the full merge-group
   suite under the existing `ci-gate`. A pre-registered test client signs in as a test role, approves access through
   the consent API, lists tools and reads a schedule. With the deployment switch off (the default), check that
@@ -221,6 +226,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 3. Open the file privately and give the one-time setup link to the first administrator. The command prints the
    file path. If the transaction cannot be confirmed, keep the file private and check whether the installation
    was initialized before retrying with a new file.
+4. Once the account has accepted its invitation, run `python scripts/manage.py grant-operator --username <name> --reason <text> --output <file>` on the host with direct database access to grant operator access in its department.
 
 ## Releases
 - Start release-candidate preparation as soon as the milestone's work and candidate criteria are met.
