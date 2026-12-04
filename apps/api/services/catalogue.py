@@ -930,13 +930,15 @@ def update_relationship_dates(db, actor, command):
     values = {key: getattr(row, key) for key in schema.model_fields}
     _, value = _relationship_value(db, actor, kind, {**values, **changes}, row.id, patch.reason)
     previous = json_value({'starts_on': row.starts_on, 'ends_on': row.ends_on})
+    grant = record(row) if cls is m.CapabilityGrant else None
     if value.starts_on != row.starts_on or value.ends_on != row.ends_on:
         row.starts_on, row.ends_on = value.starts_on, value.ends_on
         row.revision += 1
         history(db, actor, command.kind, row, patch.reason)
         bump_inputs(db, actor)
     from .credential_impact import affected
-    impact = affected(db, actor, row, notify=True) if cls is m.Eligibility else None
+    impact = (affected(db, actor, row, notify=True, previous_grant=grant)
+              if cls is m.Eligibility or grant is not None and row.revision != command.expected_revision else None)
     return {'record': record(row), 'previous_value': previous,
             **({'published_impact': impact} if impact is not None else {}),
             'undo': {'kind': command.kind, 'target_id': row.id, 'expected_revision': row.revision,
@@ -1379,6 +1381,7 @@ def end_relationship(db, actor, command):
         _relationship_value(db, actor, command.kind.split('.')[0],
             {**{key: getattr(row, key) for key in schema.model_fields}, 'ends_on': value.ends_on}, row.id, value.reason)
     previous = json_value({'starts_on': row.starts_on, 'ends_on': row.ends_on})
+    grant = record(row) if cls is m.CapabilityGrant else None
     row.ends_on = value.ends_on
     if cls is m.CapabilityGrant:
         # Revocation records known invalid evidence immediately; it is not a future expiry.
@@ -1389,7 +1392,8 @@ def end_relationship(db, actor, command):
     bump_inputs(db, actor)
     reverse = 'grant.restore' if cls is m.CapabilityGrant else command.kind.split('.')[0] + '.update_dates'
     from .credential_impact import affected
-    impact = affected(db, actor, row, notify=True) if cls is m.Eligibility else None
+    impact = (affected(db, actor, row, notify=True, previous_grant=grant)
+              if cls in {m.Eligibility, m.CapabilityGrant} else None)
     return {"record": record(row), 'previous_value': previous,
             **({'published_impact': impact} if impact is not None else {}),
             'undo': {'kind': reverse, 'target_id': row.id, 'expected_revision': row.revision,

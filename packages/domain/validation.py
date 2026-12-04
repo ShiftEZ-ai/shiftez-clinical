@@ -1216,15 +1216,20 @@ def coverage_boundary_inputs(data):
     return authority_bounds, boundary_clocks
 
 
+def requirement_window(shift, requirement):
+    start = aware(shift['start'])
+    stop = requirement.get('to_minute')
+    return (start + timedelta(minutes=requirement['from_minute']),
+            aware(shift['end']) if stop is None else start + timedelta(minutes=stop))
+
+
 def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     """Shared cuts for factual presence, availability, qualification and leadership counts."""
     a, b = aware(a), aware(b)
     authority, clocks = coverage_boundary_inputs(data) if inputs is None else inputs
     points = {a, b, *(t for t in authority if a < t < b)}
-    start = aware(shift['start'])
     for req in effective_type_definition(data, shift)['requirements']:
-        points.update(t for t in (start + timedelta(minutes=req['from_minute']),
-            start + timedelta(minutes=req['to_minute']) if req.get('to_minute') is not None else aware(shift['end'])) if a < t < b)
+        points.update(t for t in requirement_window(shift, req) if a < t < b)
     for participant in shift['participants']:
         pid = participant['person_id']
         points.update(t for t in (aware(participant['start']), aware(participant['end'])) if a < t < b)
@@ -1255,6 +1260,63 @@ def coverage_eligible(data, shift, definition, person_id, a, b):
         definition = effective_type_definition(data, shift)
     return (qualified(data, person_id, shift, definition, a, b)
             and not restriction_blocks(data, person_id, shift, a, b))
+
+
+def cover_role_context(data, policies, *, grants=None):
+    """Isolate qualification caches when comparing two versions of the same duty."""
+    context = {**data, 'policies': policies, '_active_policies': policies,
+               **{key: {} for key in ('_scope_interval_cache', '_scope_matches_cache', '_policy_applies_cache',
+                                      '_line_index_cache', '_person_dates_cache', '_categories_cache',
+                                      '_capabilities_cache', '_qualification_cache')}}
+    if grants is not None:
+        context['grants'] = grants
+        context['_person_rows'] = index_person_rows(context)
+    context['_supervision_commitments'] = supervision_commitments(context)
+    leadership.prepare(context)
+    return context
+
+
+def cover_role_changed(data, previous, shift, participant, definition, *, loss_only=False):
+    """Compare the scheduled person's skill seats, supervision and named lead qualification."""
+    pid = participant['person_id']
+    seats = [(requirement_window(shift, req), {c['capability_id'] for c in req['capabilities']})
+             for req in definition['requirements'] if req.get('capabilities')]
+    supervises = bool(definition.get('supervision'))
+    leads = bool(participant.get('team_lead'))
+    if not (seats or supervises or leads):
+        return False
+    if previous is None:  # A legacy publication has no frozen qualifications to compare.
+        return True
+
+    def roles(context, a, b):
+        required = set().union(*(ids for (lo, hi), ids in seats if lo <= a and b <= hi))
+        skills = capabilities_for(context, pid, shift, a, b) & required if required else set()
+        return (skills, supervises and qualified_supervisor(context, shift, participant, a, b, definition=definition),
+                leads and leadership.coverage_qualified(context, pid, shift, a, b))
+
+    try:
+        presence = presence_intervals(participant)
+    except ValueError:
+        # Keep malformed issued presence in scope so the validator can report it.
+        return not loss_only
+    for start, end in presence:
+        points = {t for span in authority_intervals(data, start, end) for t in span}
+        points.update(t for bounds, _ in seats for t in bounds if start < t < end)
+        if leads:
+            for context in (data, previous):
+                points.update(t for a, b, _ in leadership.segments(context, shift, start, end, people=[pid])
+                              for t in (a, b))
+        points = sorted(points)
+        for a, b in zip(points, points[1:]):
+            old, new = roles(previous, a, b), roles(data, a, b)
+            if loss_only:
+                old_skills, old_supervisor, old_lead = old
+                skills, supervisor, lead = new
+                if old_skills - skills or old_supervisor and not supervisor or old_lead and not lead:
+                    return True
+            elif old != new:
+                return True
+    return False
 
 
 def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
@@ -2255,13 +2317,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         for group in leadership.concurrent_groups(data, shift, start, end):
             bounds.update((group['start'], group['end']))
         bounds = sorted(t for t in bounds if start <= t <= end)
+        requirement_windows = [(r, requirement_window(shift, r)) for r in definition['requirements']]
         for a, b in zip(bounds, bounds[1:]):
             scheduled = [p for p in shift["participants"]
                          if any(lo <= a and b <= hi for lo, hi in presence[(sid, p["person_id"])])]
             available = coverage_people(shift, a, b)
             caps = {p["person_id"]: capabilities_for(data, p["person_id"], shift, a, b) for p in available}
-            applicable = [r for r in definition["requirements"] if start + timedelta(minutes=r["from_minute"]) <= a
-                          and b <= (start + timedelta(minutes=r["to_minute"]) if r.get("to_minute") is not None else end)]
+            applicable = [r for r, (lo, hi) in requirement_windows if lo <= a and b <= hi]
             empty_open_extra = is_open_extra_cover(definition) and not shift['participants']
             headcount_gap = any(len(available) < r["minimum"] for r in applicable)
             derived_findings = []
