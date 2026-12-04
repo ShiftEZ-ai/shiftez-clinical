@@ -2,8 +2,8 @@ name: CI toolchain
 permissions:
   contents: read
 concurrency:
-  group: ci-toolchain-${{ github.run_id }}
-  cancel-in-progress: false
+  group: ci-toolchain-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   validate:
     name: Build and verify the CI toolchain
@@ -76,7 +76,12 @@ jobs:
         create-storage-record: false
 'on':
   pull_request:
-    paths: &toolchain-locks
+    paths: &toolchain-inputs
+    - .github/scripts/ci_toolchain.sh
+    - .github/scripts/hosted_ci.py
+    - .github/workflows/ci-toolchain.yml
+    - infra/ci-toolchain.Dockerfile
+    - package.json
     - requirements/ci-toolchain.lock.json
     - requirements/ci-runtimes.json
     - requirements/build.lock
@@ -88,4 +93,4 @@ jobs:
     - package-lock.json
   push:
     branches: [main]
-    paths: *toolchain-locks
+    paths: *toolchain-inputs

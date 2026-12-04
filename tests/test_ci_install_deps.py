@@ -13,22 +13,28 @@ STOP = "sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true"
 REPAIR = "sudo dpkg --configure -a || true"
 
 
-def test_toolchain_build_is_lock_triggered_and_read_only_on_pull_requests():
+def test_toolchain_build_tracks_its_inputs_and_is_read_only_on_pull_requests():
     workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-    locks = workflow["on"]["pull_request"]["paths"]
-    assert locks == workflow["on"]["push"]["paths"]
-    assert "requirements/ci-toolchain.lock.json" in locks and "package-lock.json" in locks
-    assert all(path.endswith((".lock", "-lock.json", ".lock.json")) or path == "requirements/ci-runtimes.json"
-               for path in locks)
+    inputs = workflow["on"]["pull_request"]["paths"]
+    assert inputs == workflow["on"]["push"]["paths"]
     script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
-    copied = next(line.removeprefix("locks=(").removesuffix(")").split()
-                  for line in script.splitlines() if line.startswith("locks=("))
-    assert set(locks) == {"package-lock.json", *(f"requirements/{name}" for name in copied)}
-    for name in copied:
+    arrays = {name: next(line.removeprefix(f"{name}=(").removesuffix(")").split()
+                         for line in script.splitlines() if line.startswith(f"{name}=("))
+              for name in ("locks", "context_files", "build_files")}
+    assert set(arrays["context_files"]) == {"package.json", "package-lock.json", ".github/scripts/hosted_ci.py"}
+    assert set(arrays["build_files"]) == {".github/scripts/ci_toolchain.sh", ".github/workflows/ci-toolchain.yml"}
+    assert "ci-toolchain.lock.json" in arrays["locks"]
+    assert set(inputs) == {"infra/ci-toolchain.Dockerfile", *arrays["context_files"], *arrays["build_files"],
+                           *(f"requirements/{name}" for name in arrays["locks"])}
+    for name in arrays["locks"]:
         if name.endswith(".lock"):
             for line in (ROOT / "requirements" / name).read_text(encoding="utf-8").splitlines():
                 if line.startswith(("-r ", "-c ")):
-                    assert line[3:] in copied, f"{name} includes {line[3:]}"
+                    assert line[3:] in arrays["locks"], f"{name} includes {line[3:]}"
+    assert workflow["concurrency"] == {
+        "group": "ci-toolchain-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
     assert workflow["permissions"] == {"contents": "read"}
     assert "permissions" not in workflow["jobs"]["validate"]
     assert workflow["jobs"]["validate"]["if"] == "github.event_name == 'pull_request'"
@@ -36,6 +42,24 @@ def test_toolchain_build_is_lock_triggered_and_read_only_on_pull_requests():
     manifest = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())
     recipe = (ROOT / "infra/ci-toolchain.Dockerfile").read_bytes().replace(b"\r\n", b"\n")
     assert manifest["recipe_sha256"] == sha256(recipe).hexdigest()
+
+
+def test_toolchain_digest_changes_with_each_build_input(tmp_path):
+    workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    paths = [tmp_path / name for name in workflow["on"]["push"]["paths"]]
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"original\n")
+
+    script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
+    inputs = ("recipe=", "locks=(", "build_files=(", "context_files=(", "lock_digest=")
+    command = "\n".join(line for line in script.splitlines() if line.startswith(inputs))
+    shell = ["bash", "-euo", "pipefail", "-c", command + '\nprintf "%s\\n" "$lock_digest"']
+    baseline = subprocess.check_output(shell, cwd=tmp_path, text=True, timeout=5)
+    for path in paths:
+        path.write_bytes(b"changed\n")
+        assert subprocess.check_output(shell, cwd=tmp_path, text=True, timeout=5) != baseline, path.name
+        path.write_bytes(b"original\n")
 
 
 def install_script():

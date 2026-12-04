@@ -9,12 +9,14 @@ base=$(jq -er '.base' "$manifest")
 [[ "$(sha256sum "$recipe" | cut -d' ' -f1)" == "$(jq -er '.recipe_sha256' "$manifest")" ]]
 
 locks=(ci-runtimes.json build.lock test.lock postgres.lock runtime.lock policy.lock hosted-lint.lock ci-toolchain.lock.json)
+context_files=(package.json package-lock.json .github/scripts/hosted_ci.py)
+build_files=(.github/scripts/ci_toolchain.sh .github/workflows/ci-toolchain.yml)
 context=$(mktemp -d "$RUNNER_TEMP/ci-toolchain.XXXXXX")
 trap 'rm -rf -- "$context"' EXIT
 mkdir "$context/requirements"
-cp package.json package-lock.json .github/scripts/hosted_ci.py "$context/"
+cp "${context_files[@]}" "$context/"
 for lock in "${locks[@]}"; do cp "requirements/$lock" "$context/requirements/"; done
-lock_digest=$(sha256sum package-lock.json "${locks[@]/#/requirements/}" | sha256sum | cut -d' ' -f1)
+lock_digest=$(sha256sum -- "$recipe" "${build_files[@]}" "${context_files[@]}" "${locks[@]/#/requirements/}" | sha256sum | cut -d' ' -f1)
 
 docker buildx build --load --platform linux/amd64 --provenance=false --file "$recipe" \
     --build-arg "BASE_IMAGE=$base" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
