@@ -78,7 +78,7 @@ let said:Map<string,ExplainedRule>|null=null,saidKey='',conflicts:Conflict[]=[],
 function loadSentences(){
   if(!dataNow)return;const k=keyOf(dataNow);if(saidKey===k)return;saidKey=k;said=null;conflicts=[];overlaps=new Map();
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
-    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.rule_ids[0]!==c.rule_ids[1]);if(pinned)drawPanel();},
+    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.rule_ids[0]!==c.rule_ids[1]);if(refill)refill();else if(pinned)drawPanel();},
     ()=>{if(saidKey===k)saidKey='';});  // the rows keep the client's sentence; the next draw asks again
 }
 /** A marker with its days as a set and its place in the map's order (every result keeps the server's order). */
@@ -515,13 +515,15 @@ export function unpin(next:()=>unknown=()=>{}){
   if(panelGuard)panelGuard.tryCloseThen(go);else go();
 }
 let panelGuard:ReturnType<typeof guard>|null=null;
+/** The open panel's list drawn again in place, set while it shows its rules (drawPanel). */
+let refill:(()=>void)|null=null;
 const panelOf=new WeakMap<HTMLElement,object>();  // which pinned panel an element shows
 function drawPanel(focus=false){
   // Live refreshes redraw the panel: whoever was typing in its search, or on a rule, stays there.
   const old=host?.querySelector<HTMLElement>(':scope>.rk-panel'),had=old&&document.activeElement instanceof HTMLElement&&old.contains(document.activeElement)?document.activeElement:null;
   const back=had?.matches('input[type=search]')?{search:true,at:(had as HTMLInputElement).selectionStart}:had?.closest('[data-rk-row]')?{row:had.closest('[data-rk-row]')!.getAttribute('data-rk-row')}:null;
   const scroll=old?.querySelector('.rk-body')?.scrollTop||0;
-  panelGuard?.dispose();panelGuard=null;
+  panelGuard?.dispose();panelGuard=null;refill=null;
   // The same panel drawn again (its rules arrived, a live refresh) keeps its element: only its content changes, so
   // nothing holding the panel (focus, a screen reader, a test) loses it.
   const keep=old&&pinned&&panelOf.get(old)===pinned?old:null;
@@ -547,6 +549,9 @@ function drawPanel(focus=false){
   panelOf.set(aside,state);
   if(!ready()){
     body.append(working('Working out which rules apply…'));
+    // Its title holds the keyboard while the rules load, so Esc closes the panel rather than reaching the page behind.
+    const h=aside.querySelector<HTMLElement>('h2');
+    if((focus||had)&&h&&!aside.contains(document.activeElement)){h.tabIndex=-1;h.focus({preventScroll:true});}
     drawWhenReady(state,focus);
     return;
   }
@@ -557,12 +562,12 @@ function drawPanel(focus=false){
   const items=itemsFor(sel);
   const marks=[...new Set(sel.flatMap(markersAt))].filter(m=>t.kind!=='rota'||m.kind!=='rota_adjustment');
   if(many){aside.querySelector('#rk-title')!.textContent=sel.every(x=>x.kind==='session')?plural(sel.length,'session'):`${sel.length} selected`;}
-  const unexplained=items.filter(i=>i.state!=='replaced'&&said?.get(i.rule.id)?.unexplained).length;
+  const unexplained=()=>items.filter(i=>i.state!=='replaced'&&said?.get(i.rule.id)?.unexplained).length;
   const rulesSub=[t.kind==='rota'?dataNow.workspace.name:many?sel.map(x=>x.label).join(' · '):t.sub,plural(items.filter(i=>i.state!=='replaced').length,'rule'),marks.length?plural(marks.length,'exception'):''].filter(Boolean).join(' · ');
   // Who's available is about the rota's dates: its heading line says them (the rules count belongs to the Rules tab).
   const wk=dataNow.workspace,peopleSub=`${wk.name} · ${formatDate(String(wk.starts_on).slice(0,10))} – ${formatDate(lastDay(String(wk.ends_on).slice(0,10)))}`;
   // DL-037: the rules the explainer could not word, counted once at the end of the rules line, in the warning tone.
-  const subOf=(people:boolean)=>sub.replaceChildren(...people?[peopleSub]:[rulesSub,...unexplained?[' · ',unexplainedLine(TERMS.rulesUnexplained(unexplained))]:[]]);
+  const subOf=(people:boolean)=>{const n=unexplained();sub.replaceChildren(...people?[peopleSub]:[rulesSub,...n?[' · ',unexplainedLine(TERMS.rulesUnexplained(n))]:[]]);};
   subOf(t.kind==='rota'&&state.tab==='people');
   const tools=el('div',{class:'rk-tools'});
   // Search only, and only when there is enough to need it (Why panel v2: the list orders itself; no views or switches).
@@ -653,8 +658,18 @@ function drawPanel(focus=false){
     // redraw (the rules' sentences arriving, a live refresh) never drops the keyboard to the page behind the panel.
     const said=(n:Element)=>n.getAttribute('aria-label')||n.textContent,again=had?[...aside.querySelectorAll<HTMLElement>('button,[role=tab],input,select')].find(n=>n.tagName===had.tagName&&said(n)===said(had)):null;
     if(again)again.focus({preventScroll:true});
-    else if(focus||had)requestAnimationFrame(()=>(aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true}));
+    // Now, so a key pressed before the next frame (Esc) reaches the panel, not the page behind it; again on that frame
+    // when what opened it took the focus back meanwhile (a menu closing after its action).
+    else if(focus||had){const into=()=>{if(aside.isConnected&&!aside.contains(document.activeElement))(aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
+      into();requestAnimationFrame(into);}
   }
+  // The rules' sentences arriving draw the list again in place: the panel, its tabs and its key stay the same elements,
+  // so nothing holding them (focus, a screen reader, a reader of the key) is left with a detached one.
+  refill=()=>{const f=document.activeElement instanceof HTMLElement&&list.contains(document.activeElement)?document.activeElement:null;
+    const row=f?.closest('[data-rk-row]')?.getAttribute('data-rk-row'),name=(n:Element)=>n.getAttribute('aria-label')||n.textContent;
+    subOf(t.kind==='rota'&&state.tab==='people');renderList();
+    if(f&&!f.isConnected)(row?list.querySelector<HTMLElement>(`[data-rk-row="${CSS.escape(row)}"] .rk-row-head`)
+      :[...list.querySelectorAll<HTMLElement>('button,input,select')].find(n=>n.tagName===f.tagName&&name(n)===name(f)))?.focus({preventScroll:true});};
 }
 /** The planner's session panel, lent by planner_week.ts (it imports this module, so it registers here). */
 let sessionOpener:((shift:Row)=>boolean)|null=null;
@@ -1011,7 +1026,9 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // A rota whose check changed (a check landing) shows its panel's rows only once its rule map is read again: an open
   // row menu waits for its row's new button (awaitAdoption) instead of closing when the page swaps in.
   const adopt=!keep&&pinned&&!ready()?awaitAdoption(RULE_MORE):()=>{};
-  if(keep){host.append(keep);if(focused)requestAnimationFrame(()=>{if(keep.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});});}
+  // Moving the panel drops its focus: it comes back now (an Esc before the next frame closes the panel, not the
+  // selection behind it) and again on that frame, after the rest of the render.
+  if(keep){host.append(keep);if(focused){const back=()=>{if(keep.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});};back();requestAnimationFrame(back);}}
   else drawPanel();
   // The map is read when it is first needed (a highlight to show, a pinned panel, or the first hover or focus on the
   // schedule), not on every open: opening a view does not wait for it.
