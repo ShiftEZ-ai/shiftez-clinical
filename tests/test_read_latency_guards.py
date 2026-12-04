@@ -17,6 +17,7 @@ class _CurrencyDB:
         self.organisation = organisation
         self.gets = []
         self.revision_reads = 0
+        self.catalogue_revision = 1
 
     def get(self, cls, ident):
         self.gets.append((cls, ident))
@@ -29,25 +30,45 @@ class _CurrencyDB:
     def execute(self, _query):
         # One joined column read per organisation: current department and organisation revisions.
         self.revision_reads += 1
-        row = Row(self.department.id, 1, 1, self.organisation.input_revision, self.organisation.availability_revision)
+        row = Row(self.department.id, 1, self.catalogue_revision, self.organisation.input_revision,
+                  self.organisation.availability_revision)
         return SimpleNamespace(all=lambda: [row])
 
 
-def test_cheap_fingerprints_never_infers_currency_from_a_stale_hint():
+def test_cheap_fingerprints_never_infers_currency_from_a_stale_hint(monkeypatch):
     department_id, organisation_id, workspace_id = (str(uuid4()) for _ in range(3))
     department = SimpleNamespace(id=department_id, organisation_id=organisation_id)
     organisation = SimpleNamespace(id=organisation_id, input_revision=4, availability_revision=9)
-    workspace = SimpleNamespace(id=workspace_id, department_id=department_id, content_revision=12)
+    workspace = SimpleNamespace(id=workspace_id, department_id=department_id, content_revision=12, status='draft')
     token = 'a' * 64
     toolchain = input_manifest.digest(input_manifest.toolchain(snapshots.quota_policy_limit()))
     matching = {'input_manifest': {'token': token, 'dirty_hint': {
         'input_revision': 4, 'availability_revision': 9, 'content_revision': 12,
-        'department_revisions': [[department_id, 1, 1]], 'baseline': [None, None]},
+        'department_revisions': [[department_id, 1, 1]], 'baseline': [None, None],
+        'draft_policy_basis': snapshots.DRAFT_POLICY_BASIS},
         'components': {'toolchain': toolchain}}}
     db = _CurrencyDB(department, organisation)
     assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {workspace_id: token}
-    matching['input_manifest']['dirty_hint']['content_revision'] = 11
+    hint = matching['input_manifest']['dirty_hint']
+    db.catalogue_revision += 1
     assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {}
+
+    confirmed = []
+    changed_token = 'b' * 64
+
+    def full_fingerprint(_db, drafts, *, checks):
+        confirmed.extend(draft.id for draft in drafts)
+        return {workspace_id: changed_token}
+
+    monkeypatch.setattr(snapshots, 'fingerprints', full_fingerprint)
+    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching},
+                                       confirm_catalogue_changes=True) == {workspace_id: changed_token}
+
+    hint['content_revision'] = 11
+    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {}
+    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching},
+                                       confirm_catalogue_changes=True) == {}
+    assert confirmed == [workspace_id]
 
 
 def test_cheap_fingerprints_reuses_shared_currency_rows():
