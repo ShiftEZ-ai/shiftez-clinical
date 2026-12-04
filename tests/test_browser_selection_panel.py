@@ -313,3 +313,26 @@ def test_the_rule_highlight_is_never_under_the_selection_bar(browser, live_serve
         assert apart, (a, b)
     finally:
         context.close()
+
+
+def test_esc_right_after_a_click_closes_the_panel_it_opened(browser, live_server, h):
+    """Issue 2030: the panel took the focus only on the next frame, so an Esc pressed before it reached the page behind
+    the panel, which cleared the selection into the rota's rules and left the panel open. The click and the Esc run in
+    one task here, before any frame."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator'); errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        open_planner(page, w)
+        page.locator('.wk-day[data-rk*="2026-10-05"]').first.focus()  # the rule map is read on the first focus
+        expect(page.locator('.planner-main')).to_have_attribute('data-rk-rules', re.compile(r'^\d+$'))
+        page.evaluate("() => document.activeElement.blur()")
+        page.evaluate("""() => {
+            document.querySelector('.wk-day[data-rk*="2026-10-05"]').click();
+            document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+        }""")
+        expect(page.locator('.rk-panel')).to_have_count(0)
+        expect(page.locator('.rk-selected')).to_have_count(0)
+        assert errors == []
+    finally:
+        context.close()
