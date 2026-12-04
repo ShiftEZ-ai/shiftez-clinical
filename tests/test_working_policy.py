@@ -1091,6 +1091,36 @@ def pytest_runtest_makereport(item, call):
         del good["checks"]
         with self.assertRaises(ValueError): verifier.required_producers(json.dumps(good))
 
+    def test_trusted_verifier_requires_proof_for_an_empty_browser_suite(self):
+        scope = {"tests/test_a.py"}
+        counts = {"unit": 1, "browser": 1}
+        plan = {"smoke": False, "selection": {"reason": "affected"},
+                "suites": {"unit": {"shards": [{"files": sorted(scope)}]}, "browser": {"shards": []}}}
+        browser = "tests/test_browser_a.py"
+        inventory = scope | {browser}
+        rows = b"".join(b"100644 blob " + b"a" * 40 + b"\t" + name.encode() + b"\0"
+                        for name in sorted(inventory))
+        statuses = {name: {"result": "success"} for name in ("checks", "static", "unit")}
+        statuses["browser"] = {"result": "skipped"}
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}):
+            verifier.required_producers(json.dumps(statuses), plan)
+            for status in ("cancelled", "failure", "success"):
+                changed = dict(statuses, browser={"result": status})
+                with self.assertRaises(ValueError):
+                    verifier.required_producers(json.dumps(changed), plan)
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "merge_group"}), self.assertRaises(ValueError):
+            verifier.required_producers(json.dumps(statuses), plan)
+        with patch.object(verifier, "affected_files", return_value=scope) as select:
+            self.assertEqual(verifier.assert_inventory(plan, rows, counts, scope, exact_base=True), scope)
+            select.assert_called_once_with(scope, inventory, exact_base=True)
+            with self.assertRaises(ValueError):
+                verifier.assert_inventory(plan, rows, counts, scope)
+            with self.assertRaises(ValueError):
+                verifier.assert_inventory(plan, rows, counts, exact_base=True)
+        for expected in (None, scope | {browser}):
+            with patch.object(verifier, "affected_files", return_value=expected), self.assertRaises(ValueError):
+                verifier.assert_inventory(plan, rows, counts, scope, exact_base=True)
+
     def test_trusted_candidate_inventory_cannot_shrink(self):
         plan = {"smoke": False, "suites": {"unit": {"shards": [{"files": ["tests/test_a.py"]}]},
                                            "browser": {"shards": [{"files": ["tests/test_browser_a.py"]}]}}}

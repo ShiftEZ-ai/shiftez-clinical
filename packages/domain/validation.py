@@ -7,7 +7,6 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from copy import deepcopy
 from functools import lru_cache
-from math import ceil
 import json
 import pickle
 from datetime import date, datetime, timedelta, timezone
@@ -18,6 +17,7 @@ from .time import configured_duration_matches, aware, duration_hours, local_midn
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
+from .input_manifest import digest
 from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change_points, conditions_match,
                          has_dated_person_lines, has_session_lines, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, scope_applies, scope_matches_throughout)
@@ -33,7 +33,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 50: bind conflict-aware supervision and its trial-cache dependencies to validation results.
 # 53: invalidate checks made without both parent capacity chains.
 # 54: invalidate checks made without overtime permission for extra-cover placements.
-ENGINE_VERSION = "manual-core-54"
+# 55: invalidate checks without the counted population of supervision capacity findings.
+ENGINE_VERSION = "manual-core-55"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -285,6 +286,10 @@ def is_trainee(data, supervision, participant, a, b):
 def trainee_cap(cap, trainees):
     """Trainees one qualified supervisor may take: the duty type's cap, or with no cap every trainee present."""
     return max(trainees, 1) if cap is None else cap
+
+
+def required_supervisors(trainees, capacity):
+    return (trainees + capacity - 1) // capacity
 
 
 def _published_session(data, shift):
@@ -1269,14 +1274,14 @@ def coverage_boundary_inputs(data):
     authority_bounds = {local_midnight(date.fromisoformat(value), zone)
         for value in {r[field] for rows in dated_rows for r in rows
                       for field in ("starts_on", "ends_on") if r.get(field)}}
-    return authority_bounds, boundary_clocks
+    return sorted(authority_bounds), boundary_clocks
 
 
 def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     """Shared cuts for factual presence, availability, qualification and leadership counts."""
     a, b = aware(a), aware(b)
     authority, clocks = coverage_boundary_inputs(data) if inputs is None else inputs
-    points = {a, b, *(t for t in authority if a < t < b)}
+    points = {a, b, *authority[bisect_right(authority, a):bisect_left(authority, b)]}
     start = aware(shift['start'])
     for req in effective_type_definition(data, shift)['requirements']:
         points.update(t for t in (start + timedelta(minutes=req['from_minute']),
@@ -1308,6 +1313,19 @@ def coverage_eligible(data, shift, definition, person_id, a, b):
     return (available_for_coverage(data, person_id, a, b)
             and qualified(data, person_id, shift, definition, a, b)
             and not restriction_blocks(data, person_id, shift, a, b))
+
+
+def duty_requirements(definition, start, end, a, b):
+    return [r for r in definition['requirements'] if start + timedelta(minutes=r['from_minute']) <= a
+            and b <= (start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end)]
+
+
+def staffing_applies(data, policy, shift, a, b, *, scope=None):
+    selector = session_scope(policy['definition']['scope']) if scope is None else scope
+    return (policy['status'] == 'active'
+            and policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
+            and within_dates(policy, a, b, data['organisation']['timezone'])
+            and scope_matches_throughout(data, selector, None, shift, a, b))
 
 
 def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
@@ -1482,7 +1500,7 @@ def companion_population(data, rule, shift, a, b, available, supervision):
     return supervisors, trainees
 
 
-def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, available=None):
+def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, available=None, include_credit=True):
     """One line's distinct-person staffing observations, including triggers and permitted overflow."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     pooled = rule.get('aggregation', 'assignment') != 'assignment'
@@ -1501,21 +1519,25 @@ def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, ava
             supervisors, trainees = companion_population(data, rule, shift, a, b, by_person, definition.get('supervision'))
             if not supervisors:
                 return []
+            minimum = rule['minimum']
+            required = minimum * len(supervisors)
+            if not include_credit:
+                return [{'required': required}]
             pairs = defaultdict(dict)
             for pid in trainees:
                 pairs[by_person[pid].get('supervisor_person_id')][pid] = 1
-            minimum = rule['minimum']
             shortfalls = {}
             for pid in sorted(supervisors):
                 count = len(staffing_credit(data, policy, shift, a, b, pairs.get(pid, {})))
                 if count < minimum:
                     shortfalls[pid] = minimum - count
-            required = minimum * len(supervisors)
             return [{'required': required, 'available': required - sum(shortfalls.values()),
                      'supervisor_shortfalls': shortfalls}]
         if (rule.get('when_person_ids') or rule.get('when_conditions')) and not any(
                 cover_trigger_ids(data, rule, peer, (p['person_id'] for p in present(peer))) for peer in peers):
             return []
+        if not include_credit:
+            return [{'required': rule['minimum']}]
         people = {pid for peer in peers for pid in staffing_credit(data, policy, peer, a, b,
             {p['person_id']: 1 for p in (available if available is not None and peer['id'] == shift['id'] else
                 rule_coverage_people(data, peer, a, b, presence=presence))})}
@@ -1661,7 +1683,7 @@ def workload_gaps(data, rule, selected, targets):
 
 
 def supervision_capacity(data, rule, paired, a, b, *, supervisor_id):
-    """Named trainee load and permitted capacity, including explicitly configured rank-limited overflow."""
+    """Named trainee counts, permitted overflow and the exact trainee rows that counted."""
     selected = set(rule['trainee_category_ids'])
     counted = [p for p in paired if not selected or selected.intersection(categories_for(data, p['person_id'], a, b))]
     overflow_ranks = set(rule.get('overflow_category_ids', []))
@@ -1670,7 +1692,7 @@ def supervision_capacity(data, rule, paired, a, b, *, supervisor_id):
     detail = {'maximum': rule['maximum'], 'scheduled': len(counted)}
     if rule.get('overflow_maximum', 0):
         detail.update(supervisor_person_id=supervisor_id, permitted_extra=extra, permitted_maximum=rule['maximum'] + extra)
-    return detail
+    return detail, counted
 
 
 def supervision_counts(data, policy, shift, a, b, *, available=None):
@@ -1685,8 +1707,8 @@ def supervision_counts(data, policy, shift, a, b, *, available=None):
     for supervisor in available:
         pid = supervisor['person_id']
         if qualified_supervisor(data, shift, supervisor, a, b, definition=definition) and policy_applies(data, policy, pid, shift, a, b):
-            detail = supervision_capacity(data, rule, [p for p in trainees if p.get('supervisor_person_id') == pid], a, b,
-                                          supervisor_id=pid)
+            detail, _ = supervision_capacity(data, rule, [p for p in trainees if p.get('supervisor_person_id') == pid],
+                                             a, b, supervisor_id=pid)
             rows.append((pid, detail))
     return rows
 
@@ -2024,7 +2046,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         return True
 
     def add(code, message, shift=None, person=None, a=None, b=None, severity="error", rule=None, extra=None,
-            explanation=None):
+            explanation=None, counted_trainees=None):
         policy = rule if isinstance(rule, dict) else policies_by_id.get(rule)
         if isinstance(rule, dict):
             line = rule.get('template_line') or {}
@@ -2044,7 +2066,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # Keep the approved-leave duty fact on the finding itself so the
             # Fix list can group it with any related quota observations.
             extra = {**(extra or {}), **leave_classification}
-        key = (code, shift, person, str(a), str(b), rule, str(extra))
+        # Keep a comparable population without copying trainee identities into the finding.
+        population = digest(sorted(p['person_id'] for p in counted_trainees)) if counted_trainees is not None else None
+        key = (code, shift, person, str(a), str(b), rule, str(extra), population)
         if key in seen:
             return
         seen.add(key)
@@ -2063,6 +2087,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                          "shift_id": shift, "person_id": person, "start": a.isoformat() if a else None,
                          "end": b.isoformat() if b else None, "rule_id": rule, "detail": extra,
                          "outside_rota": outside, **leave_classification, **(explanation or {}),
+                         **({"supervision_population": population} if population is not None else {}),
                          **({"window": {"start": a.isoformat(), "end": b.isoformat()}} if outside else {})})
 
     if data.get('operational'):
@@ -2277,7 +2302,6 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         person_ids = [p["person_id"] for p in shift["participants"]]
         if len(person_ids) != len(set(person_ids)):
             add("DUPLICATE_PARTICIPATION", "A session cannot contain the same person twice", sid)
-        typ = data["types"][shift["assignment_type_id"]]
         definition = definitions[sid]
         extra_cover = definition.get('extra_cover', False)
         if extra_cover and person_ids and '_overtime_originals' not in data:
@@ -2380,8 +2404,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                          if any(lo <= a and b <= hi for lo, hi in presence[(sid, p["person_id"])])]
             available = coverage_people(shift, a, b)
             caps = {p["person_id"]: capabilities_for(data, p["person_id"], shift, a, b) for p in available}
-            applicable = [r for r in definition["requirements"] if start + timedelta(minutes=r["from_minute"]) <= a
-                          and b <= (start + timedelta(minutes=r["to_minute"]) if r.get("to_minute") is not None else end)]
+            applicable = duty_requirements(definition, start, end, a, b)
             empty_open_extra = is_open_extra_cover(definition) and not shift['participants']
             headcount_gap = any(len(available) < r["minimum"] for r in applicable)
             derived_findings = []
@@ -2391,9 +2414,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             for policy in staffing:
                 rule = policy["definition"]["rule"]
                 scope = policy["definition"]["scope"]
-                selector = session_scope(scope)
-                if (policy["status"] != "active" or policy["department_id"] != typ["department_id"]
-                        or not within_dates(policy, a, b, zone) or not scope_matches_throughout(data, selector, None, shift, a, b)):
+                if not staffing_applies(data, policy, shift, a, b):
                     continue
                 if rule['kind'] == 'maximum_participants':
                     peers = [shift]
@@ -2478,8 +2499,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 trainees = [p for p in available if is_trainee(data, supervision, p, a, b)]
                 supervisors = [p for p in available if qualified_supervisor(data, shift, p, a, b, definition=definition)]
                 supervisor_ids = {p['person_id'] for p in supervisors}
+                paired_by_supervisor = defaultdict(list)
                 for trainee in trainees:
                     pair = trainee.get('supervisor_person_id')
+                    if pair in supervisor_ids:
+                        paired_by_supervisor[pair].append(trainee)
                     for message, policy in pairing_obligations(data, shift, trainee, supervisor_ids, a, b, counted_policies):
                         add('SUPERVISION_PAIRING', message, sid, trainee['person_id'], a, b, rule=policy)
                     # A required attachment: with the consultant here and able to supervise, the trainee is theirs.
@@ -2490,15 +2514,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             sid, trainee['person_id'], a, b, extra={'supervisor_person_id': required[0]})
                 cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainees))
                 for supervisor_id in supervisor_ids:
-                    paired = sum(p.get('supervisor_person_id') == supervisor_id for p in trainees)
-                    if paired > cap:
+                    paired = paired_by_supervisor[supervisor_id]
+                    if len(paired) > cap:
                         add('SUPERVISOR_CAPACITY', 'Named supervision exceeds this supervisor’s configured capacity',
-                            sid, supervisor_id, a, b, extra={'maximum': cap, 'scheduled': paired})
+                            sid, supervisor_id, a, b, extra={'maximum': cap, 'scheduled': len(paired)},
+                            counted_trainees=paired)
                 for supervisor_id in supervisor_ids:
                     limits = supervision_limit_policies(data, shift, supervisor_id, a, b, policies=counted_policies)
+                    paired = paired_by_supervisor[supervisor_id]
                     for policy in limits:
                         rule = policy['definition']['rule']
-                        paired = [p for p in trainees if p.get('supervisor_person_id') == supervisor_id]
                         selected = set(rule['trainee_category_ids'])
                         if rule['mode'] == 'allowed_ranks':
                             for trainee in paired:
@@ -2506,11 +2531,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                     add('SUPERVISION_RANK', 'This supervisor is restricted from supervising the trainee rank',
                                         sid, trainee['person_id'], a, b, rule=policy, extra={'supervisor_person_id': supervisor_id})
                         else:
-                            detail = supervision_capacity(data, rule, paired, a, b, supervisor_id=supervisor_id)
-                            count, extra = detail['scheduled'], detail.get('permitted_extra', 0)
-                            if count > rule['maximum'] + extra:
+                            detail, counted = supervision_capacity(data, rule, paired, a, b, supervisor_id=supervisor_id)
+                            count = detail['scheduled']
+                            if count > detail.get('permitted_maximum', detail['maximum']):
                                 add('SUPERVISOR_SCOPED_CAPACITY', 'Named supervision exceeds the configured rank-specific capacity',
-                                    sid, supervisor_id, a, b, rule=policy, extra=detail)
+                                    sid, supervisor_id, a, b, rule=policy, extra=detail, counted_trainees=counted)
                             elif count > rule['maximum']:
                                 add('CAPACITY_OVERFLOW', 'Named supervision uses explicitly permitted extra places',
                                     sid, supervisor_id, a, b, severity='warning', rule=policy, extra=detail)
@@ -2563,7 +2588,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                     else requested_severity)
                         add('SUPERVISION_LEVEL', 'Selected members are not spread evenly across session supervisors',
                             sid, a=a, b=b, severity=severity, rule=spread, extra={**detail, 'maximum_gap': spread_gap(spread)})
-                supervision_cover = {'required': ceil(len(trainees) / cap), 'available': len(supervisors)}
+                supervision_cover = {'required': required_supervisors(len(trainees), cap), 'available': len(supervisors)}
                 place_requirements.append(supervision_cover)
                 if len(trainees) > len(supervisors) * cap:
                     add("SUPERVISION_GAP", "Qualified available supervision capacity is insufficient", sid, a=a, b=b,

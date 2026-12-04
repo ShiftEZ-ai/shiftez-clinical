@@ -729,5 +729,10 @@
     "class": "additive",
     "sha256": "36b8d013a003406f03f454d628a5dbc49f0cf71f5bf7c699e3bdf02e522a7fdb",
     "review": "Adds two partial unique indexes after read-only duplicate prechecks, without updating or removing any existing rows."
+  },
+  "0163_service_location_codes": {
+    "class": "additive",
+    "sha256": "892f54594e680390b076f186d2cef0b75d5b76579bca4a53746c2b648aa10138",
+    "review": "Adds an optional short code to services and locations with an empty default and preserves every existing row without a backfill."
   }
 }

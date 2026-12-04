@@ -14,7 +14,7 @@ from apps.api.services.people import CONTACT_FIELDS
 from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 from .governance_support import identity
 
-CONTACT = {'work_email': 'private@example.test', 'work_phone': '+966 11 555 0199',
+CONTACT = {'work_email': 'private@example.test', 'work_phone': '+1 555 0199',
            'work_extension': '777-secret', 'pager': '888-secret'}
 
 

@@ -386,7 +386,12 @@ def direct_test_owners(changed, candidate_tests):
             # Every page uses these modules, so a name match cannot find their browser consumers.
             owners |= {test for test in files if suite(test) == "browser"}
         if path in candidate_tests:
-            owners.add(path)
+            # A test module can also supply fixtures or be loaded by a literal module name.
+            module = Path(path).stem
+            literal = re.compile(r"(['\"])(?:tests\.)?" + re.escape(module) + r"\1")
+            readers = {source for source, text in texts.items()
+                       if mentions(path, source, text, names=False) or literal.search(text)}
+            owners |= (closure(reverse, {path} | readers) & files.keys()) | {path}
         if not owners:
             return None
         selected.update(owners)
