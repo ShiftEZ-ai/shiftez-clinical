@@ -15,37 +15,57 @@ from .common import expected
 digest = lambda token: hashlib.sha256(token.encode()).hexdigest()
 
 
-def active_feed(db, actor):
-    return db.scalar(select(m.CalendarFeed).where(m.CalendarFeed.identity_id == actor.identity_id,
-        m.CalendarFeed.department_id == actor.department_id, m.CalendarFeed.revoked.is_(False)))
+def feed_binding(db, actor):
+    # Each create keeps its row; Stop marks it revoked. Read both facts in the same snapshot.
+    row = db.execute(select(m.CalendarFeed, func.count().over()).where(
+        m.CalendarFeed.identity_id == actor.identity_id, m.CalendarFeed.department_id == actor.department_id
+    ).order_by(m.CalendarFeed.revoked).limit(1)).first()
+    feed, created = row if row else (None, 0)
+    active = feed if feed and not feed.revoked else None
+    return active, 2 * created + (1 if active is None else 0)
 
 
 def feed_command(db, actor, command):
     require(bool(actor.person_id), "PERSON_REQUIRED", "Your account is not linked to a person in the rota", 409)
-    old = active_feed(db, actor)
+    old, binding_revision = feed_binding(db, actor)
     if command.kind == "calendar_feed.settings":
         value = s.CalendarFeedSettingsInput.model_validate(command.payload)
         require(old is not None, "NOT_FOUND", "Create a calendar link before changing its settings", 404)
+        require(command.target_id is None or command.target_id == old.id, "STALE_REVISION",
+                "Your calendar link has changed. Review its current settings.", 409)
         expected(old, command.expected_revision)
-        ids = set(value.hidden_event_type_ids)
-        available = set(db.scalars(select(m.EventType.id).where(m.EventType.department_id == actor.department_id,
-            m.EventType.id.in_(ids))))
-        require(ids <= available, "NOT_FOUND", "Event type not found", 404)
-        old.hidden_event_type_ids = sorted(ids)
+        if "hidden_event_type_ids" in value.model_fields_set:
+            ids = set(value.hidden_event_type_ids)
+            available = set(db.scalars(select(m.EventType.id).where(m.EventType.department_id == actor.department_id,
+                m.EventType.id.in_(ids))))
+            require(ids <= available, "NOT_FOUND", "Event type not found", 404)
+            old.hidden_event_type_ids = sorted(ids)
+        old.detail = value.detail or old.detail
         old.revision += 1
-        return {"active": True, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids}
+        return {"active": True, "id": old.id, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids,
+                "detail": old.detail}
+    if "if_inactive" in command.payload:
+        require(command.kind == "calendar_feed.create" and command.target_id is None
+                and command.payload["if_inactive"] is True, "VALUE_INVALID", "Use Subscribe to start an inactive link.", 422)
+        require(command.expected_revision is not None, "REVISION_REQUIRED", "Reload the calendar settings before subscribing.", 428)
+        require(old is None and command.expected_revision == binding_revision, "STALE_REVISION",
+                "Your calendar link has changed. Review its current settings.", 409)
+    if command.target_id is not None:
+        require(old is not None and old.id == command.target_id, "STALE_REVISION",
+                "Your calendar link has changed. Review its current settings.", 409)
     if old:
         old.revoked, old.revision = True, old.revision + 1
     if command.kind == "calendar_feed.revoke":
         return {"revoked": bool(old)}
     token = secrets.token_urlsafe(32)
     feed = m.CalendarFeed(department_id=actor.department_id, identity_id=actor.identity_id,
-        person_id=actor.person_id, token_hash=digest(token), hidden_event_type_ids=list(old.hidden_event_type_ids or []) if old else [])
+        person_id=actor.person_id, token_hash=digest(token), hidden_event_type_ids=list(old.hidden_event_type_ids or []) if old else [],
+        **({"detail": old.detail} if old else {}))
     db.add(feed)
     db.flush()
     # The secret is shown once; only its hash is stored.
-    return {"created": True, "path": f"/calendar/{token}.ics", "revision": feed.revision,
-            "hidden_event_type_ids": feed.hidden_event_type_ids}
+    return {"created": True, "id": feed.id, "path": f"/calendar/{token}.ics", "revision": feed.revision,
+            "hidden_event_type_ids": feed.hidden_event_type_ids, "detail": feed.detail}
 
 
 def feed_calendar(db, token):
@@ -63,7 +83,7 @@ def feed_calendar(db, token):
     feed.last_used_at = utc_now()
     department = db.get(m.Department, feed.department_id)
     return calendar_feed(publication_calendars(db, pubs, feed.person_id, zone),
-                          feed.person_id, f"{department.name} rota",
+                          feed.person_id, f"{department.name} rota", detail=feed.detail,
                           events=feed_events(db, feed, since))
 
 

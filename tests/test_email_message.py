@@ -54,7 +54,7 @@ def test_event_invitation_matches_feed_uid_revision_times_and_cancellation(cance
     method = "CANCEL" if cancelled else "REQUEST"
     assert attachment.get_content_type() == "text/calendar" and attachment.get_param("method") == method
     invitation = attachment.get_content().replace("\r\n ", "")
-    feed = calendar_feed([], "person", "Schedule", events=[event]).replace("\r\n ", "")
+    feed = calendar_feed([], "person", "Schedule", detail="generic", events=[event]).replace("\r\n ", "")
     assert "DTSTAMP:20261001T060000Z" in feed
     for prop in ["UID:event-canonical-occurrence@rota.invalid", "SEQUENCE:3", "DTSTART:20261004T060000Z",
                  "DTEND:20261004T070000Z", "RRULE:FREQ=WEEKLY;COUNT=4", "EXDATE:20261011T060000Z",

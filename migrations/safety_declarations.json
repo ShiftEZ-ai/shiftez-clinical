@@ -734,5 +734,10 @@
     "class": "additive",
     "sha256": "892f54594e680390b076f186d2cef0b75d5b76579bca4a53746c2b648aa10138",
     "review": "Adds an optional short code to services and locations with an empty default and preserves every existing row without a backfill."
+  },
+  "0164_calendar_feed_detail": {
+    "class": "additive",
+    "sha256": "8e4a3b962af5d951d96623ea4bf1203f3941f3c2c67cf1be7c77c43e46bf0eba",
+    "review": "Adds a calendar link detail column with the private default without rewriting existing rows."
   }
 }

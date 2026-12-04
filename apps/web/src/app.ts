@@ -51,7 +51,7 @@ import {setupGuidePage,setupSteps,dataHealth,missingSetup,stepDone,setupCounts,t
 /** SW3-D-11: the last read of ranks sharing a short code (Data health and its nav count). */
 let rankCodeClashes:RankCodeClash[]=[];
 import {staffImportSection} from './staff_import.js';
-import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,request,newest,background,leavePage,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,refreshSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoRefused,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
+import {pageReadSignal,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,request,newest,background,leavePage,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,refreshSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoRefused,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,type BulkAction,type SelectionValue} from './bulk.js';
@@ -93,7 +93,8 @@ import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimali
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
-import {notificationsPanel,notificationPolicyPage,unreadCount} from './notifications.js';
+import {notificationsPanel,notificationPolicyPage,unreadCount,DETAILS} from './notifications.js';
+import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
@@ -1235,7 +1236,7 @@ window.addEventListener('rota-conflict',e=>{const d=(e as CustomEvent).detail;if
 // The one generic message for a refused change, said once: never when a form shows the server's words itself (owned,
 // api.ts ownErrors) or a refused rota decision says what happened (current, settledWords). Its advice fits the code.
 window.addEventListener('rota-conflict',e=>{const d=(e as CustomEvent).detail||{};
-  if(d.current||d.owned||d.code==='STALE_INPUTS'&&(autoChecking||!ROTA_DECISIONS.has(d.kind)))return;
+  if(d.kind==='calendar_feed.settings'||d.current||d.owned||d.code==='STALE_INPUTS'&&(autoChecking||!ROTA_DECISIONS.has(d.kind)))return;
   if(d.code==='STALE_INPUTS'){notify('Rules, people or availability changed since this rota was checked, so it cannot go ahead as it is. It needs to be checked again (a coordinator reopens and resubmits it).','error');return;}
   // An Assign is bound to the fingerprint its candidates were checked under (PERF async fill-options): its stale is theirs.
   if(d.code==='STALE_PREVIEW'&&d.kind==='shift.update'){notify('Who can work this session changed since it was checked, so nothing was assigned. Check who can work it again.','error');return;}
@@ -1449,11 +1450,17 @@ const replaceAddress=history.replaceState.bind(history);
 history.replaceState=(state:unknown,unused:string,url?:string|URL|null)=>{replaceAddress(state??history.state,unused,url);if(url!=null)routeSeen=location.hash;};
 const stepOf=():number|null=>typeof history.state?.step==='number'?history.state.step:null;
 let shownStep=0;
-/** The calendar link just made (shown once), or the note that it cannot be shown again: it outlives a live redraw of
- *  Exports (one follows calendar_feed.create), not a visit (openPage clears it). */
-let feedShown:{path?:string;recovered:boolean}|null=null;
-/** The connected Exports panel's draw: a reply to New link or Subscribe draws there, even if a live redraw replaced the panel that asked. */
-let feedDraw:((next?:typeof feedShown)=>Promise<void>)|null=null;
+/** A one-time link and its status belong to this visit. A redraw may build a new panel while the old one is still visible. */
+type ActiveFeed={active:true;id:string;revision:number;binding_revision:number;detail:string;last_used_at?:string|null};
+type FeedStatus=ActiveFeed|{active:false;id:null;revision:null;binding_revision:number};
+type FeedVisit={
+  state?:FeedStatus;shown?:{id?:string;path?:string;recovered:boolean};uncertain?:boolean;dismiss?:()=>void;announced?:FeedStatus;
+  unknown:Set<{through:number;binding:boolean;state:FeedStatus}>;
+  bindingFloor:number;retired:Set<string>;minimumRevision:number;acceptedRead:number;accessBarrier:number;readGeneration:number;targetGeneration:number;linkCommand:number;panels:Map<HTMLElement,()=>void>;
+};
+const newFeedVisit=():FeedVisit=>({unknown:new Set(),bindingFloor:0,retired:new Set(),minimumRevision:0,acceptedRead:0,accessBarrier:0,readGeneration:0,targetGeneration:0,linkCommand:0,panels:new Map()});
+let feedVisit=newFeedVisit();
+function leaveFeed(){const old=feedVisit;feedVisit=newFeedVisit();old.dismiss?.();old.panels.clear();delete old.shown;}
 /** A ?shift= link's session as it is now (Show on schedule from the Issues page, Home, a profile): said in the session's
  *  own words whenever the view moves for it, never a silent jump (Design Lead, f7). */
 const SESSION_MOVED=(day:string)=>`This session moved to ${day}`,SESSION_REMOVED='This session was removed';
@@ -1478,7 +1485,7 @@ function navigate(target:string){
  *  in the background (api.ts keptReads): a changed answer redraws it quietly, as a live update does (never under an
  *  open menu, dialog or field: the redraw is then owed); a failed check marks the page out of date. */
 function openPage():Promise<void>{
-  feedShown=null;
+  leaveFeed();
   const serial=renderSerial+1;
   return keptReads(renderPage,error=>{if(renderSerial!==serial||!me)return;
     if(error){showStale(true,error);return;}
@@ -1873,7 +1880,7 @@ async function drawPage(live=false){
   // Pages that use deferred lists wait for them; Home and messages read their own bounded endpoints.
   try{if(needsDeferredCatalogues())await ensureCatalogues();
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
-    home:t=>{const phone=phoneLite();return homePage(ctx(),t,{openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:subscriptionPanel,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
+    home:t=>{const phone=phoneLite(),visit=feedVisit;return homePage(ctx(),t,{openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:()=>subscriptionPanel(visit),phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
     schedule:schedulePage,
     requests:t=>requestsPage(ctx(),t,{query:routeQuery,setQuery:q=>{routeQuery=q;history.replaceState(null,'',routeHash(view,routeParts,q));},
       showDay:(day,person)=>navigate(routeHash('schedule',['week',day],{person}).slice(1))}),
@@ -4974,7 +4981,7 @@ function settingsMoved(e:unknown,slot:HTMLElement,what:string,reload:()=>void){
 let keptAccess:Row|null=null,accessRead:Promise<Row>|null=null;
 // Reads that belong to the signed-in account: a sign-out or account switch (clearSessionState) forgets them, so the next
 // account never sees the last one's Access, leave, checks or counts.
-onSessionReset(()=>{keptAccess=null;accessRead=null;baselineDriftCache.clear();rankCodeClashes=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();
+onSessionReset(()=>{leaveFeed();keptAccess=null;accessRead=null;baselineDriftCache.clear();rankCodeClashes=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();
   pillCounts.clear();leaveRead=null;draftChoice=null;});
 async function settingsSaved(result:Row,access?:Row|null){
   if(result.organisation)me!.organisation=result.organisation;if(result.department)me!.department=result.department;
@@ -7066,9 +7073,11 @@ async function workloadPage(target:HTMLElement){
  * Every row draws at once (I-13); only the Personal calendar row waits for the version's people, and a failure there
  * says so in that row. No report is built until a file is asked for. */
 async function exportsPage(target:HTMLElement){
+  const visit=feedVisit,serial=renderSerial;
   const pub=await publicationSource(target,'Exports','Files are copies of this version: they do not change when the rota is amended.');
   // Staff mostly want their duties in their own calendar: the subscription comes first for them.
-  const subscription=me?.person_id?await subscriptionPanel():null;
+  if(visit!==feedVisit||serial!==renderSerial)return;
+  const subscription=me?.person_id?subscriptionPanel(visit):null;
   const full=holdsLists(catalogues);
   if(subscription&&!full)target.append(subscription);
   if(!pub)target.append(nothingPublished(allowed('schedule')?button('Open Schedule',()=>navigate('schedule'),'secondary'):null));
@@ -7112,20 +7121,64 @@ async function exportsPage(target:HTMLElement){
 /** Subscribe once: a private link your calendar app refreshes, so amendments and swaps appear by themselves.
  *  Two rows once subscribed (I-21): the calendar apps, then the link with Copy and a ⋯ menu; replacing or stopping the
  *  link ends the old one, so both ask with the same-button confirm. */
-async function subscriptionPanel(){
-  const box=el('section',{class:'panel subscription'});
+function subscriptionPanel(visit:FeedVisit){
+  const box=el('section',{class:'panel subscription'}),here=()=>visit===feedVisit;
+  if(!here())return box;
   // D-057: the ⋯ menu stays open across a redraw of this panel or its page (a live update after the link changed):
   // it moves to the redrawn button and its items are the panel's as drawn now (menuSource); an item closes whichever
   // menu holds it (closePopover), as a redrawn panel never had the menu's own close.
   let items:()=>HTMLElement[]=()=>[];
   menuSource(box,()=>items());
-  const draw=async(next?:typeof feedShown)=>{
-    if(next!==undefined)feedShown=next;
-    const state=await get<Row>('/api/calendar-feed',{fresh:true}),path=state.active?feedShown?.path:undefined,recovered=!!feedShown?.recovered;
+  const paint=()=>{for(const panel of visit.panels.values())panel();};
+  function unconfirmed(state:FeedStatus,binding:boolean,through=visit.readGeneration){
+    const current=visit.state;
+    if(!current||current.binding_revision!==state.binding_revision||!binding&&current.active&&state.active&&current.revision>state.revision)return;
+    const evidence={through,binding,state};visit.unknown.add(evidence);
+    visit.uncertain=true;visit.dismiss?.();delete visit.announced;paint();return evidence;
+  }
+  async function write<T>(kind:string,payload:Record<string,unknown>,state:FeedStatus,revision?:number){
+    let pending:ReturnType<typeof unconfirmed>;
+    const access=visit.accessBarrier,checking=(e:Event)=>{
+      if(here()&&access===visit.accessBarrier&&(e as CustomEvent).detail.payload===payload)pending=unconfirmed(state,kind!=='calendar_feed.settings',Infinity);
+    };
+    window.addEventListener('rota-save-checking',checking);
+    try{return await command<T>(kind,payload,state.id??undefined,revision);}
+    finally{if(pending)pending.through=visit.readGeneration;window.removeEventListener('rota-save-checking',checking);}
+  }
+  const observe=(state:FeedStatus,read?:number)=>{
+    const known=visit.state;
+    if(!Number.isSafeInteger(state.binding_revision)||state.binding_revision<Math.max(1,known?.binding_revision??0,visit.bindingFloor))return false;
+    if(state.active&&visit.retired.has(state.id))return false;
+    if(known?.active&&state.active&&known.id===state.id&&state.revision<Math.max(known.revision,visit.minimumRevision))return false;
+    for(const unknown of visit.unknown){
+      if(read!==undefined&&read>unknown.through)continue;
+      // A fresh status can confirm even an unchanged result. Older evidence must prove that the input was superseded.
+      const advanced=state.binding_revision>unknown.state.binding_revision||!unknown.binding&&state.active&&unknown.state.active&&state.id===unknown.state.id&&state.revision>unknown.state.revision;
+      if(!advanced)return false;
+    }
+    visit.unknown.clear();
+    const announced=visit.announced;
+    if(announced&&(announced.id!==state.id||announced.revision!==state.revision)){
+      visit.dismiss?.();delete visit.dismiss;delete visit.announced;
+    }
+    if(!known||known.binding_revision!==state.binding_revision){
+      if(known?.active)visit.retired.add(known.id);
+      visit.targetGeneration++;visit.minimumRevision=0;
+    }
+    visit.state=state;visit.uncertain=false;return true;
+  };
+  const render=(state:FeedStatus)=>{
+    const shown=visit.shown,matched=state.active&&shown?.id===state.id;
+    const path=matched?shown?.path:undefined,recovered=shown?.recovered&&(matched||!shown.id);
     // The link is a bearer credential: data-private keeps it out of every feedback picture (CC-01).
     const url=path?location.origin+path:'';
     const link=url?el('input',{type:'text',readonly:true,value:url,class:'feed-url','aria-label':'Your private calendar link','data-private':''}) as HTMLInputElement:null;
-    const copy=url?withIcon(button('Copy link',async()=>{try{await navigator.clipboard.writeText(url);notify('Link copied. Add it in your calendar app as a subscription (from URL).','success');}catch{link!.select();}},'secondary'),'copy'):null;
+    const currentLink=()=>here()&&visit.state?.id===state.id&&visit.shown?.path===path;
+    const copy=url?withIcon(button('Copy link',async()=>{
+      if(!currentLink())return;
+      try{await navigator.clipboard.writeText(url);if(currentLink())notify('Link copied. Add it in your calendar app as a subscription (from URL).','success');}
+      catch{if(currentLink())document.querySelector<HTMLInputElement>('#main .subscription .feed-url')?.select();}
+    },'secondary'),'copy'):null;
     // One tap per calendar app: webcal opens Apple Calendar or the Outlook app; Google and Outlook on the web take the link as a parameter.
     const webcal=url.replace(/^https?:/,'webcal:');
     const apps=url?el('div',{class:'subscription-apps'},el('span',{class:'muted'},'Add to'),
@@ -7133,15 +7186,92 @@ async function subscriptionPanel(){
       el('a',{class:'button secondary',href:'https://calendar.google.com/calendar/r?cid='+encodeURIComponent(webcal),target:'_blank',rel:'noopener noreferrer'},'Google Calendar'),
       el('a',{class:'button secondary',href:`https://outlook.office.com/calendar/0/addfromweb?url=${encodeURIComponent(url)}&name=Rota`,target:'_blank',rel:'noopener noreferrer'},'Outlook on the web')):null;
     // Focus follows the change: the new link, or Subscribe once sharing stopped (not dropped to the page).
-    const settle=()=>document.querySelector<HTMLElement>('#main .subscription')?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
-    const renew=()=>command<Row>('calendar_feed.create',{}).then(r=>(box.isConnected||!feedDraw?draw:feedDraw)({path:r.path,recovered:!r.path})).then(settle);
+    const settle=()=>{if(here())document.querySelector<HTMLElement>('#main .subscription')?.querySelector<HTMLElement>('.feed-url, button.primary, [aria-label="More link actions"]')?.focus();};
+    const changeLink=async(create:boolean)=>{
+      if(!here())return;
+      const turn=++visit.linkCommand,target=visit.targetGeneration,started=visit.readGeneration,access=visit.accessBarrier;
+      try{
+        const subscribe=create&&!state.active;
+        const result=await write<Row>(create?'calendar_feed.create':'calendar_feed.revoke',subscribe?{if_inactive:true}:{},state,subscribe?state.binding_revision:undefined);
+        if(!here())return;
+        if(turn!==visit.linkCommand||access!==visit.accessBarrier){await draw();return;}
+        // A receipt identifies the old link (or the new secret), never the current subscription.
+        if(state.active)visit.retired.add(state.id);
+        if(create&&(!result.id||!visit.retired.has(result.id)))visit.shown={id:result.id,path:result.path,recovered:!result.path};
+        else if(visit.shown?.id===state.id)delete visit.shown;
+        visit.bindingFloor=Math.max(visit.bindingFloor,state.binding_revision+1);
+        if(target===visit.targetGeneration){
+          visit.acceptedRead=Math.max(visit.acceptedRead,started);
+          visit.uncertain=true;visit.dismiss?.();delete visit.announced;paint();
+        }
+        await draw();
+        if(!here()||turn!==visit.linkCommand||visit.uncertain)return;
+        const current=visit.state;
+        if(current&&(create?current.active&&(!result.id||current.id===result.id):!current.active)){
+          settle();if(!create){visit.dismiss?.();visit.announced=current;visit.dismiss=notify('Calendar link stopped.');}
+        }
+      }catch(error){
+        if(!here()||turn!==visit.linkCommand||access!==visit.accessBarrier||sessionChanged(error))return;
+        if(error instanceof ApiError&&(error.code==='SAVE_UNCONFIRMED'||error.code==='STALE_REVISION')){
+          if(error.code==='STALE_REVISION'){
+            if(state.active)visit.retired.add(state.id);
+            visit.bindingFloor=Math.max(visit.bindingFloor,state.binding_revision+1);
+          }
+          unconfirmed(state,true);
+          void draw();
+        }
+        reportError(error);
+      }
+    };
     const more=state.active?opens(el('button',{type:'button',class:'icon-button','aria-label':'More link actions','data-tip':'More link actions'},icon('dots')),'menu'):null;
     // Each item carries its consequence as help, so they are built here (menuItem) and handed to the shared menu.
     items=()=>[
-      armed(menuItem('New link','reset',()=>{closePopover();return renew();},{'data-tip':'The current link stops working.'})),
-      armed(menuItem('Stop sharing','close',async()=>{closePopover();await command('calendar_feed.revoke',{});await (box.isConnected||!feedDraw?draw:feedDraw)(null);settle();notify('Calendar link stopped.');},{'data-tip':'The link stops working; your calendar app keeps nothing new.'}))];
+      armed(menuItem('New link','reset',()=>{closePopover();return changeLink(true);},{'data-tip':'The current link stops working.'})),
+      armed(menuItem('Stop sharing','close',()=>{closePopover();return changeLink(false);},{'data-tip':'The link stops working; your calendar app keeps nothing new.'}))];
     more?.addEventListener('click',()=>{menu(more,'More link actions',items,{placement:'below-end',keep:'.subscription [aria-label="More link actions"]'});});
-    const subscribe=state.active?null:button('Subscribe in my calendar',renew,'primary');
+    const subscribe=state.active?null:button('Subscribe in my calendar',()=>changeLink(true),'primary');
+    // How much each duty shows in the calendar app: the notification detail levels; the server's default is the least.
+    const shows:Record<string,string>={generic:'“Duty” and times',event:'Duty type and times',event_date:'Duty type, place, role and times'};
+    const setDetail=async(link:ActiveFeed,to:string,undo=false)=>{
+      if(!here())return;
+      const access=visit.accessBarrier;
+      try{
+        const saved=await write<Omit<ActiveFeed,'binding_revision'>>('calendar_feed.settings',{detail:to},link,link.revision);
+        if(!here()||access!==visit.accessBarrier)return;
+        const current=visit.state;
+        if(!current?.active||current.id!==saved.id){void draw();return;}
+        const confirmed={...current,...saved};
+        if(!observe(confirmed)){void draw();return;}
+        void draw();
+        visit.dismiss?.();
+        visit.announced=confirmed;
+        visit.dismiss=undo?notify('Undone.'):notify(`Calendar shows: ${DETAILS.find(d=>d.value===saved.detail)!.label}.`,'success',
+          {label:'Undo',run:()=>setDetail(confirmed,link.detail,true)});
+      }catch(error){
+        if(!here()||access!==visit.accessBarrier||sessionChanged(error))return;
+        if(error instanceof ApiError&&error.code==='SAVE_UNCONFIRMED'){unconfirmed(link,false);void draw();reportError(error);return;}
+        const current=visit.state,stale=error instanceof ApiError&&error.code==='STALE_REVISION';
+        if(current?.active&&current.id===link.id){
+          if(error instanceof ApiError&&(stale||error.status===404)){
+            // A missing revision means this link was replaced or stopped. Only a different binding can clear it.
+            const minimum=(error.details as {current_revision?:number}|undefined)?.current_revision??Infinity;
+            visit.minimumRevision=Math.max(visit.minimumRevision,minimum);
+            if(current.revision<visit.minimumRevision)visit.uncertain=true;
+          }else if(current.revision===link.revision)visit.uncertain=true;
+        }
+        if(visit.uncertain){visit.dismiss?.();delete visit.announced;paint();}
+        void draw();
+        if(stale){
+          if(current?.id!==link.id||!visit.uncertain)return;
+          visit.dismiss?.();delete visit.announced;
+          visit.dismiss=notify('This record changed while you were working. Your change was not saved.','error',
+            {label:'Show the latest',run:()=>draw()});
+        }else reportError(error);
+      }
+    };
+    const detail=state.active?el('div',{class:'subscription-detail'},el('span',{class:'muted',id:'feed-detail'},'Shows'),
+      segmented('Shows',DETAILS.map(d=>[d.value,d.label,{tip:shows[d.value]}]),state.detail,
+        v=>{void setDetail(state,v);},{labelledBy:'feed-detail',activation:'manual'})):null;
     const status=!state.active?''
       :recovered?'Your previous link cannot be shown again. Choose ⋯ › New link to replace it.'
       :state.last_used_at?`Fetched by a calendar app · last ${formatDate(state.last_used_at,zone())} ${formatTime(state.last_used_at,zone())}.`
@@ -7150,9 +7280,39 @@ async function subscriptionPanel(){
       ...(url?[el('small',{class:'muted'},'Shown once. Your calendar app fetches updates on its own schedule (minutes to a day).'),el('br')]:[]),
       el('small',{class:'muted'},status)),
       el('span',{class:'grow'}),...(link?[]:[subscribe||'',more||''])),
-      apps||'',link?el('div',{class:'subscription-link'},link,copy!,more!):'');
+      apps||'',link?el('div',{class:'subscription-link'},link,copy!,more!):'',detail||'');
   };
-  feedDraw=draw;await draw();return box;
+  function display(){
+    if(visit.state&&!visit.uncertain){render(visit.state);return;}
+    items=()=>[];
+    box.replaceChildren(el('h2',{class:'panel-title'},'Calendar subscription'),
+      note('Calendar settings could not be confirmed.','warning'),button('Reload calendar settings',()=>draw(),'secondary'));
+  }
+  async function draw(initial=false){
+    if(!here())return;
+    const turn=++visit.readGeneration;
+    if(visit.state||visit.uncertain){if(initial)display();else paint();}
+    try{
+      // Start a new read after each write. A read from an earlier draw cannot reinstate a replaced link.
+      const latest=await request<FeedStatus>('/api/calendar-feed',{signal:pageReadSignal()});
+      if(!here()||turn<=visit.accessBarrier)return;
+      if(observe(latest,turn))visit.acceptedRead=Math.max(turn,visit.acceptedRead);
+    }catch(error){
+      if(!here()||turn<=visit.acceptedRead||turn<=visit.accessBarrier||sessionChanged(error))return;
+      if(error instanceof ApiError&&error.status>=400&&error.status<500){
+        visit.accessBarrier=visit.readGeneration;visit.targetGeneration++;visit.minimumRevision=0;visit.uncertain=true;delete visit.state;delete visit.shown;visit.unknown.clear();
+        if(visit.announced){visit.dismiss?.();delete visit.dismiss;delete visit.announced;}
+      }
+    }
+    paint();
+  }
+  for(const panel of visit.panels.keys())if(!panel.isConnected)visit.panels.delete(panel);
+  visit.panels.set(box,display);
+  if(!visit.state&&!visit.uncertain){
+    box.append(el('h2',{class:'panel-title'},'Calendar subscription'),skeleton('line','Loading calendar settings…'));
+  }
+  void draw(true);
+  return box;
 }
 
 /** A source file's yes/no column as words ("true", "1" or "yes" is Yes; empty or anything else is No). */

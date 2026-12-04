@@ -54,11 +54,13 @@ def test_calendar_links_text_fields_and_context_stay_private_without_disabling_h
             nonlocal active
             if route.request.post_data_json['kind'] == 'calendar_feed.create':
                 active = True
-                route.fulfill(json={'path': '/calendar/' + SENTINEL + '.ics'})
+                route.fulfill(json={'id': 'synthetic-link', 'path': '/calendar/' + SENTINEL + '.ics'})
             else:
                 route.continue_()
         page.route('**/api/commands', command)
-        page.route('**/api/calendar-feed', lambda route: route.fulfill(json={'active': active, 'last_used_at': None}))
+        page.route('**/api/calendar-feed', lambda route: route.fulfill(json={
+            'active': active, 'id': 'synthetic-link' if active else None, 'revision': 1 if active else None,
+            'binding_revision': 2 if active else 1, 'detail': 'generic' if active else None, 'last_used_at': None}))
         navigate(page, 'insights/exports')
         page.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
         output = page.get_by_label('Your private calendar link', exact=True)

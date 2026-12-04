@@ -930,6 +930,7 @@ export type CalendarDuty = {
 
 export type CalendarFeedSettingsInput = {
   "hidden_event_type_ids"?: Array<string>;
+  "detail"?: "generic" | "event" | "event_date" | null;
 };
 
 export type CalendarOverride = {

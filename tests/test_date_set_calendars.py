@@ -280,7 +280,9 @@ def test_calendar_feed_keeps_published_names_and_named_markers_without_duties(h)
     holiday = date_set(h, last='2026-10-05')
     me = h.get('staff', '/api/me')['person_id']
     publication = h.publish(h.shift(h.workspace(), people=[me])['workspace'])
-    path = h.command('staff', 'calendar_feed.create', {})['path']
+    created = h.command('staff', 'calendar_feed.create', {})
+    path = created['path']
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=created['revision'])
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         response = client.get(path)
         assert response.status_code == 200
@@ -303,7 +305,7 @@ def test_calendar_feed_keeps_published_names_and_named_markers_without_duties(h)
     assert len([row for row in static if 'DTSTART;VALUE=DATE' in row]) == 2
     assert next(row for row in static if 'DTSTART' in row)['X-FMUC-DATE-SETS'] == 'Public holidays: Synthetic Eid'
     duplicate = calendar_feed([(snapshot, 1, '2026-10-03T06:00:00Z'),
-                               (snapshot, 2, '2026-10-03T06:00:00Z')], me, 'My duties')
+                               (snapshot, 2, '2026-10-03T06:00:00Z')], me, 'My duties', detail='event_date')
     assert len([row for row in events(duplicate) if 'DTSTART;VALUE=DATE' in row]) == 2
 
 
