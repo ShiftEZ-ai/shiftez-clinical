@@ -2342,15 +2342,18 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     # and the search works on a model the size of the rota rather than of people x duties. The second pass lets
     # every candidate back in and improves each priority from that schedule, never making an earlier one worse.
     # Every rule is in the model in both passes; the shortlist only narrows who the first pass may choose.
-    control.phase('preparation')
     shortlist_started = time.monotonic()
-    width = options.shortlist_width
+    # A completed incumbent goes straight to the full model or, after Stop, to validation.
+    width = options.shortlist_width if values is None and not control.stopped else 0
+    if width:
+        control.phase('preparation')
+    shortlist_shifts = sorted(shifts, key=lambda s: (aware(s['start']), s['id'])) if width else ()
     chances, shortlisted = defaultdict(int), set(snapshot.get('_greedy_placements', ()))
-    for shift in sorted(shifts, key=lambda s: (aware(s['start']), s['id'])):
+    for shift in shortlist_shifts:
         control.check()
         sid = shift['id']
         people = [pid for pid in by_shift[sid] if (sid, pid) in decisions]
-        if not people or not width:
+        if not people:
             continue
         definition, start, end = effective_type_definition(data, shift), aware(shift['start']), aware(shift['end'])
         lead = leadership.summary(data, shift) or {}

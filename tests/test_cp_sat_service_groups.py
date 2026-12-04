@@ -269,10 +269,10 @@ def test_reconstructed_checkpoint_preserves_aliased_fixed_bookings(monkeypatch, 
         assert saved[0]['has_solution'] is False and saved[0]['hint'] == []
         old = solver_resume.compress_state(saved[0])
 
-    original_solve = SolverControl.solve
+    original_solve = SolverControl._solve_once
     completed = []
 
-    def complete(control, solver, model, tier):
+    def complete(control, solver, model, tier, *, extend_slice=True):
         assert tier is None
         prepared = solver_resume.restore(saved[0], saved[0]['key'])
         fixed_a = prepared['choices']['pooled-a', first].index
@@ -282,11 +282,13 @@ def test_reconstructed_checkpoint_preserves_aliased_fixed_bookings(monkeypatch, 
         assert [str(row) for row in model.proto.constraints] == [
             str(row) for row in prepared['model'].proto.constraints]
         completed.append(fixed_a)
+        status = (original_solve(control, solver, model, tier, extend_slice=extend_slice)
+                  if path == 'confirmed' else cp_model.UNKNOWN)
         updates['stop'] = True
         control.poll()
-        return original_solve(control, solver, model, tier) if path == 'confirmed' else cp_model.UNKNOWN
+        return status
 
-    monkeypatch.setattr(SolverControl, 'solve', complete)
+    monkeypatch.setattr(SolverControl, '_solve_once', complete)
     result = generate(data, 5, deterministic=True, resume_state=old, checkpoint=store,
                       search_control=lambda: updates)
     [fixed] = completed
@@ -295,6 +297,8 @@ def test_reconstructed_checkpoint_preserves_aliased_fixed_bookings(monkeypatch, 
     assert saved[0]['checkpoint_assignments'] == selected_pairs
     if path == 'confirmed':
         assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        assert result['search_stop']['reason'] == 'operator_stop'
+        assert not result['optimality_proven']
         assert saved[0]['has_solution'] and saved[0]['hint'][fixed] == 1
         # A serialized value outside the original domain cannot broaden the completion model.
         inconsistent = copy.deepcopy(saved[0])

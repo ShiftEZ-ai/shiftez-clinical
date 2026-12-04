@@ -74,7 +74,7 @@ def test_late_worker_checkpoint_preserves_cancelled_run_for_continue(budget_h, m
         return {'status': 'cancelled', 'additions': [], 'removals': []}
 
     monkeypatch.setattr(cp_sat, 'generate', solving)
-    assert worker.process_one(engine, settings=h.settings, kinds={'generation'})
+    assert worker.process_one(engine, settings=h.settings)
     assert stopped == [True]
 
     continued = h.command('coordinator', 'job.continue', {'reason': 'Continue the saved checkpoint'}, job_id)['job']
@@ -824,7 +824,7 @@ def test_expired_lease_discards_old_result_when_native_completion_is_interrupted
 
     monkeypatch.setattr(SolverControl, 'solve', interrupted)
     retry_write(engine, lambda db: expire(db, job_id))
-    assert worker.process_one(engine, settings=h.settings, kinds={'generation'})
+    assert worker.process_one(engine, settings=h.settings)
     assert attempted == [cp_model.INFEASIBLE if infeasible else cp_model.UNKNOWN]
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -846,9 +846,8 @@ def test_expired_lease_discards_old_result_when_native_completion_is_interrupted
         assert view['search_stop']['reason'] == 'operator_stop'
 
 
-@pytest.mark.parametrize('diagnostic', [False, True], ids=['complete', 'partial'])
-def test_worker_recovers_finalized_continuation_receipt_after_checkpoint_commit(budget_h, monkeypatch, diagnostic):
-    from apps.api.snapshots import snapshot_hash
+@pytest.fixture
+def recovered_continuation(budget_h, monkeypatch, diagnostic):
     from tests.test_autoschedule_budget_api import exhausted
 
     h = budget_h
@@ -892,7 +891,7 @@ def test_worker_recovers_finalized_continuation_receipt_after_checkpoint_commit(
     monkeypatch.setattr(worker, 'checkpoint_job', track_final)
     monkeypatch.setattr(cp_sat, 'generate', interrupted)
     with pytest.raises(SystemExit, match='before terminal save'):
-        worker.process_one(engine, settings=h.settings, kinds={'generation'})
+        worker.process_one(engine, settings=h.settings)
     [final] = recorded
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -904,8 +903,18 @@ def test_worker_recovers_finalized_continuation_receipt_after_checkpoint_commit(
 
     retry_write(engine, lambda db: expire(db, job_id))
     assert retry_write(engine, worker.claim_job) is None
-    assert final['search_elapsed_seconds'] > 0
-    continuation = {'from_job_id': previous['id'], 'previous_search_seconds': 12,
+    return previous['id'], job_id, final
+
+
+@pytest.mark.parametrize('diagnostic', [False, True], ids=['complete', 'partial'])
+def test_worker_recovers_finalized_continuation_receipt_after_checkpoint_commit(
+        budget_h, diagnostic, recovered_continuation):
+    from apps.api.snapshots import snapshot_hash
+
+    h = budget_h
+    engine = h.app.state.engine
+    previous_id, job_id, final = recovered_continuation
+    continuation = {'from_job_id': previous_id, 'previous_search_seconds': 12,
                     'search_seconds': final['search_elapsed_seconds'],
                     'total_search_seconds': 12 + final['search_elapsed_seconds']}
     with transaction(engine) as db:
@@ -935,6 +944,13 @@ def test_worker_recovers_finalized_continuation_receipt_after_checkpoint_commit(
         if suffix != '/status':
             assert view['result']['validation']['findings'] == final['validation']['findings']
             assert view['result']['optimality_proven'] == final['optimality_proven']
+
+
+@pytest.mark.wall_benchmark
+@pytest.mark.parametrize('diagnostic', [False, True], ids=['complete', 'partial'])
+def test_finalized_continuation_checkpoint_records_search_time(recovered_continuation):
+    _, _, final = recovered_continuation
+    assert final['search_elapsed_seconds'] > 0
 
 
 @pytest.mark.parametrize('mismatch', [None, 'proof', 'assignments', 'model', 'expired'])
@@ -1052,10 +1068,12 @@ def test_finish_failure_preserves_already_validated_proposal_evidence(h, failure
     ('RuntimeError', None, False),
     (None, 'operator_stop', True),
 ])
-def test_checkpointed_finish_retains_only_non_error_stops(h, error, stop_reason, kept):
+def test_checkpointed_finish_retains_only_non_error_stops(budget_h, error, stop_reason, kept):
+    h = budget_h
     job_id = generation_job(h)
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
+    assert worker.prepare_deferred_generation(engine, claim, h.settings)
     proposal = {'status': 'candidate_feasible', 'checkpointed': True,
                 'input_fingerprint': claim['input']['fingerprint'], 'additions': [], 'removals': [],
                 **({'stop_reason': stop_reason} if stop_reason else {})}
