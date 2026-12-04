@@ -17,6 +17,25 @@ FOCUSED = """() => {const a = document.activeElement, ids = (a.getAttribute('ari
           label: (document.querySelector(`label[for="${a.id}"]`) || {}).textContent || a.getAttribute('aria-label') || ''}}"""
 
 
+def test_native_validation_is_only_reported_when_asked(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        dialog = new_request(page, 'Leave')
+        probe = dialog.locator('form').evaluate("""async form => {
+            const {probeValidity} = await window.importBundle('dom.js');
+            const native = [HTMLFormElement, HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, HTMLFieldSetElement]
+                .every(type => Function.prototype.toString.call(type.prototype.checkValidity).includes('[native code]'));
+            return {native, valid: probeValidity(form), marked: !!form.querySelector('[aria-invalid=true]')};
+        }""")
+        assert probe == {'native': True, 'valid': False, 'marked': False}
+        form_submit(dialog).click()
+        expect(dialog.locator('.field-error:visible').first).to_be_visible()
+        expect(dialog.locator('[aria-invalid=true]').first).to_be_focused()
+    finally:
+        context.close()
+
+
 def test_an_empty_leave_request_says_what_to_choose_and_focuses_the_first_problem(browser, live_server, h):
     """R-02 / X-07: Send on an empty leave request focuses the first problem (in page order) and says what it needs in
     the field's words, not the browser's "Please fill out this field."."""
