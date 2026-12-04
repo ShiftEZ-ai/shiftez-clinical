@@ -42,6 +42,11 @@ contract in DESIGN.md.
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Jobs run in parallel; independent jobs never wait on each other; suites are sharded and shard counts follow
   measured times. Caches hold only dependencies keyed by lock hash, never results.
+- Browser and dependency archives allow one second per 2 MB of listed size, rounded up. Both have a 60-second
+  minimum. The browser maximum is 120 seconds and the dependency maximum is 180 seconds. In the release
+  first-attempt sample in issue 2684, completed shard input steps took at most 48 seconds with a 317 MB
+  dependency archive. Each large archive request logs elapsed time and received bytes. Other archive requests
+  have a 60-second limit.
 - Workflows use only GitHub-owned and `docker/*` actions pinned by full commit SHA, with a read-only default token.
   A pull-request job has no secret and no write token; never run pull-request code with either, and never use
   `pull_request_target` on untrusted code. Workflows from forks get no secrets and need approval to run.
