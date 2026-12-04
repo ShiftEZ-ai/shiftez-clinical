@@ -570,8 +570,9 @@ def pytest_runtest_makereport(item, call):
             self.assertIn("needs.checks.result == 'success'", jobs[job]["if"])
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
         standalone_steps = standalone["jobs"]["policy"]["steps"]
-        self.assertIn("python -I .github/scripts/working_policy.py guard", [step.get("run") for step in standalone_steps])
-        self.assertEqual(next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")["env"], guard_env)
+        standalone_guard = next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")
+        self.assertEqual(standalone_guard["run"].splitlines()[-1], "python -I .github/scripts/working_policy.py guard")
+        self.assertEqual(standalone_guard["env"], guard_env)
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
