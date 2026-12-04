@@ -69865,6 +69865,78 @@
     "title": "HomeRotaList",
     "type": "object"
   },
+  "HomeExpiringCredentials": {
+    "$defs": {
+      "HomeExpiringCredentialGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "clinic",
+              "skill"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "item_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "last_day": {
+            "format": "date",
+            "title": "Last Day",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          }
+        },
+        "required": [
+          "kind",
+          "item_id",
+          "last_day",
+          "count",
+          "person_id"
+        ],
+        "title": "HomeExpiringCredentialGroup",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "count": {
+        "title": "Count",
+        "type": "integer"
+      },
+      "groups": {
+        "items": {
+          "$ref": "#/$defs/HomeExpiringCredentialGroup"
+        },
+        "title": "Groups",
+        "type": "array"
+      }
+    },
+    "required": [
+      "count",
+      "groups"
+    ],
+    "title": "HomeExpiringCredentials",
+    "type": "object"
+  },
   "DraftMove": {
     "additionalProperties": false,
     "properties": {
