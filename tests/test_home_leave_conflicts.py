@@ -45,7 +45,7 @@ def test_approved_leave_names_the_draft_duty_only_for_coordinators(database, mon
         return {**value, 'attention': [row for row in value['attention'] if row['key'] != 'leave_conflicts']}
 
     with monkeypatch.context() as before_upgrade:
-        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 6)
+        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 8)
         before_upgrade.setattr(home, '_home_uncached', old_home)
         assert 'leave_conflicts' not in keys(h.get('coordinator', '/api/home'))
 
