@@ -201,9 +201,10 @@ drag; ←/→ step 16px (Shift 64px), Home/End go to the limits, double-click re
 a person's resize stays within 360px … 60% of the window, the default is each panel's own width, and the page beside
 always keeps 360px; the width is kept per panel kind in this browser (`rota.panel.*`, forgotten at sign-out);
 phones and sheets have no handle. Phones (≤720px): every side panel is a full-width sheet.
-The Schedule's own panels (Auto-schedule, Rules in context, a session, help) rise from the status footer and may grow up
-to the top bar, never under it (a session or help stops at 60% so the ringed session stays in sight); a list's item
-panel covers the screen. Controls in panels and the wish calendar are 44px tall, a stepper's steps share one row, a date range is one tap row ("Sun 4 Oct → Sat 10 Oct · 7 days") that opens
+The Schedule's own panels (Auto-schedule, Rules in context, a session, help) rise above the Schedule key, which stays
+against the status footer while a panel is open. Without a key, the sheet meets the footer. Sheets may grow up to the
+top bar (a session or help stops at 60% so the ringed session stays in sight); a list's item panel covers the screen.
+Controls in panels and the wish calendar are 44px tall, a stepper's steps share one row, a date range is one tap row ("Sun 4 Oct → Sat 10 Oct · 7 days") that opens
 the calendar, and
 replacing a panel with unsaved changes asks Keep editing / Discard changes first. The header (`panelHead`) names exactly what is open ("Line 3 of 20"), with icon buttons ↑ ↓
 (previous/next in its list) and × (Esc). It is always clear what opened a panel: the item it explains is outlined or
