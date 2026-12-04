@@ -131,7 +131,7 @@ import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,chang
 import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,safetyRetirement,SAFETY_RETIREMENT_NOTICE} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
-import {enhanceSelects,forgetRecent,openPicker} from './picker.js';
+import {adoptPicker,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
 import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,sessionsPanel} from './accounts.js';
 import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from './feedback.js';
 import {rotationBoard} from './rotation_board.js';
@@ -1597,6 +1597,7 @@ function navigate(target:string){
  *  in the background (api.ts keptReads): a changed answer redraws it quietly, as a live update does (never under an
  *  open menu, dialog or field: the redraw is then owed); a failed check marks the page out of date. */
 function openPage():Promise<void>{
+  adoptPicker(PLANNER_DRAFTS,null);
   feedShown=null;
   const serial=renderSerial+1;
   return keptReads(renderPage,error=>{if(renderSerial!==serial||!me)return;
@@ -1877,12 +1878,18 @@ function pageSkeleton(){
   if(kept?.dataset.view===view+shape)return kept;
   const sk=skeleton(shape,`Loading ${(paths[view]||paths.home).title}…`,{fill:true});sk.classList.add('page-sk');sk.dataset.view=view+shape;return sk;
 }
+const PLANNER_DRAFTS='planner-drafts';
+function openPlannerDrafts(anchor:HTMLElement,cfg:Omit<PickerConfig,'key'|'label'>){
+  // The header outlives the bar, so swapping buttons leaves the open panel and its focused control connected.
+  return openPicker(anchor,anchor.closest<HTMLElement>('.topbar')||anchor.parentElement||document.body,{...cfg,key:PLANNER_DRAFTS,label:'Drafts'});
+}
 /** The planner bar takes the top bar's title, or the bar an overlapping refresh already put there, so there is only ever
  *  one. Kept outside schedulePage on purpose: a closure there holding the bar it replaced chained every older render
  *  (and its whole grid) to the live page (perf audit SC-01). */
 function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement){
   const slot=document.querySelector('.topbar .department-title, .topbar .planner-bar');
   if(slot){keepFocus(slot,()=>slot.replaceWith(bar));bar.closest('.topbar')?.classList.add('has-planner');}else fallback.append(bar);
+  adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));
 }
 /** Swap part of the page that may hold keyboard focus (the Schedule's top bar and body, redrawn in place): a control
  *  that had focus (button, link, checkbox, radio, select, text field) hands it to the same control in what replaced it,
@@ -2847,7 +2854,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const chooseDraft=(id:string)=>{draftWhy='';workspaceId=id;sourcePublication='';draftNone=!id;draftsShown=!!id;selected.clear();jumpToDraft=true;if(compareId===id)compareId='';if(!id)layerMode='edit';renderPage();};
   // The shared picker (picker.ts): search, keyboard and placement as every dropdown; the drafts' actions sit under the list.
   const NO_DRAFT='published-only';
-  const openDrafts=(query='')=>{
+  const openDrafts=()=>{
     const order:Record<string,number>={draft:0,submitted:1,approved:2};
     const rank=(r:Row)=>DRAFT_GROUPS.indexOf(draftGroup(r,me!.identity_id));
     const sorted=[...drafts].sort((a,b)=>rank(a)-rank(b)||(order[a.status]??5)-(order[b.status]??5)||String(b.starts_on).localeCompare(String(a.starts_on)));
@@ -2865,15 +2872,11 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     // Grouped by what you can do with them (SR-01): drafts are edited; rotas in review are read; published days need neither.
     // An amendment says what it amends (SR-02); the rota the page chose by itself says why (SR-03).
     const why=(r:Row)=>[r.base_publication_id?'Amends the published rota':'',r.id===w?.id&&draftWhy?'Opened: '+draftWhy:''];
-    close=openPicker(switcher,switcher.parentElement||document.body,{label:'Drafts',multiple:false,query,recentKey:'drafts',selected:new Set([w?.id||NO_DRAFT]),extra:foot,
+    close=openPlannerDrafts(switcher,{multiple:false,recentKey:'drafts',selected:new Set([w?.id||NO_DRAFT]),extra:foot,
       choices:[...sorted.map(r=>rotaChoice(r,why(r))),{value:NO_DRAFT,label:'Published only',group:'Published',hint:'No draft on the schedule'}],
       lookup:rotaLookup,onPick:id=>chooseDraft(id===NO_DRAFT?'':id)});
   };
   switcher.addEventListener('click',()=>{if(switcher.getAttribute('aria-expanded')!=='true')openDrafts();});
-  // A live redraw (e.g. published coverage arriving) keeps an open Drafts list open, with its search, on the new button.
-  const draftsPicker=()=>document.querySelector('[data-drafts]')?.closest<HTMLElement>('.picker')||null;
-  const keptDrafts=draftsPicker(),keptQuery=keptDrafts?.querySelector<HTMLInputElement>('.picker-search')?.value||'';
-  if(keptDrafts)queueMicrotask(()=>{if(switcher.isConnected&&!draftsPicker())openDrafts(keptQuery);});
   const workflow=el('div',{class:'actions rota-decisions'});
   let undoButton:HTMLButtonElement|null=null,redoButton:HTMLButtonElement|null=null,rotaHealth:HTMLElement|null=null,statusPill:HTMLElement|null=null,auto:HTMLButtonElement|null=null,help:HTMLButtonElement|null=null,tools:HTMLButtonElement|null=null,driftButton:HTMLButtonElement|null=null;
   const currentAuto=()=>document.querySelector<HTMLButtonElement>('.auto-button');
@@ -4632,7 +4635,7 @@ function fixBar(data:WorkspaceData,openAuto?:(button:HTMLButtonElement)=>void){
     if(!back.isConnected)return;
     let close=()=>{};
     const foot=el('div',{class:'popover-foot'},menuItem('Open its schedule','calendar',()=>{close();toRota();},{role:'button'}));
-    close=openPicker(back,back.parentElement||document.body,{label:'Drafts',multiple:false,recentKey:'drafts',selected:new Set([w.id]),extra:foot,
+    close=openPlannerDrafts(back,{multiple:false,recentKey:'drafts',selected:new Set([w.id]),extra:foot,
       choices:live.some(c=>c.value===w.id)?live:[rotaChoice(w),...live],lookup:rotaLookup,onPick:id=>navigate(routeHash('schedule',['issues'],{draft:id}).slice(1))});});
   // ME-15: on the Fix list the panel opens beside it, in place; elsewhere the schedule opens with its panel.
   const auto:HTMLButtonElement|null=steps?compact(button('Auto-schedule',()=>{const s={...(schedulingByRota.get(w.id)||{...freshScheduling(w.id),...ownSetup(w.id)}),open:true};
