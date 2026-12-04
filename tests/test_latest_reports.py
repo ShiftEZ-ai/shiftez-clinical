@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import subprocess
+from unittest.mock import Mock
 from zipfile import ZipFile
 
 import pytest
@@ -370,7 +371,8 @@ def download_steps(tmp_path, monkeypatch):
     verify = next(step["run"] for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
     monkeypatch.chdir(tmp_path)
 
-    def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None):
+    def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None,
+              browser_size=None, browser_limit=60):
         payloads, artifacts = {}, []
         for artifact_id, name in enumerate(names, 1):
             data = BytesIO()
@@ -382,6 +384,8 @@ def download_steps(tmp_path, monkeypatch):
             row = {"id": artifact_id, "name": name, "expired": False}
             if fault != "missing_digest":
                 row["digest"] = "sha256:" + digest
+            if name.startswith("ci-browser-") and browser_size is not None:
+                row["size_in_bytes"] = browser_size
             artifacts.append(row)
 
         def list_artifacts(command, *, timeout, stderr):
@@ -390,16 +394,18 @@ def download_steps(tmp_path, monkeypatch):
             return json.dumps([{"artifacts": artifacts[:1]}, {"artifacts": artifacts[1:]}])
 
         def get_archive(command, *, stdout, stderr, timeout, check):
-            assert timeout == ci_artifacts.ARCHIVE_SECONDS and check and stderr == subprocess.PIPE
             assert command[-1].startswith("repos/example/project/actions/artifacts/")
             artifact_id = int(command[-1].split("/")[-2])
-            assert artifacts[artifact_id - 1]["name"] in names
+            name = artifacts[artifact_id - 1]["name"]
+            assert name in names
+            expected_limit = browser_limit if name.startswith("ci-browser-") else ci_artifacts.ARCHIVE_SECONDS
+            assert timeout == expected_limit and check and stderr == subprocess.PIPE
             if fault == "timeout":
                 raise subprocess.TimeoutExpired(command, timeout)
             stdout.write(payloads[artifact_id])
 
         monkeypatch.setattr(subprocess, "check_output", list_artifacts)
-        monkeypatch.setattr(subprocess, "run", get_archive)
+        monkeypatch.setattr(subprocess, "run", Mock(side_effect=get_archive))
         scratch = tmp_path / "scratch"
         scratch.mkdir()
         root = None if destinations else tmp_path / ".candidate-evidence/test-results"
@@ -477,3 +483,32 @@ def test_named_inputs_bind_exact_attempt_and_keep_each_destination(download_step
     assert fetch(["ci-plan-1", *names], files, destinations=destinations) == names
     for name, target in destinations.items():
         assert (target / "proof.txt").read_bytes() == name.encode()
+
+
+@pytest.mark.parametrize("size, limit", [(1_000_000, 60), (211_079_956, 106), (500_000_000, 120)])
+def test_browser_archive_uses_size_bounded_deadline(download_steps, tmp_path, capsys, size, limit):
+    fetch, _ = download_steps
+    names = ["ci-browser-1", "ci-web-1", "ci-plan-1"]
+    destinations = {name: tmp_path / name for name in names}
+    assert fetch(names, destinations=destinations, browser_size=size, browser_limit=limit) == names
+    assert f"of {size} bytes in " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("size", [None, -1, True, "211079956"])
+def test_invalid_browser_archive_size_is_refused_before_download(download_steps, tmp_path, size):
+    fetch, _ = download_steps
+    name = "ci-browser-1"
+    with pytest.raises(SystemExit, match="Invalid run artifact metadata"):
+        fetch([name], destinations={name: tmp_path / name}, browser_size=size)
+    subprocess.run.assert_not_called()
+
+
+def test_browser_archive_timeout_is_terminal(download_steps, tmp_path, capsys):
+    fetch, _ = download_steps
+    name = "ci-browser-1"
+    target = tmp_path / name
+    with pytest.raises(SystemExit, match="limit 106s"):
+        fetch([name], destinations={name: target}, fault="timeout", browser_size=211_079_956, browser_limit=106)
+    subprocess.run.assert_called_once()
+    assert "0 of 211079956 bytes in " in capsys.readouterr().out
+    assert not target.exists()

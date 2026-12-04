@@ -98,6 +98,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.
   Suite shards follow measured times. Caches hold dependencies keyed by lock hash.
+  Browser archive downloads allow one second per 2 MB of the listed size, rounded up and bounded to 60–120 seconds.
+  The first-attempt merge-group sample in issue 2684 transferred a 211 MB archive in at most 48 seconds on
+  completed shards, with three downloads cut off at the old limit. Each browser archive request logs elapsed time
+  and received bytes. Other archive requests have a 60-second limit.
 - The CI toolchain build runs on runtime or dependency lock changes. It verifies the locked Python, Node and
   Chromium image before publishing an attested digest from the default branch. The published digest is the input
   to wiring Checks and selected test jobs to that image.
