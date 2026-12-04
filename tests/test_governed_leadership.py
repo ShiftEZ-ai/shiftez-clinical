@@ -424,6 +424,32 @@ def test_draft_lead_count_conflict_offers_current_line_and_refresh(h, captured, 
     assert not any(f['code'] == leadership.LEAD_COUNT_CONFLICT for f in findings)
 
 
+def test_draft_lead_order_uses_a_rank_that_ends_after_capture(h):
+    from .test_resources_calendars import update as update_catalogue
+
+    first, fallback, _ = h.seed['people']
+    rank = h.configure('categories', {'name': 'First lead group rank', 'starts_on': '2026-01-01'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': first, 'category_id': rank['id'], 'starts_on': '2026-01-01'})
+    typ = h.configure('assignment_types', {'name': 'Ordered leadership duty', 'starts_on': '2026-01-01',
+                                          'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']
+    draft = h.workspace()
+    requirement = ordered_line(typ['id'], [first], [fallback])
+    requirement['settings']['team_lead_requirement']['selection_order'][0] = {
+        'conditions': [{'field': 'category_ids', 'values': [rank['id']]}],
+    }
+    active = activate(h, proposal(h, [requirement]))
+    draft = h.refresh_draft_baseline(draft)
+    placed = h.shift(draft, typ=typ['id'], people=[{'person_id': first, 'start': START, 'end': END, 'team_lead': True}, fallback])
+    assert placed['validation']['valid']
+
+    update_catalogue(h, 'categories', rank, ends_on=START[:10])
+    checked = h.lifecycle(placed['workspace'], 'validate')
+    assert {f['code'] for f in checked['validation']['findings'] if f['rule_id'] == active['id']} == {
+        'LEAD_NOT_QUALIFIED', 'LEAD_GAP',
+    }
+    assert checked['workspace']['snapshot_hash'] == placed['workspace']['snapshot_hash']
+
+
 def test_leadership_dates_clock_cutover_and_strict_qualification(h):
     a,b,c=h.seed['people']
     typ,w=prepared(h,[a,b])

@@ -110,6 +110,7 @@
     "binding_rules": ["pref", "lead"],
     "preferred_lead": {"preferred": "p1", "alternate": "p0"},
     "required_lead_order": {"first": "p0", "fallback": "p1"},
+    "live_rank_lead": "p1",
     "score_item": {"label": "lead priority", "weight": 24},
     "score_margin": 0.25,
     "mixed_levels": {"priority": "low", "lead_priority": "medium"},
