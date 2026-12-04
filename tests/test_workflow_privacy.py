@@ -172,7 +172,8 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(ci["on"]["merge_group"], {"types": ["checks_requested"]})
         self.assertNotIn("paths", ci["on"]["pull_request"])
         self.assertNotIn("paths-ignore", ci["on"]["pull_request"])
-        self.assertIn("needs.checks.outputs.browser_count != '0'", ci["jobs"]["browser"]["if"])
+        for suite in ("unit", "browser"):
+            self.assertIn(f"needs.checks.outputs.{suite}_count != '0'", ci["jobs"][suite]["if"])
         self.assertNotIn("browser_count", ci["jobs"]["unit"]["if"])
         for job in ("unit", "browser"):
             self.assertEqual(ci["jobs"][job]["uses"], "./.github/workflows/ci-tests.yml")
