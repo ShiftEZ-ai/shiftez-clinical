@@ -110,6 +110,11 @@ def current_check(db, workspace, current_fingerprint=None):
         select(m.Shift.id).where(m.Shift.workspace_id == workspace.id))))
 
 
+def live_amendment(workspace):
+    from .schedule import LIVE
+    return bool(workspace.base_publication_id and workspace.archived_at is None and workspace.status in LIVE)
+
+
 def summary_check(db, workspace, *, include_shifts=True):
     # Hold the parent rows for the fingerprint and snapshot reads in this session.
     department, organisation, defaults = workspace_generation_context(db, workspace)
@@ -124,7 +129,8 @@ def summary_check(db, workspace, *, include_shifts=True):
     # A complete full check covers even cancelled/closed focus sessions. Missing rows are not a fresh summary.
     reuse = reuse and (not include_shifts or
                        {r['shift_id'] for r in validation['coverage']} == {s['id'] for s in shifts})
-    retain = ((checking or (validation or {}).get('scope') == 'command_changes')
+    retain = (not live_amendment(workspace)
+              and (checking or (validation or {}).get('scope') == 'command_changes')
               and (not workspace.base_publication_id or (validation or {}).get('scope') == 'published_changes')
               and isinstance((validation or {}).get('coverage'), list)
               and isinstance((validation or {}).get('findings'), list)
@@ -149,7 +155,7 @@ def summary_check(db, workspace, *, include_shifts=True):
             m.Publication.id == workspace.base_publication_id)) if workspace.base_publication_id else None
         def build(_wid):
             if workspace.base_publication_id:
-                # Published-change drafts check only changed sessions (maintenance); revalidate owns that scope.
+                # The same amendment scope as the command gates, including current availability.
                 from .planning import revalidate
                 captured = []
                 check = revalidate(db, workspace, store=False, data_out=captured)
@@ -186,12 +192,15 @@ def _score_fingerprint(data):
 
 
 def workspace_validation(db, workspace):
-    """Expose a current score beside a retained scoped edit check without rewriting its evidence."""
+    """Read the current amendment check or the stored draft check and its current score."""
     from copy import deepcopy
     from apps.api.settings import quota_policy_limit
     from packages.domain.input_manifest import digest, toolchain
     from packages.domain.rota_summary import normalized_check
     from .read_projections import cached, CANONICAL_AUDIENCE
+    if live_amendment(workspace):
+        _, validation, _, _ = summary_check(db, workspace, include_shifts=False)
+        return normalized_check(validation)
     validation = normalized_check(workspace.validation) or {}
     score = validation.get('score')
     if (validation.get('scope') != 'command_changes' or isinstance(score, dict)

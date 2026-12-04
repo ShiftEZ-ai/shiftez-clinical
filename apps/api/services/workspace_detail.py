@@ -12,13 +12,18 @@ from . import reviews
 from .planning import allowed_actions, redo_available
 from .planning_groups import unrestricted
 from .workspace_access import access_record
-from .workspace_reads import stored_checks
+from .workspace_reads import check_projection, stored_checks
 
 
 def compact(db, actor, workspace):
     from apps.api.workspace_baselines import attach as attach_baseline
-    check = stored_checks(db, [workspace])[workspace.id]
-    current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
+    from .rota_summary import live_amendment, summary_check
+    if live_amendment(workspace):
+        current, validation, _, _ = summary_check(db, workspace, include_shifts=False)
+        check = check_projection(workspace, validation)
+    else:
+        check = stored_checks(db, [workspace])[workspace.id]
+        current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
     org = db.get(m.Organisation, actor.organisation_id)
     metadata = attach_baseline(db, workspace, record(workspace, exclude=('validation', 'review_snapshot')))
     from .people import with_adjustment_names

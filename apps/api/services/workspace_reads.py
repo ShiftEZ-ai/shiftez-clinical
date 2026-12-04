@@ -35,6 +35,9 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         validation_stamp = check_stamp(db, workspace)
     stamp = [workspace.revision, workspace.content_revision, workspace.status,
              validation_stamp, *parent_revisions, *draft_policy_hint(workspace).values()]
+    if workspace.base_publication_id:
+        from packages.domain.validation import ENGINE_VERSION
+        stamp.append(ENGINE_VERSION)
     if include_check_state:
         from .rota_summary import validation_job_stamp
         stamp.append(validation_job_stamp(db, workspace_id=workspace.id))
@@ -122,12 +125,13 @@ def summary_etag(db, actor, workspace, view, group_version_id):
         func.coalesce(func.sum(m.Workspace.content_revision), 0), func.max(m.Workspace.revision),
         func.max(m.Workspace.content_revision), func.max(m.Workspace.created_at)
     ).where(m.Workspace.department_id == workspace.department_id, m.Workspace.archived_at.is_(None))).one()
+    from packages.domain.validation import ENGINE_VERSION
     from .operations import worker_state
     from .rota_summary import validation_job_stamp
     now = m.now()
     day = now.astimezone(ZoneInfo(row.timezone)).date()
     return revision_etag("workspace-summary", workspace.id, actor.identity_id, actor.person_id,
-                         sorted(actor.roles), view, group_version_id, tuple(row), tuple(periods), day,
+                         sorted(actor.roles), view, group_version_id, tuple(row), tuple(periods), day, ENGINE_VERSION,
                          validation_job_stamp(db, workspace_id=workspace.id),
                          worker_state(db, now)['worker_liveness'],
                          workspace.rule_adjustments or [], workspace.target_overrides or [],

@@ -43,7 +43,8 @@ def test_foreign_department_publication_cannot_scope_or_mutate_validation(monkey
     assert data == {'focus_ids': ['unchanged']}
 
 
-def test_owned_changes_keep_people_simultaneous_peers_and_quota_days(monkeypatch):
+@pytest.mark.parametrize('availability_only', [False, True])
+def test_owned_changes_keep_people_simultaneous_peers_and_quota_days(monkeypatch, availability_only):
     workspace = SimpleNamespace(id='candidate', base_publication_id='pub', department_id='d')
     publication = SimpleNamespace(id='pub', department_id='d')
     person = lambda pid: {'person_id': pid, 'start': '2026-10-04T08:00:00Z',
@@ -55,7 +56,7 @@ def test_owned_changes_keep_people_simultaneous_peers_and_quota_days(monkeypatch
     peer = {**base, 'id': 'old-peer', 'location_id': 'peer', 'participants': []}
     later = {**base, 'id': 'old-later', 'start': '2026-10-08T08:00:00Z',
              'end': '2026-10-08T12:00:00Z', 'participants': []}
-    own = [{**base, 'id': 'changed', 'participants': [person('second')]},
+    own = [{**base, 'id': 'changed', 'participants': [person('first' if availability_only else 'second')]},
            {**peer, 'id': 'peer'}, {**later, 'id': 'later'}]
     own = [{**row, 'workspace_id': workspace.id} for row in own]
     neighbour = {**later, 'id': 'other-rota', 'participants': [person('first')]}
@@ -64,9 +65,15 @@ def test_owned_changes_keep_people_simultaneous_peers_and_quota_days(monkeypatch
     monkeypatch.setattr(changes.schedule, 'in_force_snapshot', lambda *args: {'shifts': [base, peer, later]})
     monkeypatch.setattr(changes, 'workspace_shifts', lambda *args: own)
     data = {'shifts': [*own, neighbour], 'focus_ids': ['changed', 'peer', 'later'], 'organisation': {'timezone': 'UTC'}}
+    if availability_only:
+        data['availability'] = [
+            {'person_id': 'first', 'start': '2026-10-04T09:00:00Z', 'end': '2026-10-04T10:00:00Z'},
+            {'person_id': 'second', 'start': '2026-10-04T09:00:00Z', 'end': '2026-10-04T10:00:00Z'},
+        ]
     assert changes.validation_scope(db, workspace, data)
     assert data['_published_session_checks'] == {'changed', 'peer'}
     assert data['focus_ids'] == ['changed', 'other-rota', 'peer']
-    assert data['person_rule_subjects'] == data['quota_subjects'] == {'first', 'second'}
+    assert data['person_rule_subjects'] == data['quota_subjects'] == (
+        {'first'} if availability_only else {'first', 'second'})
     assert data['quota_dates'] == ('2026-10-04', '2026-10-04')
     assert data['_issued_type_versions'] == {'changed', 'peer', 'later'}

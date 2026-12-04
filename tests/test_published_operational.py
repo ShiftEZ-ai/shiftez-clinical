@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import ParticipantInput, ROLE_NAMES
 from packages.domain.time import pin_clock, now, aware
+from packages.domain.validation import finding_observations
 from .governance_support import identity
 
 
@@ -155,6 +156,65 @@ def update_duty(h, workspace, row, **changes):
         participants=[{key: value for key, value in p.items() if key in ParticipantInput.model_fields}
                       for p in row['participants']], override_reason='Synthetic demand edit during known absence')
     return h.command('coordinator', 'shift.update', {**payload, **changes}, revision=workspace['revision'])['workspace']
+
+
+def two_person_duty_amendment(h):
+    typ = h.configure('assignment_types', {'name': 'Two cover places', 'starts_on': '2026-10-01',
+        'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
+    draft = h.shift(h.workspace(), typ=typ, people=h.seed['people'][:2])['workspace']
+    pub = h.publish(draft)['publication_id']
+    amendment = h.workspace('Leave cover amendment', base=pub)
+    return pub, h.lifecycle(amendment, 'validate')['workspace']
+
+
+@pytest.mark.parametrize('submitted', [False, True], ids=['draft', 'review'])
+def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, submitted):
+    pub, amendment = two_person_duty_amendment(h)
+    if submitted:
+        amendment = h.lifecycle(amendment, 'submit')['workspace']
+    person, colleague, replacement = h.seed['people'][:3]
+    [duty] = h.detail(amendment)['shifts']
+    url = f"/api/workspaces/{amendment['id']}"
+    before = frozen(h, pub)
+    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+
+    role = 'approver' if submitted else 'coordinator'
+    view = h.get(role, url + ('/review' if submitted else ''))
+    validation = view['workspace']['validation']
+    assert view['change_diff']['sessions'] == []
+    assert view['workspace']['validation_current']
+    assert validation['scope'] == 'published_changes' and not validation['valid']
+    window = h.get(role, url + '/parts?part=validation&start=2026-10-04&end=2026-10-05')
+    for findings in (validation['findings'], window['items']):
+        findings = [f for f in finding_observations({'findings': findings})
+                    if f['shift_id'] == duty['id'] and f['severity'] == 'error']
+        assert ('UNAVAILABLE', person) in {(f['code'], f['person_id']) for f in findings}
+        assert 'COVERAGE_GAP' in {f['code'] for f in findings}
+    assert [(row['places_filled'], row['places_needed']) for row in window['coverage']] == [(1, 2)]
+    compact = h.get(role, url + '?view=compact')
+    assert compact['health']['fresh'] and not compact['workspace']['validation']['valid']
+    fix = h.get(role, url + '/fix-list')
+    assert fix['summary']['places_filled'] == 1 and fix['summary']['places_total'] == 2
+    must = [cause for cause in fix['causes'] if cause['level'] == 'must']
+    assert {'UNAVAILABLE', 'COVERAGE_GAP'} <= {finding['code'] for cause in must for finding in cause['evidence']}
+    assert all(not cause['acknowledgeable'] for cause in must)
+    assert attention(h)[0]['count'] == 1
+
+    if submitted:
+        assert h.lifecycle(amendment, 'approve', 'approver', status=409)['error']['code'] == 'STALE_INPUTS'
+        amendment = h.lifecycle(amendment, 'reopen')['workspace']
+    else:
+        home = next(row for row in h.get('coordinator', '/api/home')['attention']
+                    if row['key'] == 'blocking' and row['rota_id'] == amendment['id'])
+        assert home['fix_list']['summary']['places_filled'] == 1
+        assert h.lifecycle(amendment, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+    update_duty(h, amendment, duty, participants=[
+        {'person_id': pid, 'start': duty['start'], 'end': duty['end']} for pid in (colleague, replacement)])
+    fix = h.get('coordinator', url + '/fix-list')
+    assert fix['summary']['must'] == 0
+    assert fix['summary']['places_filled'] == fix['summary']['places_total'] == 2
+    assert frozen(h, pub) == before
 
 
 @pytest.mark.parametrize('kind', ['leave', 'pattern', 'recorded'])
