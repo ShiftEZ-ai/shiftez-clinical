@@ -5,13 +5,27 @@ import time
 
 from ortools.sat.python import cp_model
 import pytest
+from pydantic import ValidationError
 
 from packages.domain import allocation_score
+from packages.contracts.schemas import AllocationPreference
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat_score import SCORE_SCALE, ScoreModel
 from tests.test_performance_budget import python_budget
 from tests.test_weighted_preferences import _rule, _snapshot
 from tests.test_schedule_score import shift
+
+
+def test_supervisor_filter_accepts_only_one_person_selector():
+    person = '00000000-0000-4000-8000-000000000001'
+    selector = {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [person]}]}
+    settings = {'kind': 'allocation_preference', 'priority': 10, 'balance_by': 'supervisor_group'}
+    assert AllocationPreference.model_validate({**settings, 'supervisor_conditions': selector}).supervisor_conditions
+    with pytest.raises(ValidationError, match='either supervisor conditions or named supervisors'):
+        AllocationPreference.model_validate({**settings, 'supervisor_ids': [person], 'supervisor_conditions': selector})
+    selector['conditions'][0]['field'] = 'assignment_type_ids'
+    with pytest.raises(ValidationError, match='Supervisor conditions cannot filter on'):
+        AllocationPreference.model_validate({**settings, 'supervisor_conditions': selector})
 
 
 def supervisor_snapshot(case='present', *, balance='none', days=1):

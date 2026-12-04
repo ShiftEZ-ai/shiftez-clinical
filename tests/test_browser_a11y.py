@@ -477,9 +477,11 @@ def test_phone_collection_row_target_and_separate_select_all_menu(browser, live_
         # does nothing, as for any native control. No person types that fast after a tap: the keys start after it ends.
         expect(page.locator('#main .dt-check-hit:active')).to_have_count(0)
         row.focus()
+        expect(row).to_be_focused()
         page.keyboard.press('Space')
         expect(row).to_be_checked()
         expect(neighbour).not_to_be_checked()
+        expect(row).to_be_focused()
         page.keyboard.press('Space')
         expect(row).not_to_be_checked()
 
