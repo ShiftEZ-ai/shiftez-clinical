@@ -1315,8 +1315,11 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
 
 
 def coverage_eligible(data, shift, definition, person_id, a, b):
-    return (available_for_coverage(data, person_id, a, b)
-            and qualified(data, person_id, shift, definition, a, b)
+    if not available_for_coverage(data, person_id, a, b):
+        return False
+    if definition is None:
+        definition = effective_type_definition(data, shift)
+    return (qualified(data, person_id, shift, definition, a, b)
             and not restriction_blocks(data, person_id, shift, a, b))
 
 

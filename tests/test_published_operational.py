@@ -203,6 +203,85 @@ def test_approved_protected_time_rechecks_cover_on_an_unchanged_published_duty(h
     assert h.get('coordinator', f'/api/publications/{pub}')['original_validation']['valid']
 
 
+def assert_qualification_loss_and_replacement(h, pub, amendment, code):
+    person, colleague, replacement = h.seed['people'][:3]
+    url = f"/api/workspaces/{amendment['id']}"
+    issued = frozen(h, pub)
+
+    review = h.get('approver', url + '/review')
+    assert h.lifecycle(amendment, 'approve', 'approver', status=409)['error']['code'] == 'STALE_INPUTS'
+    amendment = h.lifecycle(amendment, 'reopen')['workspace']
+    draft = h.detail(amendment)
+    [duty] = draft['shifts']
+    for view in (review, draft):
+        assert view['change_diff']['sessions'] == []
+        assert view['health']['fresh'] and not view['health']['valid']
+        assert view['health']['summary']['places_open'] == 1
+        validation = view['workspace']['validation']
+        assert validation['scope'] == 'published_changes' and not validation['valid']
+        errors = {(f['code'], f['person_id']) for f in validation['findings']
+                  if f['shift_id'] == duty['id'] and f['severity'] == 'error'}
+        assert {(code, person), ('COVERAGE_GAP', None)} <= errors
+        assert [(row['places_filled'], row['places_needed']) for row in validation['coverage']] == [(1, 2)]
+    fix = h.get('coordinator', url + '/fix-list')
+    assert (fix['summary']['places_filled'], fix['summary']['places_total']) == (1, 2)
+    must = [cause for cause in fix['causes'] if cause['level'] == 'must']
+    assert {code, 'COVERAGE_GAP'} <= {finding['code'] for cause in must for finding in cause['evidence']}
+    assert all(not cause['acknowledgeable'] for cause in must)
+    home = next(row for row in h.get('coordinator', '/api/home')['attention']
+                if row['key'] == 'blocking' and row['rota_id'] == amendment['id'])
+    assert home['fix_list']['summary']['places_filled'] == 1
+    assert h.lifecycle(amendment, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+    amendment = update_duty(h, amendment, duty, participants=[
+        {'person_id': pid, 'start': duty['start'], 'end': duty['end']} for pid in (colleague, replacement)])
+    fix = h.get('coordinator', url + '/fix-list')
+    assert fix['summary']['must'] == 0
+    assert fix['summary']['places_filled'] == fix['summary']['places_total'] == 2
+    assert frozen(h, pub) == issued
+    successor = h.publish(amendment)['publication_id']
+    published = h.get('coordinator', f'/api/publications/{successor}')['original_validation']
+    assert published['valid']
+    assert [(row['places_filled'], row['places_needed']) for row in published['coverage']] == [(2, 2)]
+
+
+def test_membership_end_rechecks_cover_on_unchanged_published_duty(h):
+    pub, amendment = two_person_duty_amendment(h)
+    amendment = h.lifecycle(amendment, 'submit')['workspace']
+    with transaction(h.app.state.engine) as db:
+        membership = db.scalar(select(m.Membership).where(
+            m.Membership.department_id == h.seed['department_id'], m.Membership.person_id == h.seed['people'][0]))
+        target, revision = membership.id, membership.revision
+    h.command('admin', 'membership.end', {'ends_on': '2026-10-04', 'reason': 'Membership ends before the duty'},
+              target, revision)
+
+    assert_qualification_loss_and_replacement(h, pub, amendment, 'NOT_ELIGIBLE')
+
+
+def test_service_eligibility_end_rechecks_cover_on_unchanged_published_duty(h):
+    pub, amendment = two_person_duty_amendment(h)
+    amendment = h.lifecycle(amendment, 'submit')['workspace']
+    with transaction(h.app.state.engine) as db:
+        eligibility = db.scalar(select(m.Eligibility).where(m.Eligibility.department_id == h.seed['department_id'],
+            m.Eligibility.person_id == h.seed['people'][0], m.Eligibility.service_id == h.seed['services'][0]))
+        target, revision = eligibility.id, eligibility.revision
+    h.command('credentialer', 'eligibility.end', {'ends_on': '2026-10-04', 'reason': 'Authorisation ends before the duty'},
+              target, revision)
+
+    assert_qualification_loss_and_replacement(h, pub, amendment, 'NOT_ELIGIBLE')
+
+
+def test_person_tag_restriction_rechecks_cover_on_unchanged_published_duty(h):
+    tag = h.configure('tags', {'name': 'Restricted cover', 'labels': ['people']})['record']
+    h.policy({'kind': 'restriction'}, {'tags': [tag['name']]})
+    pub, amendment = two_person_duty_amendment(h)
+    amendment = h.lifecycle(amendment, 'submit')['workspace']
+    h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': h.seed['people'][0]}],
+        'reason': 'Apply the cover restriction'}, tag['id'], tag['revision'])
+
+    assert_qualification_loss_and_replacement(h, pub, amendment, 'RESTRICTION')
+
+
 def test_amendment_check_version_expires_only_amendment_evidence(h, monkeypatch):
     from apps.api.services import published_changes
     from apps.api.services.rota_summary import current_check
