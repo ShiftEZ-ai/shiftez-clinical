@@ -32,7 +32,8 @@ Data split
 - Organisation data: everything else. A row is owned directly (it carries organisation_id) or through a named
   parent (a shift through its workspace, an assignment through its shift). Stored JSON, job and outbox payloads,
   files and cache entries belong to the row or scope they were made for, and their keys carry that scope.
-- Every new table, stored format, cache namespace and job payload declares its owner in this module.
+- Table data, including stored JSON, file bytes, job payloads and outbox payloads, inherits its enclosing table's
+  declared owner. Declare other storage separately. The CI ownership check reads the inventories below.
 
 Placement
 - Default: one pooled PostgreSQL database. Every organisation-owned table carries organisation_id NOT NULL. Foreign
@@ -50,3 +51,103 @@ Locks, counters and caches
 - Revision counters, caches and read projections are keyed by organisation and department, so one organisation's
   writes never invalidate or serve another organisation's reads.
 """
+
+PLATFORM = "platform"
+ORGANISATION = "organisation"
+
+# A table names the organisation directly or follows its named parent. A receipt has exactly one of two parents.
+TABLE_OWNERS = {
+    **dict.fromkeys((
+        "absence_report_settings", "account_links", "ai_calls", "ai_provider_profiles", "assignment_types",
+        "audit_events", "availability", "availability_patterns", "benchmark_results", "bulk_staged", "calendar_feeds",
+        "capabilities", "capability_grants", "catalogue_conversions", "categories", "cohorts", "command_receipts",
+        "contact_types", "date_sets", "definition_history", "department_content", "department_draft_settings",
+        "display_settings_versions", "eligibilities", "email_deliveries", "event_occurrences", "event_types", "events",
+        "fairness_ledger", "feedback_reports", "import_batches", "import_sources", "integration_credentials", "jobs",
+        "leave_balance_policies", "leave_types", "location_closures", "location_types", "locations",
+        "mailbox_connections", "mailbox_oauth_flows", "memberships", "mentorships", "monitor_incidents",
+        "monitor_integrations", "notification_policy_versions", "notification_preference_versions",
+        "operating_calendars", "outbox", "person_contacts", "planner_views", "planning_group_versions",
+        "planning_settings_versions", "policies", "policy_exceptions", "policy_seed_lines", "programme_calendar_entries",
+        "programme_memberships", "programmes", "publication_change_lists", "publications", "push_deliveries",
+        "push_enrollments", "push_installations", "recurring_series", "reference_imports", "requests", "resource_pools",
+        "review_delegations", "review_routes", "role_bindings", "rotation_templates", "rotation_types", "rotations",
+        "rule_acknowledgements", "rule_source_bindings", "scheduling_facts", "score_check_extraction_jobs",
+        "score_check_gap_decisions", "score_check_import_batches", "score_settings_versions", "self_approval_permissions",
+        "services", "sessions", "source_mappings", "staff_import_batches", "staff_wishes", "swap_requests",
+        "table_view_defaults", "table_views", "tag_members", "tags", "trainee_notes", "type_lead_ownership",
+        "wish_ledger", "wish_overrides", "workspace_baselines", "workspace_config_keeps", "workspace_fork_bases",
+        "workspace_merge_proposals", "workspaces",
+    ), "departments"),
+    **dict.fromkeys(("organisations", "departments", "people"), ORGANISATION),
+    **dict.fromkeys((
+        "accounts", "alembic_version", "application_branding", "auth_configuration", "auth_login_events",
+        "branding_icon_artifacts", "branding_images", "identities", "login_attempts", "oidc_flows",
+        "push_provider_states", "pwa_system_versions", "rate_limits", "worker_heartbeats",
+        # Deployment-wide cursors and insertion ordinals hold references to tenant rows as operational metadata.
+        "read_projection_warm_cursors", "record_insertions",
+    ), PLATFORM),
+    "announcement_receipts": ("department_content", "event_occurrences"),
+    "approvals": "workspaces",
+    "assignments": "shifts",
+    "change_sets": "workspaces",
+    "job_candidate_evidence": "jobs",
+    "job_feasibility_results": "jobs",
+    "notifications": "outbox",
+    "publication_people": "publications",
+    "push_attempts": "push_deliveries",
+    "push_subscription_versions": "push_installations",
+    "push_transport_leases": "outbox",
+    "review_decisions": "workspaces",
+    "rotation_attachments": "rotations",
+    "shift_services": "shifts",
+    "shifts": "workspaces",
+    "swap_events": "swap_requests",
+    "swap_offer_audience": "swap_requests",
+    "workspace_access_versions": "workspaces",
+    "workspace_read_projections": "workspaces",
+}
+
+# The scope carried by a process store's key. Platform stores include pure calculations and worker bookkeeping.
+CACHE_OWNERS = {
+    "apps.api.live._events": "departments",
+    "apps.api.live._versions": "departments",
+    "apps.api.live._changes": "departments",
+    "apps.api.main.create_app.list_cache": "departments",
+    "apps.api.main.create_app.list_building": "departments",
+    "apps.api.services.bulk_selection._ROWS_CACHE": "departments",
+    "apps.api.services.home._HOME_CACHE": "departments",
+    "apps.api.services.issues.PLANS": "workspaces",
+    "apps.api.services.rule_catalogue._catalogue_cache": "departments",
+    "apps.api.services.rule_catalogue._catalogue_building": "departments",
+    "apps.api.services.rule_catalogue._baseline_catalogue_cache": "workspace_baselines",
+    "apps.api.services.schedule_view._summaries": "workspaces",
+    "apps.api.services.staffing._WHY_SOURCE_CACHE": "workspaces",
+    "apps.api.services.staffing._WHY_RESULT_CACHE": "workspaces",
+    **dict.fromkeys((
+        "apps.api.db._live_relationship_options", "apps.api.db.live_mentorship_clause", "apps.api.live._waiters",
+        "apps.api.main.create_app.open_streams", "apps.api.oidc._JWKS_CACHE", "apps.api.schema.supported_revision",
+        "apps.api.services.catalogue._referencing_tables", "apps.api.services.catalogue._json_reference_columns",
+        "apps.worker.main._beat", "apps.worker.main._app_beat", "apps.worker.main._pruned",
+        "apps.worker.main._feedback_pruned", "apps.worker.main._bulk_staged_pruned", "apps.worker.main._generation_pruned",
+        "apps.worker.main._supersessions_filled", "apps.worker.main._supersessions_retry_after",
+        "apps.worker.main._supersessions_failures", "packages.contracts.schemas._primitive_adapter",
+        "packages.contracts.schemas.table_condition_definitions", "packages.contracts.schemas.table_condition_registry",
+        "packages.contracts.schemas.condition_field_definition", "packages.domain.conditions._is_date_field",
+        "packages.domain.conditions._bucket_descriptor", "packages.domain.conditions._bucket_tree",
+        "packages.domain.date_sets._resolved_entry", "packages.domain.participation._presence_intervals",
+        "packages.domain.rule_lines._valid", "packages.domain.rule_lines._defaults", "packages.domain.rule_lines._sources",
+        "packages.domain.rule_lines._expanded", "packages.domain.time._parsed", "packages.domain.time.local_midnight",
+        "packages.domain.time.local_stamp", "packages.domain.validation._midnight",
+        "packages.domain.validation._workload_windows",
+    ), PLATFORM),
+}
+
+# A writer's qualified name identifies its file format. Separate writers when formats have different owners.
+FILE_OWNERS = {
+    "apps.api.identity_store._locked": PLATFORM,
+    "apps.api.identity_store.AutheliaUsersFile._write": PLATFORM,
+    "apps.api.services.score_check_isolation._main": PLATFORM,  # stdout and the null device
+    "apps.process_memory.memory_probe": PLATFORM,
+    "apps.worker.main._touch_alive_file": PLATFORM,
+}

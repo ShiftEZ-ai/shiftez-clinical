@@ -871,6 +871,8 @@ jobs:
             raise SystemExit('Exactly one migration head is required')
         print(heads[0])
         PY
+    - name: Require declared data ownership
+      run: python -I scripts/ci_data_ownership.py
     - name: Pipeline tests under the merge-group event
       if: github.event_name == 'pull_request'
       env:

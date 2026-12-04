@@ -125,6 +125,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   dependencies. The artifact records unattributed source and incomplete test observations.
   Pull requests still use the existing protected selector. Main pushes that reuse merge-group proof use its retained reports.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
+- Static checks require data ownership declarations in `packages/contracts/tenancy.py` for migration and ORM tables,
+  Python process caches and file writers. Stored JSON, binary formats and job payloads inherit their table's owner.
+  Review ownership for browser and external stores and for new storage patterns outside the check's documented scope.
 - `python scripts/generate_contracts.py` must leave no diff.
 - The standard-client agent check runs on every pull request whose diff can affect it and in the full merge-group
   suite under the existing `ci-gate`. A pre-registered test client signs in as a test role, approves access through
