@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import ParticipantInput, ROLE_NAMES
 from packages.domain.time import pin_clock, now, aware
+from packages.domain.validation import finding_observations
 from .governance_support import identity
 
 
@@ -75,6 +76,156 @@ def update_duty(h, workspace, row, **changes):
         participants=[{key: value for key, value in p.items() if key in ParticipantInput.model_fields}
                       for p in row['participants']], override_reason='Synthetic demand edit during known absence')
     return h.command('coordinator', 'shift.update', {**payload, **changes}, revision=workspace['revision'])['workspace']
+
+
+def two_person_duty_amendment(h):
+    typ = h.configure('assignment_types', {'name': 'Two cover places', 'starts_on': '2026-10-01',
+        'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
+    draft = h.shift(h.workspace(), typ=typ, people=h.seed['people'][:2])['workspace']
+    pub = h.publish(draft)['publication_id']
+    amendment = h.workspace('Leave cover amendment', base=pub)
+    return pub, h.lifecycle(amendment, 'validate')['workspace']
+
+
+@pytest.mark.parametrize('submitted', [False, True], ids=['draft', 'review'])
+def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, submitted):
+    pub, amendment = two_person_duty_amendment(h)
+    if submitted:
+        amendment = h.lifecycle(amendment, 'submit')['workspace']
+    person, colleague, replacement = h.seed['people'][:3]
+    [duty] = h.detail(amendment)['shifts']
+    url = f"/api/workspaces/{amendment['id']}"
+    before = frozen(h, pub)
+    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+
+    role = 'approver' if submitted else 'coordinator'
+    view = h.get(role, url + ('/review' if submitted else ''))
+    validation = view['workspace']['validation']
+    assert view['change_diff']['sessions'] == []
+    assert not view['workspace']['validation_current']
+    assert validation['scope'] == 'published_changes' and not validation['valid']
+    assert view['health']['fresh'] and not view['health']['valid']
+    assert view['health']['summary']['places_open'] == 1
+    window = h.get(role, url + '/parts?part=validation&start=2026-10-04&end=2026-10-05')
+    for findings in (validation['findings'], window['items']):
+        findings = [f for f in finding_observations({'findings': findings})
+                    if f['shift_id'] == duty['id'] and f['severity'] == 'error']
+        assert ('UNAVAILABLE', person) in {(f['code'], f['person_id']) for f in findings}
+        assert 'COVERAGE_GAP' in {f['code'] for f in findings}
+    assert [(row['places_filled'], row['places_needed']) for row in window['coverage']] == [(1, 2)]
+    compact = h.get(role, url + '?view=compact')
+    assert not compact['workspace']['validation_current']
+    assert compact['health']['fresh'] and not compact['workspace']['validation']['valid']
+    fix = h.get(role, url + '/fix-list')
+    assert fix['summary']['places_filled'] == 1 and fix['summary']['places_total'] == 2
+    must = [cause for cause in fix['causes'] if cause['level'] == 'must']
+    assert {'UNAVAILABLE', 'COVERAGE_GAP'} <= {finding['code'] for cause in must for finding in cause['evidence']}
+    assert all(not cause['acknowledgeable'] for cause in must)
+    assert attention(h)[0]['count'] == 1
+
+    if submitted:
+        assert h.lifecycle(amendment, 'approve', 'approver', status=409)['error']['code'] == 'STALE_INPUTS'
+        amendment = h.lifecycle(amendment, 'reopen')['workspace']
+    else:
+        home = next(row for row in h.get('coordinator', '/api/home')['attention']
+                    if row['key'] == 'blocking' and row['rota_id'] == amendment['id'])
+        assert home['fix_list']['summary']['places_filled'] == 1
+        assert h.lifecycle(amendment, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+    update_duty(h, amendment, duty, participants=[
+        {'person_id': pid, 'start': duty['start'], 'end': duty['end']} for pid in (colleague, replacement)])
+    fix = h.get('coordinator', url + '/fix-list')
+    assert fix['summary']['must'] == 0
+    assert fix['summary']['places_filled'] == fix['summary']['places_total'] == 2
+    assert frozen(h, pub) == before
+
+
+def test_amendment_keeps_an_issued_person_warning_on_another_duty(h):
+    from .test_overtime_extra_cover import extra_type
+
+    person = h.seed['people'][0]
+    typ = extra_type(h)['id']
+    h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
+    rota = h.shift(h.workspace())['workspace']
+    rota = h.shift(rota, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', typ=typ)['workspace']
+    pub = h.publish(rota)['publication_id']
+    issued = h.get('coordinator', f'/api/publications/{pub}')['original_validation']
+    assert any(f['code'] == 'EXTRA_COVER_NOT_OVERTIME' and f['person_id'] == person for f in issued['findings'])
+
+    amendment = h.workspace(base=pub)
+    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    detail = h.detail(amendment)
+    other = next(s for s in detail['shifts'] if s['assignment_type_id'] == typ)
+    assert detail['change_diff']['sessions'] == []
+    assert any(f['code'] == 'EXTRA_COVER_NOT_OVERTIME' and f['person_id'] == person
+               and f['shift_id'] == other['id'] for f in detail['workspace']['validation']['findings'])
+
+
+def test_away_rotation_rechecks_cover_on_an_unchanged_published_duty(h):
+    from .test_residency import rotation_value, setup_residency
+
+    _, _, cohort, types, people, _ = setup_residency(h)
+    pub, amendment = two_person_duty_amendment(h)
+    before = frozen(h, pub)
+    rotation = rotation_value(people[0], cohort, types[0], start='2026-10-04', end='2026-10-05')
+    h.configure('rotations', {**rotation, 'department_available': False}, role='coordinator')
+
+    detail = h.detail(amendment)
+    check = detail['workspace']['validation']
+    assert detail['change_diff']['sessions'] == []
+    assert not check['valid']
+    assert {(f['code'], f['person_id']) for f in finding_observations(check) if f['severity'] == 'error'} >= {
+        ('EXTERNAL_ROTATION', people[0]), ('COVERAGE_GAP', None)}
+    assert [(row['places_filled'], row['places_needed']) for row in check['coverage']] == [(1, 2)]
+    assert frozen(h, pub) == before
+
+
+def test_approved_protected_time_rechecks_cover_on_an_unchanged_published_duty(h):
+    from uuid import uuid4
+    from .test_scheduling_facts_api import decide
+
+    pub, amendment = two_person_duty_amendment(h)
+    person = h.seed['people'][0]
+    proposed = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': person,
+        'line': {'id': str(uuid4()), 'weekdays': [6], 'start_time': '08:00', 'end_time': '12:00',
+                 'starts_on': '2026-10-04', 'ends_on': '2026-10-05',
+                 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Protect teaching time',
+    })['fact']
+    decide(h, proposed)
+
+    detail = h.detail(amendment)
+    check = detail['workspace']['validation']
+    assert detail['change_diff']['sessions'] == []
+    assert not check['valid']
+    assert {(f['code'], f['person_id']) for f in finding_observations(check) if f['severity'] == 'error'} >= {
+        ('RESTRICTION', person), ('COVERAGE_GAP', None)}
+    assert [(row['places_filled'], row['places_needed']) for row in check['coverage']] == [(1, 2)]
+    assert h.get('coordinator', f'/api/publications/{pub}')['original_validation']['valid']
+
+
+def test_amendment_check_version_expires_only_amendment_evidence(h, monkeypatch):
+    from apps.api.services import published_changes
+    from apps.api.services.rota_summary import current_check
+    from apps.api.services.workspace_reads import stored_checks
+    from apps.api.snapshots import cheap_fingerprints
+
+    _, amendment = two_person_duty_amendment(h)
+    rota = h.workspace(start='2026-10-11', end='2026-10-18')
+    rota = h.shift(rota, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00')['workspace']
+    h.lifecycle(rota, 'validate')
+    h.lifecycle(amendment, 'validate')
+    with transaction(h.app.state.engine) as db:
+        ordinary, changed = (db.get(m.Workspace, row['id']) for row in (rota, amendment))
+        workspaces = [ordinary, changed]
+        checks = stored_checks(db, workspaces)
+        assert set(cheap_fingerprints(db, workspaces, checks=checks)) == {ordinary.id, changed.id}
+        assert current_check(db, ordinary) and current_check(db, changed)
+
+        monkeypatch.setattr(published_changes, 'PUBLISHED_CHECK_VERSION', published_changes.PUBLISHED_CHECK_VERSION + 1)
+        assert set(cheap_fingerprints(db, workspaces, checks=checks)) == {ordinary.id}
+        assert current_check(db, ordinary) and not current_check(db, changed)
 
 
 @pytest.mark.parametrize('kind', ['leave', 'pattern', 'recorded'])
