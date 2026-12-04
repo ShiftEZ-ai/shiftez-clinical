@@ -2,7 +2,9 @@ from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -27,7 +29,9 @@ def test_toolchain_build_tracks_its_inputs_and_is_read_only_on_pull_requests():
     assert set(arrays["context_files"]) == {
         "package.json", "package-lock.json", ".github/scripts/hosted_ci.py", ".github/scripts/ci_toolchain_inputs.py",
     }
-    assert set(arrays["build_files"]) == {".github/scripts/ci_toolchain.sh", ".github/workflows/ci-toolchain.yml"}
+    assert set(arrays["build_files"]) == {
+        ".github/scripts/ci_toolchain.sh", ".github/workflows/ci-toolchain.yml", ".github/ci-toolchain-trivy-ignore.yaml",
+    }
     assert "ci-toolchain.lock.json" in arrays["locks"]
     assert set(inputs) == {"infra/ci-toolchain.Dockerfile", *arrays["context_files"], *arrays["build_files"],
                            *(f"requirements/{name}" for name in arrays["locks"])}
@@ -49,6 +53,17 @@ def test_toolchain_build_tracks_its_inputs_and_is_read_only_on_pull_requests():
     assert manifest["recipe_sha256"] == sha256(recipe).hexdigest()
 
 
+def test_toolchain_real_lock_has_full_sha256_digests():
+    lock = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())
+    _, separator, base_digest = lock["base"].rpartition("@sha256:")
+    assert separator
+    digests = {"base image": base_digest, "recipe": lock["recipe_sha256"], "scanner": lock["scanner"]["sha256"]}
+    digests.update({row["suite"]: row["inrelease_sha256"] for row in lock["apt"]["sources"]})
+    digests.update({row["name"]: row["sha256"] for row in lock["browser"]["archives"]})
+    for label, digest in digests.items():
+        assert re.fullmatch(r"[a-f0-9]{64}", digest), f"Unexpected SHA-256 for {label}"
+
+
 @pytest.fixture
 def toolchain_installer():
     spec = spec_from_file_location("ci_toolchain_inputs", ROOT / ".github/scripts/ci_toolchain_inputs.py")
@@ -57,7 +72,8 @@ def toolchain_installer():
     return installer
 
 
-def test_toolchain_refuses_apt_install_after_a_snapshot_mismatch(toolchain_installer, monkeypatch):
+@pytest.mark.parametrize("malformed", [False, True])
+def test_toolchain_refuses_unverified_apt_indexes(toolchain_installer, monkeypatch, malformed):
     commands = []
 
     def run(args, **kwargs):
@@ -67,19 +83,31 @@ def test_toolchain_refuses_apt_install_after_a_snapshot_mismatch(toolchain_insta
 
     monkeypatch.setattr(toolchain_installer.subprocess, "run", run)
     apt = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())["apt"]
-    with pytest.raises(ValueError, match="signed snapshot lock"):
+    if malformed:
+        apt["sources"][-1]["inrelease_sha256"] = "a" * 62
+    with pytest.raises(ValueError, match="Invalid SHA-256" if malformed else "signed snapshot lock"):
         toolchain_installer.install_system(apt)
-    assert commands == ["update"]
+    assert commands == ([] if malformed else ["update"])
 
 
-def test_toolchain_refuses_to_extract_a_browser_with_a_bad_digest(toolchain_installer, monkeypatch, tmp_path):
+@pytest.mark.parametrize("malformed", [False, True])
+def test_toolchain_refuses_unverified_browser_archives(toolchain_installer, monkeypatch, tmp_path, malformed):
     browser = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())["browser"]
+    downloads = []
+
+    def download(url, timeout):
+        downloads.append(url)
+        return BytesIO(b"unexpected archive")
+
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
     monkeypatch.setattr(toolchain_installer, "version", lambda name: browser["playwright_version"])
-    monkeypatch.setattr(toolchain_installer, "urlopen", lambda url, timeout: BytesIO(b"unexpected archive"))
+    monkeypatch.setattr(toolchain_installer, "urlopen", download)
+    if malformed:
+        browser["archives"][-1]["sha256"] = "a" * 62
 
-    with pytest.raises(ValueError, match="archive does not match its lock"):
+    with pytest.raises(ValueError, match="Invalid SHA-256" if malformed else "archive does not match its lock"):
         toolchain_installer.install_browsers(browser)
+    assert len(downloads) == (0 if malformed else 1)
     assert not list(tmp_path.iterdir())
 
 
@@ -101,10 +129,13 @@ def test_toolchain_digest_changes_with_each_build_input(tmp_path):
         path.write_bytes(b"original\n")
 
 
-@pytest.mark.parametrize("scan_status", [0, 1])
-def test_toolchain_records_the_image_only_after_its_scan(tmp_path, scan_status):
+@pytest.mark.parametrize(("scan_status", "tag_moved"), [(0, False), (1, False), (0, True)])
+def test_toolchain_records_only_the_unchanged_scanned_image(tmp_path, scan_status, tag_moved):
     scanner = tmp_path / "trivy"
-    scanner.write_text(f"#!/bin/sh\nexit {scan_status}\n", encoding="utf-8")
+    scanner.write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" > "$SCAN_ARGS"
+exit {scan_status}
+""", encoding="utf-8")
     scanner.chmod(0o755)
     fixture = tmp_path / "fixture.tar.gz"
     with tarfile.open(fixture, "w:gz") as archive:
@@ -116,18 +147,75 @@ def test_toolchain_records_the_image_only_after_its_scan(tmp_path, scan_status):
     context = tmp_path / "build"
     context.mkdir()
     output = tmp_path / "output"
+    scan_args = tmp_path / "scan-args"
     script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
     stubs = '''
 manifest=$1 context=$2 fixture=$3 GITHUB_OUTPUT=$4 lock_digest=test-lock
+export SCAN_ARGS=$5
+tag_moved=$6
 curl() { cp "$fixture" "$context/scanner.tar.gz"; }
-docker() { printf 'sha256:%064d\\n' 0; }
+docker() {
+    test "$*" = 'image inspect --format {{.Id}} ci-toolchain:verified'
+    if [[ -f "$SCAN_ARGS" && "$tag_moved" == yes ]]; then
+        printf 'sha256:%064d\\n' 1
+    else
+        printf 'sha256:%064d\\n' 0
+    fi
+}
 '''
     command = stubs + script[script.index("scanner_url="):]
-    result = subprocess.run(["bash", "-euo", "pipefail", "-c", command, "scan", manifest, context, fixture, output],
-                            capture_output=True, text=True, timeout=5)
-    assert result.returncode == scan_status, result.stdout + result.stderr
-    if scan_status == 0:
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", command, "scan", manifest, context, fixture, output, scan_args,
+         "yes" if tag_moved else "no"],
+        capture_output=True, text=True, timeout=5,
+    )
+    assert scan_args.read_text(encoding="utf-8").splitlines() == [
+        "image", "--image-src", "docker", "--scanners", "vuln", "--severity", "HIGH,CRITICAL", "--ignore-unfixed",
+        "--ignorefile", ".github/ci-toolchain-trivy-ignore.yaml", "--exit-code", "1", "--timeout", "3m",
+        "ci-toolchain:verified",
+    ]
+    assert result.returncode == (1 if tag_moved else scan_status), result.stdout + result.stderr
+    if result.returncode == 0:
         assert output.read_text(encoding="utf-8").splitlines() == ["lock_digest=test-lock", "image_id=sha256:" + "0" * 64]
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize("config_matches", [True, False])
+def test_toolchain_publishes_only_the_scanned_image(tmp_path, config_matches):
+    workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    steps = workflow["jobs"]["publish"]["steps"]
+    publish = next(step for step in steps if step.get("id") == "publish")
+    assert publish["env"]["IMAGE_ID"] == "${{ steps.build.outputs.image_id }}"
+    image_id = "sha256:" + "1" * 64
+    digest = "sha256:" + "2" * 64
+    output = tmp_path / "output"
+    env = os.environ | {
+        "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "GITHUB_SHA": "3" * 40, "GITHUB_REPOSITORY": "example/repo", "LOCK_DIGEST": "4" * 64,
+        "IMAGE_ID": image_id, "PUSHED_DIGEST": digest, "CONFIG_DIGEST": image_id if config_matches else digest,
+    }
+    stubs = '''
+docker() {
+    case "$1" in
+        tag) test "$2" = "$IMAGE_ID" && test "$3" = "$image:$tag" ;;
+        push)
+            test "$2" = "$image:$tag"
+            printf '%s: digest: %s size: 1\\n' "$tag" "$PUSHED_DIGEST" ;;
+        buildx)
+            test "$*" = "buildx imagetools inspect --raw $image@$PUSHED_DIGEST"
+            printf '{"config":{"digest":"%s"}}\\n' "$CONFIG_DIGEST" ;;
+        *) return 1 ;;
+    esac
+}
+'''
+    result = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + publish["run"]], env=env,
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == (0 if config_matches else 1), result.stdout + result.stderr
+    if config_matches:
+        assert output.read_text(encoding="utf-8").splitlines() == [
+            "image=ghcr.io/example/repo-public", f"digest={digest}",
+        ]
     else:
         assert not output.exists()
 

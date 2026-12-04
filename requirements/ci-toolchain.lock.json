@@ -21,7 +21,7 @@
       {
         "snapshot": "https://snapshot.debian.org/archive/debian-security/20261203T000000Z/",
         "suite": "bookworm-security",
-        "inrelease_sha256": "024f023cb2aafd6ed4dd2d93b1db40e527112f4f2ff6bb01ab6b0922329e53"
+        "inrelease_sha256": "024f023cb2aafd6ed4dd2d93b1db40e527112f4f2ff6bb01ab6c7b0922329e53"
       }
     ],
     "packages": [

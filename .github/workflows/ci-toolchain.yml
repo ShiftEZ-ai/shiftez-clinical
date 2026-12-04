@@ -79,6 +79,7 @@ jobs:
 'on':
   pull_request:
     paths: &toolchain-inputs
+    - .github/ci-toolchain-trivy-ignore.yaml
     - .github/scripts/ci_toolchain.sh
     - .github/scripts/ci_toolchain_inputs.py
     - .github/scripts/hosted_ci.py

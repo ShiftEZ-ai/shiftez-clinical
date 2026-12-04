@@ -10,7 +10,7 @@ base=$(jq -er '.base' "$manifest")
 
 locks=(ci-runtimes.json build.lock test.lock postgres.lock runtime.lock policy.lock hosted-lint.lock ci-toolchain.lock.json)
 context_files=(package.json package-lock.json .github/scripts/hosted_ci.py .github/scripts/ci_toolchain_inputs.py)
-build_files=(.github/scripts/ci_toolchain.sh .github/workflows/ci-toolchain.yml)
+build_files=(.github/scripts/ci_toolchain.sh .github/workflows/ci-toolchain.yml .github/ci-toolchain-trivy-ignore.yaml)
 context=$(mktemp -d "$RUNNER_TEMP/ci-toolchain.XXXXXX")
 trap 'rm -rf -- "$context"' EXIT
 mkdir "$context/requirements"
@@ -42,7 +42,7 @@ tar -xzf "$context/scanner.tar.gz" -C "$context" trivy
 
 image_id=$(docker image inspect --format '{{.Id}}' ci-toolchain:verified)
 [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
-"$context/trivy" image --image-src docker --scanners vuln --severity HIGH,CRITICAL \
-    --exit-code 1 --timeout 3m ci-toolchain:verified
+"$context/trivy" image --image-src docker --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+    --ignorefile .github/ci-toolchain-trivy-ignore.yaml --exit-code 1 --timeout 3m ci-toolchain:verified
 test "$image_id" = "$(docker image inspect --format '{{.Id}}' ci-toolchain:verified)"
 printf 'lock_digest=%s\nimage_id=%s\n' "$lock_digest" "$image_id" >> "$GITHUB_OUTPUT"

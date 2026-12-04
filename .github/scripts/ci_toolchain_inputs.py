@@ -26,6 +26,12 @@ def https_url(url):
     return url
 
 
+def locked_sha256(value, label):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value):
+        raise ValueError(f"Invalid SHA-256 for {label}")
+    return value
+
+
 def install_system(lock):
     sources = []
     release_digests = []
@@ -36,7 +42,7 @@ def install_system(lock):
         # APT still validates Debian's signature and package hashes for these archived indexes.
         sources.append(f"deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] "
                        f"{https_url(row['snapshot'])} {suite} main\n")
-        release_digests.append(row["inrelease_sha256"])
+        release_digests.append(locked_sha256(row["inrelease_sha256"], f"APT suite {suite}"))
 
     packages = lock["packages"]
     if not sources or not packages or any(not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", pkg) for pkg in packages):
@@ -61,7 +67,9 @@ def install_browsers(lock):
     if version("playwright") != lock["playwright_version"]:
         raise ValueError("Browser archives do not match the locked Playwright version")
     browser_root = Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
-    for row in lock["archives"]:
+    archives = lock["archives"]
+    digests = [locked_sha256(row["sha256"], f"{row['name']} archive") for row in archives]
+    for row, digest in zip(archives, digests, strict=True):
         name, revision = row["name"], row["revision"]
         executable = PurePosixPath(row["executable"])
         if (not re.fullmatch(r"[a-z][a-z0-9-]*", name) or not re.fullmatch(r"[0-9]+", revision)
@@ -72,7 +80,7 @@ def install_browsers(lock):
             archive = Path(folder) / "browser.zip"
             with urlopen(https_url(row["url"]), timeout=20) as source, archive.open("wb") as output:
                 copyfileobj(source, output)
-            if sha256(archive) != row["sha256"]:
+            if sha256(archive) != digest:
                 raise ValueError(f"{name} archive does not match its lock")
             destination.mkdir(parents=True)
             subprocess.run(["unzip", "-q", str(archive), "-d", str(destination)], check=True, timeout=60)
