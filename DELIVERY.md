@@ -78,16 +78,20 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   and for CI and test controls, locks, generated client contracts, deleted or renamed test modules, or an
   explicit full selection. The protected affected-unit pilot separately verifies a qualifying unit fixture
   change, its node coverage and text and workflow privacy. Release pull requests use their protected target
-  selection. Merge groups and release-branch pushes run the full unit and browser suites.
+  selection. Merge groups collect both full suites and defer the measured extended cases in
+  [the nightly selection](ci/nightly-selection.json). Release-branch pushes and the scheduled Unit and Browser jobs
+  run both full suites, including every deferred case. The nightly selection lists exact nodes and the remaining
+  per-file execution weight used to balance merge groups. Remove a node from the selection on main before renaming
+  or removing that test.
   A queue push to `main` reuses the successful merge-group reports only after verifying the exact commit, tree, base,
-  full test coverage and protected CI controls. Checks seals one UTC allowance date into the shard plan. Reuse
-  requires the merge-group gate to have started on that date and its plan to carry the same date. A push without
-  that proof runs both suites using the date from Checks. Consumers accept only today or yesterday in UTC,
-  including when a rerun retains the original Checks output.
+  committed test inventory, reviewed nightly selection and protected CI controls. Checks seals one UTC allowance
+  date into the shard plan. Reuse requires the merge-group gate to have started on that date and its plan to carry
+  the same date. A push without that proof runs both suites using the date from Checks. Consumers accept only
+  today or yesterday in UTC, including when a rerun retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
-  defers the suites, the gate records the deferral.
+  denies the run or cannot read capacity, the gate fails and reports the reason.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
@@ -230,6 +234,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Track any blocker and its resolution on the affected milestone item.
 - Use annotated `vX.Y.Z` release tags or `vX.Y.Z-rc.N` candidate tags. Both build, scan and publish an image for
   the exact commit.
+- Candidate tags require full-suite CI at the exact commit. Use a protected branch push or dispatch CI there before tagging.
 - Before every candidate or final tag, qualify the exact tree with the full checks and require zero failed or
   skipped tests. The release tag tool runs `python scripts/check_release_version.py TAG COMMIT` from the target
   commit before creating the tag. Any authorized manual tag creation must pass the same check first.
