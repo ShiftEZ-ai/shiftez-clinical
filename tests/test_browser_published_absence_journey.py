@@ -274,7 +274,7 @@ def test_partial_leave_names_absence_and_broken_rule_in_draft_and_published_week
         person = h.seed['people'][0]
         for edit, duty in ((amendment['id'], draft_duty), ('none', issued_duty)):
             navigate(page, f'schedule/week/2026-10-04?edit={edit}')
-            chip = page.locator(f"button.pchip[data-person='{person}'][data-shift='{duty['id']}']")
+            chip = page.locator(f"{draft_chip(person)}[data-shift='{duty['id']}']")
             expect(chip).to_be_visible()
             expect(chip).to_have_accessible_name(re.compile(r', absent, breaks a rule:'))
     finally:
