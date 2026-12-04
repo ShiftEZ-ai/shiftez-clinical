@@ -36,6 +36,26 @@ LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 import pytest
 
 
+@pytest.mark.parametrize("body", [
+    "Refs #1\n\nWhat: Update checks.\nWhy: Keep them current.\nTest: CI.\nChangelog: none",
+    "\nRefs #1\n\n## What\nUpdate checks.\n\n## Why\nKeep them current.\n"
+    "\r\n## Test\r\nCI.\r\n\r\n## Changelog\r\nnone",
+])
+def test_pr_body_accepts_documented_section_formats(body):
+    policy.require_pr_body(body)
+
+
+@pytest.mark.parametrize(("body", "missing"), [
+    (None, "What, Why, Test, Changelog"),
+    ("## What\nUpdate checks.\nWhy: Keep them current.\n"
+     "<!--\nTest: CI.\n-->\n~~~text\nChangelog: none\n~~~", "Test, Changelog"),
+    ("What: Update checks.\nWhy: Keep them current.\nChangelog: none", "Test"),
+])
+def test_pr_body_requires_all_visible_sections(body, missing):
+    with pytest.raises(ValueError, match=f"^PR body is missing required sections: {missing}$"):
+        policy.require_pr_body(body)
+
+
 def git_bash():
     return 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
 
@@ -575,7 +595,7 @@ def pytest_runtest_makereport(item, call):
             standalone_guard,
             {
                 "name": "Enforce target policy without executing PR code",
-                "env": guard_env,
+                "env": {**guard_env, "POLICY_CHECK_PR_BODY": "true"},
                 "run": (
                     'if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then\n'
                     '  workdir="$PWD"\n'
@@ -586,6 +606,8 @@ def pytest_runtest_makereport(item, call):
                 ),
             },
         )
+        self.assertIn("edited", standalone["on"]["pull_request"]["types"])
+        self.assertNotIn("edited", workflow["on"]["pull_request"]["types"])
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
