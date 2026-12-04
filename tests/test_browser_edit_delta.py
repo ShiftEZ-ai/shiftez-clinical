@@ -43,7 +43,7 @@ def check_reply(*, stale=False, partial=False):
 def test_complete_check_delta_patches_the_held_validation_and_falls_back_on_uncertain_input(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        previous = {**held(), 'health': {'summary': {'fix_list': {'summary': {'must': 1}}}}}
+        previous = {**held(validation_current=False), 'health': {'summary': {'fix_list': {'summary': {'must': 1}}}}}
         checked = page.evaluate(APPLY_CHECK, [previous, check_reply()])
         assert checked['workspace']['validation']['findings'] == [{'code': 'NEW'}]
         assert checked['workspace']['validation_current'] is True
@@ -51,7 +51,7 @@ def test_complete_check_delta_patches_the_held_validation_and_falls_back_on_unce
         assert checked['health']['summary']['fix_list']['summary']['must'] == 2
         legacy = check_reply()
         del legacy['delta']['health']
-        for case in ([held(), {'delta': None}], [held(), legacy], [held(), check_reply(stale=True)],
+        for case in ([held(), {'delta': None}], [held(), legacy], [held(), check_reply(stale=True)], [held(), check_reply(stale=None)],
                      [held(), check_reply(partial=True)], [{**held(), 'partial': True}, check_reply()],
                      [held(revision=3), check_reply()], [None, check_reply()]):
             assert page.evaluate(APPLY_CHECK, case) is None
