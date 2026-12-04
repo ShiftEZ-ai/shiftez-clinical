@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+refuse() {
+    printf '%s\n' "pre-push: configure shiftez.privateChecker with the absolute path to the installed checker" >&2
+    exit 1
+}
+
+checker=$(git config --local --path --get shiftez.privateChecker) || refuse
+case "$checker" in
+    /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    *) refuse ;;
+esac
+test -f "$checker" || refuse
+exec python -I -B -X utf8 "$checker" hook "$@"

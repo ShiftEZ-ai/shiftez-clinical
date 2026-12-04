@@ -218,9 +218,10 @@ drag; ←/→ step 16px (Shift 64px), Home/End go to the limits, double-click re
 a person's resize stays within 360px … 60% of the window, the default is each panel's own width, and the page beside
 always keeps 360px; the width is kept per panel kind in this browser (`rota.panel.*`, forgotten at sign-out);
 phones and sheets have no handle. Phones (≤720px): every side panel is a full-width sheet.
-The Schedule's own panels (Auto-schedule, Rules in context, a session, help) rise from the status footer and may grow up
-to the top bar, never under it (a session or help stops at 60% so the ringed session stays in sight); a list's item
-panel covers the screen. Controls in panels and the wish calendar are 44px tall, a stepper's steps share one row, a date range is one tap row ("Sun 4 Oct → Sat 10 Oct · 7 days") that opens
+The Schedule's own panels (Auto-schedule, Rules in context, a session, help) rise above the Schedule key, which stays
+against the status footer while a panel is open. Without a key, the sheet meets the footer. Sheets may grow up to the
+top bar (a session or help stops at 60% so the ringed session stays in sight); a list's item panel covers the screen.
+Controls in panels and the wish calendar are 44px tall, a stepper's steps share one row, a date range is one tap row ("Sun 4 Oct → Sat 10 Oct · 7 days") that opens
 the calendar, and
 replacing a panel with unsaved changes asks Keep editing / Discard changes first. The header (`panelHead`) names exactly what is open ("Line 3 of 20"), with icon buttons ↑ ↓
 (previous/next in its list) and × (Esc). It is always clear what opened a panel: the item it explains is outlined or
@@ -252,6 +253,9 @@ and a desktop window narrowed below it gets the same rule at once.
   a reported absence → Replace, a draft's Fix list), then one quiet line naming the rest, "1 more item needs a
   desktop: Rule change", with no button into the "Best on a desktop" wall; the Rota card and New rota are
   desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
+- **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
+  Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
+  One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.
 - **Your own duties:** a Schedule view that holds only the reader's duties (staff, or My duties on)
   says "You have no duties this week" when it is empty, never "Nothing published" (the rota may be published without
   them), with **Show everyone** where the reader may read the team's duties, else **Next duty: <day>** when there is
@@ -553,6 +557,11 @@ and a desktop window narrowed below it gets the same rule at once.
   locked); a refusal says why under the password, keeps the input and focuses the password; success has no splash —
   the app frame appears at once with the page as a skeleton while the sign-in card fades out (~150 ms). A page reload
   takes the same path. Work being done rather than read (rule checks) is one spinner line (`working`).
+  If a session ends during an edit, sign-in covers the current page. Institutional sign-in opens in a new tab.
+  The editor returns with its entries after sign-in to the same account and department. A change of account or
+  department opens a fresh page.
+  If the new tab can't report back, returning to the page checks the sign-in; a browser without tab messaging offers
+  same-tab sign-in and says it clears the entries.
   Form dialogs' Save is the same busy button ("Saving…" with the spinner after 300 ms).
   Actions apply optimistically where the reply allows (`savingMark` / `savedMark` / `failedMark`): the change shows at
   once, what is still saving carries a small spinner and a dotted underline, ✓ once confirmed; a refusal puts the row
@@ -596,7 +605,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Rule numbers, one style everywhere (approved mockups; `numbersEl` / `rangeParts` in `rule_view.ts`, `.rule-num`):
   plain readable text in the UI font, tabular numerals, weight 500 — no pill, no monospace. min – max → target reads
   "≥ 1", "≤ 5", "1 – 2", "2 – 5 → 4"; the strength is a small labelled badge after them ("Mandatory" accent, "Advisory ·
-  high" outline; one badge when the numbers agree, one per number when they differ; in plain text " · Mandatory"), never
+  high" outline; in the joined notation one badge when the numbers agree, one per number when they differ; in a table
+  with one column per number each number carries its own badge; in plain text " · Mandatory"), never
   a "!" to decode; a number inherited from a broader line is muted with "↰" and its tooltip names
   that line. The Rules list and database, a rule's lines table, the line panel title, Needs
   attention, Which rule applies?, the rule sheet's cards and range bar and the planner's rule list all use it.

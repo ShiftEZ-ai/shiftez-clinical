@@ -28,7 +28,6 @@ def checked_approval(h, **fields):
     workspace = h.shift(h.workspace(), people=[])['workspace']
     policy = propose(h, 'duties_per_week', [line(numbers={'max': {'value': 5}}, **fields)])['record']
     use_checked_activation(h)
-    h.clients.clear()
     job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
         'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]},
         revision=workspace['revision'])['job']
@@ -120,13 +119,12 @@ def test_review_and_activation_share_completeness_and_safety(backend, monkeypatc
     policy = propose(h, 'people_per_session' if safety else 'duties_per_week',
         [line(numbers={'max': {'value': 5}})])['record']
     use_checked_activation(h)
-    h.clients.clear()
     generate = feasibility.generate
     def solve(*args, **kwargs):
         result = generate(*args, **kwargs)
         assert result['status'] == 'candidate_feasible'
         if not complete:
-            result['status'] = 'unknown_time_limit'
+            result.update(status='unknown_time_limit', solver_status='UNKNOWN')
         return result
     monkeypatch.setattr(feasibility, 'generate', solve)
     job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
@@ -179,7 +177,6 @@ def test_safety_cannot_acknowledge_missing_or_incomplete_receipt(backend, with_r
     workspace = h.shift(h.workspace(), people=[])['workspace']
     policy = propose(h, 'people_per_session', [line(numbers={'min': {'value': 1}})])['record']
     use_checked_activation(h)
-    h.clients.clear()
     ids = []
     if with_receipt:
         job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',

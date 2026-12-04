@@ -875,3 +875,26 @@ def test_insights_asks_once_per_distribution_url_across_rebuilds_without_console
         assert errors == []
     finally:
         context.close()
+
+
+def test_a_goal_scored_on_one_publication_draws_no_trend_chart(browser, live_server, h):
+    """A chart starts at two points (DESIGN.md, #2378): a goal scored on one publication draws no lone dot."""
+    published_month(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+
+    def one_point(route):
+        answer = route_fetch(route)
+        body = answer.json()
+        for g in body.get('goals') or []:
+            g['trend'] = [(g.get('trend') or [{'score': 80}])[0]]
+        route.fulfill(response=answer, json=body)
+    try:
+        page.route('**/api/fairness/goals**', one_point)
+        navigate(page, 'insights/fairness')
+        october(page)
+        goals = section(page, 'goals').locator('.fx-goal')
+        expect(goals.first).to_be_visible()
+        expect(goals.locator('svg.fx-spark')).to_have_count(0)
+        expect(goals.filter(has_text='No trend yet').first).to_be_visible()
+    finally:
+        context.close()

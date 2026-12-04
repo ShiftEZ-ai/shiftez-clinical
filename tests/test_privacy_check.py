@@ -58,6 +58,30 @@ def run(*args, cwd=ROOT, script=SCRIPT):
                           timeout=120)
 
 
+def test_pre_push_hook(repo):
+    remote = repo / "destination"
+    git(repo, "init", "-q", "--bare", str(remote))
+    git(repo, "config", "--local", "core.hooksPath", str(ROOT / ".githooks"))
+    git(repo, "remote", "add", "origin", str(remote))
+    checker = repo / "checker file.py"
+    checker.write_text(
+        "_, head, remote, old = open(0).read().split()\n"
+        "assert remote == 'refs/heads/topic' and len(head) == 40 and old == '0' * len(head)\n"
+        "raise SystemExit('checked ref refused')\n",
+        encoding="utf-8",
+    )
+    command = ["git", "push", "origin", "HEAD:refs/heads/topic"]
+    for path in (None, checker.name, str(repo / "missing.py"), str(checker)):
+        if path is not None:
+            git(repo, "config", "--local", "shiftez.privateChecker", path)
+        result = subprocess.run(command, cwd=repo, text=True, capture_output=True, timeout=10)
+        assert result.returncode == 1
+        if path == str(checker):
+            assert "checked ref refused" in result.stderr
+        else:
+            assert "configure shiftez.privateChecker" in result.stderr
+
+
 @pytest.mark.parametrize("pattern_id", sorted(PLANTED))
 def test_every_pattern_finds_its_planted_shape(pattern_id):
     assert set(PLANTED) == set(privacy_check.PATTERNS)

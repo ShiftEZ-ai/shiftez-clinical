@@ -199,6 +199,51 @@ def test_unsuccessful_rule_check_does_not_repeat_full_validation(monkeypatch, st
     assert not result['comparison_complete'] and not result['no_new_problems']
 
 
+@pytest.mark.parametrize('defect', [None, 'validation', 'quota', 'measure', 'candidates', 'findings',
+                                    'safety', 'contradiction', 'proposed_timeout'])
+def test_infeasible_baseline_repair_needs_complete_safe_evidence(monkeypatch, defect):
+    from packages.domain import feasibility
+
+    before = {'workspace': {'status': 'draft'}, 'shifts': [], 'focus_ids': [], 'people': {}, 'policies': []}
+    after = copy.deepcopy(before)
+    baseline = phase(diagnostics=[{'code': 'CONFLICT_EXPLANATION_UNRESOLVED', 'strict_status': 'INFEASIBLE',
+                                   'solver_status': 'UNKNOWN', 'proven': False}])
+    baseline.update(solver_status='INFEASIBLE', candidate_evidence=[])
+    proposed = phase(status='candidate_feasible')
+    proposed.update(solver_status='FEASIBLE', candidate_evidence=[],
+                    validation={'valid': True, 'error_count': 0, 'findings': []})
+    before_findings, after_findings = [], []
+    if defect == 'validation':
+        proposed['validation'].pop('findings')
+    elif defect == 'quota':
+        proposed['validation']['quota_report'] = {'complete': False}
+    elif defect == 'measure':
+        before_findings.append(finding(code='MAXIMUM_PARTICIPANTS', detail={'maximum': None, 'scheduled': 5}))
+    elif defect == 'candidates':
+        proposed.pop('candidate_evidence')
+    elif defect == 'findings':
+        after_findings.append(finding(severity='warning'))
+    elif defect == 'safety':
+        before['policies'].append({'id': 'rest', 'status': 'active', 'active': True,
+            'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'min_rest', 'hours': 24},
+                                                    'scope': {}, 'severity': 'mandatory'}})
+    elif defect == 'contradiction':
+        proposed['diagnostics'] = [shortage()]
+    elif defect == 'proposed_timeout':
+        proposed.update(status='unknown_time_limit', solver_status='UNKNOWN')
+    phases = iter((baseline, proposed))
+    evaluations = iter((before_findings, after_findings))
+    monkeypatch.setattr(feasibility, 'generate', lambda *args, **kwargs: next(phases))
+    monkeypatch.setattr(feasibility, 'evaluate', lambda *args: {'findings': next(evaluations)})
+
+    result = feasibility.check({'baseline': before, 'proposed': after,
+        'bindings': [{'policy_id': 'rule'}], 'fingerprint': 'same-inputs', 'check_seconds': 1})
+
+    assert result['checks']['baseline']['diagnostics'][0]['proven'] is False
+    assert ('repair_evidence' in result) is (defect is None)
+    assert result['no_new_problems'] is (defect is None)
+
+
 def test_unchanged_problems_ignore_display_text_receipt_metadata_and_order():
     baseline = phase(findings=[finding()], diagnostics=[shortage()])
     proposed = copy.deepcopy(baseline)
