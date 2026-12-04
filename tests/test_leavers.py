@@ -18,8 +18,34 @@ CONTACT_VALUES = {
     "work_extension": "1234",
     "pager": "4321",
 }
-# Short digit values can occur inside an ID, so whole-row searches drop IDs first.
-ID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# Short digit values can occur inside a UUID, an ISO timestamp, or the allowed anonymised label.
+UUID_TOKEN = re.compile(r"(?<![0-9a-f-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f-])")
+ISO_TIMESTAMP = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?(?!\d)")
+
+
+def assert_details_absent(payload, original, *, former_label=None):
+    text = json.dumps(payload)
+    assert all(value not in text for value in original.values())
+    contact_text = ISO_TIMESTAMP.sub("", UUID_TOKEN.sub("", text))
+    if former_label is not None:
+        contact_text = contact_text.replace(json.dumps(former_label), '""')
+    for field, value in CONTACT_VALUES.items():
+        assert value not in contact_text, field
+
+
+def test_leaver_contact_check_distinguishes_metadata_digits_from_values():
+    pid = "43210000-1234-4000-8000-000000000000"
+    label = f"Former staff member {pid[:8]}"
+    row = {
+        "id": pid,
+        "display_name": label,
+        "created_at": "2026-10-03T06:03:40.612346+00:00",
+        "updated_at": "2026-10-03T06:03:40.432100Z",
+    }
+    assert_details_absent(row, {}, former_label=label)
+    for field in ("work_extension", "pager"):
+        with pytest.raises(AssertionError, match=field):
+            assert_details_absent({**row, field: CONTACT_VALUES[field]}, {}, former_label=label)
 
 
 def set_contact(h, person_id, legacy_field, value):
@@ -67,8 +93,7 @@ def test_anonymised_leaver_is_absent_from_other_directory_and_people_reads(reque
             assert row.get(field, "") == "", field
         assert not row.get("contacts")
         if reader == role:
-            text = ID_TEXT.sub("", json.dumps(row)).replace(person["id"][:8], "")
-            assert all(value not in text for value in (*original.values(), *CONTACT_VALUES.values())), text
+            assert_details_absent(row, original, former_label=f"Former staff member {person['id'][:8]}")
 
 
 def test_anonymise_a_leaver(h, tmp_path):
